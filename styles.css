@@ -2388,97 +2388,6 @@ body.dark .composer-action-item:hover {
     color: #ffffff !important;
 }
 
-.assistant-message-text .assistant-md-p {
-    margin: 0 0 0.9rem;
-    line-height: 1.65;
-}
-
-.assistant-message-text .assistant-md-heading,
-.assistant-message-text .assistant-md-h1,
-.assistant-message-text .assistant-md-h2,
-.assistant-message-text .assistant-md-h3,
-.assistant-message-text .assistant-md-h4 {
-    display: block;
-    margin: 1.25rem 0 0.55rem;
-    color: #f8fafc;
-    font-weight: 700;
-    letter-spacing: -0.015em;
-    line-height: 1.35;
-}
-
-body:not(.dark) .assistant-message-text .assistant-md-heading,
-body:not(.dark) .assistant-message-text .assistant-md-h1,
-body:not(.dark) .assistant-message-text .assistant-md-h2,
-body:not(.dark) .assistant-message-text .assistant-md-h3,
-body:not(.dark) .assistant-message-text .assistant-md-h4 {
-    color: #0f172a !important;
-}
-
-.assistant-message-text h1.assistant-md-heading,
-.assistant-message-text .assistant-md-h1 {
-    font-size: 1.3rem;
-}
-
-.assistant-message-text h2.assistant-md-heading,
-.assistant-message-text .assistant-md-h2 {
-    font-size: 1.15rem;
-    padding-bottom: 0.3rem;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-body:not(.dark) .assistant-message-text h2.assistant-md-heading,
-body:not(.dark) .assistant-message-text .assistant-md-h2 {
-    border-bottom-color: rgba(15, 23, 42, 0.1);
-}
-
-.assistant-message-text h3.assistant-md-heading,
-.assistant-message-text .assistant-md-h3 {
-    font-size: 1.04rem;
-}
-
-.assistant-message-text h4.assistant-md-heading,
-.assistant-message-text .assistant-md-h4 {
-    font-size: 0.98rem;
-}
-
-.assistant-message-text .assistant-md-blockquote,
-.assistant-message-text .assistant-md-quote {
-    margin: 0.85rem 0;
-    padding: 0.65rem 0.95rem;
-    border-left: 3px solid #38bdf8;
-    border-radius: 0 8px 8px 0;
-    background: rgba(56, 189, 248, 0.07);
-    color: #cbd5e1;
-    line-height: 1.6;
-}
-
-body:not(.dark) .assistant-message-text .assistant-md-blockquote,
-body:not(.dark) .assistant-message-text .assistant-md-quote {
-    border-left-color: #0284c7 !important;
-    background: rgba(2, 132, 199, 0.06);
-    color: #334155;
-}
-
-.assistant-message-text .assistant-md-list,
-.assistant-message-text .assistant-md-olist {
-    margin: 0.4rem 0 0.95rem 1.3rem !important;
-    padding-left: 0.25rem !important;
-    line-height: 1.65 !important;
-}
-
-.assistant-message-text .assistant-md-list {
-    list-style: disc !important;
-}
-
-.assistant-message-text .assistant-md-olist {
-    list-style: decimal !important;
-}
-
-.assistant-message-text .assistant-md-list li,
-.assistant-message-text .assistant-md-olist li {
-    margin: 0.28rem 0 !important;
-}
-
 .assistant-message-text .assistant-md-inline-code {
     padding: 0.12rem 0.38rem;
     border-radius: 6px;
@@ -8591,11 +8500,15 @@ body:not(.dark) .assistant-followup-chip:hover {
 
 .assistant-md-table {
     width: 100%;
-    min-width: 500px;
     border-collapse: collapse;
     font-size: 13.5px;
     line-height: 1.5;
-    text-align: left;
+    text-align: start;
+}
+
+.assistant-md-table :is(th, td) {
+    min-inline-size:4em;
+    overflow-wrap:anywhere;
 }
 
 .assistant-md-table th {
@@ -8604,7 +8517,7 @@ body:not(.dark) .assistant-followup-chip:hover {
     font-weight: 600;
     padding: 10px 14px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-    white-space: nowrap;
+    white-space: normal;
     letter-spacing: 0.015em;
     user-select: text;
 }

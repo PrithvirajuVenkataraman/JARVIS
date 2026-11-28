@@ -1,22 +1,26 @@
-import { qualityStore, recordObservation, removeFeedback, removeConversationQuality, routingEvidence, feedbackLengthPreferences, reviewPolicy, changePolicy, rollbackPolicy, clearQuality, savePreferencePair, exportDataset, redactQualityText } from './response-quality.js';
-import { DIMENSIONS, normalizeEvaluation, rankModelOutcomes, rewardSignals } from './quality-policy.js';
+import { qualityStore, recordObservation, removeFeedback, removeConversationQuality, routingEvidence, feedbackLengthPreferences, feedbackOrganizationPreferences, reviewPolicy, changePolicy, rollbackPolicy, clearQuality, savePreferencePair, exportDataset, redactQualityText } from './response-quality.js';
+import { CATEGORIES, DIMENSIONS, normalizeEvaluation, rankModelOutcomes, rewardSignals } from './quality-policy.js';
 import { verifyArithmeticClaims } from '../api/_lib/arithmetic.js';
 
 export const MODE_KEY = 'jarvis_quality_routing_mode';
+export const ORGANIZATION_KEY = 'jarvis_quality_organization_enabled';
 let currentPolicy;
 let preparedHint;
 
 async function refreshHint() {
     const state = await qualityStore.read();
     currentPolicy = state.policy;
-    preparedHint = state.policy.mode === 'active' ? { mode: 'active', policy: state.policy, contexts: routingEvidence(state), lengthPreferences: feedbackLengthPreferences(state) } : null;
+    const active = state.policy.mode === 'active';
+    preparedHint = active ? { mode: 'active', policy: state.policy, contexts: routingEvidence(state), lengthPreferences: feedbackLengthPreferences(state) } : null;
+    if (state.organizationEnabled) preparedHint = { ...preparedHint, organizationPreferences: feedbackOrganizationPreferences(state) };
     localStorage.setItem(MODE_KEY, state.policy.mode);
+    localStorage.setItem(ORGANIZATION_KEY, String(state.organizationEnabled));
     window.dispatchEvent(new CustomEvent('jarvis:quality-policy', { detail: { hint } }));
 }
 export function hint() { return preparedHint; }
 export async function load() { await refreshHint(); }
-window.addEventListener('focus', () => { if (currentPolicy?.mode !== 'off') void refreshHint().catch(() => {}); });
-window.addEventListener('storage', event => { if (event.key === MODE_KEY) void refreshHint().catch(() => {}); });
+window.addEventListener('focus', () => { if (currentPolicy?.mode !== 'off' || preparedHint) void refreshHint().catch(() => {}); });
+window.addEventListener('storage', event => { if (event.key === MODE_KEY || event.key === ORGANIZATION_KEY) void refreshHint().catch(() => {}); });
 
 export function makeRecord(meta, row) {
     const prompt = meta.priorUserPrompt || '';
@@ -33,7 +37,7 @@ export function makeRecord(meta, row) {
 
 export async function rate(record, update) {
     const row = await recordObservation(qualityStore, record.identity, record.metadata, update);
-    if (currentPolicy?.mode === 'active') await refreshHint();
+    if (currentPolicy?.mode === 'active' || preparedHint) await refreshHint();
     return row;
 }
 export async function remove(record) { await removeFeedback(qualityStore, record.identity); await refreshHint(); }
@@ -101,7 +105,9 @@ export async function openQualityDashboard() {
         metric('Mean recorded latency (ms)', mean(rows.map(row => row.meta.latencyMs).filter(value => value !== null)));
         metric('Provider-reported output tokens', rows.some(row => row.meta.outputTokens !== null) ? rows.reduce((total, row) => total + (row.meta.outputTokens || 0), 0) : 'Unavailable');
         metric('Fallbacks', rows.filter(row => row.meta.fallback).length + '/' + rows.filter(row => row.meta.provider).length);
-        metric('Rendering failures in recorded answers', rows.filter(row => row.meta.renderFailed || row.categories.includes('Formatting')).length + '/' + rows.length);
+        metric('Rendering failures in recorded answers', rows.filter(row => row.meta.renderFailed || row.categories.some(category => CATEGORIES[category] === 'rendering')).length + '/' + rows.length);
+        metric('Organization feedback', rows.filter(row => row.categories.some(category => CATEGORIES[category] === 'organization')).length);
+        metric('Readability and motion feedback', rows.filter(row => row.categories.some(category => CATEGORIES[category] === 'presentation')).length);
         metric('Policy', 'v' + state.policy.version + ' · ' + state.policy.mode);
         metric('Rollbacks', state.rollbackCount);
         const breakdown = node('ul');
@@ -115,6 +121,9 @@ export async function openQualityDashboard() {
             shadow.append(node('li', comparison.context + ' · candidate ' + comparison.candidate + ' ' + score(comparison.candidateHoldout) + ' · baseline ' + comparison.baseline + ' ' + score(comparison.baselineHoldout)));
         }
         const tuning = node('div'); tuning.className = 'quality-actions';
+        const organization = node('input'); organization.type = 'checkbox'; organization.checked = state.organizationEnabled;
+        organization.addEventListener('change', run(() => qualityStore.change(value => { value.organizationEnabled = organization.checked; })));
+        const organizationLabel = node('label', 'Apply repeated organization preferences '); organizationLabel.append(organization);
         const weightInputs = {};
         for (const field of ['human', 'verified', 'judge', 'explore']) {
             const fieldLabel = node('label', field === 'explore' ? 'Exploration rate' : field + ' weight');
@@ -146,7 +155,7 @@ export async function openQualityDashboard() {
         data.append(label, split, button('Export JSON', run(() => download('jarvis-' + split.value + '.json', exportDataset(state, 'json', split.value)))),
             button('Export JSONL', run(() => download('jarvis-' + split.value + '.jsonl', exportDataset(state, 'jsonl', split.value), 'application/x-ndjson'))),
             button('Delete dataset', run(() => qualityStore.change(value => { value.examples = []; }))));
-        content.replaceChildren(stats, actions, history, node('h3', 'Model and task evidence'), breakdown, node('h3', 'Shadow review'),
+        content.replaceChildren(stats, organizationLabel, actions, history, node('h3', 'Model and task evidence'), breakdown, node('h3', 'Shadow review'),
             node('p', 'Held-out scores describe recorded outcomes. Missing samples are unavailable.'), shadow, tuning, node('h3', 'Training dataset'), data);
     };
     await render().catch(error => { status.textContent = error.message; });

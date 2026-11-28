@@ -11,6 +11,43 @@ const context = vm.createContext({});
 vm.runInContext(readFileSync(new URL('../katex.min.js', import.meta.url), 'utf8'), context);
 globalThis.katex = context.katex;
 
+test('stream structure buffers incomplete emphasis, links, formulas and table headers', () => {
+    const live = text => renderMarkdown(text, { streaming: true });
+    for (const [source, pending] of [
+        ['##', '##'], ['Start **bold', '*'], ['Start [link](https://', '[link]'],
+        ['Start \\(x^', 'x^'], ['Start `code', '`code'], ['| A | B |\n|---|', '| A |'],
+        ['- **Pending', '-']
+    ]) assert.ok(!live(source).includes(pending), source);
+    assert.match(live('## Section'), /<h3[^>]*>Section<\/h3>/);
+    assert.match(live('Start **bold**'), /<strong>bold<\/strong>/);
+    assert.match(live('Start *italic*'), /<em>italic<\/em>/);
+    assert.match(live('Start [link](https://example.com)'), /href="https:\/\/example\.com"/);
+    assert.match(live('Start [1]'), /citation-source-logo/);
+    assert.match(live('| A | B |\n| --- | --- |\n| a | b |'), /<th scope="col">A<\/th>/);
+    assert.match(renderMarkdown('| ordinary | pipes |\nThis is prose.'), /ordinary.*<br>This is prose/);
+    assert.match(renderMarkdown('Unfinished [link]('), /Unfinished \[link\]\(/);
+});
+
+test('numbered and nested list items retain continuation paragraphs, math and fenced code', () => {
+    const source = ['3. First $x^2$', '   Continue with `const x`.', '', '   A separate paragraph.', '',
+        '   7) Nested', '      - Further detail', '', '   ```js', '   const sample = 1;', '   ```', '',
+        '4. Next', '+ Separate list'].join('\n');
+    const html = renderMarkdown(source);
+    assert.match(html, /<ol[^>]*start="3"/);
+    assert.match(html, /<ol[^>]*start="7"/);
+    assert.match(html, /<li>Nested<ul[^>]*><li>Further detail/);
+    assert.match(html, /<p[^>]*>A separate paragraph\.<\/p>/);
+    assert.match(html, /<br>Continue with <code[^>]*>const x<\/code>/);
+    assert.match(html, /class="katex"/);
+    assert.match(html, /<li>Next<\/li><\/ol>\n<ul/);
+    assert.match(html, /assistant-md-code-container/);
+    const render = value => renderMarkdown(value, { streaming: true });
+    const update = createResponseStream();
+    const pending = update.update('- First $$x^2$$\n\n', render);
+    assert.equal(pending.stable, '');
+    assert.match(update.update('- First $$x^2$$\n\n  - Child\n- Next', render).active, /<li>Child<\/li><\/ul><\/li><li>Next/);
+});
+
 test('provider-shaped answers preserve TeX source, nested Markdown, table pipes and code', () => {
     const examples = [
         { choices: [{ message: { content: String.raw`\[\int_0^1\frac{1}{\sqrt[3]{1+x^2}}\,dx\]` } }] },

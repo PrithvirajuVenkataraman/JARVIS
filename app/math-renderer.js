@@ -91,7 +91,7 @@ const ENVS = /^(?:equation|aligned|align|gather|gathered|eqnarray|multline|split
 /** Scan original source before Markdown or HTML processing. Code takes precedence. */
 export function scanResponseSyntax(text) {
     const tokens = [];
-    const markers = /(?:^[ \t]{0,3}(?:\x60{3,}|~{3,})|\x60+|\$\$?|\\begin\{[a-zA-Z*]+\}|\\[[(])/gm;
+    const markers = /(?:^[ \t]*(?:\x60{3,}|~{3,})|\x60+|\$\$?|\\begin\{[a-zA-Z*]+\}|\\[[(])/gm;
     let match;
     while ((match = markers.exec(text))) {
         const marker = match[0].trimStart();
@@ -99,15 +99,17 @@ export function scanResponseSyntax(text) {
         if (escaped(text, start)) continue;
         const after = start + marker.length;
         let token;
-        const fence = /^[\x60~]{3,}$/.test(marker) && /^(?:.{0}|[ \t]{1,3})$/.test(text.slice(text.lastIndexOf('\n', start - 1) + 1, start));
+        const indentation = text.slice(text.lastIndexOf('\n', start - 1) + 1, start);
+        const fence = /^[\x60~]{3,}$/.test(marker) && /^[ \t]*$/.test(indentation);
         if (fence) {
             const newline = text.indexOf('\n', after);
             const lang = text.slice(after, newline < 0 ? text.length : newline).trim().split(/\s/)[0];
             const contentStart = newline < 0 ? text.length : newline + 1;
-            const endFence = new RegExp('^[ \\t]{0,3}' + marker[0] + '{' + marker.length + ',}[ \\t]*\\r?$', 'gm');
+            const endFence = new RegExp('^[ \\t]{0,' + Math.max(3, indentation.length) + '}' + marker[0] + '{' + marker.length + ',}[ \\t]*\\r?$', 'gm');
             endFence.lastIndex = contentStart;
             const end = endFence.exec(text);
-            token = { start, end: end ? end.index + end[0].length : text.length, body: text.slice(contentStart, end?.index ?? text.length).replace(/\r?\n$/, ''), lang, kind: 'fence', complete: Boolean(end) };
+            const body = text.slice(contentStart, end?.index ?? text.length).replace(/\r?\n$/, '');
+            token = { start, end: end ? end.index + end[0].length : text.length, body: indentation ? body.split('\n').map(line => line.startsWith(indentation) ? line.slice(indentation.length) : line).join('\n') : body, lang, kind: 'fence', complete: Boolean(end) };
         } else if (marker.startsWith('\x60')) {
             let end = text.indexOf(marker, after);
             while (end !== -1 && (text[end - 1] === '\x60' || text[end + marker.length] === '\x60')) end = text.indexOf(marker, end + marker.length);

@@ -56,31 +56,25 @@ function inspectRenderedMath(element) {
 }
 const loadQuality = () => import('./quality-runtime.js');
 window.JarvisQuality = { categories: Object.keys(CATEGORIES), metadata: qualityMetadata, load: loadQuality };
-try {
-    if (localStorage.getItem('jarvis_quality_routing_mode') === 'active') void loadQuality().then(module => module.load()).catch(() => {});
-} catch { /* Private browsing can disable storage. Keep boot available. */ }
 window.JarvisRenderResponse = (element, text, render, streaming) => {
     if (!streaming) {
+        const existingStream = responseStreams.has(element);
         responseStreams.delete(element);
-        JarvisStreamRenderer.updateMessageHtml(element, render(text), true);
+        if (existingStream) JarvisStreamRenderer.updateResponseBlocks(element, '', render(text));
+        else element.innerHTML = render(text);
         inspectRenderedMath(element);
         return;
     }
     let state = responseStreams.get(element);
     if (!state) {
-        state = { parser: createResponseStream(), active: [] };
+        state = { parser: createResponseStream(), settledCount: 0 };
         responseStreams.set(element, state);
         element.replaceChildren();
     }
     const patch = state.parser.update(text, render);
-    if (patch.reset) element.replaceChildren();
-    else for (const node of state.active) node.remove();
-    const template = document.createElement('template');
-    template.innerHTML = patch.stable;
-    element.append(template.content);
-    template.innerHTML = patch.active;
-    state.active = Array.from(template.content.childNodes);
-    element.append(template.content);
+    if (patch.reset) { element.replaceChildren(); state.settledCount = 0; }
+    const motion = matchMedia('(prefers-reduced-motion: no-preference)').matches;
+    state.settledCount = JarvisStreamRenderer.updateResponseBlocks(element, patch.stable, patch.active, state.settledCount, motion);
 };
 const scripts = new Map();
 function loadClassic(url) {

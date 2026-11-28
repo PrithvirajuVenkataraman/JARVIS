@@ -8,7 +8,19 @@ export const CATEGORIES = Object.freeze({
     'Too long': 'preference', 'Too short': 'preference', Tone: 'preference',
     'Incorrect context': 'retrieval', Hallucination: 'model', Citations: 'grounding',
     'Unnecessary refusal': 'model', Formatting: 'rendering', Routing: 'routing',
-    Slow: 'latency', 'Provider failure': 'provider', Other: 'unknown'
+    Slow: 'latency', 'Provider failure': 'provider', Other: 'unknown',
+    'Poor organization': 'organization', 'Too many headings': 'organization',
+    'Unnecessary bullets': 'organization', 'Dense paragraphs': 'organization',
+    'Hard to read': 'presentation', 'Broken list layout': 'rendering',
+    'Broken math layout': 'rendering', 'Unstable streaming': 'rendering',
+    'Distracting motion': 'presentation'
+});
+
+export const ORGANIZATION_GUIDANCE = Object.freeze({
+    'Poor organization': 'group related ideas and keep the main point easy to find.',
+    'Too many headings': 'use fewer headings and combine closely related sections.',
+    'Unnecessary bullets': 'prefer short paragraphs for narrative explanations.',
+    'Dense paragraphs': 'use shorter paragraphs with one main idea each.'
 });
 const id = value => typeof value === 'string' && /^[\w.-]{1,100}$/.test(value) ? value : '';
 const count = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.min(value, 1e7) : null;

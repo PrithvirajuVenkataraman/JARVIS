@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { indexedDB } from 'fake-indexeddb';
 import { WorkspaceIndexedDB } from '../app/workspace-durability.js';
-import { createQualityStore, recordObservation, removeFeedback, removeConversationQuality, routingEvidence, feedbackLengthPreferences, changePolicy, rollbackPolicy, savePreferencePair, exportDataset, redactQualityText } from '../app/response-quality.js';
+import { createQualityStore, recordObservation, removeFeedback, removeConversationQuality, routingEvidence, feedbackLengthPreferences, feedbackOrganizationPreferences, changePolicy, rollbackPolicy, savePreferencePair, exportDataset, redactQualityText } from '../app/response-quality.js';
 import { rewardSignals, normalizeEvaluation, orderQualityCandidates, qualityContext } from '../app/quality-policy.js';
 import { createResponseStream } from '../app/response-stream.js';
 import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
@@ -110,6 +110,27 @@ test('repeated length feedback stays local to its task, decays and follows ratin
     assert.deepEqual(feedbackLengthPreferences(await local.read()), {});
     await removeFeedback(local, identity(8));
     assert.deepEqual(feedbackLengthPreferences(await local.read()), { [context]: 'shorter' });
+});
+
+test('organization preferences require repeated explicit feedback and never become model penalties', async () => {
+    const local = store();
+    for (let index = 0; index < 3; index++) {
+        await recordObservation(local, identity(index), meta(), { rating: -1, categories: ['Dense paragraphs'] });
+    }
+    for (const [index, category] of ['Broken math layout', 'Broken list layout', 'Unstable streaming', 'Distracting motion', 'Hard to read'].entries()) {
+        await recordObservation(local, identity(index + 3), meta(), { rating: -1, categories: [category] });
+    }
+    const recorded = await local.read();
+    assert.equal(recorded.organizationEnabled, false);
+    assert.deepEqual(feedbackOrganizationPreferences(recorded), { [context]: 'Dense paragraphs' });
+    assert.deepEqual(routingEvidence(recorded), {});
+    assert.deepEqual(feedbackOrganizationPreferences(recorded, Date.now() + 31 * 86400000), {});
+    await recordObservation(local, identity(8), meta(), { rating: -1, categories: ['Too many headings'] });
+    assert.deepEqual(feedbackOrganizationPreferences(await local.read()), {});
+    await removeFeedback(local, identity(8));
+    assert.deepEqual(feedbackOrganizationPreferences(await local.read()), { [context]: 'Dense paragraphs' });
+    await removeFeedback(local, identity(0));
+    assert.deepEqual(feedbackOrganizationPreferences(await local.read()), {});
 });
 
 test('incremental updates render only new closed paragraphs and active text, and reset on replacement', () => {

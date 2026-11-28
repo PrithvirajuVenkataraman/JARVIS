@@ -427,12 +427,10 @@ console.log('--- Section 10: Code Highlighter, Math & Markdown Renderers ---');
     assert.ok(boldItalicRendered.includes('<strong><em>crucial fact</em></strong>'), 'Must parse bold italic');
     assert.ok(boldItalicRendered.includes('<del>deprecated note</del>'), 'Must parse strikethrough');
 
-    // List item initial merging (healing broken initialisms in bulleted lists)
+    // Separate items remain separate even when a line ends with an initial.
     const brokenInitialsListMd = '- Studied Indian classical harmonium under J.\n- B.\n- Krishna.';
-    const healedInitialsHtml = renderMarkdown(brokenInitialsListMd);
-    assert.ok(healedInitialsHtml.includes('under J. B. Krishna.'), 'Must heal broken initials J. B. Krishna into a single list item');
-    assert.ok(!healedInitialsHtml.includes('<li>B.</li>'), 'Must not leave orphaned B. bullet');
-    assert.ok(!healedInitialsHtml.includes('<li>Krishna.</li>'), 'Must not leave orphaned Krishna. bullet');
+    const explicitItemsHtml = renderMarkdown(brokenInitialsListMd);
+    assert.match(explicitItemsHtml, /under J\.<\/li><li>B\.<\/li><li>Krishna\.<\/li>/);
 
     console.log('  [PASS] Code highlighting, math expressions, markdown, and science formatting verified');
 }
@@ -544,11 +542,11 @@ console.log('--- Section 13: Response Formatting, Markdown Hierarchy & Paragraph
     assert.equal(renderedHtml.includes('<ul class="assistant-md-list">'), true, 'Genuine list rendered as assistant-md-list');
     assert.equal(renderedHtml.includes('<li>Baasha (1995)</li>'), true, 'List items cleanly contained in ul');
 
-    // Test 5: renderMarkdown heals accidentally bulleted headings
+    // Test 5: a heading inside a list retains its list ancestry.
     const accidentalBulletedHeading = `- ## Historical Overview\n\nThe event began in 1914.`;
     const renderedHealedHtml = renderMarkdown(accidentalBulletedHeading);
     assert.equal(renderedHealedHtml.includes('<h3 class="assistant-md-heading">Historical Overview</h3>'), true, 'Accidentally bulleted heading healed to heading tag');
-    assert.equal(renderedHealedHtml.includes('<ul class="assistant-md-list">'), false, 'Heading must not be wrapped inside a ul');
+    assert.match(renderedHealedHtml, /<ul class="assistant-md-list"><li><h3/);
 
     // Test 6: cleanBulletEndCitations cleans trailing citation numbers in list items while preserving terminal punctuation
     const rawList = `- First point in discussion [1].\n- Second point in discussion (2).\n- Third point in discussion 【f3】 .`;

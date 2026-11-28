@@ -1,9 +1,9 @@
 import { workspaceDb } from './workspace-durability.js';
 import { scanDlp } from './dlp-engine.js';
-import { BASE_POLICY, CATEGORIES, checkPolicy, qualityMetadata, rewardSignals, normalizeEvaluation, rankModelOutcomes } from './quality-policy.js';
+import { BASE_POLICY, CATEGORIES, ORGANIZATION_GUIDANCE, checkPolicy, qualityMetadata, rewardSignals, normalizeEvaluation, rankModelOutcomes } from './quality-policy.js';
 
 const KEY = 'response-quality-v1';
-const fresh = () => ({ version: 1, observations: [], examples: [], policy: { ...BASE_POLICY, mode: 'off' }, snapshots: [], rollbackCount: 0, consent: false });
+const fresh = () => ({ version: 1, observations: [], examples: [], policy: { ...BASE_POLICY, mode: 'off' }, snapshots: [], rollbackCount: 0, consent: false, organizationEnabled: false });
 
 function dataFrom(value) {
     try {
@@ -132,6 +132,25 @@ export function feedbackLengthPreferences(state, now = Date.now()) {
     }
     return Object.fromEntries([...totals].filter(([, count]) => Math.abs(count.shorter - count.fuller) >= 3).slice(0, 24)
         .map(([context, count]) => [context, count.shorter > count.fuller ? 'shorter' : 'fuller']));
+}
+
+export function feedbackOrganizationPreferences(state, now = Date.now()) {
+    const contexts = new Map();
+    for (const row of state.observations) {
+        const [category] = row.categories;
+        const meta = row.meta;
+        if (row.rating !== -1 || row.categories.length !== 1 || !Object.hasOwn(ORGANIZATION_GUIDANCE, category) ||
+            !meta.routeSource || !meta.context || meta.failure || meta.guardrailBlocked || meta.renderFailed ||
+            now - row.at > 30 * 86400000) continue;
+        const votes = contexts.get(meta.context) || new Map();
+        votes.set(category, (votes.get(category) || 0) + 1);
+        contexts.set(meta.context, votes);
+    }
+    return Object.fromEntries([...contexts].flatMap(([context, votes]) => {
+        const ranked = [...votes].sort((a, b) => b[1] - a[1]);
+        const [[category, count], [, runnerUp = 0] = []] = ranked;
+        return count - runnerUp >= 3 ? [[context, category]] : [];
+    }).slice(0, 24));
 }
 
 export function reviewPolicy(state, candidate = state.policy) {

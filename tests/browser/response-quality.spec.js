@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 test.use({ serviceWorkers: 'block' });
 
 test.beforeEach(async ({ page }) => {
@@ -6,6 +7,148 @@ test.beforeEach(async ({ page }) => {
     await page.route('https://**/*', route => route.abort());
     await page.goto('/');
     await page.waitForFunction(() => window.__jarvisModernReady);
+});
+
+test('structured streaming keeps headings, nested items and the table in place', async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const result = await page.evaluate(async () => {
+        const host = document.createElement('div');
+        host.className = 'assistant-message-text';
+        host.style.cssText = 'position:fixed;inset:70px 16px 130px;overflow:auto;background:#101010';
+        document.body.append(host);
+        const render = streaming => (source, sourceOffset) => window.JarvisMarkupSecurity.sanitizeAssistantMarkup(
+            window.JarvisMarkdownRenderer.renderMarkdown(source, { streaming, sourceOffset }));
+        const update = source => window.JarvisRenderResponse(host, source, render(true), true);
+        let source = '# Explanation\n## Steps\n3. First $x^2$';
+        update(source);
+        const heading = host.querySelector('h2');
+        const first = host.querySelector('li');
+        const height = heading.getBoundingClientRect().top;
+        const mutations = new MutationObserver(() => {});
+        mutations.observe(host, { childList: true, subtree: true });
+        source += '\n   - Nested\n     العربية தமிழ் 日本語\n4. Second\n\n> A **quote**.';
+        update(source);
+        const identities = [heading === host.querySelector('h2'), first === host.querySelector('li'),
+            height === heading.getBoundingClientRect().top];
+        source += '\n\n| Formula | Value |\n| --- | --- |\n| $x^2$ | pending';
+        update(source);
+        const table = host.querySelector('table');
+        const incompleteRow = table.tBodies[0].rows.length;
+        source += ' |';
+        update(source);
+        identities.push(table === host.querySelector('table'));
+        source += '\n\nPlain text ' + 'x'.repeat(320) + '\n\nPending [link](';
+        update(source);
+        const buffered = !host.textContent.includes('[link]');
+        const mountedRemoved = mutations.takeRecords().some(record => [...record.removedNodes].includes(heading) || [...record.removedNodes].includes(first));
+        window.JarvisRenderResponse(host, source, render(false), false);
+        const canonical = document.createElement('div');
+        canonical.innerHTML = render(false)(source);
+        const semanticTree = element => Array.from(element.children).map(node => {
+            const copy = node.cloneNode(true);
+            for (const descendant of [copy, ...copy.querySelectorAll('*')]) {
+                for (const name of descendant.getAttributeNames()) if (name.startsWith('data-ui-bind-')) descendant.removeAttribute(name);
+            }
+            return copy.outerHTML;
+        });
+        const semantic = JSON.stringify(semanticTree(host)) === JSON.stringify(semanticTree(canonical));
+        const overflowing = host.scrollWidth > host.clientWidth || document.documentElement.scrollWidth > innerWidth;
+        const reduce = !host.querySelector('[data-response-enter]');
+        const h2 = getComputedStyle(host.querySelector('h2'));
+        const h3 = getComputedStyle(host.querySelector('h3'));
+        const scale = parseFloat(h2.fontSize) > parseFloat(h3.fontSize) && parseFloat(h3.fontSize) > parseFloat(getComputedStyle(host).fontSize);
+        return { identities, incompleteRow, buffered, mountedRemoved, semantic, overflowing, reduce, scale };
+    });
+    expect(result).toEqual({ identities: [true, true, true, true], incompleteRow: 0, buffered: true,
+        mountedRemoved: false, semantic: true, overflowing: false, reduce: true, scale: true });
+    await page.setViewportSize({ width: 320, height: 620 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.locator('.assistant-table-scroll-container').evaluate(table => table.scrollWidth <= table.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath('structured-320.png') });
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.screenshot({ path: info.outputPath('structured-1024.png') });
+});
+
+test('an interrupted draft flushes safely and replacement content resets the stream', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const result = await page.evaluate(() => {
+        const host = document.createElement('div');
+        host.className = 'assistant-message-text';
+        document.querySelector('#chat-container').prepend(host);
+        const render = streaming => (source, sourceOffset) => window.JarvisMarkupSecurity.sanitizeAssistantMarkup(
+            window.JarvisMarkdownRenderer.renderMarkdown(source, { streaming, sourceOffset }));
+        const partial = '## Interrupted\n\nWe stopped before the reference [draft](';
+        window.JarvisRenderResponse(host, partial, render(true), true);
+        const heading = host.querySelector('h3');
+        const appears = getComputedStyle(heading).animationName === 'response-enter';
+        const buffered = !host.textContent.includes('[draft]');
+        window.JarvisRenderResponse(host, partial, render(false), false);
+        const flushed = host.textContent.includes('[draft](') && heading === host.querySelector('h3');
+        window.JarvisRenderResponse(host, '## Partial provider\n', render(true), true);
+        window.JarvisRenderResponse(host, '### Replacement\n- Working result', render(true), true);
+        const replaced = !host.textContent.includes('Partial provider') && host.querySelector('h4').textContent === 'Replacement';
+        return { appears, buffered, flushed, replaced };
+    });
+    expect(result).toEqual({ appears: true, buffered: true, flushed: true, replaced: true });
+});
+
+test('measure render work, layout shifts and frame gaps on a long structured stream', async ({ page }, info) => {
+    test.skip(info.project.name !== 'chromium', 'Use Chromium layout-shift entries for this benchmark.');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const metrics = await page.evaluate(async () => {
+        const host = document.createElement('div');
+        host.className = 'assistant-message-text';
+        host.style.cssText = 'position:fixed;inset:90px 20px 130px;overflow:auto;background:#101010';
+        document.body.append(host);
+        await document.fonts.ready;
+        const render = (source, sourceOffset) => window.JarvisMarkupSecurity.sanitizeAssistantMarkup(
+            window.JarvisMarkdownRenderer.renderMarkdown(source, { streaming: true, sourceOffset }));
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        const interval = [], measured = [];
+        let last = await frame();
+        for (let n = 0; n < 12; n++) {
+            const time = await frame();
+            interval.push(time - last);
+            last = time;
+        }
+        const frameMs = interval.sort((a, b) => a - b)[6];
+        let source = '# A structured technical explanation\n\nThe first paragraph provides context.\n\n';
+        window.JarvisRenderResponse(host, source, render, true);
+        const first = host.firstElementChild;
+        let removedSettled = 0, layoutShift = 0, estimatedMissedFrames = 0;
+        const mutations = new MutationObserver(records => {
+            removedSettled += records.filter(record => [...record.removedNodes].includes(first)).length;
+        });
+        mutations.observe(host, { childList: true });
+        const addShifts = entries => {
+            for (const entry of entries) if (!entry.hadRecentInput) layoutShift += entry.value;
+        };
+        const shifts = new PerformanceObserver(list => addShifts(list.getEntries()));
+        shifts.observe({ type: 'layout-shift' });
+        last = await frame();
+        for (let n = 1; n <= 40; n++) {
+            source += '## Case ' + n + '\n\nA control loop with gain $k=' + n + '$ responds to the disturbance. ' +
+                'The poles determine stability and the transient response.\n\n1. Find the poles.\n2. Assess the response.\n\n';
+            const started = performance.now();
+            window.JarvisRenderResponse(host, source, render, true);
+            measured.push(performance.now() - started);
+            const time = await frame();
+            estimatedMissedFrames += Math.max(0, Math.round((time - last) / frameMs) - 1);
+            last = time;
+        }
+        await frame();
+        addShifts(shifts.takeRecords());
+        mutations.disconnect();
+        shifts.disconnect();
+        measured.sort((a, b) => a - b);
+        return { updates: measured.length, characters: source.length, medianMs: measured[20], p95Ms: measured[37],
+            baselineFrameMs: frameMs, estimatedMissedFrames, layoutShift, removedSettled };
+    });
+    await info.attach('structured-response-metrics', { body: JSON.stringify(metrics, null, 2), contentType: 'application/json' });
+    console.info('Structured response local Chromium sample', JSON.stringify(metrics));
+    expect(metrics.removedSettled).toBe(0);
 });
 
 test('streamed KaTeX keeps one accessible math tree, raw source, and mobile containment', async ({ page }, info) => {
@@ -42,9 +185,10 @@ test('feedback and its attributed model persist across reload and are removable'
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.route('**/api/chat-groq', route => {
         if (!route.request().postDataJSON()?.stream) return route.fulfill({ json: { response: 'Response quality test' } });
-        const data = { response: 'This is the test answer.', modelUsed: 'openai/gpt-oss-120b', provider: 'groq',
+        const response = '## Saved structure\n\nThis is the test answer.\n\n3. Keep the formula $x^2$.\n   - Keep the detail.';
+        const data = { response, modelUsed: 'openai/gpt-oss-120b', provider: 'groq',
             routing: { qualityContext: 'text.overview.standard', routeSource: 'llm_router' }, usage: { inputTokens: 14, outputTokens: 24 } };
-        return route.fulfill({ contentType: 'text/event-stream', body: 'event: delta\ndata: {"text":"This is the test answer."}\n\nevent: done\ndata: ' + JSON.stringify(data) + '\n\n' });
+        return route.fulfill({ contentType: 'text/event-stream', body: 'event: delta\ndata: ' + JSON.stringify({ text: response }) + '\n\nevent: done\ndata: ' + JSON.stringify(data) + '\n\n' });
     });
     const input = page.locator('#text-input');
     await input.fill('Explain a sample design choice.');
@@ -56,7 +200,8 @@ test('feedback and its attributed model persist across reload and are removable'
         const path = await window.JarvisWorkspaceDurability.workspaceDb.getKv('response-quality-v1');
         return JSON.parse(path || '{}').observations?.[0]?.meta?.model;
     })).toBe('openai/gpt-oss-120b');
-    await page.evaluate(() => window.JarvisPersistence.flush());
+    const sessionId = await page.evaluate(() => { window.JarvisPersistence.flush(); return window.getActiveChatSession().id; });
+    await expect.poll(() => page.evaluate(async id => (await window.JarvisWorkspaceDurability.workspaceDb.loadAllSessions()).some(session => session.id === id), sessionId)).toBe(true);
     await page.reload();
     await page.waitForFunction(() => window.__jarvisModernReady);
     await page.evaluate(async () => { await (await window.JarvisQuality.load()).openQualityDashboard(); });
@@ -66,6 +211,16 @@ test('feedback and its attributed model persist across reload and are removable'
     await dialog.getByRole('button', { name: 'Close' }).click();
     // The data survives even when the app intentionally opens a fresh chat.
     expect(await page.evaluate(async () => JSON.parse(await window.JarvisWorkspaceDurability.workspaceDb.getKv('response-quality-v1')).observations.length)).toBe(1);
+    await page.evaluate(() => window.hydrateDurableSessionsFromIndexedDb());
+    await page.evaluate(id => window.restoreChatSession(id), sessionId);
+    await expect(page.locator('.assistant-message-text h3')).toHaveText('Saved structure');
+    await expect(page.locator('.assistant-message-text ol[start="3"] ul li')).toHaveText('Keep the detail.');
+    await expect(page.locator('.assistant-message-text annotation')).toHaveText('x^2');
+    await page.getByRole('button', { name: 'More actions', exact: true }).last().click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('menuitem', { name: 'Export as Markdown' }).click();
+    const markdown = await readFile(await (await download).path(), 'utf8');
+    expect(markdown).toContain('## Saved structure\n\nThis is the test answer.\n\n3. Keep the formula $x^2$.\n   - Keep the detail.');
     await page.evaluate(async () => { await (await window.JarvisQuality.load()).reset(); });
     expect(await page.evaluate(async () => JSON.parse(await window.JarvisWorkspaceDurability.workspaceDb.getKv('response-quality-v1')).observations.length)).toBe(0);
 });

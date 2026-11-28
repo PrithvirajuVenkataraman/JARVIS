@@ -857,8 +857,8 @@ console.log('\n--- Test 1: TreeWalker Bypass During Active Streaming ---');
         'renderAssistantMarkdown must skip JarvisScienceFormat.enhanceHtml during active streaming'
     );
     assert.ok(
-        indexHtml.includes('renderAssistantMarkdown(value, linkClass, { ...options, sources: effectiveSources })'),
-        'The incremental renderer must keep the original presentation options and source metadata'
+        indexHtml.includes('renderAssistantMarkdown(value, linkClass, { ...options, sourceOffset, sources: effectiveSources })'),
+        'The incremental renderer must keep source positions, presentation options and source metadata'
     );
     console.log('  [PASS] 1.1 Heavy TreeWalker DOM parsing is bypassed during active streaming deltas');
 }

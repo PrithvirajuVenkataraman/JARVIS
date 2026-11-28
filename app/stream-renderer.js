@@ -1,15 +1,60 @@
-/** Preserve completed message nodes (selection, focus, and controls) while streaming. */
-/** @param {HTMLElement} element @param {string} html @param {boolean} streaming */
-export function updateMessageHtml(element, html, streaming = false) {
-    if (!streaming) { element.innerHTML = html; return; }
+const structuralTags = new Set(['P', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'BLOCKQUOTE',
+    'DIV', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'PRE', 'CODE', 'STRONG', 'EM', 'DEL', 'A', 'BUTTON']);
+const entranceTags = new Set(['P', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE']);
+/** @param {string} name */
+const presentationAttribute = name => name === 'data-response-enter' || name.startsWith('data-ui-bind-');
+
+/** @param {Element} existing @param {Element} incoming */
+function matchingShape(existing, incoming) {
+    if (existing.nodeName !== incoming.nodeName || !structuralTags.has(existing.nodeName)) return false;
+    /** @param {Element} node */
+    const attributes = node => Array.from(node.attributes).filter(attribute => !presentationAttribute(attribute.name));
+    const current = attributes(existing), next = attributes(incoming);
+    return current.length === next.length && next.every(attribute => existing.getAttribute(attribute.name) === attribute.value);
+}
+
+/** @param {Node} node @param {boolean} motion */
+function enter(node, motion) {
+    if (!motion || !(node instanceof Element)) return;
+    if (node.nodeName === 'UL' || node.nodeName === 'OL') {
+        for (const item of node.children) enter(item, motion);
+        return;
+    }
+    if (!entranceTags.has(node.nodeName)) return;
+    node.setAttribute('data-response-enter', '');
+    node.addEventListener('animationend', event => {
+        if (event.target === node) node.removeAttribute('data-response-enter');
+    });
+}
+
+/** @param {Element} parent @param {ChildNode[]} incoming @param {number} start @param {boolean} motion */
+function reconcile(parent, incoming, start, motion) {
+    let index = start;
+    for (const next of incoming) {
+        const current = parent.childNodes[index++];
+        if (!current || current.isEqualNode(next)) {
+            if (!current) { enter(next, motion); parent.append(next); }
+            continue;
+        }
+        if (current.nodeType === 3 && next.nodeType === 3) current.nodeValue = next.nodeValue;
+        else if (current instanceof Element && next instanceof Element && matchingShape(current, next)) reconcile(current, Array.from(next.childNodes), 0, motion);
+        else { enter(next, motion); current.replaceWith(next); }
+    }
+    while (parent.childNodes.length > index && parent.lastChild) parent.lastChild.remove();
+}
+
+// The caller supplies sanitized markup. Completed blocks before the active
+// boundary are untouched even when their controls have changed locally.
+/** @param {HTMLElement} element @param {string} stable @param {string} active */
+export function updateResponseBlocks(element, stable, active, start = 0, motion = false) {
     const template = element.ownerDocument.createElement('template');
-    template.innerHTML = html;
-    const incoming = Array.from(template.content.childNodes);
-    const existing = Array.from(element.childNodes);
-    let stable = 0;
-    while (stable < Math.min(existing.length, incoming.length) && existing[stable].isEqualNode(incoming[stable])) stable++;
-    for (let index = stable; index < existing.length; index++) existing[index].remove();
-    const fragment = element.ownerDocument.createDocumentFragment();
-    for (let index = stable; index < incoming.length; index++) fragment.append(incoming[index]);
-    element.append(fragment);
+    /** @param {string} html */
+    const parse = html => {
+        if (!html) return [];
+        template.innerHTML = html;
+        return Array.from(template.content.childNodes).filter(node => node.nodeType !== 3 || node.textContent?.trim());
+    };
+    const prefix = parse(stable);
+    reconcile(element, [...prefix, ...parse(active)], start, motion);
+    return start + prefix.length;
 }

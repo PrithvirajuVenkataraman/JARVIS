@@ -229,16 +229,62 @@ body #text-input { font-size:16px; line-height:1.5; font-weight:400; padding:8px
 body #text-input:focus-visible { outline:none; }
 body #text-input::placeholder { color:#a0a0a0; opacity:1; }
 body .assistant-message-text, body .chat-bubble-user p { font-size:var(--chat-message-font-size); line-height:var(--chat-message-line-height); font-weight:400; letter-spacing:normal; overflow-wrap:anywhere; }
-body .assistant-message-text .assistant-md-p { margin:0 0 16px; line-height:inherit; }
-body .assistant-message-text .assistant-md-heading { margin:24px 0 10px; font-weight:600; line-height:1.35; letter-spacing:-.015em; }
-body .assistant-message-text .assistant-md-heading:first-child { margin-top:0; }
-body .assistant-message-text h1.assistant-md-heading { font-size:24px; }
-body .assistant-message-text h2.assistant-md-heading { font-size:20px; }
-body .assistant-message-text h3.assistant-md-heading { font-size:18px; }
-body .assistant-message-text h4.assistant-md-heading { font-size:16px; }
-body .assistant-message-text .assistant-md-inline-code { font-size:.875em; line-height:inherit; }
-body .assistant-message-text :is(.assistant-md-blockquote,.assistant-md-quote) { margin:16px 0; padding:12px 16px; border-left:2px solid #686868; background:#151515; color:var(--core-muted); }
-body .assistant-message-text :is(th,td) { font-size:14px; line-height:1.55; vertical-align:top; }
+
+.assistant-message-text {
+    --response-gap:.9em;
+    --response-heading-gap:1.3rem;
+    --response-list-indent:clamp(1.05rem, 3vw, 1.65rem);
+    --response-caption-size:.8em;
+    --response-quote-rule:#686868;
+    --response-quote-surface:#151515;
+    --response-quote-text:var(--core-muted);
+    min-inline-size:0;
+}
+.assistant-message-text > :where(.assistant-md-p,.assistant-md-heading,.assistant-md-list,.assistant-md-olist,.assistant-md-blockquote,.assistant-md-table-wrap,.assistant-md-code-container,.math-display-block) {
+    margin-block:0 var(--response-gap);
+    max-inline-size:100%;
+}
+.assistant-message-text > :where(.assistant-md-p,.assistant-md-heading,.assistant-md-list,.assistant-md-olist,.assistant-md-blockquote) { max-inline-size:min(100%, 78ch); }
+.assistant-message-text .assistant-md-heading {
+    margin-block:var(--response-heading-gap) .45rem;
+    font-size:1em;
+    font-weight:620;
+    line-height:1.36;
+    letter-spacing:-.012em;
+    color:inherit;
+}
+.assistant-message-text .assistant-md-heading:first-child { margin-block-start:0; }
+.assistant-message-text :is(h1,h2).assistant-md-heading { font-size:1.375em; }
+.assistant-message-text h3.assistant-md-heading { font-size:1.19em; }
+.assistant-message-text h4.assistant-md-heading { font-size:1.07em; }
+.assistant-message-text :is(h5,h6).assistant-md-heading { letter-spacing:normal; }
+.assistant-message-text .assistant-md-p { line-height:inherit; }
+.assistant-message-text :where(.assistant-md-p,.assistant-md-heading,.assistant-md-list,.assistant-md-olist,.assistant-md-blockquote,.assistant-md-table) strong { font-weight:625; }
+.assistant-message-text :is(.assistant-md-list,.assistant-md-olist) { padding-inline-start:var(--response-list-indent); list-style-position:outside; }
+.assistant-message-text .assistant-md-list { list-style-type:disc; }
+.assistant-message-text .assistant-md-olist { list-style-type:decimal; }
+.assistant-message-text li > .assistant-md-list { list-style-type:circle; }
+.assistant-message-text li > :is(.assistant-md-list,.assistant-md-olist) { margin-block:.35em .15em; }
+.assistant-message-text :is(.assistant-md-list,.assistant-md-olist) > li { margin-block:.3em; padding-inline-start:.15em; }
+.assistant-message-text :is(.assistant-md-list,.assistant-md-olist) > li::marker { font-variant-numeric:tabular-nums; }
+.assistant-message-text li > .assistant-md-p { margin-block:.55em .15em; }
+.assistant-message-text li > :is(.math-display-block,.assistant-md-code-container) { margin-block:.55em; }
+.assistant-message-text :is(.assistant-md-blockquote,.assistant-md-quote) {
+    padding:.45em .85em;
+    border-inline-start:2px solid var(--response-quote-rule);
+    background:var(--response-quote-surface);
+    color:var(--response-quote-text);
+}
+.assistant-message-text blockquote > p + p { margin-block-start:.6em; }
+.assistant-message-text .assistant-md-inline-code { font-size:.875em; line-height:inherit; }
+.assistant-message-text .assistant-md-table :is(th,td) { font-size:.875em; line-height:1.5; vertical-align:top; }
+.assistant-message-text :where(figcaption,.assistant-table-badge,.assistant-md-code-lines) { font-size:var(--response-caption-size); }
+.assistant-message-text > :last-child { margin-block-end:0; }
+body:not(.dark) .assistant-message-text {
+    --response-quote-rule:#9b9b9b;
+    --response-quote-surface:#f4f4f4;
+    --response-quote-text:#393939;
+}
 body #help-modal .settings-row-title { margin:0; font-size:14.5px; line-height:1.4; font-weight:600; letter-spacing:normal; word-break:normal; overflow-wrap:break-word; color:var(--core-text); }
 body #help-modal .settings-modal-heading { font-size:18px; line-height:1.35; font-weight:600; white-space:normal; overflow:visible; text-overflow:clip; text-align:center; }
 body #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn) { min-height:var(--core-hit-area); border-radius:var(--core-radius); font-size:13px; font-weight:500; line-height:1.35; padding:8px 12px; background:var(--core-raised); border:1px solid var(--core-border); color:var(--core-text); white-space:nowrap; }
@@ -273,9 +319,13 @@ body .composer-disclaimer { font-size:12px; line-height:1.5; color:var(--core-mu
     body #help-modal .settings-presets-pills { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
 
-/* Static interface: status is communicated through text and state, not motion. */
+/* Content entrance never reserves space or delays interaction. */
 @layer static-interface {
     html { scroll-behavior:auto !important; }
+    @media (prefers-reduced-motion: no-preference) {
+        .assistant-message-text [data-response-enter] { animation:response-enter 120ms ease-out; }
+        @keyframes response-enter { from { opacity:.86; } to { opacity:1; } }
+    }
     @media (prefers-reduced-motion: reduce) {
         body *, body *::before, body *::after {
             animation:none !important;

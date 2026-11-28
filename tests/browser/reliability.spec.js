@@ -244,10 +244,11 @@ test('idle screen passes serious accessibility checks and respects reduced motio
 test('completed blocks retain their DOM identity during streaming', async ({ page }) => {
     expect(await page.evaluate(() => {
         const host = document.createElement('div');
-        window.JarvisStreamRenderer.updateMessageHtml(host, '<p>Completed</p><p>A</p>', true);
+        const start = window.JarvisStreamRenderer.updateResponseBlocks(host, '<p>Completed</p>', '<p>A</p>');
         const completed = host.firstChild;
-        window.JarvisStreamRenderer.updateMessageHtml(host, '<p>Completed</p><p>Answer</p>', true);
-        return host.firstChild === completed && host.lastChild.textContent === 'Answer';
+        const active = host.lastChild;
+        window.JarvisStreamRenderer.updateResponseBlocks(host, '', '<p>Answer</p>', start);
+        return host.firstChild === completed && host.lastChild === active && active.textContent === 'Answer';
     })).toBe(true);
 });
 

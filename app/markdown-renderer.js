@@ -8,6 +8,34 @@ import { assistantAction } from './trusted-ui.js';
 import { highlightCode } from './code-highlighter.js';
 import { formatLatexExpression, scanResponseSyntax, reportRenderFailure } from './math-renderer.js';
 import { renderInteractiveVisualMarkup } from './interactive-illustrations.js';
+import { markdownHeading, markdownIndent, markdownListItem, markdownTableRow, markdownTableSeparator } from './response-stream.js';
+
+const blockMarker = /^@@JARVIS_(?:CODE|MATH)_BLOCK_\d+@@$/;
+const thematicBreak = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
+const quoteLine = /^\s*>[ \t]?/;
+
+function renderHeading(heading) {
+    const tag = 'h' + Math.min(heading[1].length + 1, 6);
+    return '<' + tag + ' class="assistant-md-heading">' + escapeHtml(heading[2].replace(/[ \t]+#+[ \t]*$/, '')) + '</' + tag + '>';
+}
+
+function stableInlinePrefix(line) {
+    // Buffer only an unfinished tail. At a newline the ordinary parser
+    // decides whether those characters are prose or Markdown.
+    const openLink = /(?<!\\)\[[^[\]\n]*(?:\]\([^()\n]*)?$/.exec(line);
+    const linkLabel = /(?<!\\)\[(?!\^?\d+\]$)[^[\]\n]*\]$/.exec(line);
+    let end = openLink?.index ?? linkLabel?.index ?? line.length;
+    const open = new Map();
+    for (const marker of line.slice(0, end).matchAll(/(?<![\\\w])(?:\*{1,3}|_{1,3}|~{2}|\x60+)|(?:\*{1,3}|_{1,3}|~{2})(?![\w*_])/g)) {
+        const index = marker.index;
+        const next = line[index + marker[0].length] || '';
+        const previous = line[index - 1] || '';
+        if (open.has(marker[0]) && previous && !/\s/.test(previous) && (!next || /[\s\p{P}]/u.test(next))) open.delete(marker[0]);
+        else if ((!previous || /[\s\p{P}]/u.test(previous)) && (!next || !/\s/.test(next))) open.set(marker[0], index);
+    }
+    for (const index of open.values()) end = Math.min(end, index);
+    return line.slice(0, end);
+}
 
 /**
  * Strips fact tags, lenticular brackets, and trailing citation numbers / bracket markers from bullet points.
@@ -358,21 +386,34 @@ export function renderMarkdown(rawText = '', options = {}) {
     const escapeReserved = text => text.replace(/@@JARVIS_[A-Z0-9_]+@@/g, marker => hold(escapeHtml(marker)));
     const tokens = scanResponseSyntax(rawText);
     let text = '', offset = 0;
-    const display = source => '\n\n@@JARVIS_MATH_BLOCK_' + (mathBlocks.push(source) - 1) + '@@\n\n';
+    const block = (marker, prefix, suffix) => !prefix.trim() && !suffix.trim() ? marker : '\n\n' + marker + '\n\n';
+    const display = (source, prefix = 'inline', suffix = '') => block('@@JARVIS_MATH_BLOCK_' + (mathBlocks.push(source) - 1) + '@@', prefix, suffix);
     for (const token of tokens) {
         text += escapeReserved(rawText.slice(offset, token.start));
         offset = token.end;
         const original = rawText.slice(token.start, token.end);
+        const prefix = rawText.slice(rawText.lastIndexOf('\n', token.start - 1) + 1, token.start);
+        const newline = rawText.indexOf('\n', token.end);
+        const suffix = rawText.slice(token.end, newline < 0 ? rawText.length : newline);
         if (token.kind === 'code') {
             text += hold('<code class="assistant-md-inline-code">' + escapeHtml(token.body) + '</code>');
         } else if (token.kind === 'fence') {
-            if (token.complete && /^(?:math|latex|tex|katex)$/i.test(token.lang)) text += display(token.body);
-            else text += '\n\n@@JARVIS_CODE_BLOCK_' + (codeBlocks.push({ lang: token.lang, code: token.body }) - 1) + '@@\n\n';
+            const mathFence = /^(?:math|latex|tex|katex)$/i.test(token.lang);
+            if (token.complete && mathFence) text += display(token.body, prefix, suffix);
+            else if (options.streaming !== true || (original.includes('\n') && !mathFence)) {
+                const code = options.streaming === true && !token.complete && !original.endsWith('\n')
+                    ? token.body.replace(/(?:^|\n)[ \t]*(?:\x60{1,2}|~{1,2})$/, '') : token.body;
+                text += block('@@JARVIS_CODE_BLOCK_' + (codeBlocks.push({
+                    lang: token.lang, code, offset: token.start
+                }) - 1) + '@@', prefix, suffix);
+            }
         } else if (!token.complete) {
-            if (options.streaming !== true) reportRenderFailure('latex', 'unclosed_delimiter');
-            text += hold('<span class="math-source-fallback">' + escapeHtml(original) + '</span>');
-        } else if (token.kind === 'display' && !/^\s*\|/.test(rawText.slice(rawText.lastIndexOf('\n', token.start - 1) + 1, token.start))) {
-            text += display(token.body);
+            if (options.streaming !== true || token.end < rawText.length) {
+                reportRenderFailure('latex', 'unclosed_delimiter');
+                text += hold('<span class="math-source-fallback">' + escapeHtml(original) + '</span>');
+            }
+        } else if (token.kind === 'display' && !/^\s*(?:\||[-*+•][ \t]|\d+[.)][ \t])/.test(prefix)) {
+            text += display(token.body, prefix, suffix);
         } else {
             text += hold('<span class="math-inline">' + formatLatexExpression(token.body, token.kind === 'display') + '</span>');
         }
@@ -392,17 +433,23 @@ export function renderMarkdown(rawText = '', options = {}) {
             text = normalized + wrapped.slice(cursor);
         }
     }
-    text = text.replace(/^[ \t]*\\[[\]][ \t]*$/gm, '').trim();
+    if (options.streaming === true && !rawText.endsWith('\n')) {
+        const last = text.lastIndexOf('\n') + 1;
+        const tail = text.slice(last);
+        const visible = stableInlinePrefix(tail);
+        const markerOnly = /^\s*(?:#{1,6}|[-+*•]|\d+[.)]|>|\\|\$\$?)\s*$/.test(visible);
+        const unfinishedRow = /^\s*\|/.test(tail) && !markdownTableRow.test(tail);
+        text = text.slice(0, last) + (markerOnly || unfinishedRow ? '' : visible);
+    }
+    text = text.replace(/^[ \t]*\\\][ \t]*$/gm, '').replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
 
     // Step 2: Line-by-line block parsing (headers, lists, tables, blockquotes, paragraphs)
-    const lines = text.split('\n');
+    const lines = text.split(/\r?\n/);
     const out = [];
     let i = 0;
 
     while (i < lines.length) {
-        let line = lines[i];
-        // Strip accidentally prefixed bullet markers from headings: e.g. "- ## Heading" -> "## Heading"
-        line = line.replace(/^[\s\-*•+–—]+\s*(#{1,6}\s+)/, '$1');
+        const line = lines[i];
         const trim = line.trim();
 
         if (trim.startsWith('@@JARVIS_CODE_BLOCK_') && trim.endsWith('@@')) {
@@ -417,73 +464,85 @@ export function renderMarkdown(rawText = '', options = {}) {
             continue;
         }
 
-        if (/^#{1,4}\s+/.test(line)) {
-            const level = line.match(/^(#{1,4})\s+/)[1].length;
-            const headingText = line.replace(/^#{1,4}\s+/, '');
-            const tag = `h${Math.min(level + 1, 5)}`;
-            out.push(`<${tag} class="assistant-md-heading">${escapeHtml(headingText)}</${tag}>`);
-            i += 1;
+        const heading = markdownHeading.exec(line);
+        if (heading?.[2].trim()) {
+            out.push(renderHeading(heading));
+            i++;
             continue;
         }
 
-        if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
+        if (thematicBreak.test(line)) {
             out.push('<hr class="assistant-md-hr">');
-            i += 1;
+            i++;
             continue;
         }
 
-        if (/^\s*>/.test(line)) {
-            const bqLines = [];
-            while (i < lines.length && /^\s*>/.test(String(lines[i] || ''))) {
-                bqLines.push(String(lines[i]).replace(/^\s*>\s?/, ''));
-                i += 1;
-            }
-            out.push(`<blockquote class="assistant-md-blockquote">${escapeHtml(bqLines.join('\n'))}</blockquote>`);
+        if (quoteLine.test(line)) {
+            const quoted = [];
+            while (i < lines.length && quoteLine.test(lines[i])) quoted.push(lines[i++].replace(quoteLine, ''));
+            const paragraphs = quoted.join('\n').split(/\n[ \t]*\n/).map(part =>
+                '<p class="assistant-md-p">' + escapeHtml(part).replace(/\n/g, '<br>') + '</p>');
+            out.push('<blockquote class="assistant-md-blockquote">' + paragraphs.join('') + '</blockquote>');
             continue;
         }
 
-        const listItem = /^(\s*)([-*+•]|\d+[.)])[ \t]+(.*)$/;
-        if (listItem.test(line)) {
-            const parseList = (indent, ordered, depth = 0) => {
+        const firstItem = markdownListItem.exec(line);
+        if (firstItem) {
+            const orderedItem = item => /^\d/.test(item[2]);
+            const parseList = (initial, depth = 0) => {
+                const indent = markdownIndent(initial[1]);
+                const ordered = orderedItem(initial);
                 const tag = ordered ? 'ol' : 'ul';
                 const items = [];
-                const initial = listItem.exec(lines[i]);
                 while (i < lines.length) {
-                    const item = listItem.exec(lines[i]);
-                    if (!item || item[1].length !== indent || /^\d/.test(item[2]) !== ordered) break;
+                    const item = markdownListItem.exec(lines[i]);
+                    if (!item || markdownIndent(item[1]) !== indent || orderedItem(item) !== ordered) break;
                     i++;
-                    const label = escapeHtml(cleanBulletEndCitations(item[3], true).trim());
-                    let children = '';
-                    while (depth < 12 && i < lines.length) {
-                        const child = listItem.exec(lines[i]);
-                        if (!child || child[1].length <= indent) break;
-                        children += parseList(child[1].length, /^\d/.test(child[2]), depth + 1);
+                    const hasSources = (options.sources || options.meta?.sources)?.length;
+                    const label = hasSources ? item[3].replace(/^[-*+•][ \t]+/, '').trim() : cleanBulletEndCitations(item[3], true).trim();
+                    const itemHeading = markdownHeading.exec(label);
+                    let content = itemHeading?.[2].trim() ? renderHeading(itemHeading) : escapeHtml(label);
+                    let afterBlank = false;
+                    while (i < lines.length) {
+                        if (!lines[i].trim()) {
+                            while (i < lines.length && !lines[i].trim()) i++;
+                            afterBlank = true;
+                            continue;
+                        }
+                        const child = markdownListItem.exec(lines[i]);
+                        const leading = /^[ \t]*/.exec(lines[i])[0];
+                        if (markdownIndent(leading) <= indent) break;
+                        if (child && depth < 12) content += parseList(child, depth + 1);
+                        else if (blockMarker.test(lines[i].trim())) content += lines[i++].trim();
+                        else {
+                            const continuation = escapeHtml(lines[i++].trim());
+                            content += afterBlank ? '<p class="assistant-md-p">' + continuation + '</p>' : '<br>' + continuation;
+                        }
+                        afterBlank = false;
                     }
-                    const previous = items.at(-1);
-                    if (!ordered && !children && previous && !previous.slice(4, -5).includes('<') && /\b[A-Z]\.<\/li>$/.test(previous) && /^(?:[A-Z]\.|[A-Z][a-z]{1,15}\.?$)/.test(label)) {
-                        items[items.length - 1] = previous.slice(0, -5) + ' ' + label + '</li>';
-                    } else items.push('<li>' + label + children + '</li>');
+                    items.push('<li>' + content + '</li>');
                 }
                 const start = ordered ? Number.parseInt(initial[2], 10) : 1;
-                const position = start !== 1 && start < 1000000 ? ' start="' + start + '"' : '';
+                const position = start !== 1 ? ' start="' + start + '"' : '';
                 return '<' + tag + ' class="assistant-md-' + (ordered ? 'olist' : 'list') + '"' + position + '>' + items.join('') + '</' + tag + '>';
             };
-            const item = listItem.exec(line);
-            out.push(parseList(item[1].length, /^\d/.test(item[2])));
+            out.push(parseList(firstItem));
             continue;
         }
 
-        const isPipeRow = /^\s*\|.+\|\s*$/.test(line);
-        const nextLine = i + 1 < lines.length ? String(lines[i + 1] || '') : '';
-        const isSeparator = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(nextLine);
+        const isPipeRow = markdownTableRow.test(line);
+        const isSeparator = markdownTableSeparator.test(lines[i + 1] || '');
+        const waitingForSeparator = i === lines.length - 1 ||
+            (i === lines.length - 2 && !rawText.endsWith('\n') && /^[\s|:-]+$/.test(lines[i + 1]));
+        if (isPipeRow && !isSeparator && options.streaming === true && waitingForSeparator && !rawText.endsWith('\n\n')) break;
         if (isPipeRow && isSeparator) {
             const tableRows = [line];
             i += 2;
-            while (i < lines.length && /^\s*\|.+\|\s*$/.test(String(lines[i] || ''))) {
+            while (i < lines.length && markdownTableRow.test(lines[i] || '')) {
                 tableRows.push(String(lines[i]));
                 i += 1;
             }
-            const cells = row => row.trim().replace(/^\||\|$/g, '').split('|').map(c => escapeHtml(c.trim()));
+            const cells = row => row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => escapeHtml(c.trim().replace(/\\\|/g, '|')));
             const header = cells(tableRows[0]);
             const body = tableRows.slice(1).map(cells);
             out.push(
@@ -512,7 +571,7 @@ export function renderMarkdown(rawText = '', options = {}) {
                         </div>
                     </div>
                     <div class="assistant-table-scroll-container" tabindex="0" role="region" aria-label="Scrollable table">
-                        <table class="assistant-md-table"><thead><tr>${header.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>
+                        <table class="assistant-md-table"><thead><tr>${header.map(h => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>
                     </div>
                 </div>`
             );
@@ -520,21 +579,14 @@ export function renderMarkdown(rawText = '', options = {}) {
         }
 
         if (trim) {
-            const para = [];
-            while (
-                i < lines.length &&
-                String(lines[i] || '').trim() &&
-                !/^\s*[-*]\s+/.test(String(lines[i] || '')) &&
-                !/^\s*\d+\.\s+/.test(String(lines[i] || '')) &&
-                !/^\s*>/.test(String(lines[i] || '')) &&
-                !/^(#{1,4})\s+/.test(String(lines[i] || '')) &&
-                !/^\s*\|.+\|\s*$/.test(String(lines[i] || '')) &&
-                !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(String(lines[i] || '')) &&
-                !(String(lines[i] || '').trim().startsWith('@@JARVIS_CODE_BLOCK_') && String(lines[i] || '').trim().endsWith('@@')) &&
-                !(String(lines[i] || '').trim().startsWith('@@JARVIS_MATH_BLOCK_') && String(lines[i] || '').trim().endsWith('@@'))
-            ) {
-                para.push(String(lines[i]));
-                i += 1;
+            const para = [line];
+            i++;
+            while (i < lines.length && lines[i].trim() &&
+                !markdownListItem.test(lines[i]) && !quoteLine.test(lines[i]) &&
+                !markdownHeading.test(lines[i]) && !thematicBreak.test(lines[i]) &&
+                !blockMarker.test(lines[i].trim()) &&
+                !(markdownTableRow.test(lines[i]) && markdownTableSeparator.test(lines[i + 1] || ''))) {
+                para.push(lines[i++]);
             }
             let pContent = escapeHtml(para.join('\n')).replace(/\n/g, '<br>');
             pContent = pContent.replace(/(^|<br>)(?:<strong>)?(Step\s*\d+[\s:.-][^<]*?)(?:<\/strong>)?(?=<br>|$)/gim, '$1<span class="math-step-label">$2</span>');
@@ -637,7 +689,8 @@ export function renderMarkdown(rawText = '', options = {}) {
     html = html.replace(/@@JARVIS_CODE_BLOCK_(\d+)@@/g, (_, idx) => {
         const block = codeBlocks[Number(idx)];
         if (!block) return '';
-        const blockId = options?.messageId ? `${options.messageId}_code_${idx}` : `code_block_${idx}`;
+        const key = (options.sourceOffset || 0) + block.offset;
+        const blockId = options?.messageId ? `${options.messageId}_code_${key}` : `code_block_${key}`;
         if (typeof window !== 'undefined') {
             window._jarvisCodeBlocks = window._jarvisCodeBlocks || {};
             window._jarvisCodeBlocks[blockId] = {

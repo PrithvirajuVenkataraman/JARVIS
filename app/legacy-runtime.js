@@ -11184,7 +11184,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const presentation = prepareAssistantSourcePresentation(text, options?.meta || {});
             const rawAnswer = String(presentation.answerText || '');
             const effectiveSources = presentation.sources?.length ? presentation.sources : (options?.meta?.sources || options?.sources || []);
-            const render = value => sanitizeAssistantMarkup(renderAssistantMarkdown(value, linkClass, { ...options, sources: effectiveSources }));
+            const render = (value, sourceOffset = 0) => sanitizeAssistantMarkup(renderAssistantMarkdown(value, linkClass, { ...options, sourceOffset, sources: effectiveSources }));
             const streaming = options?.streaming === true;
             textElement.classList.toggle('is-streaming', streaming);
             const renderStarted = performance.now();
