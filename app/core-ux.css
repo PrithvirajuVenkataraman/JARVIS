@@ -516,3 +516,25 @@ body #memory-manager-btn-clear:hover {
     background:rgba(244, 63, 94, 0.18);
     border-color:rgba(244, 63, 94, 0.5);
 }
+.quality-dialog {
+    width: min(42rem, calc(100vw - 2rem));
+    max-height: min(48rem, calc(100dvh - 2rem));
+    overflow: auto;
+    padding: 1.25rem;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid GrayText;
+    border-radius: 0.85rem;
+}
+.quality-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.quality-dialog h2, .quality-dialog h3 { font-weight: 650; margin: .5rem 0; }
+.quality-dialog dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: .35rem 1rem; margin: 1rem 0; }
+.quality-dialog dd { margin: 0; overflow-wrap: anywhere; }
+.quality-dialog button, .quality-dialog select { min-height: 44px; padding: .35rem .65rem; border: 1px solid GrayText; border-radius: .45rem; }
+.quality-dialog label { display: block; margin: .75rem 0; }
+.quality-dialog textarea { display: block; width: 100%; border: 1px solid GrayText; padding: .5rem; color: inherit; background: transparent; }
+.quality-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.quality-dialog button:focus-visible, .quality-dialog textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+.math-source-fallback { white-space: pre-wrap; overflow-wrap: anywhere; }
+.math-display-inner { color: inherit; }
+.math-inline { max-width: 100%; }

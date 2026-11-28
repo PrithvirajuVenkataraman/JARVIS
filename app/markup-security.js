@@ -20,6 +20,14 @@ export function isSafeImagePreview(value) {
 
 // App controls use delegated listeners. Untrusted HTML never supplies executable code.
 DOMPurify.addHook('afterSanitizeAttributes', node => {
+    if (node.localName === 'annotation') {
+        if (node.namespaceURI !== 'http://www.w3.org/1998/Math/MathML' || node.getAttribute('encoding') !== 'application/x-tex') {
+            node.remove();
+            return;
+        }
+        // KaTeX emits plain source text. Never allow annotation children to introduce markup.
+        if (node.childElementCount) node.textContent = node.textContent || '';
+    }
     const trusted = Array.from(node.attributes || []).some(attribute => isTrustedBinding(attribute.name, attribute.value));
     for (const attribute of Array.from(node.attributes || [])) {
         const name = attribute.name.toLowerCase();
@@ -42,8 +50,9 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
 export function sanitizeAssistantMarkup(html) {
     return DOMPurify.sanitize(String(html || ''), {
         USE_PROFILES: { html: true, svg: true, svgFilters: false, mathMl: true },
+        ADD_TAGS: ['semantics', 'annotation'],
         ADD_ATTR: ['preserveAspectRatio', 'encoding', 'display'],
-        FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select'],
+        FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select', 'annotation-xml'],
         SANITIZE_DOM: true
     });
 }

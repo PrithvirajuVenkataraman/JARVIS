@@ -857,8 +857,8 @@ console.log('\n--- Test 1: TreeWalker Bypass During Active Streaming ---');
         'renderAssistantMarkdown must skip JarvisScienceFormat.enhanceHtml during active streaming'
     );
     assert.ok(
-        indexHtml.includes("renderAssistantMarkdown(readableText, linkClass, options)"),
-        'renderAssistantTextIntoElement must pass options to renderAssistantMarkdown'
+        indexHtml.includes('renderAssistantMarkdown(value, linkClass, { ...options, sources: effectiveSources })'),
+        'The incremental renderer must keep the original presentation options and source metadata'
     );
     console.log('  [PASS] 1.1 Heavy TreeWalker DOM parsing is bypassed during active streaming deltas');
 }
@@ -1027,7 +1027,7 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
 
     // Test 10: Symmetrical Thumbs Up / Thumbs Down Mutual Exclusion + Toggle-Off & Lazy UnifiedMemoryStore Hydration
     assert.ok(coreUxCss.includes('body .assistant-action-menu button[hidden]') && coreUxCss.includes('body .assistant-action-menu button.hidden'), 'Feedback mutual hiding must override assistant menu button display:flex');
-    assert.ok(indexHtml.includes('function syncFeedbackButtonState(') && indexHtml.includes("btnDown?.classList?.contains('is-feedback-down')") && indexHtml.includes('syncFeedbackButtonState(messageId, 0'), 'Feedback handlers must hide opposite thumb when voted and restore both when toggled again');
+    assert.ok(indexHtml.includes('function syncFeedbackButtonState(') && indexHtml.includes("btnDown?.classList?.contains('is-feedback-down')") && indexHtml.includes('saveAssistantRating(messageId, 0'), 'Feedback supports switching or clearing the persisted rating');
     assert.ok(indexHtml.includes('savedMemoryContext: personalizationActive && relevantSavedMemoryContext'), 'Client request must forward savedMemoryContext and effectiveCustomPrompt inside preferences');
     const { UnifiedMemoryStore, STORAGE_KEY_V1 } = await import('../app/unified-memory.js');
     const fakeStoreMap = new Map([[STORAGE_KEY_V1, JSON.stringify({ schemaVersion: 1, memories: [{ id: 'm1', text: 'Lives in Bengaluru', category: 'location', enabled: true }] })]]);

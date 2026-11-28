@@ -2311,8 +2311,9 @@ for (let i = 1; i <= 5; i++) {
     const oddFenceCode = `\`\`\`javascript\n${innerCode}\n// trailing`;
     const repaired = validateAndRepairCodeAndMath(oddFenceCode);
     const fenceMatches = (repaired.text.match(/```/g) || []).length;
-    assert.equal(fenceMatches % 2, 0, 'Repaired code block must have balanced even code fences');
-    assert.equal(repaired.modified, true);
+    assert.equal(fenceMatches % 2, 1, 'The renderer owns incomplete fences');
+    assert.equal(repaired.text, oddFenceCode);
+    assert.ok(repaired.issues.includes('unclosed_code_fence'));
 }
 console.log('  [PASS] 2.1 Code fence parity balance invariant verified');
 
@@ -2321,8 +2322,9 @@ for (let i = 1; i <= 5; i++) {
     const brokenMath = `$$\n${randStr(i * 20, 4)}^2 + y^2 = r^2\n`;
     const repaired = validateAndRepairCodeAndMath(brokenMath);
     const mathMatches = (repaired.text.match(/\$\$/g) || []).length;
-    assert.equal(mathMatches % 2, 0, 'Repaired math block must have balanced even $$ delimiters');
-    assert.equal(repaired.modified, true);
+    assert.equal(mathMatches % 2, 1, 'The backend preserves original delimiters');
+    assert.equal(repaired.text, brokenMath);
+    assert.ok(repaired.issues.includes('unclosed_latex'));
 }
 console.log('  [PASS] 2.2 Math delimiter parity balance invariant verified');
 

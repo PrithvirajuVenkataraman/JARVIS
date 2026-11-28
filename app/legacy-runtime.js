@@ -2253,104 +2253,6 @@ function extractTopics(text) {
     return topics;
 }
 
-// Handle positive feedback (thumbs up)
-function handlePositiveFeedback(buttonElement) {
-    const prefs = loadLearnedPreferences();
-    const container = buttonElement.closest('.feedback-container');
-    const feedbackQuery = container?.dataset?.query ? decodeURIComponent(container.dataset.query) : lastQueryResponse.query;
-
-    // Record the successful interaction
-    if (feedbackQuery) {
-        const topics = extractTopics(feedbackQuery);
-
-        // Store successful query pattern (limit to 50 patterns)
-        prefs.positivePatterns.push({
-            query: feedbackQuery.substring(0, 100),
-            topics: topics,
-            timestamp: new Date().toISOString()
-        });
-
-        // Keep only last 50 patterns
-        if (prefs.positivePatterns.length > 50) {
-            prefs.positivePatterns = prefs.positivePatterns.slice(-50);
-        }
-
-        // Increment topic preferences
-        topics.forEach(topic => {
-            prefs.preferredTopics[topic] = (prefs.preferredTopics[topic] || 0) + 1;
-        });
-    }
-
-    prefs.feedbackCount.positive++;
-    saveLearnedPreferences(prefs);
-
-    // Update UI
-    if (!container) return;
-    container.innerHTML = `
-        <div class="flex items-center gap-2 text-green-500">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1">
-                <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"></path>
-            </svg>
-            <span class="text-xs font-medium">Thanks for the feedback!</span>
-        </div>
-    `;
-
-    // Fade out after a moment
-    setTimeout(() => {
-        container.classList.add('fade-out');
-        setTimeout(() => container.remove(), 300);
-    }, 2000);
-}
-
-// Handle negative feedback (thumbs down)
-function handleNegativeFeedback(buttonElement, reason = '') {
-    const prefs = loadLearnedPreferences();
-    prefs.feedbackCount.negative++;
-    saveLearnedPreferences(prefs);
-
-    const container = buttonElement.closest('.feedback-container');
-    if (!container) return;
-
-    if (!reason) {
-        container.innerHTML = `
-            <div class="flex items-center gap-1.5 flex-wrap text-xs py-1">
-                <span class="text-gray-400 mr-1">What went wrong?</span>
-                <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { handleNegativeFeedback(this, 'Too verbose') })} class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-gray-300">Too verbose</button>
-                <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { handleNegativeFeedback(this, 'Inaccurate') })} class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-gray-300">Inaccurate</button>
-                <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { handleNegativeFeedback(this, 'Formatting issue') })} class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-gray-300">Formatting</button>
-                <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { handleNegativeFeedback(this, 'General issue') })} class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-gray-300">Other</button>
-            </div>
-        `;
-        return;
-    }
-
-    const query = container?.dataset?.query ? decodeURIComponent(container.dataset.query) : (lastQueryResponse?.query || '');
-    const response = container?.dataset?.response ? decodeURIComponent(container.dataset.response) : (lastQueryResponse?.response || '');
-
-    if (reason && typeof JarvisSelfImprovingMemory !== 'undefined' && (typeof isPersonalizationEnabled !== 'function' || isPersonalizationEnabled())) {
-        JarvisSelfImprovingMemory.distillNegativeFeedback(reason, query, response).then(item => {
-            if (item && typeof showTemporaryMessage === 'function') {
-                showTemporaryMessage(`Adapted: ${item.directive}`);
-            }
-        }).catch(() => {});
-    }
-
-    container.innerHTML = `
-        <div class="flex items-center gap-2 text-orange-400">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1">
-                <path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"></path>
-            </svg>
-            <span class="text-xs font-medium">Thank you. I have adapted my behavioral heuristics.</span>
-        </div>
-    `;
-
-    // Fade out after a moment
-    setTimeout(() => {
-        container.classList.add('fade-out');
-        setTimeout(() => container.remove(), 300);
-    }, 2500);
-}
-
 // Record latest query-response pair for feedback context.
 // Note: Inline thumbs up/down already live in `.assistant-action-row` on every assistant message
 // (with persistent emerald/rose state, 7-tag popover, comments, and Fix & Regenerate), so we no
@@ -4223,7 +4125,8 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
         window.__jarvisServiceUnavailable = true;
     }
     const messageMeta = {
-        routing: options?.routing || null,
+        ...options?.messageMeta,
+        routing: options?.routing || options?.messageMeta?.routing || null,
         detached: options?.detached === true,
         sources: options?.sources || options?.messageMeta?.sources || null,
         sourceType: options?.sourceType || (options?.sources?.length ? 'verified' : null)
@@ -4505,7 +4408,8 @@ function fixHistoricalReleaseWording(answerText, userMessage) {
 }
 
 function postProcessAssistantResponse(rawText, userMessage = '') {
-    let text = normalizeAssistantTextStyle(String(rawText || '').trim());
+    let text = String(rawText || '').trim();
+    if (window.JarvisMathRenderer?.scanResponseSyntax?.(text).length || /[“”‘’]/.test(text)) return text;
     if (!text) return text;
 
     // Remove common filler/opening boilerplate.
@@ -4558,13 +4462,9 @@ function postProcessAssistantResponse(rawText, userMessage = '') {
 }
 
 function ensureCompleteAssistantResponse(text) {
-    let out = String(text || '').trim();
+    const out = String(text || '').trim();
     if (!out) return out;
-
-    const fenceCount = (out.match(/```/g) || []).length;
-    if (fenceCount % 2 === 1) {
-        out = `${out}\n\`\`\``.trim();
-    }
+    if (window.JarvisMathRenderer?.scanResponseSyntax?.(out).length) return out;
 
     const visible = out
         .replace(/```[\s\S]*?```/g, ' ')
@@ -4952,6 +4852,8 @@ async function streamChatCompletion(payload, options = {}) {
                 entity: resolvedDoneEntity,
                 notableWorks: resolvedDoneWorks,
                 verification: donePayload.verification,
+                usage: donePayload.usage, timing: donePayload.timing, initialModel: donePayload.initialModel || 'auto',
+                visionModel: donePayload.visionModel,
                 modelUsed: donePayload.modelUsed || streamMeta.modelUsed || streamMeta.model || '',
                 provider: donePayload.provider || streamMeta.provider || '',
                 failover: donePayload.failover || streamMeta.failover || false,
@@ -5878,8 +5780,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                                     updateStreamingAssistantMessage(targetMessageId, visionText, {
                                         userMessage: normalizedUserMessage,
                                         streaming: false,
-                                        modelUsed: visionData?.modelUsed || 'vision-fallback',
-                                        provider: 'vision'
+                                        modelUsed: visionData?.modelUsed, provider: visionData?.provider,
+                                        visionModel: visionData?.visionModel, usage: visionData?.usage
                                     });
                                 }
                                 return {
@@ -8994,8 +8896,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 latency: meta?.latency && typeof meta.latency === 'object' ? { ...meta.latency } : null,
                 sourcePolicy: String(meta?.sourcePolicy || meta?.routing?.sourcePolicy || '').trim(),
                 riskFlags: Array.isArray(meta?.riskFlags) ? meta.riskFlags : [], 
-                createdAt: Date.now() 
-            }; 
+                qualityId: meta?.qualityId || messageId,
+                conversationId: activeChatSessionId || '',
+                quality: window.JarvisQuality?.metadata?.(meta.modelUsed || !meta.quality?.provider ? {
+                    provider: meta.provider, model: meta.modelUsed, initialModel: meta.initialModel,
+                    context: meta.routing?.qualityContext, routeSource: meta.routing?.routeSource,
+                    latencyMs: meta.timing?.totalMs ?? meta.latency?.totalMs,
+                    inputTokens: meta.usage?.inputTokens, outputTokens: meta.usage?.outputTokens, reasoningTokens: meta.usage?.reasoningTokens,
+                    attempts: meta.upstreamAttempts, fallback: meta.failover, vision: meta.visionModel,
+                    failure: meta.failureCode, guardrailBlocked: meta.guardrailBlocked
+                } : meta.quality),
+                createdAt: Date.now()
+            };
             assistantMessageMeta.set(messageId, clean);
             const turn = getConversationTurn(clean.turnId);
             if (turn && !turn.assistantMessageIds.includes(messageId)) {
@@ -9315,34 +9227,10 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             return;
         }
 
-        function getSavedFeedbackRating(messageId) {
-            try {
-                const map = JSON.parse(localStorage.getItem('jarvis_message_feedback_ratings') || '{}');
-                return Number(map[String(messageId || '')] || 0);
-            } catch (_) {
-                return 0;
-            }
-        }
-
-        function persistFeedbackRating(messageId, rating) {
-            try {
-                const id = String(messageId || '').trim();
-                if (!id) return;
-                const map = JSON.parse(localStorage.getItem('jarvis_message_feedback_ratings') || '{}');
-                if (!rating) delete map[id];
-                else map[id] = rating;
-                const keys = Object.keys(map);
-                if (keys.length > 200) {
-                    for (const k of keys.slice(0, keys.length - 200)) delete map[k];
-                }
-                localStorage.setItem('jarvis_message_feedback_ratings', JSON.stringify(map));
-            } catch (_) {}
-        }
-
         function buildAssistantActionsHtml(messageId, canRegenerate, modelInfo = null) {
             const safeId = escapeHtml(messageId);
             const regenAttr = canRegenerate ? '' : 'disabled aria-disabled="true"';
-            const savedRating = getSavedFeedbackRating(messageId);
+            const savedRating = 0;
             const upClass = (savedRating === 1 ? ' is-active is-feedback-up' : '') + (savedRating === -1 ? ' hidden' : '');
             const downClass = (savedRating === -1 ? ' is-active is-feedback-down' : '') + (savedRating === 1 ? ' hidden' : '');
             const upHiddenAttr = savedRating === -1 ? 'hidden' : '';
@@ -9363,6 +9251,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                             <button type="button" data-assistant-action="regenerate" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'regenerate') })} role="menuitem" ${regenAttr}>${getActionIconSvg('retry')}<span>Regenerate</span></button>
                             <button type="button" class="${upClass.trim()}" data-assistant-action="feedback_up" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'feedback_up') })} role="menuitem" aria-pressed="${savedRating === 1 ? 'true' : 'false'}" ${upHiddenAttr}>${getActionIconSvg('thumb_up')}<span>Thumbs up</span></button>
                             <button type="button" class="${downClass.trim()}" data-assistant-action="feedback_down" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'feedback_down') })} role="menuitem" aria-pressed="${savedRating === -1 ? 'true' : 'false'}" ${downHiddenAttr}>${getActionIconSvg('thumb_down')}<span>Thumbs down</span></button>
+                            <button type="button" role="menuitem" ${window.JarvisTrustedUI.bindUiEvent("click", () => { void assistantQualityRecord(messageId).then(({ runtime, record }) => runtime.openAnswerQuality(record)).catch(error => showTemporaryMessage(error.message)); })}>Evaluate answer</button>
                             <div class="assistant-action-menu-divider"></div>
                             <button type="button" data-assistant-action="ask" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'ask') })} role="menuitem">${getActionIconSvg('ask')}<span>Ask JARVIS</span></button>
                             <button type="button" data-assistant-action="verify" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'verify') })} role="menuitem">${getActionIconSvg('verify')}<span>Verify this</span></button>
@@ -9382,13 +9271,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                             <button type="button" class="feedback-popover-close-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { closeFeedbackPopover((String(safeId))) })} aria-label="Close feedback">&times;</button>
                         </div>
                         <div class="feedback-tags-grid">
-                            <button type="button" class="feedback-tag-chip" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { toggleFeedbackTag(this, 'Inaccurate') })}>Inaccurate</button>
-                            <button type="button" class="feedback-tag-chip" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { toggleFeedbackTag(this, 'Formatting') })}>Formatting</button>
-                            <button type="button" class="feedback-tag-chip" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { toggleFeedbackTag(this, 'Too Long') })}>Too Long</button>
-                            <button type="button" class="feedback-tag-chip" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { toggleFeedbackTag(this, 'Incomplete') })}>Incomplete</button>
-                            <button type="button" class="feedback-tag-chip" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { toggleFeedbackTag(this, 'Tone') })}>Tone</button>
-                            <button type="button" class="feedback-tag-chip" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { toggleFeedbackTag(this, 'Wrong Tool') })}>Wrong Tool</button>
-                            <button type="button" class="feedback-tag-chip" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { toggleFeedbackTag(this, 'Other') })}>Other</button>
+                            ${(window.JarvisQuality?.categories || ['Formatting', 'Other']).map(category => '<button type="button" class="feedback-tag-chip" aria-pressed="false" ' + window.JarvisTrustedUI.bindUiEvent('click', function () { toggleFeedbackTag(this, category); this.setAttribute('aria-pressed', String(this.classList.contains('is-selected'))); }) + '>' + escapeHtml(category) + '</button>').join('')}
                         </div>
                         <textarea id="feedback-comment-${safeId}" class="feedback-comment-input" maxlength="200" placeholder="Optional details to help JARVIS improve (max 200 chars)..."></textarea>
                         <div class="feedback-popover-actions">
@@ -9460,7 +9343,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const btnDown = refs.btnDown || resolved.btnDown;
             if (btnUp) {
                 const upActive = rating === 1;
-                const upHidden = rating === -1;
+                const upHidden = false;
                 btnUp.classList.toggle('is-active', upActive);
                 btnUp.classList.toggle('is-feedback-up', upActive);
                 btnUp.classList.toggle('text-emerald-400', upActive);
@@ -9470,7 +9353,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }
             if (btnDown) {
                 const downActive = rating === -1;
-                const downHidden = rating === 1;
+                const downHidden = false;
                 btnDown.classList.toggle('is-active', downActive);
                 btnDown.classList.toggle('is-feedback-down', downActive);
                 btnDown.classList.toggle('text-rose-400', downActive);
@@ -9480,79 +9363,25 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }
         }
 
+        async function assistantQualityRecord(messageId) {
+            const runtime = await window.JarvisQuality.load();
+            const meta = getAssistantMessageMeta(messageId);
+            if (!meta) throw new Error('This answer is no longer available.');
+            return { runtime, record: runtime.makeRecord(meta, findAssistantMessageRow(messageId)) };
+        }
+
+        async function saveAssistantRating(messageId, rating, update = {}) {
+            const { runtime, record } = await assistantQualityRecord(messageId);
+            if (rating) await runtime.rate(record, { rating, ...update });
+            else await runtime.remove(record);
+            syncFeedbackButtonState(messageId, rating);
+            showTemporaryMessage(rating ? 'Feedback saved on this device.' : 'Rating cleared.');
+        }
+
         function handleAssistantPositiveFeedback(messageId, button = null) {
-            const { btnUp: foundUp, btnDown } = getFeedbackButtonsForMessage(messageId);
-            const btnUp = button || foundUp;
-            const wasActive = Boolean(btnUp?.classList?.contains('is-feedback-up'));
-
-            if (wasActive) {
-                syncFeedbackButtonState(messageId, 0, { btnUp, btnDown });
-                persistFeedbackRating(messageId, 0);
-                if (typeof showTemporaryMessage === 'function') showTemporaryMessage('Rating cleared.');
-                return;
-            }
-
-            syncFeedbackButtonState(messageId, 1, { btnUp, btnDown });
-            persistFeedbackRating(messageId, 1);
             closeFeedbackPopover(messageId);
-
-            const meta = (typeof getAssistantMessageMeta === 'function' ? getAssistantMessageMeta(messageId) : null) || {};
-            const turnId = meta.turnId || messageId;
-            const query = meta.userMessage || meta.prompt || '';
-            const response = meta.rawText || meta.text || '';
-            const modelUsed = meta.modelUsed || '';
-
-            if (window.JarvisObservability?.recordFeedbackAudit) {
-                window.JarvisObservability.recordFeedbackAudit({
-                    messageId,
-                    turnId,
-                    rating: 'up',
-                    score: 1,
-                    tags: [],
-                    hasComment: false
-                });
-            }
-
-            const memEngine = (typeof globalThis !== 'undefined' && globalThis.JarvisSelfImprovingMemory) ||
-                (typeof JarvisSelfImprovingMemory !== 'undefined' ? JarvisSelfImprovingMemory : null);
-            const canPersonalize = typeof isPersonalizationEnabled !== 'function' || isPersonalizationEnabled();
-            if (canPersonalize) {
-                try {
-                    const prefs = loadLearnedPreferences();
-                    if (query) {
-                        const topics = extractTopics(query);
-                        prefs.positivePatterns = Array.isArray(prefs.positivePatterns) ? prefs.positivePatterns : [];
-                        prefs.positivePatterns.push({
-                            query: String(query).substring(0, 100),
-                            topics,
-                            timestamp: new Date().toISOString()
-                        });
-                        if (prefs.positivePatterns.length > 50) prefs.positivePatterns = prefs.positivePatterns.slice(-50);
-                        prefs.preferredTopics = prefs.preferredTopics || {};
-                        topics.forEach(t => { prefs.preferredTopics[t] = (prefs.preferredTopics[t] || 0) + 1; });
-                    }
-                    prefs.feedbackCount = prefs.feedbackCount || { positive: 0, negative: 0 };
-                    prefs.feedbackCount.positive = Number(prefs.feedbackCount.positive || 0) + 1;
-                    saveLearnedPreferences(prefs);
-                } catch (_) {}
-            }
-            if (memEngine?.recordPositiveFeedback && canPersonalize) {
-                Promise.resolve(memEngine.recordPositiveFeedback({ messageId, turnId, query, response, modelUsed })).catch(() => {});
-            }
-
-            fetch('/api/feedback', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ turnId, score: 1, tags: [] })
-            }).catch(() => {});
-
-            window.dispatchEvent(new CustomEvent('jarvis:feedback-recorded', {
-                detail: { messageId, turnId, score: 1, tags: [] }
-            }));
-
-            if (typeof showTemporaryMessage === 'function') {
-                showTemporaryMessage('Thanks! Marked as helpful.');
-            }
+            const rating = button?.classList?.contains('is-feedback-up') ? 0 : 1;
+            void saveAssistantRating(messageId, rating).catch(error => showTemporaryMessage(error.message));
         }
 
         function positionFeedbackPopover(popover, anchorBtn) {
@@ -9581,19 +9410,14 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         }
 
         function handleAssistantNegativeFeedbackClick(messageId, button = null) {
-            const { btnUp, btnDown: foundDown } = getFeedbackButtonsForMessage(messageId);
+            const { btnDown: foundDown } = getFeedbackButtonsForMessage(messageId);
             const btnDown = button || foundDown;
             const wasActive = Boolean(btnDown?.classList?.contains('is-feedback-down'));
             if (wasActive) {
-                syncFeedbackButtonState(messageId, 0, { btnUp, btnDown });
-                persistFeedbackRating(messageId, 0);
                 closeFeedbackPopover(messageId);
-                if (typeof showTemporaryMessage === 'function') showTemporaryMessage('Rating cleared.');
+                void saveAssistantRating(messageId, 0).catch(error => showTemporaryMessage(error.message));
                 return;
             }
-            syncFeedbackButtonState(messageId, -1, { btnUp, btnDown });
-            persistFeedbackRating(messageId, -1);
-
             const popover = document.getElementById(`assistant-feedback-popover-${messageId}`);
             if (!popover) return;
             const isHidden = popover.classList.contains('hidden');
@@ -9631,85 +9455,12 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const commentEl = document.getElementById(`feedback-comment-${messageId}`);
             const commentText = String(commentEl?.value || '').trim().slice(0, 200);
 
-            let sanitizedComment = commentText;
-            if (window.JarvisDlp?.dlpGateway && commentText) {
-                const dlpRes = window.JarvisDlp.dlpGateway(commentText, { channel: 'feedback' });
-                sanitizedComment = dlpRes.text;
-            }
-
-            const { btnUp, btnDown } = getFeedbackButtonsForMessage(messageId);
-            syncFeedbackButtonState(messageId, -1, { btnUp, btnDown });
-            persistFeedbackRating(messageId, -1);
-
-            const meta = (typeof getAssistantMessageMeta === 'function' ? getAssistantMessageMeta(messageId) : null) || {};
-            const turnId = meta.turnId || messageId;
-            const query = meta.userMessage || meta.prompt || '';
-            const response = meta.rawText || meta.text || '';
-
-            if (window.JarvisObservability?.recordFeedbackAudit) {
-                window.JarvisObservability.recordFeedbackAudit({
-                    messageId,
-                    turnId,
-                    rating: 'down',
-                    score: -1,
-                    tags: selectedTags,
-                    hasComment: Boolean(sanitizedComment),
-                    comment: sanitizedComment
-                });
-            }
-
-            fetch('/api/feedback', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    turnId,
-                    score: -1,
-                    tags: selectedTags,
-                    comment: sanitizedComment
-                })
-            }).catch(() => {});
-
-            window.dispatchEvent(new CustomEvent('jarvis:feedback-recorded', {
-                detail: { messageId, turnId, score: -1, tags: selectedTags, comment: sanitizedComment }
-            }));
-
-            // Feed ALL structured tags + user comments into the closed-loop Self-Improving Memory Engine
-            const memEngine = (typeof globalThis !== 'undefined' && globalThis.JarvisSelfImprovingMemory) ||
-                (typeof JarvisSelfImprovingMemory !== 'undefined' ? JarvisSelfImprovingMemory : null);
-            const canPersonalize = typeof isPersonalizationEnabled !== 'function' || isPersonalizationEnabled();
-            let learnedRule = null;
-            if (canPersonalize) {
-                try {
-                    const prefs = loadLearnedPreferences();
-                    prefs.feedbackCount = prefs.feedbackCount || { positive: 0, negative: 0 };
-                    prefs.feedbackCount.negative = Number(prefs.feedbackCount.negative || 0) + 1;
-                    saveLearnedPreferences(prefs);
-                } catch (_) {}
-            }
-            if (memEngine && canPersonalize) {
-                try {
-                    const reasonSummary = [selectedTags.join(', '), sanitizedComment].filter(Boolean).join(': ');
-                    if (typeof memEngine.distillNegativeFeedback === 'function') {
-                        learnedRule = await memEngine.distillNegativeFeedback(reasonSummary, query, response, {
-                            tags: selectedTags,
-                            comment: sanitizedComment
-                        });
-                    } else if (typeof memEngine.learnExplicitRule === 'function' && reasonSummary) {
-                        learnedRule = await memEngine.learnExplicitRule(`Address user feedback: ${reasonSummary}`, 'feedback');
-                    }
-                } catch (_) {}
-            }
-
+            try { await saveAssistantRating(messageId, -1, { categories: selectedTags, comment: commentText, regenerated: shouldRegenerate }); }
+            catch (error) { showTemporaryMessage(error.message); return; }
             // Reset popover inputs and close cleanly
             popover.querySelectorAll('.feedback-tag-chip.is-selected').forEach(el => el.classList.remove('is-selected'));
             if (commentEl) commentEl.value = '';
             closeFeedbackPopover(messageId);
-
-            if (typeof showTemporaryMessage === 'function') {
-                showTemporaryMessage(learnedRule
-                    ? 'Feedback saved — JARVIS adapted for future replies.'
-                    : 'Feedback recorded. Thank you!');
-            }
 
             if (shouldRegenerate && typeof regenerateAssistantMessage === 'function') {
                 void regenerateAssistantMessage(messageId);
@@ -9955,13 +9706,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (!meta?.text) return;
             copyToClipboard(meta.text);
             closeAssistantActionMenus();
-            if (typeof isPersonalizationEnabled !== 'function' || isPersonalizationEnabled()) {
-                window.JarvisSelfImprovingMemory?.recordImplicitSignal?.('copy', {
-                    turnId: meta?.turnId || messageId,
-                    query: meta?.priorUserPrompt || '',
-                    modelUsed: meta?.modelUsed || ''
-                }).catch?.(() => {});
-            }
             showTemporaryMessage('Copied to clipboard!');
             if (button) {
                 const prevHtml = button.innerHTML;
@@ -10296,13 +10040,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
 
         async function regenerateAssistantMessage(messageId) {
             const meta = getAssistantMessageMeta(messageId);
-            if (typeof isPersonalizationEnabled !== 'function' || isPersonalizationEnabled()) {
-                window.JarvisSelfImprovingMemory?.recordImplicitSignal?.('regenerate', {
-                    turnId: meta?.turnId || messageId,
-                    query: meta?.priorUserPrompt || '',
-                    modelUsed: meta?.modelUsed || ''
-                }).catch?.(() => {});
-            }
+            void assistantQualityRecord(messageId).then(({ runtime, record }) => runtime.rate(record, { regenerated: true })).catch(() => {});
             let turn = getConversationTurn(meta?.turnId);
             let rawPrompt = String(turn?.rawPrompt || '').trim();
             let processingPrompt = String(turn?.processingPrompt || rawPrompt).trim();
@@ -11117,12 +10855,12 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     : 'text-indigo-700 hover:text-indigo-900 underline font-medium';
 
                 // Check if message contains HTML elements (like iframes, divs, p, a, etc.)
-                const hasHtmlContent = /<(iframe|div|img|table|p|a|section|article|svg|button)\b/i.test(displayText) || /<\/(p|div|iframe|table|a|section|article)>/i.test(displayText);
+                const hasHtmlContent = /^\s*<(?:div|img|table|p|section|article|svg)\b/i.test(displayText) && !window.JarvisMathRenderer?.scanResponseSyntax?.(displayText).length;
 
                 const cleanDisplayText = displayText;
                 const sourcePresentation = prepareAssistantSourcePresentation(cleanDisplayText, meta);
                 const bodyForRender = sourcePresentation.answerText;
-                const readableText = allowEmptyAssistant ? '' : formatAssistantTextForReadability(bodyForRender);
+                const readableText = allowEmptyAssistant ? '' : bodyForRender;
 
                 // Render markdown-rich assistant text for professional readability.
                 let formattedText;
@@ -11158,9 +10896,10 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     : (sourceType === 'model' ? 'Model answer' : (sourceType === 'tool' ? 'Tool-generated reply' : 'Assistant reply')); 
                 const riskFlags = analyzeAnswerRiskFlags(priorUserPrompt, plainMessageText); 
                 registerAssistantMessageMeta(messageId, { 
-                    text: plainMessageText, 
+                    ...meta,
+                    text: parsedThought.answer.trim() || plainMessageText,
                     priorUserPrompt, 
-                    turnId: messageTurnId, 
+                    turnId: meta?.restored ? meta.turnId : messageTurnId,
                     sourceType, 
                     sourceLabel, 
                     answerStatus: meta?.answerStatus || '',
@@ -11176,6 +10915,11 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     riskFlags 
                 }); 
                 messageDiv.dataset.messageId = messageId;
+                if (meta?.restored && meta?.qualityId) {
+                    const record = getAssistantMessageMeta(messageId);
+                    void window.JarvisQuality.load().then(module => module.savedRating(record.conversationId, record.qualityId))
+                        .then(rating => syncFeedbackButtonState(messageId, rating)).catch(() => {});
+                }
 
                 const isExplicitReasoning = Boolean(
                     meta?.isReasoningQuery ||
@@ -11382,7 +11126,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 updateChatEmptyStateVisibility();
                 if (!meta?.skipRecord && !meta?.restored) {
                     chatHistory.push({ text: displayText, isUser });
-                    recordActiveChatMessage('assistant', displayText, messageTurnId);
+                    recordActiveChatMessage('assistant', parsedThought.answer.trim() || displayText, messageTurnId, { qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality });
                 }
                 if (!allowEmptyAssistant && !meta?.restored && !isRestoringChatSession) void window.JarvisPersonPhotos?.enrich(messageDiv, priorUserPrompt, { reference: meta?.contextReference, failureCode: meta?.failureCode, answerText: plainMessageText, answerVerified: Boolean(meta?.verified || meta?.sourceType === 'verified' || meta?.sourceType === 'retrieved') });
                 return messageId;
@@ -11439,21 +11183,18 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 : 'text-indigo-700 hover:text-indigo-900 underline font-medium';
             const presentation = prepareAssistantSourcePresentation(text, options?.meta || {});
             const rawAnswer = String(presentation.answerText || '');
-            const hasSources = (Array.isArray(presentation.sources) && presentation.sources.length > 0) ||
-                               (Array.isArray(options?.meta?.sources) && options.meta.sources.length > 0);
-            const isResearchTurn = hasSources || Boolean(options?.meta?.research || options?.meta?.provenance === 'web_grounded' || options?.meta?.liveResearch || options?.meta?.isLiveSearch);
-            const rawAnswerCleaned = cleanBulletEndCitations(rawAnswer);
-            const cleanTextForDisplay = isResearchTurn ? rawAnswerCleaned : stripInlineCitationMarkers(rawAnswerCleaned);
-            const readableText = formatAssistantTextForReadability(normalizeAssistantTextStyle(cleanTextForDisplay), options);
             const effectiveSources = presentation.sources?.length ? presentation.sources : (options?.meta?.sources || options?.sources || []);
-            if (options && typeof options === 'object') {
-                options.sources = effectiveSources;
-            }
-            const formatted = sanitizeAssistantMarkup(renderAssistantMarkdown(readableText, linkClass, options));
-            textElement.classList.toggle('is-streaming', options?.streaming === true);
+            const render = value => sanitizeAssistantMarkup(renderAssistantMarkdown(value, linkClass, { ...options, sources: effectiveSources }));
+            const streaming = options?.streaming === true;
+            textElement.classList.toggle('is-streaming', streaming);
             const renderStarted = performance.now();
-            if (globalThis.JarvisStreamRenderer?.updateMessageHtml) globalThis.JarvisStreamRenderer.updateMessageHtml(textElement, formatted, options?.streaming === true);
-            else textElement.innerHTML = formatted;
+            try {
+                if (window.JarvisRenderResponse) window.JarvisRenderResponse(textElement, rawAnswer, render, streaming);
+                else textElement.innerHTML = render(rawAnswer);
+            } catch (_) {
+                textElement.textContent = rawAnswer;
+                window.JarvisObservability?.trackEvent?.('response_render_failure', { stage: streaming ? 'streaming' : 'markdown', code: 'render_error' });
+            }
             globalThis.JarvisPerformance?.recordMetric('render', performance.now() - renderStarted);
             textElement.style.display = '';
             if (options?.streaming !== true) {
@@ -11706,6 +11447,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const presentation = prepareAssistantSourcePresentation(cleanText, { ...existing, ...meta });
             registerAssistantMessageMeta(messageId, {
                 ...existing,
+                ...meta,
+                quality: meta.quality || (meta.modelUsed ? undefined : existing.quality),
                 text: cleanText,
                 priorUserPrompt,
                 turnId,
@@ -11725,8 +11468,16 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 riskFlags: analyzeAnswerRiskFlags(priorUserPrompt, cleanText)
             });
             if (meta?.streaming === false && !meta?.restored && !isRestoringChatSession && cleanText) {
+                if (['active', 'shadow'].includes(localStorage.getItem('jarvis_quality_routing_mode')) && isPersonalizationEnabled()) {
+                    const qualityRecord = getAssistantMessageMeta(messageId);
+                    if (qualityRecord?.quality?.provider && meta.modelUsed) {
+                        setTimeout(() => void window.JarvisQuality.load().then(runtime =>
+                            runtime.rate(runtime.makeRecord(qualityRecord, row), {})).catch(() => {}), 0);
+                    }
+                }
                 recordActiveChatMessage('assistant', cleanText, turnId, {
-                    answerStatus: meta?.answerStatus, verified: meta?.verified, sources: presentation.sources
+                    answerStatus: meta?.answerStatus, verified: meta?.verified, sources: presentation.sources,
+                    qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality
                 });
                 const userPromptForHistory = String(priorUserPrompt || meta?.userMessage || activeResponseRenderContext?.userPrompt || '').trim();
                 if (userPromptForHistory) {
@@ -22603,6 +22354,7 @@ function promptClearAllDataConfirmation() {
         async function deleteAllLocalDataNow() {
             try {
  await window.JarvisRecall?.clearAll();
+ await window.JarvisQuality?.load().then(module => module.reset());
 
                 const keys = [];
                 for (let i = 0; i < localStorage.length; i++) {
@@ -23133,6 +22885,7 @@ function detectInputLanguageHint(text) {
                 await publishResolvedModelMessage(text, finalizedResponse, {
                     label: 'Model answer',
                     routing: aiResponse?.routing || null,
+                    messageMeta: aiResponse,
                     existingAssistantMessageId: aiResponse?.assistantMessageId || '',
                     fastFinalizeStreamed: true
                 });
@@ -23187,6 +22940,7 @@ function detectInputLanguageHint(text) {
                 await publishResolvedModelMessage(text, finalizedResponse, {
                     label: 'Model answer',
                     routing: aiResponse?.routing || null,
+                    messageMeta: aiResponse,
                     existingAssistantMessageId: aiResponse?.assistantMessageId || '',
                     fastFinalizeStreamed: true
                 });
@@ -24319,6 +24073,7 @@ If user asks for 2 days, provide both days with balanced pacing.`;
                 await publishResolvedModelMessage(itineraryUserRequest, itineraryAnswer, {
                     label: 'Itinerary plan',
                     routing: aiResponse?.routing || null,
+                    messageMeta: aiResponse,
                     existingAssistantMessageId: aiResponse?.assistantMessageId || '',
                     fastFinalizeStreamed: true
                 });
@@ -24378,6 +24133,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                     label: 'Model answer',
                     summaryText: "Let me tell you about the local food specialties!",
                     routing: aiResponse?.routing || null,
+                    messageMeta: aiResponse,
                     existingAssistantMessageId: aiResponse?.assistantMessageId || '',
                     fastFinalizeStreamed: true
                 });
@@ -24556,6 +24312,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                 await publishResolvedModelMessage(text, safeResponse, {
                     label: 'Model answer',
                     routing: aiResponse?.routing || null,
+                    messageMeta: aiResponse,
                     existingAssistantMessageId: aiResponse?.assistantMessageId || '',
                     fastFinalizeStreamed: true
                 });
@@ -27437,6 +27194,7 @@ function normalizeChatSession(raw) {
                 text: String(item?.text || '').trim(),
                 timestamp: String(item?.timestamp || raw.updatedAt || new Date().toISOString()),
                 turnId: String(item?.turnId || '').trim(),
+                ...(item.qualityId ? { qualityId: item.qualityId, quality: window.JarvisQuality?.metadata?.(item.quality) } : {}),
                 answerStatus: ['complete', 'partial', 'unavailable', 'clarification'].includes(item?.answerStatus) ? item.answerStatus : '',
                 verified: item?.answerStatus === 'complete' && item?.verified === true,
                 sources: Array.isArray(item?.sources) ? item.sources.slice(0, 8) : [],
@@ -28679,6 +28437,7 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
     if (normalizedRole === 'assistant' && !chatSessionHasUserMessage(session)) return;
     const now = new Date().toISOString();
     const effectiveTurnId = String(turnId || '').trim();
+    const qualityMeta = extra.qualityId ? { qualityId: extra.qualityId, quality: extra.quality } : {};
     const researchMeta = ['complete', 'partial', 'unavailable', 'clarification'].includes(extra?.answerStatus) ? {
         answerStatus: extra.answerStatus,
         verified: extra.answerStatus === 'complete' && extra.verified === true,
@@ -28691,7 +28450,7 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
         if (effectiveTurnId && lastMsg.turnId === effectiveTurnId) {
             lastMsg.text = cleanText;
             lastMsg.timestamp = now;
-            Object.assign(lastMsg, researchMeta);
+            Object.assign(lastMsg, researchMeta, qualityMeta);
             saveChatSessions();
             persistActiveSessionSnapshot(effectiveTurnId);
             return;
@@ -28707,6 +28466,7 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
         timestamp: now,
         turnId: effectiveTurnId,
         ...researchMeta,
+        ...qualityMeta,
         attachments
     });
     session.messages = session.messages.slice(-CHAT_SESSION_MAX_MESSAGES);
@@ -28783,11 +28543,12 @@ function restoreChatSession(sessionId) {
     chatHistory = [];
     isRestoringChatSession = true;
     try {
-        session.messages.forEach(item => {
+        session.messages.forEach((item, index) => {
             const restoredMessageId = addChatMessage(item.text, item.role === 'user', false, {
                 turnId: item.turnId || '',
                 detached: true,
                 restored: true,
+                qualityId: item.qualityId || (item.role === 'assistant' ? `legacy_${index}_${String(item.timestamp || '').replace(/[^\d]/g, '')}` : ''), quality: item.quality,
                 skipRecord: true,
                 answerStatus: item.answerStatus || '',
                 verified: item.answerStatus === 'complete' && item.verified === true,
@@ -29679,6 +29440,7 @@ function deleteChatSession(session) {
     if (!session) return;
     const wasActiveSession = session.id === activeChatSessionId;
     rememberDeletedChatSession(session);
+    void window.JarvisQuality?.load().then(module => module.deleteConversation(session.id)).catch(() => showTemporaryMessage("Local feedback could not be deleted. Use Response quality to retry."));
     clearLegacyHistoryForDeletedSession(session);
     session.deleted = true;
     session.messages = [];

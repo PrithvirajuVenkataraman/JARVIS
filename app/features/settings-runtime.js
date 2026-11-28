@@ -229,6 +229,7 @@ function showHelpModal() {
                             <div class="settings-section-label">SAFETY &amp; DATA</div>
                             <div class="settings-group-card">
                                 <!-- Compliance & Observability Row -->
+                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-response-quality" ${window.JarvisTrustedUI.bindUiEvent("click", () => { void window.JarvisQuality.load().then(module => module.openQualityDashboard()).catch(() => showTemporaryMessage("Response quality could not open.")); })}>Response quality</button>
                                 <button type="button" class="settings-row settings-row-interactive" id="settings-row-compliance" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('compliance') })} aria-label="Compliance & Observability">
                                     <div class="settings-row-left">
                                         <div class="settings-icon-badge settings-icon-cyan" aria-hidden="true">

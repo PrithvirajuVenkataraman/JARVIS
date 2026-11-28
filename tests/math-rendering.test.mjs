@@ -4,11 +4,46 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { renderMathInText } from '../app/math-renderer.js';
 import { renderMarkdown, balanceDelimitersForStreaming } from '../app/markdown-renderer.js';
+import { createResponseStream } from '../app/response-stream.js';
 
 // Exercise the same bundled engine as the browser, including its MathML and SVG output.
 const context = vm.createContext({});
 vm.runInContext(readFileSync(new URL('../katex.min.js', import.meta.url), 'utf8'), context);
 globalThis.katex = context.katex;
+
+test('provider-shaped answers preserve TeX source, nested Markdown, table pipes and code', () => {
+    const examples = [
+        { choices: [{ message: { content: String.raw`\[\int_0^1\frac{1}{\sqrt[3]{1+x^2}}\,dx\]` } }] },
+        { candidates: [{ content: { parts: [{ text: String.raw`Differential equation \(\partial_t u = \nabla^2 u\).` }] } }] },
+        { choices: [{ message: { content: String.raw`$Z = R + j\omega L$ and $\det\begin{pmatrix}1 & 0 \\ 0 & 1\end{pmatrix}=1$.` } }] }
+    ];
+    for (const entry of examples) {
+        const raw = entry.choices?.[0].message.content || entry.candidates[0].content.parts[0].text;
+        const html = renderMarkdown(raw);
+        assert.ok(html.includes('katex-mathml') && html.includes('katex-html'));
+        assert.ok(!html.includes('math-source-fallback'));
+    }
+    const table = renderMarkdown('| Formula | Value |\n| --- | --- |\n| $\\left|x\\right|$ | $x^2$ |');
+    assert.equal((table.match(/<td>/g) || []).length, 2);
+    assert.equal((table.match(/class="katex-mathml"/g) || []).length, 2);
+    assert.match(renderMarkdown('- Parent\n  1. Child $x^2$\n  2. Child\n- Next'), /<li>Parent<ol[^>]*><li>Child/);
+    const code = renderMarkdown('Literal `\\[x^2\\]` and escaped \\$99.');
+    assert.match(code, /assistant-md-inline-code/);
+    assert.doesNotMatch(code, /class="katex"/);
+});
+
+test('interruption, malformed math, unsafe commands and oversized input preserve inert source', () => {
+    for (const raw of ['\\(\\frac{1}{', '$$x^2', '$\\unknown{x}$', '$\\href{javascript:alert(1)}{x}$', '$' + '{'.repeat(65) + 'x' + '}'.repeat(65) + '$']) {
+        const html = renderMarkdown(raw);
+        assert.match(html, /math-source-fallback/);
+        assert.doesNotMatch(html, /<a\s|<script|href=/);
+    }
+    const updates = createResponseStream();
+    const partial = updates.update('First paragraph.\n\nSolve $x_^', text => renderMarkdown(text, { streaming: true }));
+    assert.doesNotMatch(partial.active, /class="katex"/);
+    const complete = updates.update('First paragraph.\n\nSolve $x_^2$', text => renderMarkdown(text, { streaming: true }));
+    assert.equal(complete.stable, '');
+});
 
 test('blank lines separate Markdown blocks without adding extra visual lines', () => {
     const rendered = renderMarkdown('## Heading\n\nFirst line\nSecond line\n\n\n- First item\n- Second item\n\n> A quote.');

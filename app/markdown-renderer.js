@@ -6,7 +6,7 @@ import { assistantAction } from './trusted-ui.js';
  */
 
 import { highlightCode } from './code-highlighter.js';
-import { renderMathInText, formatLatexExpression, replaceCurrencyAmounts } from './math-renderer.js';
+import { formatLatexExpression, scanResponseSyntax, reportRenderFailure } from './math-renderer.js';
 import { renderInteractiveVisualMarkup } from './interactive-illustrations.js';
 
 /**
@@ -99,7 +99,7 @@ export function splitReadableSentences(text) {
         // Don't split if current word is a single initial/abbreviation followed by an initial: e.g. "J." followed by "B." or "Dr." followed by "A."
         if (lastWordMatch && (/^[A-Za-z]$/.test(lastWordMatch[1].replace(/\.$/, '')) || ABBRS.has(lastWordMatch[1].replace(/\.$/, '').toLowerCase())) && /^[A-Z]\.\s+/i.test(remainder)) continue;
         // Lookahead: must be followed by an uppercase letter, quote, bracket, or end of string
-        if (remainder && !/^[A-Z\"“'‘(\[]/.test(remainder)) continue;
+        if (remainder && !/^[A-Z"“'‘([]/.test(remainder)) continue;
 
         if (sub) sentences.push(sub);
         start = i + 1;
@@ -164,7 +164,7 @@ export function deBulletizePseudoListIfNeeded(text) {
 
     // Detect mathematical derivations disguised as bullet points (must have equals or explicit math formulas)
     const mathBullets = bulletItems.filter(item =>
-        /(?:\$|\\frac|\\sqrt|\\times|\\approx|\\pm|\\cdot|\\text\{|[=≠≤≥]|d\([A-Za-z0-9_]+\)\s*[=+\-])/i.test(item)
+        /(?:\$|\\frac|\\sqrt|\\times|\\approx|\\pm|\\cdot|\\text\{|[=≠≤≥]|d\([A-Za-z0-9_]+\)\s*[=+-])/i.test(item)
     );
     const isMathDerivationList = bulletItems.length >= 2 && (mathBullets.length / bulletItems.length) >= 0.5;
 
@@ -253,161 +253,12 @@ export function renderSourceLogoBadge(source, id) {
     return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="citation-source-logo" data-source-id="${id}" title="${title} (${domain})"><img class="citation-logo-icon" src="${favicon}" alt="${domain}" loading="lazy" ${bindUiEvent("error", function(event) { this.onerror=null;this.src=(String(fallbackSvg)); })} /></a>`;
 }
 
-function isMathCodeBlock(lang = '', code = '') {
-    const normalizedLang = String(lang || '').trim().toLowerCase();
-    if (['math', 'latex', 'tex', 'katex', 'calc', 'formula', 'equation', 'algebra', 'derivation', 'geometry', 'steps'].includes(normalizedLang)) {
-        return true;
-    }
-    const trimmed = String(code || '').trim();
-    if (!trimmed) return false;
-
-    // Make sure it doesn't look like actual programming code
-    const hasCodeKeywords = /\b(?:function|def|import|from|class|const|let|var|return|console\.log|public|private|interface|struct|namespace|package|void|static|val|fn)\b/.test(trimmed);
-    if (hasCodeKeywords) return false;
-
-    // Check if it contains characteristic LaTeX math markers or environment tags
-    const hasMathCommands = /\\(?:frac|sqrt|boxed|begin\{(?:aligned|align|split|gather|cases|matrix|bmatrix|pmatrix)\}|approx|times|cdot|sum|int|partial|alpha|beta|gamma|theta|pi|le|ge|neq|pm|quad|qquad|text|mathrm|mathbf)\b/.test(trimmed);
-    const hasDanglingMathEnv = /\\(?:end\{(?:aligned|align|cases|matrix)\})/.test(trimmed);
-    if (hasMathCommands || hasDanglingMathEnv) return true;
-
-    // Intercept unlabeled, calc, text, or formula code blocks containing arithmetic/algebra
-    if (['', 'text', 'txt', 'plaintext', 'calc', 'formula'].includes(normalizedLang)) {
-        const lines = trimmed.split('\n').map(l => l.trim()).filter(Boolean);
-        if (lines.length > 0) {
-            let mathLines = 0;
-            for (const line of lines) {
-                if (/[=≈≠≤≥<>]/.test(line) && /[\d\w]/.test(line)) {
-                    mathLines++;
-                } else if (/^(?:Step\s*\d+:?|Therefore|Hence|Since|So|Given|We have)/i.test(line)) {
-                    mathLines++;
-                } else if (/^[\d\w\s()+\-*/^=._]+$/.test(line) && /[+\-*/^]/.test(line)) {
-                    mathLines++;
-                }
-            }
-            if (mathLines >= Math.ceil(lines.length * 0.5)) {
-                return true;
-            }
-        }
-    }
-
-    return false;
+export function balanceDelimitersForStreaming(text = '', { streaming = true } = {}) {
+    if (!streaming) return text;
+    const token = scanResponseSyntax(text).at(-1);
+    return token && !token.complete && token.end === text.length && token.close ? text + token.close : text;
 }
 
-/**
- * Automatically balances unclosed code fences, LaTeX display and inline math blocks,
- * and environments during token-by-token live streaming to prevent layout shift and popping.
- * @param {string} rawText
- * @returns {string} Balanced text
- */
-export function balanceDelimitersForStreaming(rawText = '', options = {}) {
-    let text = String(rawText || '');
-    if (!text) return '';
-
-    // 1. Balance unclosed code blocks ```
-    const codeFenceMatches = text.match(/```/g) || [];
-    if (codeFenceMatches.length % 2 === 1) {
-        text += '\n```\n';
-    }
-
-    // Analyze LaTeX delimiters strictly outside fenced/inline code so code literals like
-    // Python slices or regexes containing \[ or $ never append trailing math closures.
-    const nonCode = text
-        .replace(/```[\s\S]*?```/g, ' ')
-        .replace(/`[^`\n]+`/g, ' ');
-
-    // 2. Balance unclosed display math $$
-    const displayMathMatches = nonCode.match(/(?<!\\)\$\$/g) || [];
-    if (displayMathMatches.length % 2 === 1) {
-        const envOpenMatches = [...nonCode.matchAll(/\\begin\{([a-zA-Z*]+)\}/g)];
-        const envCloseMatches = [...nonCode.matchAll(/\\end\{([a-zA-Z*]+)\}/g)];
-        const openStack = [];
-        for (const m of envOpenMatches) {
-            openStack.push(m[1]);
-        }
-        for (const m of envCloseMatches) {
-            const idx = openStack.lastIndexOf(m[1]);
-            if (idx !== -1) openStack.splice(idx, 1);
-        }
-        while (openStack.length > 0) {
-            const envName = openStack.pop();
-            text += `\n\\end{${envName}}`;
-        }
-        text += '\n$$\n';
-    } else {
-        const nonDoubleDollar = nonCode.replace(/(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$/g, ' ');
-        const envOpenMatches = [...nonDoubleDollar.matchAll(/\\begin\{([a-zA-Z*]+)\}/g)];
-        const envCloseMatches = [...nonDoubleDollar.matchAll(/\\end\{([a-zA-Z*]+)\}/g)];
-        const openStack = [];
-        for (const m of envOpenMatches) {
-            openStack.push(m[1]);
-        }
-        for (const m of envCloseMatches) {
-            const idx = openStack.lastIndexOf(m[1]);
-            if (idx !== -1) openStack.splice(idx, 1);
-        }
-        while (openStack.length > 0) {
-            const envName = openStack.pop();
-            text += `\n\\end{${envName}}`;
-        }
-    }
-
-    // 3. Balance unclosed display math \[ and \] (display blocks do not nest: close at most once)
-    const openDisplay = (nonCode.match(/\\\[/g) || []).length;
-    const closeDisplay = (nonCode.match(/\\\]/g) || []).length;
-    if (options?.streaming !== false && openDisplay > closeDisplay) {
-        const lastOpenIdx = nonCode.lastIndexOf('\\[');
-        const lastCloseIdx = nonCode.lastIndexOf('\\]');
-        if (lastOpenIdx > lastCloseIdx && nonCode.slice(lastOpenIdx + 2).trim().length > 0) {
-            text += '\n\\]\n';
-        }
-    }
-
-    // 4. Balance unclosed inline math \( and \)
-    const openInline = (nonCode.match(/\\\(/g) || []).length;
-    const closeInline = (nonCode.match(/\\\)/g) || []).length;
-    if (options?.streaming !== false && openInline > closeInline) {
-        const lastOpenIdx = nonCode.lastIndexOf('\\(');
-        const lastCloseIdx = nonCode.lastIndexOf('\\)');
-        if (lastOpenIdx > lastCloseIdx && nonCode.slice(lastOpenIdx + 2).trim().length > 0) {
-            text += '\\)';
-        }
-    }
-
-    // 5. Balance unclosed inline math $
-    const inlineSource = replaceCurrencyAmounts(nonCode
-        .replace(/(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$/g, '')
-        .replace(/\\\([\s\S]*?\\\)/g, '')
-        .replace(/\\\[[\s\S]*?\\\]/g, ''));
-    const inlineDollars = (inlineSource.match(/(?<![\\$])\$(?!\$)/g) || []).length;
-    if (inlineDollars % 2 === 1) {
-        text += '$';
-    }
-
-    // 6. Balance dangling LaTeX commands (e.g. truncated mid-token like \frac{1 or \sqrt{x)
-    const nonCodeTail = nonCode.trimEnd();
-    if (/\\(?:frac|dfrac|tfrac)\s*\{[^{}]*\}\s*$/.test(nonCodeTail)) {
-        text += '{}';
-    } else if (/\\(?:frac|dfrac|tfrac)\s*\{[^{}]*$/.test(nonCodeTail)) {
-        text += '}{}';
-    } else if (/\\(?:frac|dfrac|tfrac)\s*$/.test(nonCodeTail)) {
-        text += '{}{}';
-    }
-    if (/\\sqrt\s*\{[^{}]*$/.test(nonCodeTail)) {
-        text += '}';
-    }
-    if (/\\boxed\s*\{[^{}]*$/.test(nonCodeTail)) {
-        text += '}';
-    }
-
-    return text;
-}
-
-/**
- * Auto-wraps bare un-delimited LaTeX display equations and math clauses so they render
- * cleanly through KaTeX rather than leaking raw backslashes and symbols into the UI.
- * @param {string} rawText
- * @returns {string} Text with properly delimited math blocks
- */
 export function autoWrapBareLatexMath(rawText = '') {
     if (!rawText || typeof rawText !== 'string') return rawText;
 
@@ -499,72 +350,49 @@ export function autoWrapBareLatexMath(rawText = '') {
 
 export function renderMarkdown(rawText = '', options = {}) {
     if (typeof rawText !== 'string') return '';
-    let text = rawText.trim();
-    if (!text) return '';
-
-    // Automatically balance unclosed code fences and math blocks during streaming
-    text = balanceDelimitersForStreaming(text, { streaming: options?.streaming !== false });
-
-    // Auto-wrap bare un-delimited LaTeX display equations and math clauses for KaTeX
-    text = autoWrapBareLatexMath(text);
-
-    // Convert pseudo-lists (explanatory prose in bullets) into natural paragraphs if not streaming
-    if (options?.streaming !== true) {
-        text = deBulletizePseudoListIfNeeded(text);
-    }
-
-    // Step 1: Extract math blocks and programming code blocks before any other substitutions
+    if (!rawText.trim()) return '';
     const codeBlocks = [];
     const mathBlocks = [];
-
-    // 1a. Code blocks (including fenced math/latex code blocks)
-    text = text.replace(/```([a-zA-Z0-9_\-+]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
-        const rawCode = code.replace(/\n$/, '');
-        if (isMathCodeBlock(lang, rawCode)) {
-            const mathIdx = mathBlocks.length;
-            mathBlocks.push(rawCode.trim());
-            return `\n\n@@JARVIS_MATH_BLOCK_${mathIdx}@@\n\n`;
-        }
-        const idx = codeBlocks.length;
-        codeBlocks.push({ lang: (lang || '').trim(), code: rawCode });
-        return `\n\n@@JARVIS_CODE_BLOCK_${idx}@@\n\n`;
-    });
-
-    // 1b. Display math: $$ ... $$
-    text = text.replace(/(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$/g, (_, math) => {
-        const mathIdx = mathBlocks.length;
-        mathBlocks.push(math.trim());
-        return `\n\n@@JARVIS_MATH_BLOCK_${mathIdx}@@\n\n`;
-    });
-
-    // 1c. Display math: \[ ... \]
-    text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_, math) => {
-        const mathIdx = mathBlocks.length;
-        mathBlocks.push(math.trim());
-        return `\n\n@@JARVIS_MATH_BLOCK_${mathIdx}@@\n\n`;
-    });
-
-    // Remove stray orphan delimiter-only lines (\[ or \]) outside extracted code/math blocks
-    text = text.replace(/^[ \t]*(?:\\\[|\\\])[ \t]*$/gm, '');
-
-    // 1d. Standalone environments; skip environments already inside inline math.
-    text = text.replace(/(?<!\\)\$(?!\$)(?:\\[^\n]|[^$\\\n])+?(?<!\\)\$|\\begin\s*\{([a-zA-Z*]+)\}([\s\S]*?)\\end\s*\{\1\}/g, (match) => {
-        if (match.startsWith('$')) return match;
-        const mathIdx = mathBlocks.length;
-        mathBlocks.push(match.trim());
-        return `\n\n@@JARVIS_MATH_BLOCK_${mathIdx}@@\n\n`;
-    });
-
-    // 1e. For mathematical problems and derivations, bulletins are not required.
-    // Strip bullet markers wrapping math display equations, math steps, or math narrative lines.
-    if (mathBlocks.length > 0 || /(?:\$|\\frac|\\sqrt|\\int|\\sum|\\approx|\\boxed)/.test(text)) {
-        text = text.replace(/^(?!\s*(?:---+|\*\*\*+|___+)\s*$)[ \t]*[\-*•+–—]+[ \t]*(@@JARVIS_MATH_BLOCK_\d+@@)/gm, '$1');
-        text = text.replace(/^(?!\s*(?:---+|\*\*\*+|___+)\s*$)[ \t]*[\-*•+–—]+[ \t]*(Step\s*\d+[\s:.\-])/gmi, '$1');
-        text = text.replace(/^(?!\s*(?:---+|\*\*\*+|___+)\s*$)[ \t]*[\-*•+–—]+[ \t]*(Substitute\b|Applying\b|Therefore\b|Hence\b|Thus\b|Solving\b|Simplifying\b|Expanding\b|Factoring\b|Divide\b|Multiply\b|Add\b|Subtract\b|Differentiating\b|Integrating\b|We get\b|This gives\b|The (?:final )?(?:answer|result|solution|value|root) is\b)/gmi, '$1');
-        if (mathBlocks.length >= 2 || (mathBlocks.length >= 1 && /Step\s*\d+/i.test(text))) {
-            text = text.replace(/^(?!\s*(?:---+|\*\*\*+|___+)\s*$)[ \t]*[\-*•+–—]+[ \t]+/gm, '');
+    const inline = [];
+    const hold = markup => '@@JARVIS_INLINE_MATH_' + (inline.push(markup) - 1) + '@@';
+    const escapeReserved = text => text.replace(/@@JARVIS_[A-Z0-9_]+@@/g, marker => hold(escapeHtml(marker)));
+    const tokens = scanResponseSyntax(rawText);
+    let text = '', offset = 0;
+    const display = source => '\n\n@@JARVIS_MATH_BLOCK_' + (mathBlocks.push(source) - 1) + '@@\n\n';
+    for (const token of tokens) {
+        text += escapeReserved(rawText.slice(offset, token.start));
+        offset = token.end;
+        const original = rawText.slice(token.start, token.end);
+        if (token.kind === 'code') {
+            text += hold('<code class="assistant-md-inline-code">' + escapeHtml(token.body) + '</code>');
+        } else if (token.kind === 'fence') {
+            if (token.complete && /^(?:math|latex|tex|katex)$/i.test(token.lang)) text += display(token.body);
+            else text += '\n\n@@JARVIS_CODE_BLOCK_' + (codeBlocks.push({ lang: token.lang, code: token.body }) - 1) + '@@\n\n';
+        } else if (!token.complete) {
+            if (options.streaming !== true) reportRenderFailure('latex', 'unclosed_delimiter');
+            text += hold('<span class="math-source-fallback">' + escapeHtml(original) + '</span>');
+        } else if (token.kind === 'display' && !/^\s*\|/.test(rawText.slice(rawText.lastIndexOf('\n', token.start - 1) + 1, token.start))) {
+            text += display(token.body);
+        } else {
+            text += hold('<span class="math-inline">' + formatLatexExpression(token.body, token.kind === 'display') + '</span>');
         }
     }
+    text += escapeReserved(rawText.slice(offset));
+    // Compatibility for legacy answers containing a complete, bare LaTeX line.
+    if (text.includes('\\')) {
+        const wrapped = autoWrapBareLatexMath(text);
+        if (wrapped !== text) {
+            let normalized = '', cursor = 0;
+            for (const token of scanResponseSyntax(wrapped)) {
+                if (!token.complete || !['math', 'display'].includes(token.kind)) continue;
+                normalized += wrapped.slice(cursor, token.start);
+                normalized += token.kind === 'display' ? display(token.body) : hold('<span class="math-inline">' + formatLatexExpression(token.body) + '</span>');
+                cursor = token.end;
+            }
+            text = normalized + wrapped.slice(cursor);
+        }
+    }
+    text = text.replace(/^[ \t]*\\[[\]][ \t]*$/gm, '').trim();
 
     // Step 2: Line-by-line block parsing (headers, lists, tables, blockquotes, paragraphs)
     const lines = text.split('\n');
@@ -614,52 +442,34 @@ export function renderMarkdown(rawText = '', options = {}) {
             continue;
         }
 
-        if (/^\s*[-*•+]\s+/.test(line)) {
-            const items = [];
-            while (i < lines.length && /^\s*[-*•+]\s+/.test(String(lines[i] || ''))) {
-                let item = String(lines[i]).replace(/^\s*[-*•+]\s+/, '');
-                // Strip duplicate/unwanted leading dashes, bullets, or list punctuation inside the item (e.g. "- -", "• -")
-                item = item.replace(/^[\s\-*•+–—]+(?:\s+|$)/, '');
-                item = cleanBulletEndCitations(item, true);
-                const trimmedItem = item.trim();
-                // Merge orphaned fragments / single initials resulting from broken sentence splitting (e.g. "under J." -> "B." -> "Krishna.")
-                const prevItem = items[items.length - 1];
-                const prevEndsWithInitial = prevItem && (/\b[A-Za-z]\.$/.test(prevItem) || /\b[A-Za-z]\.\s+[A-Za-z]\.$/.test(prevItem));
-                const isInitial = /^[A-Za-z]\.?$/.test(trimmedItem);
-                const isShortWordOrName = /^[A-Z][a-z0-9]{1,15}\.?$/.test(trimmedItem);
-
-                if (items.length > 0 && (isInitial || (prevEndsWithInitial && isShortWordOrName))) {
-                    items[items.length - 1] += ' ' + trimmedItem;
-                } else if (trimmedItem) {
-                    items.push(trimmedItem);
+        const listItem = /^(\s*)([-*+•]|\d+[.)])[ \t]+(.*)$/;
+        if (listItem.test(line)) {
+            const parseList = (indent, ordered, depth = 0) => {
+                const tag = ordered ? 'ol' : 'ul';
+                const items = [];
+                const initial = listItem.exec(lines[i]);
+                while (i < lines.length) {
+                    const item = listItem.exec(lines[i]);
+                    if (!item || item[1].length !== indent || /^\d/.test(item[2]) !== ordered) break;
+                    i++;
+                    const label = escapeHtml(cleanBulletEndCitations(item[3], true).trim());
+                    let children = '';
+                    while (depth < 12 && i < lines.length) {
+                        const child = listItem.exec(lines[i]);
+                        if (!child || child[1].length <= indent) break;
+                        children += parseList(child[1].length, /^\d/.test(child[2]), depth + 1);
+                    }
+                    const previous = items.at(-1);
+                    if (!ordered && !children && previous && !previous.slice(4, -5).includes('<') && /\b[A-Z]\.<\/li>$/.test(previous) && /^(?:[A-Z]\.|[A-Z][a-z]{1,15}\.?$)/.test(label)) {
+                        items[items.length - 1] = previous.slice(0, -5) + ' ' + label + '</li>';
+                    } else items.push('<li>' + label + children + '</li>');
                 }
-                i += 1;
-            }
-            out.push(`<ul class="assistant-md-list">${items.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`);
-            continue;
-        }
-
-        if (/^\s*\d+\.\s+/.test(line)) {
-            const items = [];
-            while (i < lines.length && /^\s*\d+\.\s+/.test(String(lines[i] || ''))) {
-                let item = String(lines[i]).replace(/^\s*\d+\.\s+/, '');
-                // Strip duplicate/unwanted leading dashes, bullets, or list punctuation inside the item
-                item = item.replace(/^[\s\-*•+–—]+(?:\s+|$)/, '');
-                item = cleanBulletEndCitations(item, true);
-                const trimmedItem = item.trim();
-                const prevItem = items[items.length - 1];
-                const prevEndsWithInitial = prevItem && (/\b[A-Za-z]\.$/.test(prevItem) || /\b[A-Za-z]\.\s+[A-Za-z]\.$/.test(prevItem));
-                const isInitial = /^[A-Za-z]\.?$/.test(trimmedItem);
-                const isShortWordOrName = /^[A-Z][a-z0-9]{1,15}\.?$/.test(trimmedItem);
-
-                if (items.length > 0 && (isInitial || (prevEndsWithInitial && isShortWordOrName))) {
-                    items[items.length - 1] += ' ' + trimmedItem;
-                } else if (trimmedItem) {
-                    items.push(trimmedItem);
-                }
-                i += 1;
-            }
-            out.push(`<ol class="assistant-md-olist">${items.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ol>`);
+                const start = ordered ? Number.parseInt(initial[2], 10) : 1;
+                const position = start !== 1 && start < 1000000 ? ' start="' + start + '"' : '';
+                return '<' + tag + ' class="assistant-md-' + (ordered ? 'olist' : 'list') + '"' + position + '>' + items.join('') + '</' + tag + '>';
+            };
+            const item = listItem.exec(line);
+            out.push(parseList(item[1].length, /^\d/.test(item[2])));
             continue;
         }
 
@@ -727,7 +537,7 @@ export function renderMarkdown(rawText = '', options = {}) {
                 i += 1;
             }
             let pContent = escapeHtml(para.join('\n')).replace(/\n/g, '<br>');
-            pContent = pContent.replace(/(^|<br>)(?:<strong>)?(Step\s*\d+[\s:.\-][^<]*?)(?:<\/strong>)?(?=<br>|$)/gim, '$1<span class="math-step-label">$2</span>');
+            pContent = pContent.replace(/(^|<br>)(?:<strong>)?(Step\s*\d+[\s:.-][^<]*?)(?:<\/strong>)?(?=<br>|$)/gim, '$1<span class="math-step-label">$2</span>');
             out.push(`<p class="assistant-md-p">${pContent}</p>`);
             continue;
         }
@@ -737,35 +547,6 @@ export function renderMarkdown(rawText = '', options = {}) {
     }
 
     let html = out.join('\n');
-
-    // Inline formatting: protect inline code/backticked math BEFORE renderMathInText so `$` or `^` inside code never corrupts math
-    const inlineMath = [];
-    const inlineCodes = [];
-    const storeInlineMath = (markup) => `@@JARVIS_INLINE_MATH_${inlineMath.push(markup) - 1}@@`;
-    const storeInlineCode = (markup) => `@@JARVIS_INLINE_CODE_${inlineCodes.push(markup) - 1}@@`;
-
-    // Handle backticked content first: route math expressions to inline math, protect code spans
-    html = html.replace(/`([^`\n]+)`/g, (match, inner) => {
-        const trimmed = inner.trim();
-        const hasCodeSyntax = /[\[\];"'`$]/.test(trimmed) && !/\\(?:left|right|frac|sqrt|text|begin)/.test(trimmed);
-        const isExplicitMath = /^\$[^$]+\$$/.test(trimmed) ||
-                               /\\(?:frac|sqrt|boxed|approx|times|cdot|pm|le|ge|neq|alpha|beta|gamma|pi|theta|text|mathrm|mathbf|sum|int|partial|nabla|infty|degree|circ)\b/.test(trimmed);
-        const isEquationOrRelation = !hasCodeSyntax && /^[a-zA-Z0-9_\(\)]+\s*(?:=|≈|&asymp;|≠|<=|>=|<|>|\\approx|\\times|\\le|\\ge|\\neq)\s*[a-zA-Z0-9_.,+\-*/^()\s\\]+$/.test(trimmed);
-        const isCoordinate = /^\([a-zA-Z0-9_+-]+,\s*[a-zA-Z0-9_+-]+\)$/.test(trimmed);
-        const isSubSuper = !hasCodeSyntax && /^[a-zA-Z]\s*[\^_]\{?[\w\d+-]+\}?$/.test(trimmed);
-        const isArithmetic = !hasCodeSyntax && /^(?:[\d\w_]+\s*[\+\-\*\/\^]\s*)+[\d\w_]+$/.test(trimmed) && /[+\-*/^]/.test(trimmed) && !/[a-zA-Z]{5,}/.test(trimmed);
-        const isDifferentialOrCalculus = !hasCodeSyntax && /\b(?:d[x-z]|d[u-w]|dt)\b/.test(trimmed) && /\b(?:x|y|z|u|v|w|t|tan|sin|cos|sec|cot|csc|ln|log|\d+)\b/.test(trimmed);
-
-        const isMath = isExplicitMath || isEquationOrRelation || isCoordinate || isSubSuper || isArithmetic || isDifferentialOrCalculus;
-
-        if (isMath) {
-            const cleanExpr = trimmed.replace(/^\$|\$$/g, '');
-            return storeInlineMath(`<span class="math-inline">${formatLatexExpression(cleanExpr, false)}</span>`);
-        }
-        return storeInlineCode(`<code class="assistant-md-inline-code">${inner}</code>`);
-    });
-
-    html = renderMathInText(html, { storeMath: storeInlineMath });
 
     const sources = Array.isArray(options?.sources) ? options.sources : (Array.isArray(options?.meta?.sources) ? options.meta.sources : []);
 
@@ -779,13 +560,13 @@ export function renderMarkdown(rawText = '', options = {}) {
             chunk = chunk.replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, (m) => `@@JARVIS_EMPH_CODE_${savedCode.push(m) - 1}@@`);
 
             // Bold + Italic (*** or ___) scoped to a single block/line segment with flanking boundaries
-            chunk = chunk.replace(/(?<=^|[\s(>\[{"'/,;-])\*\*\*(\S[^\n]*?\S|\S)\*\*\*(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong><em>$1</em></strong>');
-            chunk = chunk.replace(/(?<=^|[\s(>\[{"'/,;-])___(\S[^\n]*?\S|\S)___(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong><em>$1</em></strong>');
+            chunk = chunk.replace(/(?<=^|[\s(>[{"'/,;-])\*\*\*(\S[^\n]*?\S|\S)\*\*\*(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong><em>$1</em></strong>');
+            chunk = chunk.replace(/(?<=^|[\s(>[{"'/,;-])___(\S[^\n]*?\S|\S)___(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong><em>$1</em></strong>');
 
             // Bold (** or __) scoped strictly within a single block/line using flanking rules
             // so stray closing tokens like "Rahman**:" cannot open bold across subsequent words.
-            chunk = chunk.replace(/(?<=^|[\s(>\[{"'/,;-])\*\*(\S(?:[^*\n]|(?<!\*)\*(?!\*))*?\S|\S)\*\*(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong>$1</strong>');
-            chunk = chunk.replace(/(?<=^|[\s(>\[{"'/,;-])__(\S(?:[^_\n]|(?<!_)_(?!_))*?\S|\S)__(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong>$1</strong>');
+            chunk = chunk.replace(/(?<=^|[\s(>[{"'/,;-])\*\*(\S(?:[^*\n]|(?<!\*)\*(?!\*))*?\S|\S)\*\*(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong>$1</strong>');
+            chunk = chunk.replace(/(?<=^|[\s(>[{"'/,;-])__(\S(?:[^_\n]|(?<!_)_(?!_))*?\S|\S)__(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong>$1</strong>');
 
             // Strikethrough (~~)
             chunk = chunk.replace(/~~([^~\n]+?)~~/g, '<del>$1</del>');
@@ -825,7 +606,7 @@ export function renderMarkdown(rawText = '', options = {}) {
         const source = findSourceById(sources, id) || { id, url };
         return renderSourceLogoBadge(source, id);
     });
-    html = html.replace(/(?<![\[\w`]|<sup>)(?:\[|【)((?:f?\d+)(?:\s*,\s*f?\d+)*)(?:\]|】)(?![\]\(]|<\/sup>)/g, (match, idsStr) => {
+    html = html.replace(/(?<![[\w`]|<sup>)(?:\[|【)((?:f?\d+)(?:\s*,\s*f?\d+)*)(?:\]|】)(?![\](]|<\/sup>)/g, (match, idsStr) => {
         const ids = idsStr.split(',').map(s => s.trim()).filter(Boolean);
         return ids.map(id => {
             const source = findSourceById(sources, id);
@@ -836,7 +617,7 @@ export function renderMarkdown(rawText = '', options = {}) {
         const trimmedText = String(linkText || '').trim();
         const citeMatch = trimmedText.match(/^\[?(?:f?\d+)\]?$/);
         if (citeMatch) {
-            const id = trimmedText.replace(/[\[\]f#]/gi, '');
+            const id = trimmedText.replace(/[[\]f#]/gi, '');
             const source = findSourceById(sources, id) || { id, url };
             return renderSourceLogoBadge(source, id);
         }
@@ -918,10 +699,6 @@ export function renderMarkdown(rawText = '', options = {}) {
 
         let previewHtml = '';
         if (isHtml && block.code.trim() && options?.streaming !== true) {
-            const escapedCode = String(block.code || '')
-                .replace(/&/g, '&amp;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
             previewHtml = `
                 <div class="assistant-code-preview-wrap" id="preview_wrap_${blockId}">
                     <div class="assistant-code-preview-header">
@@ -969,8 +746,7 @@ export function renderMarkdown(rawText = '', options = {}) {
         `;
     });
 
-    html = html.replace(/@@JARVIS_INLINE_CODE_(\d+)@@/g, (_, idx) => inlineCodes[Number(idx)] || '');
-    return html.replace(/@@JARVIS_INLINE_MATH_(\d+)@@/g, (_, idx) => inlineMath[Number(idx)] || '');
+    return html.replace(/@@JARVIS_INLINE_MATH_(\d+)@@/g, (_, idx) => inline[Number(idx)] || '');
 }
 
 export function toggleTablePencilMenu(triggerOrItem, forceState) {

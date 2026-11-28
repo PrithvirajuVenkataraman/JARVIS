@@ -1,5 +1,5 @@
 import { userPreferenceDirective } from './_lib/answer-preferences.js';
-import { withRequestLifecycle, fetchWithLifecycle as fetch, allowGenerationAttempts, setRequestTokenProfile, completionMetadata, currentRequestSignal } from './_lib/request-lifecycle.js';
+import { withRequestLifecycle, fetchWithLifecycle as fetch, allowGenerationAttempts, setRequestTokenProfile, completionMetadata, currentRequestSignal, currentRequestCompletion } from './_lib/request-lifecycle.js';
 import { routeWithLlm, isLlmRouterEnabled } from './_lib/llm-router.js';
 export const config = { maxDuration: 60 };
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
@@ -62,7 +62,11 @@ const PROVIDER_TIMEOUT_MS = 8_000;
 
 export default withRequestLifecycle(handler);
 async function handler(req, res) {
-    if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => sendJson(completionMetadata(payload)); }
+    if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => {
+        const generation = currentRequestCompletion();
+        const visionModel = generation?.provider && generation.model ? { provider: generation.provider, model: generation.model } : null;
+        return sendJson(completionMetadata(payload?.success && visionModel ? { ...payload, provider: generation.provider, modelUsed: generation.model, visionModel } : payload));
+    }; }
     const guard = applyApiSecurity(req, res, {
         methods: ['POST'],
         routeKey: 'vision',

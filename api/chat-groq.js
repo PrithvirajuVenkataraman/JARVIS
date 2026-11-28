@@ -1,3 +1,4 @@
+import { orderQualityCandidates, qualityContext } from '../app/quality-policy.js';
 import { visionFailurePayload, normalizeGeminiGenerationConfig, describeUpstreamFailure, upstreamAttemptSummary } from './_lib/model-failure.js';
 import { personProfileReply } from './_lib/person-profile.js';
 import { personPhotoQuery } from '../app/person-photo-query.js';
@@ -1068,7 +1069,7 @@ async function handler(req, res) {
             preferences.isWebForced = Boolean(preferences.isWebForced || req.body?.isWebForced || req.body?.webMode === 'force' || preferences.webMode === 'force');
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
-            const systemPrompt = buildServerSystemPrompt(preferences, intent) + contextReferenceDirective(reference);
+            let systemPrompt = buildServerSystemPrompt(preferences, intent) + contextReferenceDirective(reference);
             const effectiveMessage = buildGroundedUserMessage(sanitizedMessage, intent, grounding, images);
             request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage);
             const isAttachmentGrounding = isAttachmentGroundingPayload(grounding, intent);
@@ -1169,6 +1170,18 @@ async function handler(req, res) {
                     const dtNote = `[Tool Observation - datetime_context (${tz})]: ${formattedNow}`;
                     contextBlock = contextBlock ? `${contextBlock}\n\n${dtNote}` : dtNote;
                 }
+            }
+            routeDecision = {
+                ...routeDecision,
+                qualityContext: qualityContext(llmRoute, hasRequestImages),
+                qualityRouteSource: llmRoute?.source === 'llm_router' ? 'llm_router' : '',
+                qualityHint: preferences?.personalizationEnabled !== false ? req.body?.qualityRouting : null
+            };
+            const lengthPreference = routeDecision.qualityContext && routeDecision.qualityHint?.mode === 'active'
+                ? routeDecision.qualityHint.lengthPreferences?.[routeDecision.qualityContext] : null;
+            if (['shorter', 'fuller'].includes(lengthPreference)) {
+                systemPrompt += '\nSOFT RESPONSE PREFERENCE: Where consistent with the current request and explicit settings, ' +
+                    (lengthPreference === 'shorter' ? 'use fewer words while covering the needed steps.' : 'include enough intermediate explanation to follow the answer.');
             }
             if (needsContextClarification && !hadForcedWebMode) {
                 routeDecision.webEligible = false; routeDecision.strategy = 'direct'; routeDecision.reason = 'context_clarification';
@@ -1616,6 +1629,8 @@ async function handler(req, res) {
                 requestId,
                 modelUsed: selectedPass.modelUsed,
                 provider: selectedPass.provider,
+                visionModel: selectedPass.visionModel,
+                initialModel: preferences?.selectedModel || 'auto',
                 failover: Boolean(selectedPass.selfHealing?.recovered),
                 verified: false,
                 verificationScope: 'none',
@@ -1623,6 +1638,7 @@ async function handler(req, res) {
                 upstreamAttempts: selectedPass.upstreamAttempts,
                 routing: {
                     mode: CHAT_ROUTER_MODE,
+                    qualityContext: routeDecision.qualityContext, routeSource: routeDecision.qualityRouteSource,
                     strategy: routeDecision.strategy,
                     reason: routeDecision.reason,
                     webEligible: routeDecision.webEligible,
@@ -2296,6 +2312,8 @@ async function handler(req, res) {
                     : (Array.isArray(streamResult.sources) && streamResult.sources.length > 0 ? streamResult.sources : undefined),
                 action: null,
                 provider: streamResult.provider,
+                visionModel: streamResult.visionModel,
+                initialModel: selectedModel || 'auto',
                 failover: Boolean(streamResult.failover),
                 verified: false,
                 verificationScope: 'none',
@@ -2304,6 +2322,7 @@ async function handler(req, res) {
                 upstreamAttempts: streamResult.upstreamAttempts,
                 routing: {
                     mode: CHAT_ROUTER_MODE,
+                    qualityContext: routeDecision.qualityContext, routeSource: routeDecision.qualityRouteSource,
                     strategy: routeDecision.strategy,
                     reason: routeDecision.reason,
                     webEligible: routeDecision.webEligible,
@@ -2981,12 +3000,14 @@ async function handler(req, res) {
             let groqStructured = options?.structuredMessages;
             let groqTemp = temp;
             let hasExtractedImageText = false;
+            let visionModel;
             if (typeof options?.prepareGroqContext === 'function') {
                 const prepared = await options.prepareGroqContext({ finalPrompt, structuredMessages: options?.structuredMessages }).catch(() => null);
                 if (prepared?.finalPrompt) groqPrompt = prepared.finalPrompt;
                 if (Array.isArray(prepared?.structuredMessages) && prepared.structuredMessages.length > 0) groqStructured = prepared.structuredMessages;
                 if (Number.isFinite(prepared?.temperature)) groqTemp = prepared.temperature;
                 if (prepared?.hasExtractedImageText) hasExtractedImageText = true;
+                visionModel = prepared?.visionModel;
             }
             if (!hasImages && options?.isAttachmentGrounding && estimateTokens(groqPrompt) > 5800) {
                 const compacted = buildDocumentGroundingBudget({
@@ -3016,7 +3037,7 @@ async function handler(req, res) {
             const groqTextCandidates = getPreferredGroqCandidates(groqConfiguredModel, { preferSpeed: speedPreferred, tier: routingTier, userSelectedModel, isReasoningQuery });
             const groqCandidates = hasImages
                 ? (hasExtractedImageText ? [...new Set([...groqVisionCandidates, ...groqTextCandidates])] : groqVisionCandidates)
-                : groqTextCandidates;
+                : orderQualityCandidates(groqTextCandidates, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel);
             if (hasImages && hasExtractedImageText) {
                 providerLimits.groq = Math.max(providerLimits.groq, 2);
                 attemptsRemaining = Math.max(attemptsRemaining, 2);
@@ -3085,7 +3106,7 @@ async function handler(req, res) {
                             }
                             if (text && !isRawToolCallJson(text)) {
                                 advanceGroqKeyRotation();
-                                return { ok: true, parsedResponse: parseModelText(text), modelUsed: model, provider: 'groq' };
+                                return { ok: true, parsedResponse: parseModelText(text), modelUsed: model, provider: 'groq', visionModel };
                             }
                         }
                     } catch (error) {
@@ -3105,7 +3126,9 @@ async function handler(req, res) {
             const rawGeminiCandidates = hasImages
                 ? getPreferredGeminiVisionCandidates(geminiConfiguredModel, userSelectedModel, { visionLane })
                 : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { preferSpeed: speedPreferred, tier: routingTier });
-            const geminiCandidates = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
+            const availableGemini = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
+            const geminiCandidates = hasImages ? availableGemini : orderQualityCandidates(availableGemini, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel);
+
             for (const model of geminiCandidates) {
                 if (triedGeminiRunModels.has(model)) continue;
                 if (attemptsRemaining <= 0 || providerCalls.gemini >= providerLimits.gemini) return null;
@@ -3336,6 +3359,7 @@ async function handler(req, res) {
             let groqOptions = options;
             let groqTemp = temp;
             let hasExtractedImageText = false;
+            let visionModel;
             if (typeof options?.prepareGroqContext === 'function') {
                 const prepared = await options.prepareGroqContext({ finalPrompt, structuredMessages: options?.structuredMessages }).catch(() => null);
                 if (prepared?.finalPrompt) groqPrompt = prepared.finalPrompt;
@@ -3344,6 +3368,7 @@ async function handler(req, res) {
                 }
                 if (Number.isFinite(prepared?.temperature)) groqTemp = prepared.temperature;
                 if (prepared?.hasExtractedImageText) hasExtractedImageText = true;
+                visionModel = prepared?.visionModel;
             }
             if (!hasImages && options?.isAttachmentGrounding && estimateTokens(groqPrompt) > 5800) {
                 const compacted = buildDocumentGroundingBudget({
@@ -3376,7 +3401,7 @@ async function handler(req, res) {
             const groqTextCandidates = getPreferredGroqCandidates(groqConfiguredModel, { preferSpeed: speedPreferred, tier: routingTier, userSelectedModel, isReasoningQuery });
             const groqCandidates = hasImages
                 ? (hasExtractedImageText ? [...new Set([...groqVisionCandidates, ...groqTextCandidates])] : groqVisionCandidates)
-                : groqTextCandidates;
+                : orderQualityCandidates(groqTextCandidates, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel);
             if (hasImages && hasExtractedImageText) {
                 attemptsRemaining = Math.max(attemptsRemaining, 2);
             }
@@ -3411,7 +3436,7 @@ async function handler(req, res) {
                     if (!result?.ok) failures.push(result || {});
                     if (result?.ok && !isRawToolCallJson(result?.text)) {
                         advanceGroqKeyRotation();
-                        return result;
+                        return { ...result, visionModel };
                     }
                     if (currentModelDeltasEmitted && typeof options?.onReset === 'function') {
                         options.onReset();
@@ -3431,7 +3456,9 @@ async function handler(req, res) {
             const rawGeminiCandidates = hasImages
                 ? getPreferredGeminiVisionCandidates(geminiConfiguredModel, userSelectedModel, { visionLane })
                 : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { preferSpeed: speedPreferred, tier: routingTier });
-            const geminiCandidates = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
+            const availableGemini = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
+            const geminiCandidates = hasImages ? availableGemini : orderQualityCandidates(availableGemini, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel);
+
             let geminiAttempts = 0;
             let geminiModelMisses = 0;
             for (const model of geminiCandidates) {
@@ -4533,13 +4560,14 @@ async function handler(req, res) {
                     });
                 }))
             );
-            const blocks = [];
+            const blocks = [], visionModels = [];
             extractions.forEach((res, idx) => {
                 if (res.status !== 'fulfilled' || !res.value?.ok || !res.value?.text) return;
                 const rawText = String(res.value.text).trim();
                 if (!rawText) return;
                 const guard = inspectPromptSecurity(rawText);
                 if (!guard.safe) return;
+                if (res.value.provider && res.value.model) visionModels.push({ provider: res.value.provider, model: res.value.model });
                 const summaryLine = res.value.summary ? `Summary: ${String(res.value.summary).trim()}\n` : '';
                 const label = normalizeGeminiMediaMimeType(validImages[idx]?.mimeType, validImages[idx]?.base64) === 'application/pdf'
                     ? `[PDF ${idx + 1} Extracted Content]`
@@ -4547,11 +4575,11 @@ async function handler(req, res) {
                 blocks.push(`${label}\n${summaryLine}${rawText.slice(0, 12000)}`);
             });
             if (!blocks.length) return '';
-            return [
+            return { visionModels, text: [
                 '=== EXTRACTED ATTACHMENT CONTENT ===',
                 ...blocks,
                 'Use this extracted content as an exact reference alongside any visible details. Do not guess unreadable characters or fabricate text not present in the file.'
-            ].join('\n\n');
+            ].join('\n\n') };
         } catch (_) {
             return '';
         }
@@ -4606,9 +4634,10 @@ async function handler(req, res) {
                 return null;
             }
             if (Array.isArray(cfg.images) && cfg.images.length > 0) {
-                const ocrRagText = await buildImageOcrGroqContext(cfg.images, cfg);
+                const extraction = await buildImageOcrGroqContext(cfg.images, cfg);
+                const ocrRagText = extraction?.text;
                 if (!ocrRagText) return null;
-                return buildPreparedPayload(ocrRagText, { temperature: 0.2, hasExtractedImageText: true });
+                return buildPreparedPayload(ocrRagText, { temperature: 0.2, hasExtractedImageText: true, visionModel: extraction.visionModels[0] });
             }
             if (cfg.hasRagText || cfg.needsContextClarification) {
                 return null;

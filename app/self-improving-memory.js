@@ -109,7 +109,7 @@ export class SelfImprovingMemoryEngine {
         this.failureLedger = [];
         this.policySnapshots = [];
         this.turnInjections = [];
-        this.modelBanditStats = {};
+
         this.recentOutcomeWindow = [];
         this.turnsSinceConsolidation = 0;
         this.consolidationCount = 0;
@@ -139,7 +139,7 @@ export class SelfImprovingMemoryEngine {
             if (data && typeof data === 'object') {
                 this.failureLedger = Array.isArray(data.failureLedger) ? data.failureLedger.slice(-MAX_FAILURE_SIGNATURES) : [];
                 this.policySnapshots = Array.isArray(data.policySnapshots) ? data.policySnapshots.slice(-MAX_POLICY_SNAPSHOTS) : [];
-                this.modelBanditStats = data.modelBanditStats && typeof data.modelBanditStats === 'object' ? data.modelBanditStats : {};
+
                 this.recentOutcomeWindow = Array.isArray(data.recentOutcomeWindow) ? data.recentOutcomeWindow.slice(-12) : [];
                 this.turnsSinceConsolidation = Number(data.turnsSinceConsolidation) || 0;
                 this.consolidationCount = Number(data.consolidationCount) || 0;
@@ -153,7 +153,7 @@ export class SelfImprovingMemoryEngine {
             const payload = JSON.stringify({
                 failureLedger: (this.failureLedger || []).slice(-MAX_FAILURE_SIGNATURES),
                 policySnapshots: (this.policySnapshots || []).slice(-MAX_POLICY_SNAPSHOTS),
-                modelBanditStats: this.modelBanditStats || {},
+
                 recentOutcomeWindow: (this.recentOutcomeWindow || []).slice(-12),
                 turnsSinceConsolidation: this.turnsSinceConsolidation || 0,
                 consolidationCount: this.consolidationCount || 0,
@@ -663,10 +663,7 @@ export class SelfImprovingMemoryEngine {
 
     async assignTurnOutcome({ turnId = '', query = '', score = 1, weight = 1.0, signal = 'explicit', modelUsed = '', intent = 'general' } = {}) {
         const w = Math.max(0.1, Math.min(2.0, Number(weight) || 1.0));
-        const matchedTurn = (turnId && this.turnInjections.find(t => t.turnId === turnId)) ||
-            (query && [...this.turnInjections].reverse().find(t => t.query && t.query.toLowerCase() === String(query).slice(0, 200).toLowerCase())) ||
-            this.turnInjections[this.turnInjections.length - 1] ||
-            null;
+        const matchedTurn = turnId ? this.turnInjections.find(turn => turn.turnId === turnId) : null;
 
         const targetRuleIds = matchedTurn?.ruleIds || [];
         let updatedAny = false;
@@ -693,12 +690,6 @@ export class SelfImprovingMemoryEngine {
                 pref.autoDemotedAt = Date.now();
             }
             updatedAny = true;
-        }
-
-        const effectiveModel = String(modelUsed || matchedTurn?.modelUsed || '').trim();
-        const effectiveIntent = String(intent || matchedTurn?.intent || 'general').trim();
-        if (effectiveModel) {
-            this.recordModelOutcome({ model: effectiveModel, intent: effectiveIntent, positive: score > 0, weight: w });
         }
 
         // Rolling regression detector: auto-rollback if 3+ negative outcomes hit within last 4 turns after a snapshot
@@ -784,33 +775,6 @@ export class SelfImprovingMemoryEngine {
             .sort((a, b) => (b.sim * (1 + Math.min(3, b.sig.hitCount || 1) * 0.1)) - (a.sim * (1 + Math.min(3, a.sig.hitCount || 1) * 0.1)))
             .slice(0, maxItems)
             .map(item => item.sig);
-    }
-
-    recordModelOutcome({ model = '', intent = 'general', positive = true, weight = 1.0 } = {}) {
-        const key = `${String(intent || 'general').toLowerCase()}::${String(model || '').trim()}`;
-        if (!model) return;
-        const curr = this.modelBanditStats[key] || { intent, model, alpha: 2, beta: 1, pulls: 0, updatedAt: Date.now() };
-        curr.pulls += 1;
-        if (positive) curr.alpha = Number((curr.alpha + weight).toFixed(2));
-        else curr.beta = Number((curr.beta + weight).toFixed(2));
-        curr.score = Number((curr.alpha / (curr.alpha + curr.beta)).toFixed(3));
-        curr.updatedAt = Date.now();
-        this.modelBanditStats[key] = curr;
-    }
-
-    getModelBanditHint(intent = 'general') {
-        const prefix = `${String(intent || 'general').toLowerCase()}::`;
-        const candidates = Object.entries(this.modelBanditStats || {})
-            .filter(([k]) => k.startsWith(prefix))
-            .map(([, v]) => v);
-        if (!candidates.length) return null;
-        const totalPulls = candidates.reduce((sum, c) => sum + (Number(c.pulls) || 0), 0) + 1;
-        const scored = candidates.map(c => {
-            const mean = Number(c.alpha || 2) / (Number(c.alpha || 2) + Number(c.beta || 1));
-            const ucb = mean + Math.sqrt((1.2 * Math.log(totalPulls + 1)) / ((Number(c.pulls) || 0) + 1));
-            return { ...c, ucb: Number(ucb.toFixed(3)) };
-        }).sort((a, b) => b.ucb - a.ucb);
-        return scored[0] || null;
     }
 
     /**
@@ -924,7 +888,7 @@ export class SelfImprovingMemoryEngine {
         this.failureLedger = [];
         this.policySnapshots = [];
         this.turnInjections = [];
-        this.modelBanditStats = {};
+
         this.recentOutcomeWindow = [];
         this.turnsSinceConsolidation = 0;
         await this.savePreferences();

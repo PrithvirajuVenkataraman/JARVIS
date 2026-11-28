@@ -366,65 +366,13 @@ console.log('--- Section 10: Code Highlighter, Math & Markdown Renderers ---');
     const sqlHigh = highlightCode('SELECT id, name FROM users WHERE id = 1;', 'sql');
     assert.ok(sqlHigh.includes('<span class="tok-kw">SELECT</span>'));
 
-    // Math rendering
+    // Without the bundled browser engine, the original math remains readable.
     const inlineMath = renderMathInText('Energy is $E = mc^2$.');
-    assert.ok(inlineMath.includes('<span class="math-inline">E = mc<sup>2</sup></span>'));
-
+    assert.ok(inlineMath.includes('<code class="math-source-fallback">E = mc^2</code>'));
     const displayMath = renderMathInText('$$\\frac{a + b}{2} = \\pi$$');
-    assert.ok(displayMath.includes('<div class="math-display-block">'));
-
-    const sqrtExpr = formatLatexExpression('\\sqrt{x_1 + x_2}');
-    assert.ok(sqrtExpr.includes('math-sqrt') || sqrtExpr.includes('sqrt'));
-
-    // Notebook math rendering tests: boxed answers, multiline alignments, and symbol normalization
-    const boxedExpr = formatLatexExpression('\\boxed{r = 3 \\sqrt{13}\\ cm \\; (\\approx 10.8\\ cm)}');
-    assert.ok(boxedExpr.includes('math-notebook-answer'), 'Must render boxed expressions as notebook answers');
-    assert.ok(!boxedExpr.includes('\\boxed'), 'Must strip literal \\boxed syntax');
-    assert.ok(boxedExpr.includes('&asymp;'), 'Must normalize \\approx to &asymp;');
-
-    // Multiline alignment in math block
-    const alignMd = '```latex\n\\begin{aligned}\nr &\\approx 3 \\times 3.6055 \\\\\n  &\\approx 10.82\\text{ cm}\n\\end{aligned}\n```';
-    const alignRendered = renderMarkdown(alignMd);
-    assert.ok(alignRendered.includes('math-display-block'), 'Latex block must render as display math, NOT code block');
-    assert.ok(!alignRendered.includes('assistant-md-code-container'), 'Latex block must NEVER produce assistant-md-code-container');
-    assert.ok(!alignRendered.includes('\\end{aligned}'), 'Must not leak dangling \\end{aligned}');
-
-    // Direct $$ ... $$ multiline display math parsing & zero <br> / <p> containment invariant
-    const displayMultiMd = 'Here is the derivation:\n\n$$\nx = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$\n\nDone.';
-    const displayMultiRendered = renderMarkdown(displayMultiMd);
-    assert.ok(displayMultiRendered.includes('math-display-block'), 'Display math $$ must render math-display-block');
-    assert.ok(!displayMultiRendered.includes('<p class="assistant-md-p"><div class="math-display-block">'), 'Display math must NEVER be nested inside <p>');
-    assert.ok(!displayMultiRendered.includes('<br>x ='), 'Display math must NEVER have <br> injected into math formulas');
-
-    // Standalone LaTeX environment (unwrapped \begin{aligned})
-    const standaloneEnvMd = 'Solution:\n\\begin{aligned}\n2x + 4 &= 10 \\\\\n2x &= 6 \\\\\nx &= 3\n\\end{aligned}\n';
-    const standaloneEnvRendered = renderMarkdown(standaloneEnvMd);
-    assert.ok(standaloneEnvRendered.includes('math-display-block'), 'Standalone LaTeX environment must render as math-display-block');
-
-    // Inline math with spaces and currency protection
-    const currencyAndMathMd = 'The price is $50 each, and formula is $ x + y = 10 $.';
-    const currencyAndMathRendered = renderMarkdown(currencyAndMathMd);
-    assert.ok(currencyAndMathRendered.includes('$50'), 'Currency must remain protected and intact');
-    assert.ok(currencyAndMathRendered.includes('<span class="math-inline">x + y = 10</span>'), 'Inline math with spaces must render properly');
-
-    // Step-by-step problem sequence
-    const stepsMd = 'Step 1: Expand quadratic\n$$x^2 + 5x + 6 = 0$$\nStep 2: Factorize\n$$(x + 2)(x + 3) = 0$$\nStep 3: Solve roots\n$$\\boxed{x = -2, -3}$$';
-    const stepsRendered = renderMarkdown(stepsMd);
-    const stepLabelCount = (stepsRendered.match(/class="math-step-label"/g) || []).length;
-    assert.equal(stepLabelCount, 3, 'All 3 steps must be rendered as math-step-label');
-    assert.ok(stepsRendered.includes('math-notebook-answer'), 'Boxed final answer must render notebook highlight');
-
-    // Advanced Fallback Math Engine Operators
-    const intSumExpr = formatLatexExpression('\\int_0^1 x^2 dx + \\sum_{i=1}^n i + \\lim_{x \\to \\infty} \\frac{1}{x}');
-    assert.ok(intSumExpr.includes('&int;') || intSumExpr.includes('int'), 'Must support integrals');
-    assert.ok(intSumExpr.includes('&sum;') || intSumExpr.includes('sum'), 'Must support summations');
-    assert.ok(intSumExpr.includes('lim'), 'Must support limits');
-
-    // Inline backticked math unwrap
-    const backtickMd = 'The radius is `r \\approx 3 \\times 3.6055` and answer `\\boxed{10.8\\ cm}`.';
-    const backtickRendered = renderMarkdown(backtickMd);
-    assert.ok(!backtickRendered.includes('assistant-md-inline-code'), 'Backticked math must NOT produce assistant-md-inline-code badge');
-    assert.ok(backtickRendered.includes('math-notebook-answer'), 'Backticked \\boxed must produce math-notebook-answer');
+    assert.ok(displayMath.includes('math-display-block'));
+    assert.ok(formatLatexExpression('\\boxed{x=1}').includes('\\boxed{x=1}'));
+    assert.ok(renderMarkdown('Literal ' + String.fromCharCode(96) + '\\frac{1}{2}' + String.fromCharCode(96)).includes('assistant-md-inline-code'));
 
     // Markdown rendering
     const md = `# Title\n\nInline math $a^2 + b^2 = c^2$\n\n\`\`\`python\ndef add(a, b):\n    return a + b\n\`\`\`\n`;

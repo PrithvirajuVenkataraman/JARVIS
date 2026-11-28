@@ -5,6 +5,9 @@ import legacyUrl from './legacy-runtime.js?url&no-inline';
 import settingsUrl from './features/settings-runtime.js?url&no-inline';
 import visionUrl from './features/vision-runtime.js?url&no-inline';
 import * as JarvisStreamRenderer from './stream-renderer.js';
+import { createResponseStream } from './response-stream.js';
+import { CATEGORIES, qualityMetadata } from './quality-policy.js';
+import { reportRenderFailure } from './math-renderer.js';
 import * as JarvisPersistence from './persistence-controller.js';
 import * as JarvisPerformance from './performance-metrics.js';
 import { installDialogController } from './dialog-controller.js';
@@ -25,6 +28,60 @@ import * as JarvisPersonPhotos from './person-photos.js';
 import './core-ux.css';
 
 Object.assign(window, { JarvisStreamRenderer, JarvisPersistence, JarvisPerformance, JarvisCodeRunner, JarvisCapabilities, JarvisPermissions, JarvisLocation, JarvisPaste, JarvisSettings, JarvisRecall, JarvisLocalVision, JarvisAnswerChecks, JarvisSlashCommands, JarvisComposerTools });
+const responseStreams = new WeakMap();
+let checkedMathFont = false;
+function inspectRenderedMath(element) {
+    const row = element.closest('.chat-row');
+    const math = element.querySelector('.katex');
+    if (row) row.dataset.renderFailed = String(Boolean(element.querySelector('.math-source-fallback')));
+    if (!math) return;
+    const visual = math.querySelector('.katex-html');
+    const accessible = math.querySelector('.katex-mathml');
+    if (!visual || !accessible || getComputedStyle(accessible).position !== 'absolute' || getComputedStyle(accessible).display === 'none') {
+        if (row) row.dataset.renderFailed = 'true';
+        reportRenderFailure('assets', 'math_layer_layout');
+    }
+    for (const block of element.querySelectorAll('.math-display-block')) {
+        if (block.scrollWidth <= block.clientWidth) continue;
+        block.tabIndex = 0;
+        block.setAttribute('role', 'region');
+        block.setAttribute('aria-label', 'Scrollable equation');
+    }
+    if (!checkedMathFont && document.fonts) {
+        checkedMathFont = true;
+        void document.fonts.load('16px KaTeX_Main').then(fonts => {
+            if (!fonts.length) reportRenderFailure('assets', 'math_font_unavailable');
+        }).catch(() => reportRenderFailure('assets', 'math_font_failed'));
+    }
+}
+const loadQuality = () => import('./quality-runtime.js');
+window.JarvisQuality = { categories: Object.keys(CATEGORIES), metadata: qualityMetadata, load: loadQuality };
+try {
+    if (localStorage.getItem('jarvis_quality_routing_mode') === 'active') void loadQuality().then(module => module.load()).catch(() => {});
+} catch { /* Private browsing can disable storage. Keep boot available. */ }
+window.JarvisRenderResponse = (element, text, render, streaming) => {
+    if (!streaming) {
+        responseStreams.delete(element);
+        JarvisStreamRenderer.updateMessageHtml(element, render(text), true);
+        inspectRenderedMath(element);
+        return;
+    }
+    let state = responseStreams.get(element);
+    if (!state) {
+        state = { parser: createResponseStream(), active: [] };
+        responseStreams.set(element, state);
+        element.replaceChildren();
+    }
+    const patch = state.parser.update(text, render);
+    if (patch.reset) element.replaceChildren();
+    else for (const node of state.active) node.remove();
+    const template = document.createElement('template');
+    template.innerHTML = patch.stable;
+    element.append(template.content);
+    template.innerHTML = patch.active;
+    state.active = Array.from(template.content.childNodes);
+    element.append(template.content);
+};
 const scripts = new Map();
 function loadClassic(url) {
     if (!scripts.has(url)) scripts.set(url, new Promise((resolve, reject) => {

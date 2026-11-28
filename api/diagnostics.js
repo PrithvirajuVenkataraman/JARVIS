@@ -3,6 +3,7 @@ import { getCostControls } from './_lib/cost-controls.js';
 import { tokenBudgetManager } from './_lib/token-budget.js';
 import { isTelemetryExporterConfigured } from './_lib/telemetry-exporter.js';
 import handleFeedback from './_lib/feedback-handler.js';
+import qualityEvaluation, { qualityEvaluatorConfigured } from './_lib/quality-evaluation.js';
 import faviconHandler from './_lib/favicon.js';
 import extractUrlHandler from './_lib/crawl4ai-client.js';
 import currentFactsHandler from './_lib/current-facts.js';
@@ -34,6 +35,7 @@ export function buildDiagnosticsStatus() {
   const capability = (available, reasonCode) => ({ available, configured: available, state: available ? 'unverified' : 'disabled', reasonCode: available ? 'available' : reasonCode });
     return {
         tokenBudget: tokenBudgetManager.status(),
+        qualityEvaluation: { available: qualityEvaluatorConfigured() },
         capabilities: {
             chat: capability(chat, 'provider_not_configured'),
             search: capability(liveSearch, 'retrieval_disabled'),
@@ -83,6 +85,7 @@ export default async function handler(req, res) {
     const matchedPath = String(req?.headers?.['x-matched-path'] || req?.headers?.['x-original-uri'] || '').trim();
     const reqPath = resolveRequestPath(req);
     const routeParam = String(req?.query?.__route || '').trim().toLowerCase();
+    if (routeParam === 'quality-evaluation' || new URL(req.url || '/', 'https://jarvis.local').searchParams.get('__route') === 'quality-evaluation') return qualityEvaluation(req, res);
 
     if (routeParam === 'favicon' || reqPath === '/api/favicon' || matchedPath === '/api/favicon' || reqPath === '/favicons' || reqPath === '/favicon' || req.url?.includes('favicon')) {
         return faviconHandler(req, res);

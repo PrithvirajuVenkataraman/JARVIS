@@ -48,7 +48,7 @@ The browser suite covers Chromium, Firefox, and WebKit at 320, 390, 768, 1024, a
 
 `npm run test:core` runs the clipboard, permissions, location, retrieval, credential scanning, cancellation, preference, and arithmetic regressions independently. The default browser suite does not download a model. To exercise real local inference and verified cache reuse in all three engines, set `JARVIS_REAL_MODEL_TEST=true` and run `npm run test:browser -- --grep "optional local model"` (PowerShell: `$env:JARVIS_REAL_MODEL_TEST='true'`). This opt-in test downloads public model assets without calling an inference provider.
 
-`npm run test:math` runs the bundled KaTeX regressions. `npm run test:math:browser -- --screenshots` also runs the focused Chrome layout check. Set `CHROME_PATH` when Chrome is not installed in a detected default location.
+`npm run test:math` runs the bundled KaTeX regressions. `npm run test:math:browser -- --screenshots` also runs the focused Chrome layout check. Set `CHROME_PATH` when Chrome is not installed in a detected default location. See the [response quality guide](docs/response-quality.md) for local feedback, evaluation, adaptive routing and dataset controls.
 
 Release checks require a passing `check`, production build, browser suite, and reviewed screenshots. Core Web Vitals targets are LCP <=2.5s, INP <=200ms, and CLS <=0.1; production performance has not been certified against those targets.
 

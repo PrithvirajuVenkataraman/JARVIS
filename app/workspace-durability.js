@@ -338,6 +338,7 @@ export function cloneDurableSession(session) {
             text: String(item?.text || ''),
             timestamp: String(item?.timestamp || ''),
             turnId: String(item?.turnId || ''),
+            ...(item?.qualityId ? { qualityId: item.qualityId, quality: item.quality } : {}),
             answerStatus: item?.answerStatus || '',
             verified: item?.answerStatus === 'complete' && item?.verified === true,
             sources: (Array.isArray(item?.sources) ? item.sources : []).slice(0, 16).map(src => ({

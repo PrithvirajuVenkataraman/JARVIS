@@ -149,7 +149,8 @@ export async function extractTextFromImage({ mimeType = 'image/jpeg', imageBase6
         text,
         summary: String(parsed?.summary || '').trim(),
         method: 'vision_ocr',
-        provider: result.provider
+        provider: result.provider,
+        model: result.model
     };
 }
 
@@ -176,7 +177,7 @@ async function callVisionText({ providers, systemPrompt, mimeType, imageBase64 }
             allowCompatibilityRetry: !providers.groqApiKey,
             failures: providers.failures
         });
-        if (text) return { text, provider: 'gemini' };
+        if (text?.text) return { ...text, provider: 'gemini' };
     }
     if (providers.groqApiKey) {
         const text = await callGroqVisionText({
@@ -187,7 +188,7 @@ async function callVisionText({ providers, systemPrompt, mimeType, imageBase64 }
             imageBase64,
             failures: providers.failures
         });
-        if (text) return { text, provider: 'groq' };
+        if (text?.text) return { ...text, provider: 'groq' };
     }
     const failure = visionFailurePayload(true, providers.failures);
     throw Object.assign(new Error(failure.response), { code: failure.code });
@@ -228,8 +229,8 @@ export async function extractDocumentWithGemini({
         timeoutMs,
         failures
     });
-    if (text && String(text).trim()) {
-        return { ok: true, text: String(text).trim(), provider: 'gemini', method: 'gemini_document_api' };
+    if (text?.text?.trim()) {
+        return { ok: true, text: text.text.trim(), model: text.model, provider: 'gemini', method: 'gemini_document_api' };
     }
     const failure = visionFailurePayload(true, failures);
     return { ok: false, text: '', error: failure.response || 'Could not extract document via Gemini API.', code: failure.code };
@@ -267,7 +268,7 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
             if (!response.ok) { failures.push({ status: response.status }); break; }
             const data = await response.json();
             const text = extractGroqText(data);
-            if (text) return text;
+            if (text) return { text, model };
         } catch (error) { failures.push({ status: error.status, name: error.name }); }
     }
     return '';
@@ -336,7 +337,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                 }
                 const data = await response.json();
                 const text = extractGeminiText(data);
-                if (text) return text;
+                if (text) return { text, model };
             } catch (error) { failures.push({ status: error.status, name: error.name }); }
         }
     }
