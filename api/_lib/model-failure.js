@@ -21,6 +21,9 @@ export function normalizeGeminiGenerationConfig(model, config) {
 export async function describeUpstreamFailure(response, provider, model) {
     const status = Number(response?.status) || 0;
     const result = { provider, model, status, reasonCode: status === 429 ? 'rate_limited' : [401, 403].includes(status) ? 'access_denied' : [404, 410].includes(status) ? 'model_unavailable' : status === 400 ? 'request_rejected' : status >= 500 ? 'provider_error' : 'upstream_error' };
+    const category = response?.headers?.get?.('x-jarvis-error-category');
+    if (category && /^[a-z_]{1,60}$/.test(category)) result.reasonCode = category;
+    if (response?.headers?.get?.('x-jarvis-local-rejection') === 'true') result.localRejection = true;
     const reader = response?.body?.getReader?.();
     if (!reader) return result;
     if (status !== 400) { await reader.cancel().catch(() => {}); reader.releaseLock(); return result; }

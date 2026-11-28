@@ -1,5 +1,6 @@
 import { applyApiSecurity, getSealedSecretsPublicKey, isPersistentByokConfigured } from './_lib/security.js';
 import { getCostControls } from './_lib/cost-controls.js';
+import { tokenBudgetManager } from './_lib/token-budget.js';
 import { isTelemetryExporterConfigured } from './_lib/telemetry-exporter.js';
 import handleFeedback from './_lib/feedback-handler.js';
 import faviconHandler from './_lib/favicon.js';
@@ -32,6 +33,7 @@ export function buildDiagnosticsStatus() {
   const liveSearch = isEnabled('LIVE_RETRIEVAL_ENABLED');
   const capability = (available, reasonCode) => ({ available, configured: available, state: available ? 'unverified' : 'disabled', reasonCode: available ? 'available' : reasonCode });
     return {
+        tokenBudget: tokenBudgetManager.status(),
         capabilities: {
             chat: capability(chat, 'provider_not_configured'),
             search: capability(liveSearch, 'retrieval_disabled'),

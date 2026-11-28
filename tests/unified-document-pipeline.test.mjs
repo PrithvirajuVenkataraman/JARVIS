@@ -406,12 +406,14 @@ describe('JARVIS Unified Document Pipeline & Large File Architecture', () => {
         }
     });
 
-    test('Model-aware token budgeting: preserves large Gemini window, enforces Groq TPM cap, eliminates silent truncation via map-reduce/RAG, and removes context duplication', () => {
+    test('Model-aware context planning preserves model windows, applies explicit retrieval caps and retains map-reduce coverage', () => {
         // 1. Model budget comparison
         const geminiBudget = getModelTokenBudget('gemini-2.5-flash', 'gemini');
         const groqBudget = getModelTokenBudget('openai/gpt-oss-120b', 'groq');
         assert.ok(geminiBudget.availableDocTokens > 200000, 'Gemini budget must not be stuck at 60k chars');
-        assert.ok(groqBudget.availableDocTokens <= 6500, 'Groq free-tier budget stays TPM-safe');
+        assert.equal(groqBudget.contextWindow, 131072, 'Model context is independent of a changing account quota');
+        assert.ok(groqBudget.availableDocTokens > 6500);
+        assert.ok(getModelTokenBudget('openai/gpt-oss-120b', 'groq', { maxInputTokens: 6500 }).availableDocTokens < 6500, 'Explicit retrieval caps remain enforceable; provider quotas are tested by the server manager');
 
         // 2. Intelligent routing between Groq & Gemini
         const smallDocRoute = selectLlmProviderRoute({

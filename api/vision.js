@@ -1,5 +1,6 @@
 import { userPreferenceDirective } from './_lib/answer-preferences.js';
-import { withRequestLifecycle, fetchWithLifecycle as fetch, allowGenerationAttempts } from './_lib/request-lifecycle.js';
+import { withRequestLifecycle, fetchWithLifecycle as fetch, allowGenerationAttempts, setRequestTokenProfile, completionMetadata, currentRequestSignal } from './_lib/request-lifecycle.js';
+import { routeWithLlm, isLlmRouterEnabled } from './_lib/llm-router.js';
 export const config = { maxDuration: 60 };
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
 import { classifyImageLocally } from './_lib/local-vision-classifier.js';
@@ -61,6 +62,7 @@ const PROVIDER_TIMEOUT_MS = 8_000;
 
 export default withRequestLifecycle(handler);
 async function handler(req, res) {
+    if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => sendJson(completionMetadata(payload)); }
     const guard = applyApiSecurity(req, res, {
         methods: ['POST'],
         routeKey: 'vision',
@@ -163,6 +165,11 @@ async function handler(req, res) {
         }
 
         const trimmedPrompt = String(prompt || '').trim();
+        const route = isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }) ? await routeWithLlm(trimmedPrompt || task, {
+            images: [{ mimeType: normalizedMimeType }], context: req.body?.context || [], webMode: 'off',
+            customGroqKey: providers.groqApiKey, customGeminiKey: providers.geminiApiKey, signal: currentRequestSignal()
+        }) : null;
+        setRequestTokenProfile({ complexity: route?.complexity || (task === 'math_ocr_solve' ? 'deep' : 'standard'), responseRequirements: route?.responseRequirements });
         const routerVisionLane = String(req.body?.visionLane || '').trim();
         const isMathOrProblemQuery = routerVisionLane
             ? routerVisionLane === 'math_diagram'
@@ -174,6 +181,7 @@ async function handler(req, res) {
         const activeTask = (task === 'general_vision' && isMathOrProblemQuery) ? 'math_ocr_solve' : task;
 
         if (activeTask === 'math_ocr_solve') { allowGenerationAttempts(6);
+            setRequestTokenProfile({ complexity: 'deep', responseRequirements: route?.responseRequirements });
             let fastResult = null;
             try {
                 fastResult = await runFastMathOcrSolvePipeline({ 
@@ -423,7 +431,7 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
                 body: JSON.stringify({
                     model,
                     temperature: 0.12,
-                    max_tokens: 3000,
+                    max_tokens: 16384,
                     messages: [
                         {
                             role: 'user',
@@ -464,13 +472,10 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                 const baseGenConfig = {
                     temperature: 0.12,
                     topP: 0.9,
-                    maxOutputTokens: 1800
+                    maxOutputTokens: 16384
                 };
                 if (apiVersion === 'v1beta') {
                     baseGenConfig.mediaResolution = 'MEDIA_RESOLUTION_HIGH';
-                    if (/gemini-(?:4|3\.|2\.5-(?:flash|pro))/i.test(model) && !/flash-lite/i.test(model)) {
-                        baseGenConfig.thinkingConfig = { thinkingBudget: 512 };
-                    }
                 }
                 const makeReq = (genConfig) => fetchWithTimeout(
                     `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent?key=${apiKey}`,
@@ -540,7 +545,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
     throw lastError || new Error('No vision model available');
 }
 
-async function callModelText({ providers, systemPrompt, userPrompt, maxOutputTokens = 2000 }) {
+async function callModelText({ providers, systemPrompt, userPrompt, maxOutputTokens = 16384 }) {
     if (providers?.groqApiKey) {
         const text = await callGroqText({
             apiKey: providers.groqApiKey,
@@ -565,7 +570,7 @@ async function callModelText({ providers, systemPrompt, userPrompt, maxOutputTok
     return '';
 }
 
-async function callGroqText({ apiKey, configuredModel, systemPrompt, userPrompt, maxOutputTokens = 2000 }) {
+async function callGroqText({ apiKey, configuredModel, systemPrompt, userPrompt, maxOutputTokens = 16384 }) {
     const candidates = [
         String(configuredModel || '').trim(),
         ...GROQ_TEXT_MODEL_FALLBACKS
@@ -599,7 +604,7 @@ async function callGroqText({ apiKey, configuredModel, systemPrompt, userPrompt,
     return '';
 }
 
-async function callGeminiText({ apiKey, configuredModel = '', systemPrompt, userPrompt, maxOutputTokens = 2000 }) {
+async function callGeminiText({ apiKey, configuredModel = '', systemPrompt, userPrompt, maxOutputTokens = 16384 }) {
     let lastError = null;
     const modelFallbacks = [
         String(configuredModel || '').trim(),

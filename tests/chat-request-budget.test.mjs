@@ -1,3 +1,6 @@
+import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
+import { beforeEach } from 'node:test';
+beforeEach(() => resetTokenBudgetState());
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -16,6 +19,7 @@ test('chat reserves both model attempts for the answer instead of consuming them
     Object.assign(process.env, { GROQ_API_KEY: 'test-groq', GEMINI_API_KEY: 'test-gemini', LIVE_RETRIEVAL_ENABLED: 'true', CHAT_ROUTER_MODE: 'adaptive', SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE: 'true' });
     try {
         for (const [stream, webMode] of [[false, 'off'], [true, 'off'], [false, 'auto'], [false, 'force']]) {
+            resetTokenBudgetState(); chatApi.resetModelAvailabilityCache();
             const generations = [], lookups = [], routerCalls = [];
             globalThis.fetch = async (input, init = {}) => {
                 const url = new URL(input);
@@ -74,7 +78,7 @@ test('chat reserves both model attempts for the answer instead of consuming them
             assert.equal(generations[2].host, 'api.groq.com');
             assert.equal(generations[0].body.tools, undefined, 'Chat retrieval must not spend quota on Google Search grounding');
             if (webMode === 'off') {
-                assert.equal(routerCalls.length, 0, 'Explicit webMode=off skips unnecessary router LLM calls');
+                assert.ok(routerCalls.length <= 1, 'Web off uses a semantic complexity decision, including cached routes, without retrieval');
                 assert.ok(!lookups.some(host => /news\.|duckduckgo|searx|gdelt/.test(host)), 'Web off must disable live-first as well as search routes');
             }
             if (webMode === 'force') assert.ok(lookups.length > 0, 'Forced search still retrieves public evidence');

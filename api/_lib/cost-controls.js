@@ -23,7 +23,8 @@ export function getCostControls() {
 export function applyCostCapToLengthPolicy(lengthPolicy = {}, options = {}) {
     const controls = getCostControls();
     const intent = String(options.intent || '');
-    const isFast = ['fast_simple', 'fast_explainer', 'casual_chat', 'chat_title'].includes(intent);
+    const complexity = lengthPolicy.budgetProfile?.complexity;
+    const isFast = complexity ? complexity === 'instant' : ['fast_simple', 'fast_explainer', 'casual_chat', 'chat_title'].includes(intent);
     const cap = isFast ? controls.fastMaxTokens : (options.stream ? controls.streamMaxTokens : controls.defaultMaxTokens);
     const maxTokens = clampInt(lengthPolicy?.maxTokens, cap, 256, 65536);
     return {

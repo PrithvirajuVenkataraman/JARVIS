@@ -24,7 +24,7 @@ export function researchTimeoutSignal(timeoutMs, parentSignal) {
     const abort = () => controller.abort(parentSignal?.reason);
     if (parentSignal?.aborted) abort();
     else parentSignal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(() => controller.abort(new Error('Research deadline reached')), Math.max(1, timeoutMs));
+    const timer = setTimeout(() => controller.abort(new DOMException('Research deadline reached', 'TimeoutError')), Math.max(1, timeoutMs));
     return {
         signal: controller.signal,
         abort: () => controller.abort(),

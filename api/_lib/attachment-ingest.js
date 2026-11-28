@@ -1,3 +1,4 @@
+import { fetchWithLifecycle as fetch } from './request-lifecycle.js';
 import { extractTextFromImage, extractDocumentWithGemini } from './vision-extract.js';
 import { parseDocumentWithLlamaParse, isLlamaParseSupportedDocument, resolveLlamaCloudApiKey } from './llama-parse.js';
 import { parseDocumentSections } from '../../app/document-rag.js';
@@ -787,6 +788,7 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
         }
 
         const genRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+            jarvisBudget: { purpose: 'extraction', responseRequirements: { targetOutputTokens: 8192, minOutputTokens: 256, reasoningEffort: 'none', reasoningFraction: 0 } },
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -808,8 +810,10 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
         return { ok: true, text, method: 'gemini_files_api' };
     } finally {
         if (uploadedName) {
-            fetch(`https://generativelanguage.googleapis.com/v1beta/${uploadedName}?key=${encodeURIComponent(apiKey)}`, {
-                method: 'DELETE'
+            // Cleanup must finish even after the request signal was cancelled. This DELETE
+            // cannot generate tokens and has its own short deadline inside the function limit.
+            await globalThis.fetch(`https://generativelanguage.googleapis.com/v1beta/${uploadedName}?key=${encodeURIComponent(apiKey)}`, {
+                method: 'DELETE', signal: AbortSignal.timeout(1500)
             }).catch(() => {});
         }
     }

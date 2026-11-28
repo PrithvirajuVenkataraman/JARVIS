@@ -24,6 +24,7 @@
  */
 
 import { cleanSnippetText } from './snippet-sanitizer.js';
+import { fetchRouterWithLifecycle as fetch } from './request-lifecycle.js';
 
 /**
  * Executes a network fetch with a hard cancellation timeout.
@@ -32,7 +33,7 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = 400) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        return await fetch(url, { ...init, signal: controller.signal });
+        return await fetch(url, { ...init, signal: controller.signal, jarvisBudget: { purpose: 'planner', complexity: 'instant', responseRequirements: { targetOutputTokens: 200, minOutputTokens: 32, reasoningEffort: 'none', reasoningFraction: 0 }, deadlineAt: Date.now() + timeoutMs } });
     } finally {
         clearTimeout(timer);
     }
@@ -411,7 +412,7 @@ async function callGroqRewriter(query, apiKey, options = {}) {
                 ],
                 response_format: { type: 'json_object' },
                 temperature: 0.0,
-                max_tokens: 180
+                max_tokens: 512
             }),
             signal: controller.signal
         });

@@ -4948,6 +4948,7 @@ async function callGeminiJson(prompt, options = {}) {
         for (const model of candidateModels) {
             try {
                 const response = await fetchWithTimeout(`${GEMINI_GENERATE_URL}/${model}:generateContent?key=${apiKey}`, {
+                    jarvisBudget: { purpose: 'planner', complexity: 'instant', responseRequirements: { targetOutputTokens: options.maxOutputTokens || 1400, minOutputTokens: 32, reasoningEffort: 'none', reasoningFraction: 0 } },
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -4989,6 +4990,7 @@ async function callGeminiJson(prompt, options = {}) {
         for (const model of groqModels) {
             try {
                 const response = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
+                    jarvisBudget: { purpose: 'planner', complexity: 'instant', responseRequirements: { targetOutputTokens: options.maxOutputTokens || 1400, minOutputTokens: 32, reasoningEffort: 'none', reasoningFraction: 0 } },
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -5122,6 +5124,7 @@ export async function searchGeminiGrounding(query, options = {}) {
             try {
                 const url = `${GEMINI_GENERATE_URL}/${model}:generateContent?key=${apiKey}`;
                 const response = await fetchWithTimeout(url, {
+                    jarvisBudget: { purpose: 'planner', complexity: 'instant', responseRequirements: { targetOutputTokens: options.maxOutputTokens || 1400, minOutputTokens: 32, reasoningEffort: 'none', reasoningFraction: 0 } },
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -6359,7 +6362,7 @@ export async function reformulateQueryWithGroq(query, contextTurns = [], options
                     { role: 'user', content: userPrompt }
                 ],
                 temperature: 0.0,
-                max_tokens: 40
+                max_tokens: 256
             })
         }, timeoutMs);
 

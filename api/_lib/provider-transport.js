@@ -1,0 +1,182 @@
+import { tokenBudgetManager, estimateGenerationInput, TokenBudgetError, getTokenBudgetConfig } from './token-budget.js';
+import { classifyProviderFailure, failureMessage } from './provider-failure.js';
+
+export function generationRequest(input, init = {}) {
+    let url, body;
+    try { url = new URL(String(input)); body = typeof init.body === 'string' ? JSON.parse(init.body) : null; } catch { return null; }
+    if (!body || String(init.method || 'GET').toUpperCase() !== 'POST') return null;
+    if (url.hostname === 'api.groq.com' && url.pathname === '/openai/v1/chat/completions') {
+        return { provider: 'groq', model: body.model, body, credential: new Headers(init.headers).get('Authorization')?.replace(/^Bearer\s+/i, '') || '' };
+    }
+    if (url.hostname === 'generativelanguage.googleapis.com' && /:(?:streamGenerateContent|generateContent)$/.test(url.pathname)) {
+        return { provider: 'gemini', model: decodeURIComponent(/\/models\/([^:]+):/.exec(url.pathname)?.[1] || ''), body, credential: url.searchParams.get('key') || new Headers(init.headers).get('x-goog-api-key') || '' };
+    }
+    return null;
+}
+
+export function normalizeUsage(provider, payload) {
+    const usage = payload?.usage || payload?.x_groq?.usage || payload?.usageMetadata;
+    if (!usage) return null;
+    if (provider === 'groq' && (usage.prompt_tokens ?? usage.input_tokens) === undefined) return null;
+    if (provider === 'groq' && (usage.completion_tokens ?? usage.output_tokens) === undefined) return null;
+    if (provider === 'gemini' && usage.promptTokenCount === undefined) return null;
+    if (provider === 'groq') {
+        const inputTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0);
+        const reasoningTokens = Number(usage.completion_tokens_details?.reasoning_tokens ?? usage.output_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens ?? 0);
+        // Groq's reasoning detail is a subset of completion_tokens; do not add it twice.
+        const outputTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? 0);
+        const cachedInputTokens = Math.min(inputTokens, Number(usage.prompt_tokens_details?.cached_tokens || 0));
+        const result = { inputTokens, outputTokens, reasoningTokens, totalTokens: Number(usage.total_tokens ?? inputTokens + outputTokens), ...(cachedInputTokens ? { cachedInputTokens, quotaInputTokens: inputTokens - cachedInputTokens } : {}) };
+        return Object.values(result).every(value => Number.isFinite(value) && value >= 0) ? result : null;
+    }
+    const inputTokens = Number(usage.promptTokenCount || 0) + Number(usage.toolUsePromptTokenCount || 0), reasoningTokens = Number(usage.thoughtsTokenCount || 0);
+    const outputTokens = Math.max(Number(usage.candidatesTokenCount || 0) + reasoningTokens, Number(usage.totalTokenCount || 0) - inputTokens);
+    const result = { inputTokens, outputTokens, reasoningTokens, totalTokens: Number(usage.totalTokenCount || inputTokens + outputTokens) };
+    return Object.values(result).every(value => Number.isFinite(value) && value >= 0) ? result : null;
+}
+
+function configureBody(request, plan) {
+    const body = request.body;
+    if (request.provider === 'groq') {
+        delete body.max_tokens;
+        body.max_completion_tokens = plan.completionTokens;
+        if (body.stream) body.stream_options = { ...body.stream_options, include_usage: true };
+        if (plan.reasoningMode === 'effort') body.reasoning_effort = plan.reasoningEffort === 'none' && !plan.canDisableReasoning ? 'low' : plan.reasoningEffort;
+        else delete body.reasoning_effort;
+        return;
+    }
+    const config = body.generationConfig ||= {};
+    config.maxOutputTokens = plan.completionTokens;
+    if (plan.reasoningMode === 'level') {
+        delete config.topK;
+        config.thinkingConfig = { thinkingLevel: plan.reasoningEffort === 'high' && plan.reasoningTokens >= 512 ? 'HIGH' : 'LOW' };
+    } else if (plan.reasoningMode === 'budget') {
+        config.thinkingConfig = { thinkingBudget: plan.reasoningTokens };
+    } else delete config.thinkingConfig;
+}
+
+function safeError(category, status = 503, { local = false, retryAt, dimension, limit } = {}) {
+    return Response.json({ error: { code: category, message: failureMessage(category) }, budget: { category, retryAt, dimension, limit } }, {
+        status, headers: { 'x-jarvis-error-category': category, ...(local ? { 'x-jarvis-local-rejection': 'true' } : {}), ...(retryAt ? { 'retry-after': String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))) } : {}) }
+    });
+}
+
+async function readError(response, signal) {
+    if (!response.body) return {};
+    const reader = response.body.getReader();
+    const abort = () => { void reader.cancel().catch(() => {}); };
+    signal?.addEventListener('abort', abort, { once: true });
+    let text = '';
+    try {
+        while (text.length < 8192 && !signal?.aborted) {
+            const chunk = await reader.read(); if (chunk.done) break;
+            text += new TextDecoder().decode(chunk.value).slice(0, 8192 - text.length);
+        }
+        try { return JSON.parse(text); } catch { return text; }
+    } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); signal?.removeEventListener('abort', abort); }
+}
+
+function finishReason(payload) { return payload?.choices?.[0]?.finish_reason || payload?.candidates?.[0]?.finishReason || ''; }
+const limited = reason => ['length', 'MAX_TOKENS', 'max_output_tokens'].includes(reason);
+function abortable(task, signal) {
+    return new Promise((resolve, reject) => {
+        const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason); };
+        if (signal.aborted) { Promise.resolve(task).catch(() => {}); abort(); return; }
+        signal.addEventListener('abort', abort, { once: true });
+        Promise.resolve(task).then(value => { signal.removeEventListener('abort', abort); resolve(value); }, error => { signal.removeEventListener('abort', abort); reject(error); });
+    });
+}
+function decodedHeaders(response) {
+    const headers = new Headers(response.headers);
+    headers.delete('content-length'); headers.delete('content-encoding');
+    return headers;
+}
+
+export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFetch = (...args) => globalThis.fetch(...args), manager = tokenBudgetManager) {
+    const request = generationRequest(input, init);
+    if (!request) return rawFetch(input, init);
+    const profile = { ...context.profile, ...init.jarvisBudget };
+    profile.responseRequirements = { ...context.profile?.responseRequirements, ...init.jarvisBudget?.responseRequirements };
+    const deadlineAt = Math.min(context.deadlineAt || Date.now() + 52000, profile.deadlineAt || Infinity);
+    const signal = AbortSignal.any([...(init.signal ? [init.signal] : []), AbortSignal.timeout(Math.max(1, deadlineAt - Date.now()))]);
+    const safeUpdate = async task => { try { return await task(); } catch { context.onDiagnostic?.({ event: 'quota_update_unavailable', provider: request.provider }); } };
+    let correction = 0;
+    while (correction <= 1) {
+        let receipt, sent = false;
+        try {
+            signal.throwIfAborted();
+            const estimate = estimateGenerationInput(request.provider, request.body, getTokenBudgetConfig().mediaEstimates);
+            receipt = await manager.reserve({ ...request, inputTokens: Math.max(estimate.tokens, Number(profile.estimatedInputTokens) || 0), inputClass: estimate.mediaTokens ? 'media' : 'text', requestedMaxTokens: request.body.max_completion_tokens || request.body.max_tokens || request.body.generationConfig?.maxOutputTokens, profile, deadlineAt });
+            configureBody(request, receipt.plan);
+            const wireInit = { ...init }; delete wireInit.jarvisBudget;
+            signal.throwIfAborted();
+            context.beforeDispatch?.();
+            sent = true;
+            const response = await abortable(rawFetch(input, { ...wireInit, signal, body: JSON.stringify(request.body) }), signal);
+            const headers = new Headers(response.headers);
+            await safeUpdate(() => manager.observe(receipt, headers));
+            if (!response.ok) {
+                const body = await readError(response, signal);
+                const failure = classifyProviderFailure({ status: response.status, body, headers: response.headers });
+                await safeUpdate(() => manager.settle(receipt, { failure }));
+                context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', failure: failure.category });
+                if (failure.category === 'request_too_large' && failure.limit && correction === 0 && request.provider === 'groq') { correction++; continue; }
+                return safeError(failure.category, response.status, failure);
+            }
+            const structured = Boolean(request.body.response_format || request.body.generationConfig?.responseMimeType === 'application/json');
+            if (!/text\/event-stream/i.test(headers.get('content-type') || '') && (headers.has('content-type') || (!request.body.stream && !String(input).includes(':streamGenerateContent')))) {
+                let data;
+                try { data = await abortable(response.json(), signal); } catch (error) { if (signal.aborted) throw error; await safeUpdate(() => manager.settle(receipt)); return safeError('incomplete_response', 502); }
+                const reason = finishReason(data), usage = normalizeUsage(request.provider, data);
+                await safeUpdate(() => manager.settle(receipt, { usage, finishReason: reason, truncated: limited(reason) }));
+                context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', usage, truncated: limited(reason), finishReason: reason, structured });
+                if (limited(reason) && (structured || profile.purpose === 'extraction')) return safeError('incomplete_response', 502);
+                return Response.json(data, { status: response.status, headers: decodedHeaders(response) });
+            }
+            const reader = response.body.getReader(), decoder = new TextDecoder();
+            let buffer = '', usage = null, reason = '', done = false, completed = false, streamFailure;
+            const inspect = text => {
+                for (const line of text.split(/\r?\n/)) {
+                    if (!line.startsWith('data:')) continue;
+                    const value = line.slice(5).trim();
+                    if (value === '[DONE]') { done = true; continue; }
+                    try { const payload = JSON.parse(value); usage = normalizeUsage(request.provider, payload) || usage; reason = finishReason(payload) || reason; if (payload.error) streamFailure = classifyProviderFailure({ status: Number(payload.error.code) || 0, body: payload }); } catch { /* Partial protocol lines are retained until the next chunk. */ }
+                }
+            };
+            const complete = async failure => {
+                if (completed) return; completed = true;
+                failure = streamFailure || failure;
+                signal.removeEventListener('abort', abortReader);
+                await safeUpdate(() => manager.settle(receipt, { usage, failure, finishReason: reason, truncated: limited(reason) || (!done && !reason) }));
+                context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', usage, truncated: limited(reason) || (!done && !reason), finishReason: reason, structured, failure: failure?.category });
+            };
+            const abortReader = () => { void reader.cancel(signal.reason).catch(() => {}); void complete(classifyProviderFailure({ error: signal.reason })); };
+            signal.addEventListener('abort', abortReader, { once: true });
+            if (signal.aborted) abortReader();
+            const body = new ReadableStream({
+                async pull(controller) {
+                    try {
+                        const chunk = await reader.read();
+                        if (chunk.done) { buffer += decoder.decode(); inspect(buffer); await complete(); reader.releaseLock(); controller.close(); return; }
+                        buffer += decoder.decode(chunk.value, { stream: true });
+                        const end = buffer.lastIndexOf('\n');
+                        if (end >= 0) { inspect(buffer.slice(0, end)); buffer = buffer.slice(end + 1); }
+                        if (buffer.length > 262144) buffer = '';
+                        controller.enqueue(chunk.value);
+                    } catch (error) { await complete(classifyProviderFailure({ error: signal.aborted ? signal.reason : error })); controller.error(error); }
+                },
+                async cancel() { await reader.cancel().catch(() => {}); await complete({ category: 'cancelled' }); }
+            });
+            return new Response(body, { status: response.status, headers: decodedHeaders(response) });
+        } catch (error) {
+            const failure = error instanceof TokenBudgetError || error?.code === 'quota_coordination_unavailable'
+                ? { category: error.code, retryAt: error.retryAt }
+                : classifyProviderFailure({ error: signal.aborted ? signal.reason : error });
+            await safeUpdate(() => manager.settle(receipt, { failure, sent }));
+            if (!sent && context.isAttemptLimit?.(error)) throw error;
+            const status = error.status || failure.status || (failure.category === 'authentication_failed' ? 401 : ['rate_limited', 'quota_exhausted', 'token_quota_exhausted', 'insufficient_completion_capacity'].includes(failure.category) ? 429 : failure.category === 'context_exceeded' ? 413 : failure.category === 'timeout' || failure.category === 'deadline_exceeded' ? 504 : 503);
+            context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', failure: failure.category });
+            return safeError(failure.category, status, { local: !sent, retryAt: failure.retryAt });
+        }
+    }
+}

@@ -1,3 +1,6 @@
+import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
+import { beforeEach } from 'node:test';
+beforeEach(() => resetTokenBudgetState());
 import { readAppSource } from './read-app-source.mjs';
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -815,7 +818,7 @@ const response = (provider, data = body) => Response.json(provider === 'groq'
 const invoke = extra => callResearchModel({ ...keys, selectedModel: 'openai/gpt-oss-120b', system: 'Return supported facts.', prompt: 'A question and evidence.', json: true, timeoutMs: 1000, ...extra });
 
 test('Automatic research uses GPT-OSS 120B first and recovers through Gemini within its attempt budget', async () => {
-    clearResearchModelHealth(); const original = globalThis.fetch; const calls = [];
+    clearResearchModelHealth(); resetTokenBudgetState(); const original = globalThis.fetch; const calls = [];
     globalThis.fetch = async (url, init) => {
         calls.push({ url: String(url), body: JSON.parse(init.body) });
         return String(url).includes('api.groq.com') ? Response.json({}, { status: 503 }) : response('gemini');
@@ -827,11 +830,11 @@ test('Automatic research uses GPT-OSS 120B first and recovers through Gemini wit
         assert.deepEqual(await invoke({ selectedModel: 'auto', budget: { calls: 0, maxCalls: 2 } }), body);
         assert.equal(calls.length, 2); assert.match(calls[0].url, /groq\.com/); assert.match(calls[1].url, /gemini-2\.5-flash/);
         assert.equal(calls[0].body.tools, undefined);
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('actual HTTP response parsing falls back after Groq 400 and records each attempt', async () => {
-    clearResearchModelHealth();
+    clearResearchModelHealth(); resetTokenBudgetState();
     const original = globalThis.fetch;
     const requests = [];
     globalThis.fetch = async (url, init) => {
@@ -843,16 +846,16 @@ test('actual HTTP response parsing falls back after Groq 400 and records each at
     try {
         assert.deepEqual(await invoke({ budget, reserveAttempts: 2 }), body);
         assert.equal(budget.calls, 2);
-        assert.deepEqual(budget.attempts.map(a => a.outcome), ['http_400', 'success']);
+        assert.deepEqual(budget.attempts.map(a => a.outcome), ['invalid_request', 'success']);
         assert.equal(requests[0].request.response_format.type, 'json_object');
         assert.equal(requests[1].request.generationConfig.responseMimeType, 'application/json');
         assert.ok(!requests[0].request.tools && !requests[1].request.tools);
         assert.ok(!JSON.stringify(budget.attempts).includes('fixture-'));
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('a slow primary gets a bounded attempt while fallback still gets its own time', async t => {
-    clearResearchModelHealth();
+    clearResearchModelHealth(); resetTokenBudgetState();
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
     const original = globalThis.fetch;
     const attempted = [];
@@ -869,13 +872,13 @@ test('a slow primary gets a bounded attempt while fallback still gets its own ti
     };
     const budget = { calls: 0, maxCalls: 4 };
     try {
-        const pending = invoke({ timeoutMs: 120, budget });
-        await primaryStarted; t.mock.timers.tick(80);
+        const pending = invoke({ timeoutMs: 1000, budget });
+        await primaryStarted; t.mock.timers.tick(600);
         assert.deepEqual(await pending, body);
         assert.deepEqual(attempted, ['groq', 'gemini']);
         assert.equal(aborted, true);
         assert.deepEqual(budget.attempts.map(a => a.outcome), ['timeout', 'success']);
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('body-read timeout also permits fallback instead of hanging after headers', async t => {
@@ -887,11 +890,11 @@ test('body-read timeout also permits fallback instead of hanging after headers',
         : response('gemini');
     const budget = { calls: 0, maxCalls: 4 };
     try {
-        const pending = invoke({ timeoutMs: 120, budget });
-        await bodyStarted; t.mock.timers.tick(80);
+        const pending = invoke({ timeoutMs: 1000, budget });
+        await bodyStarted; t.mock.timers.tick(600);
         assert.deepEqual(await pending, body);
         assert.deepEqual(budget.attempts.map(a => a.outcome), ['timeout', 'success']);
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('first generation can never consume the two attempts reserved for final answering', async () => {
@@ -909,21 +912,22 @@ test('first generation can never consume the two attempts reserved for final ans
         assert.deepEqual(budget.attempts.map(a => a.stage), ['initial_answer', 'initial_answer', 'final_answer', 'final_answer']);
         assert.equal(await invoke({ budget }), null);
         assert.equal(budget.calls, 4);
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('429 cooldown isolates the affected credential and model', async () => {
-    clearResearchModelHealth();
+    clearResearchModelHealth(); resetTokenBudgetState();
     const original = globalThis.fetch;
     globalThis.fetch = async () => new Response('quota exhausted', { status: 429, headers: { 'retry-after': '60' } });
     try {
         await callResearchModel({ system: '', prompt: '', json: true, customGroqKey: 'key-a', budget: { calls: 0, maxCalls: 1 } });
         const unavailableA = researchModelProviders({ customGroqKey: 'key-a', customGeminiKey: '' }).filter(p => p.name === 'groq');
         const availableB = researchModelProviders({ customGroqKey: 'key-b' }).filter(p => p.name === 'groq');
-        assert.equal(unavailableA.length, 0);
+        assert.equal(unavailableA.length, 1);
+        assert.notEqual(unavailableA[0].model, 'openai/gpt-oss-120b', 'A model rate limit does not disable every model on the credential');
         assert.equal(availableB.length, 1);
         assert.equal(availableB[0].key, 'key-b');
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('a malformed or incomplete primary response is diagnosed and not accepted as an answer', async () => {
@@ -935,7 +939,7 @@ test('a malformed or incomplete primary response is diagnosed and not accepted a
     try {
         assert.deepEqual(await invoke({ budget }), body);
         assert.equal(budget.attempts[0].outcome, 'invalid_json');
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('already-cancelled request starts no provider work', async () => {
@@ -953,7 +957,7 @@ test('paid/unknown selected models never replace the allowed existing text model
 });
 
 test('503 transient failure puts failing research model on cooldown and retries healthy Gemini/Groq fallbacks with generous timeout', async () => {
-    clearResearchModelHealth();
+    clearResearchModelHealth(); resetTokenBudgetState();
     const original = globalThis.fetch;
     const calledModels = [];
     globalThis.fetch = async (url, init) => {
@@ -982,7 +986,7 @@ test('503 transient failure puts failing research model on cooldown and retries 
         const afterCooldown = researchModelProviders({ customGeminiKey: 'gem-key', customGroqKey: 'groq-key' });
         assert.ok(!afterCooldown.some(p => p.model === 'gemini-2.5-flash'), '503 failing Gemini model must stay in cooldown');
         assert.ok(!afterCooldown.some(p => p.model === 'openai/gpt-oss-120b'), '503 failing Groq model must stay in cooldown');
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('deterministicResearchPlan preserves root subject across unlimited follow-up turns', () => {
@@ -1512,7 +1516,7 @@ const fact = (requirementId, value, sourceId, quote) => ({ id: requirementId, re
 const keys = { customGroqKey: 'http-fixture-groq', customGeminiKey: 'http-fixture-gemini' };
 
 test('two real provider generations parse JSON, search a precise gap, and stop at four HTTP attempts', async () => {
-    clearResearchModelHealth();
+    clearResearchModelHealth(); resetTokenBudgetState();
     const original = globalThis.fetch;
     const requests = [];
     const searches = [];
@@ -1540,18 +1544,18 @@ test('two real provider generations parse JSON, search a precise gap, and stop a
         assert.equal(result.research.modelGenerations, 2);
         assert.equal(result.research.modelCalls, 4);
         assert.equal(requests.length, 4);
-        assert.deepEqual(result.research.modelAttempts.map(a => a.outcome), ['http_400', 'success', 'http_400', 'success']);
+        assert.deepEqual(result.research.modelAttempts.map(a => a.outcome), ['invalid_request', 'success', 'invalid_request', 'success']);
         assert.ok(searches.slice(1).some(q => /Canada.*population/i.test(q)));
         assert.match(result.content, /340 million/);
         assert.match(result.content, /41 million/);
         assert.ok(result.facts.every(f => result.sources.some(s => s.id === f.sourceId && s.fullArticleText.includes(f.quote))));
         assert.ok(!JSON.stringify(result.research).includes('http-fixture-'));
         for (const request of requests) assert.ok(!request.tools);
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('real 429 responses exhaust available credentials honestly without model-memory fallback', async () => {
-    clearResearchModelHealth();
+    clearResearchModelHealth(); resetTokenBudgetState();
     const original = globalThis.fetch;
     let calls = 0;
     globalThis.fetch = async () => { calls++; return new Response('quota exceeded', { status: 429, headers: { 'retry-after': '60' } }); };
@@ -1559,16 +1563,16 @@ test('real 429 responses exhaust available credentials honestly without model-me
         const result = await runResearch(question, { ...keys, timeoutMs: 2000 }, {
             search: async () => [record('United States', us)], extract: async url => ({ url, bodyText: us })
         });
-        assert.equal(calls, 2);
+        assert.equal(calls, 4, 'Each independently limited model may be tried once within the bounded research ledger');
         assert.equal(result.answerStatus, 'unavailable');
         assert.equal(result.verified, false);
         assert.equal(result.facts.length, 0);
-        assert.deepEqual(result.research.modelAttempts.map(a => a.outcome), ['rate_limited', 'rate_limited']);
+        assert.deepEqual(result.research.modelAttempts.map(a => a.outcome), Array(4).fill('rate_limited'));
         assert.ok(result.research.modelAttempts.every(a => a.stage === 'final_answer'));
         assert.match(result.content, /temporarily unavailable/);
         assert.ok(result.sources.length > 0);
         assert.ok(!JSON.stringify(result.research).includes('http-fixture-'));
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('an HTTP-successful but invented quote cannot become a verified answer', async () => {
@@ -1583,7 +1587,7 @@ test('an HTTP-successful but invented quote cannot become a verified answer', as
         assert.ok(!result.content.includes('900 million'));
         assert.ok(result.research.warnings.includes('unsupported_answer_facts'));
         assert.ok(result.research.diagnostics.some(d => d.reason === 'unsupported_quote'));
-    } finally { globalThis.fetch = original; clearResearchModelHealth(); }
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
 
 test('extractor preserves nested banner containers, JSON-LD articleBody, mobile fallback, and explanatory follow-ups', async () => {
@@ -1803,7 +1807,7 @@ test('Multi-question prompts and named-person live searches preserve all questio
     }).relevant, true, 'Source matching sub-question 2 must pass even when protected entity Next.js from question 1 is absent');
 
     // Verify Generation 2 rotates away from a failing validation model (avoidModels)
-    clearResearchModelHealth();
+    clearResearchModelHealth(); resetTokenBudgetState();
     const seenProviders = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
@@ -1849,11 +1853,11 @@ test('Multi-question prompts and named-person live searches preserve all questio
         assert.ok(seenProviders.some(p => p.startsWith('groq:')) && seenProviders.includes('gemini'));
     } finally {
         globalThis.fetch = originalFetch;
-        clearResearchModelHealth();
+        clearResearchModelHealth(); resetTokenBudgetState();
     }
 
     // End-to-end LLM-first runResearch behavioral test: arbitrary non-hardcoded phrasing mentioning a named person
-    clearResearchModelHealth();
+    clearResearchModelHealth(); resetTokenBudgetState();
     const articleText = 'Jordan Mercer is an aerospace engineer who founded Fixture Labs in 2021. Mercer serves as Chief Executive Officer leading propulsion architecture. In 2026, Mercer is overseeing Fixture Labs orbital propellant depot trials.';
     globalThis.fetch = async (url, init) => {
         const isGemini = String(url).includes('googleapis.com');
@@ -1940,7 +1944,7 @@ test('Multi-question prompts and named-person live searches preserve all questio
         assert.ok(result.research.requirements.some(r => /living or passed away/i.test(r.description)), 'Named person requirements must include vital status check');
     } finally {
         globalThis.fetch = originalFetch;
-        clearResearchModelHealth();
+        clearResearchModelHealth(); resetTokenBudgetState();
     }
 
     // Universal entity lifecycle & status checks: companies (private vs public/IPO & amount) and arbitrary non-person subjects
@@ -1960,7 +1964,7 @@ test('Multi-question prompts and named-person live searches preserve all questio
     assert.ok(productReqs.some(r => /active, available, released, upcoming, ongoing, discontinued/i.test(r.description)), 'Non-person/non-company entities must request universal lifecycle state and recent milestones');
     assert.ok(productReqs.some(r => /current status latest news updates/i.test(r.searchQuery || '')));
 
-    clearResearchModelHealth();
+    clearResearchModelHealth(); resetTokenBudgetState();
     const zenithArticle = 'Zenith Cloud is an enterprise data infrastructure provider founded in 2019. In June 2026, Zenith Cloud went public on NASDAQ under ticker ZCLD, raising $1.2 billion at a $14 billion valuation.';
     globalThis.fetch = async (url, init) => {
         const isGemini = String(url).includes('googleapis.com');
@@ -2036,7 +2040,7 @@ test('Multi-question prompts and named-person live searches preserve all questio
         assert.ok(companyOut.facts.some(f => /\$1\.2 billion.*\$14 billion/i.test(f.value)), 'Company research must preserve IPO amount and valuation');
     } finally {
         globalThis.fetch = originalFetch;
-        clearResearchModelHealth();
+        clearResearchModelHealth(); resetTokenBudgetState();
     }
 });
 

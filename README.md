@@ -1,5 +1,17 @@
 # JARVIS
 
+## Generation budgets and provider quotas
+
+All Groq chat completions and Gemini generation requests use the same server budget manager, including routing, research, vision and extraction. The semantic router supplies complexity and visible response requirements. Completion capacity includes reasoning; it is bounded by input/history, model context, configured account quota, concurrent reservations and the remaining request deadline. Provider preference and Groq credential rotation remain unchanged.
+
+Configure `JARVIS_TOKEN_BUDGET_CONFIG` with your account's TPM, TPD, RPM and RPD limits; `.env.example` shows the schema. Provider/model entries accept `limits`, `quotaGroup`, `projectGroup`, `tpmAccounting`/`tpdAccounting` (`input` or `total`), `dayResetTimezone`, and architectural `capabilities` overrides (`contextWindow`, `maxCompletionTokens`, `tokensPerSecond`). Model entries override provider entries. Use the same `quotaGroup` for models that share quota. Platform credentials share a project group by default; separate BYOK credentials are isolated. Groq TPM reserves input plus completion; Gemini TPM reserves input. Daily accounting defaults conservatively to total tokens and is configurable.
+
+Groq response headers refine TPM and daily request availability. Actual usage replaces reservations when reported; unknown usage retains the estimate. Local token estimates include instructions, history, tools and media. Image/PDF estimates are approximate; configure `mediaEstimates.imageTokens` and `mediaEstimates.documentTokens` when needed. Text and media calibration are isolated. Throughput estimates are configurable planning heuristics, not measured latency guarantees. Output cutoffs are reported explicitly; incomplete structured extraction is rejected.
+
+`JARVIS_QUOTA_COORDINATION=redis` enables atomic reservations across Vercel instances using an existing Redis REST store. Without it, coordination and diagnostics counters cover only a warm instance. Shared-store failure blocks new generation rather than silently bypassing quota checks. No infrastructure is provisioned automatically. Diagnostics and `LLM_BUDGET` logs expose counters and failure categories, never prompts, responses or credentials.
+
+The existing 52-second request deadline remains within this repository's 60-second function configuration. Fallbacks are sequential and attempt-bounded; an oversized Groq reservation gets at most one measured quota correction, and rate/authentication failures are not retried in a loop. `npm run test:budget` runs deterministic budget, concurrency, usage, truncation and failure regressions without provider credentials.
+
 A browser assistant for chat, writing, source-backed research, documents, image understanding, and saved conversations. The interface uses vanilla JavaScript, a Vite production build, and Node/Vercel API routes.
 
 ## Development
@@ -57,7 +69,10 @@ Release checks require a passing `check`, production build, browser suite, and r
 - `app/code-runner.js`: isolated, explicitly requested JavaScript execution; code cannot access application storage.
 - `app/performance-metrics.js`: bounded local performance measurements without prompt, response, or credential collection.
 - `api/chat-groq.js`, `api/vision.js`, `api/search.js`: chat, image understanding, and research endpoints.
-- `api/_lib/request-lifecycle.js`: request-wide 52-second deadline, upstream cancellation, and two-model-attempt budget.
+- `api/_lib/request-lifecycle.js`: request-wide 52-second deadline, upstream cancellation, separate router attempts and bounded generation attempts (two initially; existing multimodal/research lanes explicitly reserve additional attempts).
+- `api/_lib/token-budget.js`, `api/_lib/quota-store.js`: dynamic completion/reasoning budgets, atomic quota reservations and usage reconciliation.
+- `api/_lib/provider-transport.js`, `api/_lib/provider-failure.js`: provider parameter adapters, usage/header parsing, bounded quota correction, failure categories and truncation detection.
+- `app/model-capabilities.js`: shared architectural model capacities; account quotas stay server-side.
 - `api/diagnostics.js`: provider configuration and capability availability. It exposes no private keys or provider credentials.
 - `vite.config.js`, `sw.js`: hashed production assets and an offline manifest generated from the build. Optional feature chunks are cached after use.
 - `tools/local-dev-server.mjs`: Vite development middleware and local API adapter; `--preview` serves `dist/`.

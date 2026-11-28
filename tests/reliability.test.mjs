@@ -1,3 +1,6 @@
+import { beforeEach } from 'node:test';
+import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
+beforeEach(() => resetTokenBudgetState());
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
@@ -129,7 +132,7 @@ test('vision distinguishes configured provider failures from missing credentials
     const models = ['GEMINI_VISION_MODEL', 'GROQ_VISION_MODEL', 'GEMINI_MODEL', 'GROQ_MODEL'];
     const saved = Object.fromEntries(models.map(name => [name, process.env[name]]));
     const images = [{ mimeType: 'image/png', base64: 'eA==' }];
-    const options = { customGroqKey: 'synthetic-groq', customGeminiKey: 'synthetic-gemini' };
+    const options = { customGroqKey: 'synthetic-groq', customGeminiKey: 'synthetic-gemini', routeDecision: { llmRoute: { source: 'llm_router', complexity: 'deep' } } };
     try {
         process.env.GEMINI_VISION_MODEL = 'gemini-4-hydrogen'; process.env.GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
         const calls = [];
@@ -150,6 +153,7 @@ test('vision distinguishes configured provider failures from missing credentials
         calls.length = 0;
         globalThis.fetch = async url => { calls.push(String(url)); return new Response('{}', { status: String(url).includes('googleapis.com') ? 429 : 503 }); };
         for (const streaming of [false, true]) {
+            resetTokenBudgetState(); chat.resetModelAvailabilityCache();
             calls.length = 0;
             const result = streaming ? await chat.streamModelWithFallback('Read the image.', {}, () => {}, null, images, options) : await chat.runModelWithFallback('Read the image.', {}, null, images, options);
             assert.equal(result.ok, false); assert.equal(result.payload.code, 'vision_rate_limited');
@@ -161,6 +165,7 @@ test('vision distinguishes configured provider failures from missing credentials
             assert.ok(JSON.parse(init.body).contents[0].parts.some(part => part.inlineData));
             return Response.json({ candidates: [{ content: { parts: [{ text: 'The integral can be simplified by substitution.' }] } }] });
         };
+        resetTokenBudgetState(); chat.resetModelAvailabilityCache();
         const gemini = await chat.runModelWithFallback('Evaluate this integral.', {}, null, images, options);
         assert.equal(gemini.ok, true); assert.equal(gemini.provider, 'gemini');
         assert.equal(visionFailurePayload(false).code, 'missing_credentials');
@@ -278,6 +283,7 @@ test('Automatic chat starts with Hydrogen for JSON and streams, reserves Groq fa
     const keys = { customGeminiKey: 'synthetic-hydrogen', customGroqKey: 'synthetic-groq' };
     try {
         for (const streaming of [false, true]) {
+            resetTokenBudgetState(); chat.resetModelAvailabilityCache();
             const calls = [];
             globalThis.fetch = async (input, init) => { calls.push({ url: String(input), body: JSON.parse(init.body) }); return Response.json({}, { status: 503 }); };
             const run = selected => streaming ? chat.streamModelWithFallback('Actor Example Person', {}, () => {}, selected, undefined, keys) : chat.runModelWithFallback('Actor Example Person', {}, selected, undefined, keys);
@@ -286,7 +292,7 @@ test('Automatic chat starts with Hydrogen for JSON and streams, reserves Groq fa
             assert.equal(automatic.payload.upstreamAttempts[0].provider, 'gemini');
             assert.equal(automatic.payload.upstreamAttempts[0].status, 503);
             assert.equal(calls[0].body.tools, undefined, 'Automatic chat does not enable billed Google Search tools');
-            calls.length = 0; await run('openai/gpt-oss-120b');
+            calls.length = 0; resetTokenBudgetState(); chat.resetModelAvailabilityCache(); await run('openai/gpt-oss-120b');
             assert.equal(calls.length, 2); assert.match(calls[0].url, /groq\.com/);
         }
         assert.equal(chat.getPreferredGeminiCandidates('', null, { tier: 'deep' })[0], 'gemini-4-hydrogen');

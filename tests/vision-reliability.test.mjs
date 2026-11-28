@@ -1,3 +1,6 @@
+import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
+import { beforeEach } from 'node:test';
+beforeEach(() => resetTokenBudgetState());
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -9,8 +12,10 @@ function response() { const res = new EventEmitter(); return Object.assign(res, 
 function request(body) { return Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body }); }
 async function environment(run) {
     const keys = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GROQ_API_KEY', 'GROQ_KEY', 'GEMINI_MODEL', 'GEMINI_VISION_MODEL', 'GROQ_VISION_MODEL', 'DISABLE_VISION_PREPASS', 'LLAMA_CLOUD_API_KEY', 'LLAMACLOUD_API_KEY', 'LLAMAPARSE_TIER'];
+    keys.push('JARVIS_LLM_ROUTER_FIRST');
     const saved = Object.fromEntries(keys.map(key => [key, process.env[key]])); const original = globalThis.fetch;
     Object.assign(process.env, { GEMINI_API_KEY: 'test-gemini', GROQ_API_KEY: 'test-groq', GEMINI_VISION_MODEL: 'gemini-4-hydrogen', GEMINI_MODEL: 'text-only-model', GROQ_VISION_MODEL: 'qwen/qwen3.8-27b', DISABLE_VISION_PREPASS: 'false', LLAMA_CLOUD_API_KEY: '' });
+    process.env.JARVIS_LLM_ROUTER_FIRST = 'false';
     try { await run(); } finally { globalThis.fetch = original; for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; } }
 }
 

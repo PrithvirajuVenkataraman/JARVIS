@@ -332,6 +332,10 @@ export function validateRoutingDecision(raw, message, options = {}) {
             documentScope: hasAttachments && documentScope === 'none' ? 'pinpoint' : documentScope,
             visionLane: hasImages && visionLane === 'none' ? 'fast_ocr_scene' : visionLane,
             complexity,
+            responseRequirements: {
+                ...Object.fromEntries(['targetOutputTokens', 'minOutputTokens'].filter(key => Number.isFinite(raw.responseRequirements?.[key]) && raw.responseRequirements[key] > 0).map(key => [key, Math.min(key === 'minOutputTokens' ? 8192 : 32768, Math.ceil(raw.responseRequirements[key]))])),
+                ...(['none', 'low', 'medium', 'high'].includes(raw.responseRequirements?.reasoningEffort) ? { reasoningEffort: raw.responseRequirements.reasoningEffort } : {})
+            },
             standaloneQuery,
             searchQueries,
             clarification,
@@ -405,11 +409,12 @@ function buildRouterSystemPrompt(todayIso) {
         '- Universal entity & subject lifecycle (applicable to companies, organizations, products, models, events, policies, places, and any other subject): whenever a query asks about ANY named company, organization, product, software/AI model, event, place, law, or topic — unless purely an immutable historical lookup — extract every subject in entities (name + accurate type) and emit searchQueries covering BOTH the user\'s direct question AND its current real-world status & milestones (for a company/organization: whether private or publicly traded, whether it recently went public/IPO and when/for how much/valuation, or acquired/closed; for products/models/events/topics: current availability/release/version/active-or-discontinued state, major recent figures, and ongoing developments).',
         '- Set retrievalRequired=true and strategy="live_web" whenever correctness depends on current/recent/changing facts, latest news, prices, weather, office holders, schedules, obscure current entities, or explicit web/source checks.',
         '- Never rely on narrow keyword matching: interpret shorthand, blunt words, typos, non-English/code-switched queries, incidents, companies, people, math, coding, documents, and images semantically.',
+        '- Allocate responseRequirements from the actual task and requested detail: targetOutputTokens is the visible answer size (usually 128-512 for simple conversation, 1024-3072 for standard explanations, 4096-16384 for complex proofs, scientific derivations or complete programs). Set minOutputTokens to the minimum useful visible answer and reasoningEffort to none|low|medium|high. Complexity must reflect reasoning needs, including visual mathematics and long-context tasks. Do not allocate the model maximum by default.',
         '- Only use strategy="clarify" if essential context is genuinely missing even after inspecting history and attachments.',
         '- When images are attached, set visionLane ("math_diagram" for equations/geometry/plots, "fast_ocr_scene" for reading/text/scenes, "fine_grained_id" for identifying objects/species/flags/logos/landmarks).',
         '- When documents/attachments are present, set documentScope ("exhaustive" for summaries/comparisons/full reviews across files, "pinpoint" for targeted lookup).',
         'JSON schema:',
-        '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":""}'
+        '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":""}'
     ].join('\n');
 }
 
@@ -439,7 +444,7 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
                     { role: 'user', content: prompt }
                 ],
                 temperature: 0,
-                max_tokens: 450,
+                max_tokens: 1536,
                 response_format: { type: 'json_object' },
                 ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {})
             }
@@ -448,13 +453,14 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
                 contents: [{ parts: [{ text: prompt }] }],
                 generationConfig: normalizeGeminiGenerationConfig(provider.model, {
                     temperature: 0,
-                    maxOutputTokens: 450,
+                    maxOutputTokens: 1536,
                     thinkingConfig: { thinkingBudget: 0 },
                     responseMimeType: 'application/json'
                 })
             };
 
         const response = await fetchFn(url, {
+            jarvisBudget: { purpose: 'router', complexity: 'instant', deadlineAt: Date.now() + timeoutMs, responseRequirements: { targetOutputTokens: 1024, minOutputTokens: 128, reasoningEffort: 'none' } },
             method: 'POST',
             signal: controller.signal,
             headers: {

@@ -1,9 +1,31 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { fetchWithTokenBudget } from './provider-transport.js';
 
 export const REQUEST_DEADLINE_MS = 52000;
 const requestScope = new AsyncLocalStorage();
 
 export function currentRequestSignal() { return requestScope.getStore()?.signal; }
+
+export function setRequestTokenProfile(profile = {}) {
+    const scope = requestScope.getStore();
+    if (scope) scope.profile = { ...profile };
+}
+
+export function currentRequestCompletion() {
+    return requestScope.getStore()?.completion || null;
+}
+
+export function completionMetadata(payload) {
+    const outcome = currentRequestCompletion();
+    if (!outcome || !payload || typeof payload.response !== 'string') return payload;
+    const truncated = Boolean(outcome.truncated || payload.truncated);
+    const notice = ['length', 'MAX_TOKENS', 'max_output_tokens'].includes(outcome.finishReason)
+        ? 'This answer reached the available output limit. Ask me to continue for the remaining details.'
+        : 'The response ended before the provider confirmed completion. Ask me to continue or retry.';
+    return { ...payload, truncated, finishReason: outcome.finishReason || payload.finishReason,
+        ...(outcome.usage ? { usage: outcome.usage } : {}),
+        ...(truncated && !payload.response.includes(notice) ? { response: `${payload.response}\n\n${notice}` } : {}) };
+}
 
 export function withRequestLifecycle(handler) {
     return async (req, res) => {
@@ -29,33 +51,30 @@ export function allowGenerationAttempts(limit = 2) {
     }
 }
 
-export function fetchWithLifecycle(input, init = {}) {
+function scopedFetch(input, init, router) {
     const scope = requestScope.getStore();
     const signal = scope?.signal;
     const composed = signal && init.signal ? AbortSignal.any([signal, init.signal]) : signal || init.signal;
     if (composed?.aborted) return Promise.reject(composed.reason);
-    if (scope?.budget && /\/chat\/completions|:(?:streamGenerateContent|generateContent)|\/interactions(?:\?|$)/.test(String(input))) {
-        const limit = scope.budget.maxGenerationAttempts || 2;
-        if (scope.budget.generationAttempts >= limit) return Promise.reject(Object.assign(new Error('The request exhausted its model-attempt budget.'), { code: 'attempt_budget_exhausted' }));
-        scope.budget.generationAttempts++;
-    }
-    return globalThis.fetch(input, { ...init, signal: composed });
+    return fetchWithTokenBudget(input, { ...init, signal: composed }, {
+        deadlineAt: scope?.deadlineAt,
+        profile: router ? { complexity: 'instant', purpose: 'router' } : scope?.profile,
+        beforeDispatch() {
+            if (!scope?.budget) return;
+            const counter = router ? 'routerAttempts' : 'generationAttempts';
+            const limit = router ? 2 : scope.budget.maxGenerationAttempts || 2;
+            if ((scope.budget[counter] || 0) >= limit) throw Object.assign(new Error('The request exhausted its model-attempt budget.'), { code: router ? 'router_budget_exhausted' : 'attempt_budget_exhausted' });
+            scope.budget[counter] = (scope.budget[counter] || 0) + 1;
+            if ((init.jarvisBudget?.purpose || (router ? 'router' : scope.profile?.purpose) || 'answer') === 'answer') scope.completion = null;
+        },
+        isAttemptLimit: error => ['router_budget_exhausted', 'attempt_budget_exhausted'].includes(error?.code),
+        onOutcome(outcome) { if (scope && outcome.purpose === 'answer') scope.completion = outcome.failure ? null : outcome; },
+        onDiagnostic(record) { console.warn(JSON.stringify({ tag: 'LLM_BUDGET', ...record })); }
+    });
 }
 
-export function fetchRouterWithLifecycle(input, init = {}) {
-    const scope = requestScope.getStore();
-    const signal = scope?.signal;
-    const composed = signal && init.signal ? AbortSignal.any([signal, init.signal]) : signal || init.signal;
-    if (composed?.aborted) return Promise.reject(composed.reason);
-    if (scope?.budget) {
-        const maxRouterAttempts = 2;
-        if ((scope.budget.routerAttempts || 0) >= maxRouterAttempts) {
-            return Promise.reject(Object.assign(new Error('The request exhausted its router-attempt budget.'), { code: 'router_budget_exhausted' }));
-        }
-        scope.budget.routerAttempts = (scope.budget.routerAttempts || 0) + 1;
-    }
-    return globalThis.fetch(input, { ...init, signal: composed });
-}
+export function fetchWithLifecycle(input, init = {}) { return scopedFetch(input, init, false); }
+export function fetchRouterWithLifecycle(input, init = {}) { return scopedFetch(input, init, true); }
 
 export function createRequestLifecycle(req, res, timeoutMs = REQUEST_DEADLINE_MS) {
     const controller = new AbortController();

@@ -1,3 +1,4 @@
+import { minimalDeterministicFallbackRoute } from '../api/_lib/llm-router.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -34,7 +35,7 @@ test('witty style is optional and formal custom instructions remain explicit in 
     }
 });
 
-test('JSON and streaming opinion follow-ups receive their real context, voice and saved instructions without extra model calls', async () => {
+test('JSON and streaming opinion follow-ups receive their real context, voice and saved instructions without extra review calls', async () => {
     const names = ['GROQ_API_KEY', 'GROQ_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'JARVIS_QUALITY_CRITIC_ENABLED'];
     const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
     const original = globalThis.fetch;
@@ -46,7 +47,9 @@ test('JSON and streaming opinion follow-ups receive their real context, voice an
             const generations = [];
             globalThis.fetch = async (input, init) => {
                 if (!String(input).includes('api.groq.com')) return Response.json({});
-                const body = JSON.parse(init.body); generations.push(body);
+                const body = JSON.parse(init.body);
+                if (String(body.messages?.[0]?.content).includes("JARVIS's centralized semantic router")) return Response.json({ choices: [{ message: { content: JSON.stringify(minimalDeterministicFallbackRoute(question)) }, finish_reason: 'stop' }] });
+                generations.push(body);
                 const text = 'Given your description, Seabrook suits quiet walks and cafes more than nightlife.';
                 return body.stream ? new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ choices: [{ message: { content: text } }] });
             };

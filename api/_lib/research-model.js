@@ -150,19 +150,19 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                 const endpoint = provider.name === 'groq'
                     ? 'https://api.groq.com/openai/v1/chat/completions'
                     : `https://generativelanguage.googleapis.com/v1beta/models/${provider.model}:${streaming ? 'streamGenerateContent?alt=sse&' : 'generateContent?'}key=${encodeURIComponent(provider.key)}`;
-                const baseTokens = maxOutputTokens || (json ? 4096 : 6000);
-                const tokens = provider.name === 'groq' && json ? Math.min(baseTokens, 3072) : baseTokens;
+                const tokens = maxOutputTokens || 16384;
                 const body = provider.name === 'groq'
                     ? { model: provider.model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: tokens, stream: streaming, ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}), ...(json ? { response_format: { type: 'json_object' } } : {}) }
                     : { system_instruction: { parts: [{ text: system }] }, contents: [{ parts: [{ text: prompt }] }], generationConfig: normalizeGeminiGenerationConfig(provider.model, { temperature: 0.1, maxOutputTokens: tokens, thinkingConfig: { thinkingBudget: 0 }, ...(json ? { responseMimeType: 'application/json' } : {}) }) };
-                const response = await fetch(endpoint, { method: 'POST', signal: scope.signal, headers: { 'Content-Type': 'application/json', ...(provider.name === 'groq' ? { Authorization: `Bearer ${provider.key}` } : {}) }, body: JSON.stringify(body) });
+                const response = await fetch(endpoint, { jarvisBudget: { purpose: stage.includes('answer') ? 'answer' : 'planner', complexity: options.complexity || 'standard', responseRequirements: { ...(json ? { targetOutputTokens: 4096, minOutputTokens: 64, reasoningEffort: 'none', reasoningFraction: 0 } : {}), ...options.responseRequirements }, deadlineAt: deadline }, method: 'POST', signal: scope.signal, headers: { 'Content-Type': 'application/json', ...(provider.name === 'groq' ? { Authorization: `Bearer ${provider.key}` } : {}) }, body: JSON.stringify(body) });
                 attempt.httpStatus = response.status;
                 if (!response.ok) {
-                    attempt.outcome = response.status === 429 ? 'rate_limited' : `http_${response.status}`;
-                    if (response.status === 429) {
-                        recordCooldown(providerHealthKey(provider), retryDelay(response));
-                    } else if (response.status === 413) {
-                        recordCooldown(modelHealthKey(provider), TRANSIENT_COOLDOWN_MS);
+                    attempt.outcome = response.headers?.get('x-jarvis-error-category') || (response.status === 429 ? 'rate_limited' : `http_${response.status}`);
+                    if (response.headers?.get('x-jarvis-local-rejection') === 'true') ledger.calls--;
+                    if (attempt.outcome === 'authentication_failed') {
+                        recordCooldown(providerHealthKey(provider), 900000);
+                    } else if (response.status === 429 && response.headers?.get('x-jarvis-local-rejection') !== 'true') {
+                        recordCooldown(modelHealthKey(provider), retryDelay(response));
                     } else if (response.status === 404 || response.status === 410) {
                         recordCooldown(modelHealthKey(provider), DEPRECATED_COOLDOWN_MS);
                     } else if (response.status >= 500) {

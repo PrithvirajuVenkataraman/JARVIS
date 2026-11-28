@@ -3,34 +3,15 @@
  * and Free-Tier LLM Provider Routing (Browser + Node ESM, zero paid dependencies).
  */
 
-const TOKEN_CHAR_RATIO = 3.8;
+import { MODEL_CAPABILITIES, getModelCapabilities, estimateTextTokens } from './model-capabilities.js';
+const TOKEN_CHAR_RATIO = 3.8; // Chunk sizing heuristic; capacity checks use estimateTextTokens.
 const TOKENS_PER_IMAGE = 1024;
-
-export const MODEL_CONTEXT_LIMITS = Object.freeze({
-    // Gemini free-tier models (1M+ context windows; capped at conservative free latency/quota targets)
-    'gemini-2.5-flash': { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 280000, maxOutputTokens: 8192 },
-    'gemini-2.5-flash-lite': { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 240000, maxOutputTokens: 8192 },
-    'gemini-2.5-pro': { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 280000, maxOutputTokens: 8192 },
-    'gemini-3.5-flash': { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 280000, maxOutputTokens: 8192 },
-    'gemini-3.7-flash': { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 280000, maxOutputTokens: 8192 },
-    'gemini-3.8-flash': { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 280000, maxOutputTokens: 8192 },
-    'gemini-4-hydrogen': { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 280000, maxOutputTokens: 8192 },
-    'gemini-2.0-flash': { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 220000, maxOutputTokens: 8192 },
-    'gemini-1.5-flash': { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 220000, maxOutputTokens: 8192 },
-
-    // Groq free-tier models: context windows are up to 128k-131k, but free tier is TPM-capped (6k-12k TPM).
-    // Safe single-turn input budgets stay conservatively below free-tier TPM limits to avoid 413/429 failures.
-    'openai/gpt-oss-120b': { provider: 'groq', contextWindow: 131072, safeInputTokens: 6500, maxOutputTokens: 4096 },
-    'openai/gpt-oss-20b': { provider: 'groq', contextWindow: 131072, safeInputTokens: 6500, maxOutputTokens: 4096 },
-    'qwen/qwen3.8-27b': { provider: 'groq', contextWindow: 131072, safeInputTokens: 5500, maxOutputTokens: 4096 },
-    'qwen-2.5-coder-32b': { provider: 'groq', contextWindow: 131072, safeInputTokens: 5500, maxOutputTokens: 4096 },
-    'deepseek-r1-distill-qwen-32b': { provider: 'groq', contextWindow: 131072, safeInputTokens: 5500, maxOutputTokens: 4096 },
-    'gemma2-9b-it': { provider: 'groq', contextWindow: 8192, safeInputTokens: 4500, maxOutputTokens: 2048 }
-});
+// Compatibility export: these are model capacities. Server quotas are configured separately.
+export const MODEL_CONTEXT_LIMITS = Object.freeze(Object.fromEntries(Object.entries(MODEL_CAPABILITIES).map(([model, spec]) => [model, { ...spec, safeInputTokens: spec.contextWindow - spec.maxCompletionTokens, maxOutputTokens: spec.maxCompletionTokens }])));
 
 export function estimateTokens(text = '', imageCount = 0) {
     const str = String(text || '');
-    const textTokens = str ? Math.ceil(str.length / TOKEN_CHAR_RATIO) : 0;
+    const textTokens = estimateTextTokens(str);
     const imgTokens = Math.max(0, Number(imageCount || 0)) * TOKENS_PER_IMAGE;
     return textTokens + imgTokens;
 }
@@ -41,11 +22,8 @@ export function getModelTokenBudget(model = '', provider = 'auto', options = {})
         ? String(provider).toLowerCase()
         : (normalizedModel.startsWith('gemini') ? 'gemini' : (normalizedModel ? 'groq' : 'gemini'));
 
-    const spec = MODEL_CONTEXT_LIMITS[normalizedModel] || (
-        inferredProvider === 'gemini'
-            ? { provider: 'gemini', contextWindow: 1048576, safeInputTokens: 240000, maxOutputTokens: 8192 }
-            : { provider: 'groq', contextWindow: 131072, safeInputTokens: 6000, maxOutputTokens: 4096 }
-    );
+    const capability = getModelCapabilities(normalizedModel || (inferredProvider === 'gemini' ? 'gemini-2.5-flash' : 'openai/gpt-oss-120b'), inferredProvider);
+    const spec = { ...capability, maxOutputTokens: capability.maxCompletionTokens, safeInputTokens: capability.contextWindow };
 
     const systemTokens = Math.max(0, Number(options.systemTokens || 600));
     const historyTokens = Math.max(0, Number(options.historyTokens || 0));
@@ -58,13 +36,13 @@ export function getModelTokenBudget(model = '', provider = 'auto', options = {})
 
     const effectiveCap = Math.min(
         spec.safeInputTokens,
-        Math.max(2048, spec.contextWindow - reserveOutputTokens)
+        Math.max(0, spec.contextWindow - reserveOutputTokens)
     );
     const hardOverride = Number(options.maxInputTokens || 0);
     const targetInputTokens = hardOverride > 0 ? Math.min(effectiveCap, hardOverride) : effectiveCap;
 
     const availableDocTokens = Math.max(
-        512,
+        0,
         targetInputTokens - systemTokens - historyTokens - queryTokens - imageTokens
     );
 
@@ -327,7 +305,7 @@ export function buildDocumentGroundingBudget({
         maxInputTokens
     });
 
-    if (!cleanDocs.length) {
+    if (!cleanDocs.length || budget.availableDocTokens < 128) {
         return {
             coverage: 'empty',
             text: '',
@@ -439,8 +417,8 @@ export function buildDocumentGroundingBudget({
         const formatted = formatChunkBlock(item.chunk);
         const t = estimateTokens(formatted) + 12;
         if (usedTokens + t > budget.availableDocTokens) {
-            if (chosen.length === 0) {
-                const maxChars = Math.max(400, Math.floor((budget.availableDocTokens - 60) * TOKEN_CHAR_RATIO));
+            if (chosen.length === 0 && budget.availableDocTokens > 60) {
+                const maxChars = Math.max(0, Math.floor((budget.availableDocTokens - 60) * TOKEN_CHAR_RATIO));
                 chosen.push({
                     idx: item.idx,
                     chunk: { ...item.chunk, text: item.chunk.text.slice(0, maxChars) }

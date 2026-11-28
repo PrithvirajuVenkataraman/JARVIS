@@ -5,7 +5,8 @@ import { publicAnswer, createAnswerFilter } from './_lib/answer-visibility.js';
 import { normalizeUserInstructions, userPreferenceDirective, conversationalVoiceDirective, contextReferenceDirective, bindServerConversation, bindAnswerConversation } from './_lib/answer-preferences.js';
 import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
-import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, allowGenerationAttempts } from './_lib/request-lifecycle.js';
+import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, allowGenerationAttempts, setRequestTokenProfile, completionMetadata } from './_lib/request-lifecycle.js';
+import { responseRequirements } from './_lib/token-budget.js';
 export const config = { maxDuration: 60 };
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
 import { validateAndRepairCodeAndMath, StreamingSpeculativeGuard } from './_lib/code-math-validator.js';
@@ -323,8 +324,6 @@ async function getInstantFactHelper() {
     const STREAM_MODEL_FETCH_TIMEOUT_MS = 7_000;
     const FAST_FAILOVER_TIMEOUT_MS = 3_500;
     const INTERNAL_FETCH_TIMEOUT_MS = 4_000;
-    const FETCH_RETRIES = 0;
-    const REASONING_TOKEN_ALLOWANCE = 4096;
     const CHAT_ROUTER_MODE = String(process.env.CHAT_ROUTER_MODE || 'strict_single_pass').trim().toLowerCase();
     const USER_SELECTABLE_MODELS = new Set([
         'openai/gpt-oss-120b',
@@ -349,43 +348,6 @@ async function getInstantFactHelper() {
     ]);
     const USER_SELECTABLE_GROQ_MODELS = USER_SELECTABLE_MODELS;
     let __groqKeyRotationIdx = 0;
-    const CIRCUIT_BREAKER_COOLDOWN_MS = 30_000;
-    const CIRCUIT_BREAKER_MAX_FAILURES = 2;
-    const __keyCircuitBreakers = new Map();
-
-    function getKeyCircuitBreaker(key) {
-        if (!__keyCircuitBreakers.has(key)) {
-            __keyCircuitBreakers.set(key, {
-                state: 'CLOSED',
-                failures: 0,
-                lastFailure: 0
-            });
-        }
-        const cb = __keyCircuitBreakers.get(key);
-        const now = Date.now();
-        if (cb.state === 'OPEN' && (now - cb.lastFailure) > CIRCUIT_BREAKER_COOLDOWN_MS) {
-            cb.state = 'HALF_OPEN';
-        }
-        return cb;
-    }
-
-    function recordKeySuccess(key) {
-        if (!key) return;
-        const cb = getKeyCircuitBreaker(key);
-        cb.state = 'CLOSED';
-        cb.failures = 0;
-    }
-
-    function recordKeyFailure(key, isSevere = false) {
-        if (!key) return;
-        const cb = getKeyCircuitBreaker(key);
-        cb.failures++;
-        cb.lastFailure = Date.now();
-        if (cb.failures >= CIRCUIT_BREAKER_MAX_FAILURES || isSevere) {
-            cb.state = 'OPEN';
-        }
-    }
-
     function getGroqApiKeys(customKey = '') {
         const custom = String(customKey || '').trim();
         const raw = String(process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || process.env.GROQ_KEY || '').trim();
@@ -404,8 +366,7 @@ async function getInstantFactHelper() {
         }
         const start = __groqKeyRotationIdx % keys.length;
         const rotated = [...keys.slice(start), ...keys.slice(0, start)];
-        const healthy = rotated.filter(k => getKeyCircuitBreaker(k).state !== 'OPEN');
-        return healthy.length > 0 ? healthy : rotated;
+        return rotated;
     }
 
     function advanceGroqKeyRotation(customKey = '') {
@@ -744,32 +705,6 @@ async function getInstantFactHelper() {
 
     function resolveGeminiApiModel(model = '') { return String(model || '').trim().replace(/^models\//, ''); }
 
-    function getMaxOutputTokensForGemini(model = '', requested = 65536) {
-        const raw = String(model || '').toLowerCase();
-        if (raw.includes('1.5')) {
-            return Math.min(Number(requested) || 8192, 8192);
-        }
-        // Gemini 2.0 / 2.5 Flash & Pro support up to 65,536 output tokens in free quota
-        return Math.min(Math.max(Number(requested) || 65536, 16384), 65536);
-    }
-
-    function getMaxOutputTokensForGroq(model = '', requested = 65536) {
-        const raw = String(model || '').toLowerCase();
-        if (raw.includes('gpt-oss-120b') || raw.includes('gpt-oss-20b')) {
-            return Math.min(Number(requested) || 65536, 65536);
-        }
-        if (raw.includes('70b') || raw.includes('llama-3.3')) {
-            return Math.min(Number(requested) || 32768, 32768);
-        }
-        if (raw.includes('32b') || raw.includes('27b') || raw.includes('qwen')) {
-            return Math.min(Number(requested) || 16384, 16384);
-        }
-        if (raw.includes('8b')) {
-            return Math.min(Number(requested) || 8192, 8192);
-        }
-        return Math.min(Number(requested) || 65536, 65536);
-    }
-
     const SQL_QUERY_GENERATION_SCHEMA = {
         type: 'json_schema',
         json_schema: {
@@ -982,7 +917,7 @@ async function getInstantFactHelper() {
    ========================================================================== */
 export default withRequestLifecycle(handler);
 async function handler(req, res) {
- if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => sendJson(publicAnswer(payload)); }
+ if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => sendJson(publicAnswer(completionMetadata(payload))); }
 
         try {
             const guard = applyApiSecurity(req, res, {
@@ -1160,8 +1095,7 @@ async function handler(req, res) {
             if (needsContextClarification && !hadForcedWebMode) { preferences.webMode = 'off'; preferences.isWebForced = false; }
             const hasPreloadedHybridEvidence = Boolean(req.body?.hybridLiveGrounded) || (Array.isArray(req.body?.sources) && req.body.sources.length > 0);
             const hasRequestImages = Array.isArray(images) && images.length > 0;
-            const isExplicitWebOffDirect = req.body?.webMode === 'off' && !hadForcedWebMode && !isAttachmentGrounding && !hasRequestImages && req.body?.useLlmRouter !== true;
-            const llmRoute = (!isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && !isExplicitWebOffDirect && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
+            const llmRoute = (!isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(routingMessage || sanitizedMessage, {
                     context,
                     attachments: grounding?.attachments,
@@ -1179,6 +1113,7 @@ async function handler(req, res) {
                     cacheScope: req.headers?.['x-session-id'] || ''
                 })
                 : null;
+            setRequestTokenProfile({ complexity: req.body?.forceReasoning === true || req.body?.tier === 'deep' ? 'deep' : llmRoute?.complexity || 'standard', responseRequirements: llmRoute?.responseRequirements, responseLength: preferences?.responseLength });
             const skipStaticProfileForLiveLlm = Boolean(llmRoute?.source === 'llm_router' && (llmRoute.retrievalRequired || llmRoute.strategy === 'live_web' || llmRoute.strategy === 'hybrid_live_llm'));
             const profileReply = skipStaticProfileForLiveLlm ? null : await personProfileReply(sanitizedMessage, { intent, grounding, images, webMode: preferences.webMode, isWebForced: preferences.isWebForced });
             if (profileReply) {
@@ -1295,7 +1230,9 @@ async function handler(req, res) {
                     intent,
                     preferences,
                     responseStyle: preferences?.responseStyle,
-                    responseLength: preferences?.responseLength
+                    responseLength: preferences?.responseLength,
+                    complexity: routeDecision.complexity || (req.body?.forceReasoning === true || req.body?.tier === 'deep' ? 'deep' : llmRoute?.complexity),
+                    responseRequirements: llmRoute?.responseRequirements
                 }),
                 { intent, stream: shouldStreamChatRequest(req.body, intent, grounding, routeDecision, isInternalSummary) }
             );
@@ -1873,7 +1810,7 @@ async function handler(req, res) {
     }
 
     function writeSse(res, eventName, payload = {}) {
- payload = publicAnswer(payload);
+ payload = publicAnswer(eventName === 'done' ? completionMetadata(payload) : payload);
 
         if (res?.writableEnded || res?.destroyed) return;
         if (typeof res?.write === 'function') {
@@ -2815,7 +2752,8 @@ async function handler(req, res) {
         ].join('\n');
 
         try {
-            const response = await fetchWithTimeoutRetry('https://api.groq.com/openai/v1/chat/completions', {
+            const response = await fetchModelWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
+                jarvisBudget: { purpose: 'critic', complexity: 'instant', responseRequirements: { targetOutputTokens: maxTokens, minOutputTokens: 64, reasoningEffort: 'low' } },
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -2829,8 +2767,7 @@ async function handler(req, res) {
                     messages: [{ role: 'user', content: policyPrompt }]
                 })
             }, {
-                timeoutMs: 4500,
-                retries: 0
+                timeoutMs: 4500
             });
             if (!response.ok) return { blocked: false };
             const data = await response.json();
@@ -2913,11 +2850,12 @@ async function handler(req, res) {
     }
 
     function logUpstreamModelFailure(provider, model, error) {
-        console.warn('[chat-groq] upstream model attempt failed', {
+        console.warn(JSON.stringify({
+            tag: 'LLM_FAILURE',
             provider,
-            model,
-            reason: String(error?.message || error || 'unknown_error')
-        });
+            model: USER_SELECTABLE_MODELS.has(model) ? model : 'custom_model',
+            reasonCode: ['attempt_budget_exhausted', 'router_budget_exhausted'].includes(error?.code) ? error.code : error?.name === 'TimeoutError' ? 'timeout' : error?.name === 'AbortError' ? 'cancelled' : 'model_failure'
+        }));
     }
 
     function formatGeminiDialogContents(dialogMsgs, images = [], hasImages = false) {
@@ -2979,10 +2917,8 @@ async function handler(req, res) {
         const routingTier = options?.tier || queryComplexity.tier;
         const speedPreferred = options?.preferSpeed !== undefined ? options.preferSpeed : queryComplexity.preferSpeed;
         const isReasoningQuery = isExplicitReasoningIntent(options?.intent, routingQuery);
-        const isFastSimple = (options?.intent === 'fast_simple' && routingTier !== 'deep') || (routingTier === 'instant' && routingTier !== 'deep');
-        const reasoningAllowance = isFastSimple ? 0 : REASONING_TOKEN_ALLOWANCE;
-        const targetMaxTokens = clampInt(lengthPolicy?.maxTokens, 65536, 256, 65536);
-        const maxTokens = Math.min(65536, targetMaxTokens + reasoningAllowance);
+        const maxTokens = clampInt(lengthPolicy?.maxTokens, 16384, 128, 65536);
+        options = { ...options, tokenProfile: lengthPolicy?.budgetProfile || { complexity: options?.forceReasoning || options?.tier === 'deep' ? 'deep' : llmComplexityTier || 'standard', responseRequirements: options?.routeDecision?.llmRoute?.responseRequirements } };
         const failures = [];
         const isExplicitGroq = Boolean(userSelectedModel && !String(userSelectedModel).toLowerCase().startsWith('gemini-') && userSelectedModel !== 'auto');
         const isExplicitGemini = Boolean(userSelectedModel && String(userSelectedModel).toLowerCase().startsWith('gemini-'));
@@ -3022,8 +2958,9 @@ async function handler(req, res) {
             if (attemptsRemaining <= 0 || providerCalls[provider] >= providerLimits[provider]) throw Object.assign(new Error('Model attempt budget exhausted'), { code: 'attempt_budget_exhausted' });
             attemptsRemaining--; providerCalls[provider]++;
             try {
-                const result = await fetchWithTimeoutRetry(url, init, { ...settings, retries: 0 });
+                const result = await fetchModelWithTimeout(url, { ...init, jarvisBudget: options.tokenProfile }, { ...settings });
                 if (!result.ok) {
+                    if (result.headers?.get('x-jarvis-local-rejection') === 'true') { attemptsRemaining++; providerCalls[provider]--; }
                     const model = provider === 'gemini' ? /\/models\/([^:]+):/.exec(url)?.[1] : JSON.parse(init.body).model;
                     failures.push({ status: result.status, upstream: await describeUpstreamFailure(result, provider, model) });
                     if (provider === 'gemini' && geminiModelMisses < 2 && (result.status === 404 || result.status === 410)) {
@@ -3107,7 +3044,7 @@ async function handler(req, res) {
                     const requestBody = {
                         model,
                         temperature: groqTemp,
-                        max_tokens: getMaxOutputTokensForGroq(model, maxTokens),
+                        max_tokens: maxTokens,
                         messages
                     };
                     if (isSqlQueryGenerationRequest(groqPrompt)) {
@@ -3136,8 +3073,7 @@ async function handler(req, res) {
                             },
                             body: JSON.stringify(requestBody)
                         }, {
-                            timeoutMs: clampInt(lengthPolicy?.timeoutMs, FAST_FAILOVER_TIMEOUT_MS, 1000, MODEL_FETCH_TIMEOUT_MS),
-                            retries: Number.isFinite(Number(lengthPolicy?.retries)) ? Number(lengthPolicy.retries) : FETCH_RETRIES
+                            timeoutMs: clampInt(lengthPolicy?.timeoutMs, options.tokenProfile.complexity === 'deep' ? MODEL_FETCH_TIMEOUT_MS : options.tokenProfile.complexity === 'instant' ? FAST_FAILOVER_TIMEOUT_MS : 12000, 1000, MODEL_FETCH_TIMEOUT_MS)
                         });
                         if (response.ok) {
                             const data = await response.json();
@@ -3148,15 +3084,11 @@ async function handler(req, res) {
                                 text = '<think>\n' + reasoning + '\n</think>\n' + text;
                             }
                             if (text && !isRawToolCallJson(text)) {
-                                recordKeySuccess(key);
                                 advanceGroqKeyRotation();
                                 return { ok: true, parsedResponse: parseModelText(text), modelUsed: model, provider: 'groq' };
                             }
-                        } else if (response.status === 429 || response.status >= 500) {
-                            recordKeyFailure(key, true);
                         }
                     } catch (error) {
-                        recordKeyFailure(key, false);
                         logUpstreamModelFailure('groq', model, error);
                     }
                 }
@@ -3204,13 +3136,6 @@ async function handler(req, res) {
                 const isDeepRequested = options?.tier === 'deep' || options?.forceReasoning === true || options?.intent === 'deep_reasoning';
                 const isMathTarget = isMathematicalOrQuantitativeQuery(effectiveMsg, { hasImages: Boolean(images?.length) });
                 const isFineGrainedVision = hasImages && visionLane === 'fine_grained_id';
-                const shouldSuppressGeminiReasoning = !isDeepRequested && !isMathTarget && !isFineGrainedVision && (
-                    hasImages ||
-                    options?.minimalThinking === true ||
-                    options?.preferSpeed === true ||
-                    options?.tier === 'instant' ||
-                    ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary', 'fast_explainer'].includes(String(options?.intent || ''))
-                );
                 const effectiveVisionTemp = hasImages
                     ? (isMathTarget ? 0.1 : (isFineGrainedVision ? 0.12 : 0.15))
                     : temp;
@@ -3218,18 +3143,11 @@ async function handler(req, res) {
                     temperature: effectiveVisionTemp,
                     topK: 40,
                     topP: hasImages ? 0.9 : 0.95,
-                    maxOutputTokens: getMaxOutputTokensForGemini(model, maxTokens)
+                    maxOutputTokens: maxTokens
                 };
                 const hasPdfMedia = hasImages && images.some(img => normalizeGeminiMediaMimeType(img?.mimeType, img?.base64) === 'application/pdf');
                 if (hasImages && !hasPdfMedia) {
                     geminiGenConfig.mediaResolution = 'MEDIA_RESOLUTION_HIGH';
-                }
-                if (shouldSuppressGeminiReasoning && supportsGeminiThinking(model)) {
-                    geminiGenConfig.thinkingConfig = { thinkingBudget: 0 };
-                } else if ((isMathTarget || isDeepRequested) && supportsGeminiThinking(model)) {
-                    geminiGenConfig.thinkingConfig = { thinkingBudget: 8192 };
-                } else if (isFineGrainedVision && supportsGeminiThinking(model)) {
-                    geminiGenConfig.thinkingConfig = { thinkingBudget: 1024 };
                 }
                 normalizeGeminiGenerationConfig(model, geminiGenConfig);
                 const geminiBody = {
@@ -3249,8 +3167,7 @@ async function handler(req, res) {
                             body: JSON.stringify(bodyObj)
                         },
                         {
-                            timeoutMs: clampInt(lengthPolicy?.timeoutMs, MODEL_FETCH_TIMEOUT_MS, 1000, MODEL_FETCH_TIMEOUT_MS),
-                            retries: Number.isFinite(Number(lengthPolicy?.retries)) ? Number(lengthPolicy.retries) : FETCH_RETRIES
+                            timeoutMs: clampInt(lengthPolicy?.timeoutMs, MODEL_FETCH_TIMEOUT_MS, 1000, MODEL_FETCH_TIMEOUT_MS)
                         }
                     );
                     let response = await doGeminiRequest(geminiBody);
@@ -3379,10 +3296,8 @@ async function handler(req, res) {
         const routingTier = options?.tier || queryComplexity.tier;
         const speedPreferred = options?.preferSpeed !== undefined ? options.preferSpeed : (routingTier === 'instant' || queryComplexity.preferSpeed);
         const isReasoningQuery = isExplicitReasoningIntent(options?.intent, routingQuery);
-        const isFastSimple = options?.intent === 'fast_simple' || routingTier === 'instant';
-        const reasoningAllowance = isFastSimple ? 0 : REASONING_TOKEN_ALLOWANCE;
-        const targetMaxTokens = clampInt(lengthPolicy?.maxTokens, 65536, 256, 65536);
-        const maxTokens = Math.min(65536, targetMaxTokens + reasoningAllowance);
+        const maxTokens = clampInt(lengthPolicy?.maxTokens, 16384, 128, 65536);
+        options = { ...options, tokenProfile: lengthPolicy?.budgetProfile || { complexity: options?.forceReasoning || options?.tier === 'deep' ? 'deep' : llmComplexityTier || 'standard', responseRequirements: options?.routeDecision?.llmRoute?.responseRequirements } };
 
 
         const failures = [];
@@ -3488,10 +3403,11 @@ async function handler(req, res) {
                         images,
                         temperature: groqTemp,
                         maxTokens,
-                        timeoutMs: clampInt(lengthPolicy?.timeoutMs, STREAM_MODEL_FETCH_TIMEOUT_MS, 1000, STREAM_MODEL_FETCH_TIMEOUT_MS),
+                        timeoutMs: clampInt(lengthPolicy?.timeoutMs, options.tokenProfile.complexity === 'deep' ? 20000 : STREAM_MODEL_FETCH_TIMEOUT_MS, 1000, 20000),
                         onDelta: perModelDelta,
                         options: groqOptions
                     });
+                    if (result?.upstream?.localRejection) { attemptsRemaining++; groqAttempts--; }
                     if (!result?.ok) failures.push(result || {});
                     if (result?.ok && !isRawToolCallJson(result?.text)) {
                         advanceGroqKeyRotation();
@@ -3530,7 +3446,9 @@ async function handler(req, res) {
                     onDelta(delta);
                 };
                 const isDeepOrReasoning = routingTier === 'deep' || isReasoningQuery || options?.forceReasoning === true;
-                const geminiStreamTimeoutMs = (hasImages || (isDeepOrReasoning && supportsGeminiThinking(model)))
+                const geminiStreamTimeoutMs = options.tokenProfile.complexity === 'deep'
+                    ? clampInt(lengthPolicy?.timeoutMs, 20000, STREAM_MODEL_FETCH_TIMEOUT_MS, 20000)
+                    : (hasImages || (isDeepOrReasoning && supportsGeminiThinking(model)))
                     ? clampInt(lengthPolicy?.timeoutMs, 10_000, STREAM_MODEL_FETCH_TIMEOUT_MS, 12_000)
                     : (supportsGeminiThinking(model)
                         ? clampInt(lengthPolicy?.timeoutMs, 8_000, STREAM_MODEL_FETCH_TIMEOUT_MS, 9_000)
@@ -3550,8 +3468,9 @@ async function handler(req, res) {
                     clearTransientModelFailure('gemini', model);
                     return result;
                 }
+                if (result?.upstream?.localRejection) { attemptsRemaining++; geminiAttempts--; }
                 failures.push(result);
-                if (result.status >= 500 || ['AbortError', 'TimeoutError'].includes(result.name)) {
+                if (!result?.upstream?.localRejection && (result.status >= 500 || ['AbortError', 'TimeoutError'].includes(result.name))) {
                     recordTransientModelFailure('gemini', model, result.status || result.name);
                 } else if (result.status && result.status < 500 && result.status !== 404 && result.status !== 410) {
                     clearTransientModelFailure('gemini', model);
@@ -3637,16 +3556,16 @@ async function handler(req, res) {
         const resetIdleTimer = () => {
             if (idleTimer) clearTimeout(idleTimer);
             idleTimer = setTimeout(() => {
-                controller.abort();
+                controller.abort(new DOMException('Model idle timeout.', 'TimeoutError'));
             }, idleChunkTimeoutMs);
         };
 
         let initialTimer = setTimeout(() => {
-            controller.abort();
+            controller.abort(new DOMException('Model first-content timeout.', 'TimeoutError'));
         }, effectiveTimeoutMs);
 
         const ceilingTimer = setTimeout(() => {
-            controller.abort();
+            controller.abort(new DOMException('Model execution timeout.', 'TimeoutError'));
         }, maxStreamDurationMs);
 
         try {
@@ -3677,7 +3596,7 @@ async function handler(req, res) {
             const groqPayload = {
                 model,
                 temperature,
-                max_tokens: getMaxOutputTokensForGroq(model, maxTokens),
+                max_tokens: maxTokens,
                 stream: true,
                 messages
             };
@@ -3689,6 +3608,7 @@ async function handler(req, res) {
                 }
             }
             const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                jarvisBudget: options.tokenProfile,
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -3699,9 +3619,6 @@ async function handler(req, res) {
             });
             if (!response.ok || !response.body) {
                 const status = response?.status;
-                if (status === 401 || status === 429 || (status >= 500 && status < 600)) {
-                    recordKeyFailure(apiKey, status === 429 || status >= 500);
-                }
                 return { ok: false, status: response.status, upstream: await describeUpstreamFailure(response, 'groq', model) };
             }
             let text = '';
@@ -3765,7 +3682,6 @@ async function handler(req, res) {
             if (remainingGroqTail) emitAnswer(remainingGroqTail);
             if (sseError) {
                 const errStatus = Number(sseError?.code || sseError?.status) || 502;
-                recordKeyFailure(apiKey, errStatus === 429 || errStatus >= 500);
                 return { ok: false, status: errStatus };
             }
             let cleanContent = text
@@ -3779,7 +3695,6 @@ async function handler(req, res) {
             const isUnclosedMarkdownFragment = /^[*#_`"']{1,4}[^*#_`"'\n]+$/.test(cleanContent) && cleanContent.length < 60;
             const isToolCallJson = isRawToolCallJson(cleanContent);
             if (cleanContent.length > 0 && !isTruncatedShort && !isUnclosedMarkdownFragment && !isToolCallJson) {
-                recordKeySuccess(apiKey);
                 return {
                     ok: true,
                     provider: 'groq',
@@ -3790,10 +3705,8 @@ async function handler(req, res) {
                 };
             }
             // If the model solely emitted reasoning thoughts or truncated mid-header, cascade to next model
-            recordKeyFailure(apiKey, false);
             return { ok: false };
         } catch (error) {
-            recordKeyFailure(apiKey, false);
             return { ok: false, name: error?.name };
         } finally {
             if (initialTimer) clearTimeout(initialTimer);
@@ -3814,16 +3727,16 @@ async function handler(req, res) {
         const resetIdleTimer = () => {
             if (idleTimer) clearTimeout(idleTimer);
             idleTimer = setTimeout(() => {
-                controller.abort();
+                controller.abort(new DOMException('Model idle timeout.', 'TimeoutError'));
             }, idleChunkTimeoutMs);
         };
 
         let initialTimer = setTimeout(() => {
-            controller.abort();
+            controller.abort(new DOMException('Model first-content timeout.', 'TimeoutError'));
         }, effectiveTimeoutMs);
 
         const ceilingTimer = setTimeout(() => {
-            controller.abort();
+            controller.abort(new DOMException('Model execution timeout.', 'TimeoutError'));
         }, maxStreamDurationMs);
 
         try {
@@ -3869,18 +3782,11 @@ async function handler(req, res) {
                 temperature: effectiveTemp,
                 topK: 40,
                 topP: hasStreamImages ? 0.9 : 0.95,
-                maxOutputTokens: getMaxOutputTokensForGemini(model, maxTokens)
+                maxOutputTokens: maxTokens
             };
             const hasStreamPdf = hasStreamImages && images.some(img => normalizeGeminiMediaMimeType(img?.mimeType, img?.base64) === 'application/pdf');
             if (hasStreamImages && !hasStreamPdf) {
                 generationConfig.mediaResolution = 'MEDIA_RESOLUTION_HIGH';
-            }
-            if (!isReasoning && supportsGeminiThinking(model)) {
-                generationConfig.thinkingConfig = { thinkingBudget: 0 };
-            } else if (isMathStream && supportsGeminiThinking(model)) {
-                generationConfig.thinkingConfig = { thinkingBudget: 8192 };
-            } else if (isFineGrainedVision && supportsGeminiThinking(model)) {
-                generationConfig.thinkingConfig = { thinkingBudget: 1024 };
             }
             normalizeGeminiGenerationConfig(model, generationConfig);
             const reqBody = {
@@ -3906,6 +3812,7 @@ async function handler(req, res) {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     signal: controller.signal,
+                    jarvisBudget: options.tokenProfile,
                     body: JSON.stringify(bodyObj)
                 }
             );
@@ -4516,7 +4423,7 @@ async function handler(req, res) {
         if (!url || !url.startsWith('http')) return '';
         try {
             const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), timeoutMs);
+            const timeout = setTimeout(() => controller.abort(new DOMException('Model timeout.', 'TimeoutError')), timeoutMs);
             const res = await fetch(url, {
                 headers: {
                     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -4948,32 +4855,12 @@ async function handler(req, res) {
         return Array.from(new Set(queries.map(q => q.replace(/\s+/g, ' ').trim()).filter(Boolean))).slice(0, 4);
     }
 
-    async function fetchWithTimeoutRetry(url, init = {}, options = {}) {
+    async function fetchModelWithTimeout(url, init = {}, options = {}) {
         const timeoutMs = clampInt(options.timeoutMs, MODEL_FETCH_TIMEOUT_MS, 1000, 30000);
-        const retries = clampInt(options.retries, FETCH_RETRIES, 0, 3);
-        let lastError = null;
-
-        for (let attempt = 0; attempt <= retries; attempt++) {
-            const timeoutController = new AbortController();
-            const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
-            try {
-                const upstreamSignal = init?.signal;
-                const signal = (upstreamSignal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function')
-                    ? AbortSignal.any([upstreamSignal, timeoutController.signal])
-                    : (upstreamSignal || timeoutController.signal);
-                const response = await fetch(url, {
-                    ...init,
-                    signal
-                });
-                clearTimeout(timeoutId);
-                return response;
-            } catch (error) {
-                clearTimeout(timeoutId);
-                lastError = error;
-                if (attempt >= retries) throw error;
-            }
-        }
-        throw lastError || new Error('fetch_failed');
+        const timeoutSignal = AbortSignal.timeout(timeoutMs);
+        const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
+        // Retry policy and quota correction belong to the shared transport; never nest retries.
+        return fetch(url, { ...init, signal, jarvisBudget: { ...init.jarvisBudget, deadlineAt: Math.min(init.jarvisBudget?.deadlineAt || Infinity, Date.now() + timeoutMs) } });
     }
 
     function isTimeSensitiveInfoRequest(text) {
@@ -5796,7 +5683,8 @@ async function handler(req, res) {
         const groqApiKey = String(options?.customGroqKey || '').trim() || process.env.GROQ_API_KEY || process.env.GROQ_KEY;
         if (groqApiKey) {
             const model = String(process.env.GROQ_QUALITY_MODEL || 'openai/gpt-oss-120b').trim();
-            const response = await fetchWithTimeoutRetry('https://api.groq.com/openai/v1/chat/completions', {
+            const response = await fetchModelWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
+                jarvisBudget: { purpose: 'critic', complexity: 'instant', responseRequirements: { targetOutputTokens: maxTokens, minOutputTokens: 64, reasoningEffort: 'none' } },
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -5808,7 +5696,7 @@ async function handler(req, res) {
                     max_tokens: maxTokens,
                     messages: [{ role: 'user', content: prompt }]
                 })
-            }, { timeoutMs, retries: 0 });
+            }, { timeoutMs });
             if (!response.ok) return '';
             const data = await response.json();
             return String(data?.choices?.[0]?.message?.content || '').trim();
@@ -5817,7 +5705,7 @@ async function handler(req, res) {
         const geminiApiKey = String(options?.customGeminiKey || '').trim() || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
         if (!geminiApiKey) return '';
         const model = String(process.env.GEMINI_QUALITY_MODEL || 'gemini-2.5-flash-lite').trim();
-        const response = await fetchWithTimeoutRetry(
+        const response = await fetchModelWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
             {
                 method: 'POST',
@@ -5830,7 +5718,7 @@ async function handler(req, res) {
                     }
                 })
             },
-            { timeoutMs, retries: 0 }
+            { timeoutMs }
         );
         if (!response.ok) return '';
         const data = await response.json();
@@ -6254,32 +6142,36 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
                 ? preferences.responseStyle
                 : 'balanced');
         const intent = String(options?.intent || '');
+        const budgetProfile = { complexity: options.complexity || 'standard', responseRequirements: options.responseRequirements, responseLength: options.responseLength || preferences.responseLength };
+        const required = responseRequirements(budgetProfile);
+        const completionCap = Math.min(65536, Math.ceil(required.targetOutputTokens * (1 + required.reasoningFraction)) + 128);
 
         if (intent === 'chat_title') {
             return {
                 instruction: 'Return only the final title, no markdown and no explanation.',
-                maxTokens: 120,
+                maxTokens: 256,
+                budgetProfile: { complexity: 'instant', purpose: 'planner', responseRequirements: { targetOutputTokens: 64, minOutputTokens: 16, reasoningEffort: 'none' } },
                 temperature: 0.2,
                 wordSpec: null,
-                timeoutMs: 12000,
-                retries: 0
+                timeoutMs: 12000
             };
         }
-        if (intent === 'fast_simple') {
+        if (intent === 'fast_simple' && required.complexity === 'instant') {
             return {
                 instruction: 'Answer directly and thoroughly in clear Markdown (like ChatGPT or Gemini)—give a direct answer first, then helpful explanation and examples without empty filler.',
-                maxTokens: 65536,
+                maxTokens: completionCap,
+                budgetProfile,
                 temperature: 0.35,
                 wordSpec: null,
-                timeoutMs: 6000,
-                retries: 1
+                timeoutMs: 6000
             };
         }
         const structured = hasStructuredOutputConstraint(clientSystemPrompt, message);
         if (internalSummary || structured) {
             return {
                 instruction: 'Keep output strictly in the requested machine-readable format.',
-                maxTokens: 2000,
+                maxTokens: completionCap,
+                budgetProfile,
                 temperature: resolveResponseTemperature({ message, intent, responseStyle, detail: 'short', structured: true }),
                 wordSpec: null
             };
@@ -6299,7 +6191,8 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
             const maxTokens = clampInt(Math.round(wordSpec.maxWords * 2.6 + 400), 4000, 600, 16000);
             return {
                 instruction,
-                maxTokens,
+                maxTokens: Math.ceil(maxTokens * (1 + required.reasoningFraction)) + 128,
+                budgetProfile: { ...budgetProfile, responseRequirements: { ...budgetProfile.responseRequirements, targetOutputTokens: maxTokens } },
                 temperature: resolveResponseTemperature({
                     message,
                     intent,
@@ -6313,11 +6206,11 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
         if (intent === 'fast_explainer') {
             return {
                 instruction: 'Explain clearly and thoroughly like ChatGPT or Gemini: give a clear overview, key concepts, how it works, and practical examples in clean Markdown.',
-                maxTokens: 65536,
+                maxTokens: completionCap,
+                budgetProfile,
                 temperature: resolveResponseTemperature({ message, intent, responseStyle, detail: 'detailed' }),
                 wordSpec: null,
-                timeoutMs: 15000,
-                retries: 0
+                timeoutMs: 15000
             };
         }
 
@@ -6329,7 +6222,8 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
         if (isRecipeGenerationRequest(message)) {
             return {
                 instruction: 'User asked for a recipe. Provide the complete recipe with all required sections and finish every step cleanly. Keep it concise but do not truncate the final cooking/resting step.',
-                maxTokens: 16000,
+                maxTokens: completionCap,
+                budgetProfile,
                 temperature,
                 wordSpec: null
             };
@@ -6337,7 +6231,8 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
         if (isLongTravelPlanningRequest(message)) {
             return {
                 instruction: 'User asked for a substantial travel plan. Provide the full itinerary without truncating: use clear day-by-day sections, practical timing, transit, food guidance, and concise bullets for each stop.',
-                maxTokens: 32768,
+                maxTokens: completionCap,
+                budgetProfile,
                 temperature,
                 wordSpec: null
             };
@@ -6345,7 +6240,8 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
         if (detail === 'detailed') {
             return {
                 instruction: 'User asked for detail. Provide a thorough, well-structured explanation (like ChatGPT or Gemini) with clear sections, examples, and full depth.',
-                maxTokens: 65536,
+                maxTokens: completionCap,
+                budgetProfile,
                 temperature,
                 wordSpec: null
             };
@@ -6353,14 +6249,16 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
         if (detail === 'short') {
             return {
                 instruction: 'Keep the response brief and direct.',
-                maxTokens: 4000,
+                maxTokens: completionCap,
+                budgetProfile,
                 temperature,
                 wordSpec: null
             };
         }
         return {
             instruction: 'Provide a complete, well-structured explanation (like ChatGPT or Gemini) with enough depth, clear sections, examples, and key takeaways to fully satisfy the question. Finish all sections, lists, and steps cleanly - do not stop mid-thought or mid-list.',
-            maxTokens: 65536,
+            maxTokens: completionCap,
+                budgetProfile,
             temperature,
             wordSpec: null
         };

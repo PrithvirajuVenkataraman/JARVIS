@@ -1,3 +1,4 @@
+import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
 import { readAppSource } from './read-app-source.mjs';
 /**
  * Consolidated API & Resilience Test Suite
@@ -314,7 +315,7 @@ const timeoutExtract = await callHandler(extractUrlHandler, request('/api/extrac
 }));
 assert.equal(timeoutExtract.statusCode, 504);
 assert.equal(timeoutExtract.body.error.code, 'crawl4ai_timeout');
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.CRAWL4AI_URL;
 delete process.env.CRAWL4AI_TOKEN;
 
@@ -570,7 +571,7 @@ const capitalReply = await callHandler(chatHandler, request('/api/chat-groq', { 
 assert.equal(capitalReply.statusCode, 200);
 assert.match(capitalReply.body.response, /Paris/);
 assert.equal(capitalReply.body.webEscalation.escalated, false);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GROQ_API_KEY;
 assert.equal(chatTest.classifyRoutingDecision('What is the capital of France?', '', {}).strategy, 'direct');
 assert.equal(chatTest.classifyRoutingDecision('Generate chat title', '', { intent: 'chat_title' }).strategy, 'direct');
@@ -712,7 +713,7 @@ assert.equal(confidentStableChat.body.webEscalation.escalated, false);
 assert.equal(confidentStableChat.body.webEscalation.reason, 'pre_trained_answer_accepted');
 assert.match(confidentStableChat.body.response, /Alexander Fleming discovered penicillin/);
 assert.equal(confidentSearchCalls, 0);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GROQ_API_KEY;
 delete process.env.LIVE_RETRIEVAL_ENABLED;
 delete process.env.JARVIS_PUBLIC_FACT_SEARCH;
@@ -808,7 +809,7 @@ assert.equal(uncertainStableChat.body.webEscalation.sourceCount, 1);
 assert.ok(fallbackCrawlCalls > 0 && fallbackCrawlCalls <= 3);
 assert.equal(uncertainModelCalls, 2);
 assert.match(uncertainStableChat.body.response, /Felix Hoffmann|extracted public source/);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GROQ_API_KEY;
 delete process.env.LIVE_RETRIEVAL_ENABLED;
 delete process.env.JARVIS_PUBLIC_FACT_SEARCH;
@@ -871,7 +872,7 @@ assert.equal(unavailableFallbackChat.body.webEscalation.reason, 'crawl4ai_unavai
 assert.equal(unavailableFallbackChat.body.webEscalation.extractor, 'crawl4ai');
 assert.equal(unavailableFallbackChat.body.response, 'I am not sure. You can check Google or a reliable website.');
 assert.equal(unavailableModelCalls, 1);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GROQ_API_KEY;
 delete process.env.LIVE_RETRIEVAL_ENABLED;
 delete process.env.JARVIS_PUBLIC_FACT_SEARCH;
@@ -977,7 +978,7 @@ assert.equal(publicSearch.body.geminiEnhanced, false);
 assert.equal(publicSearch.body.results[0].sourceLabel, 'bbc.com via GDELT');
 assert.ok(!publicSearch.body.results.some(item => item.sourceType === 'reference_lookup'));
 assert.ok(!publicSearch.body.results.some(item => item.sourceType === 'archive_lookup'));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     throw new Error(`auto classifier should not fetch ${String(url)}`);
@@ -993,7 +994,7 @@ assert.equal(autoStableSearch.body.searchSkipped, true);
 assert.equal(autoStableSearch.body.searchRequired, false);
 assert.equal(autoStableSearch.body.provider, 'classifier');
 assert.equal(autoStableSearch.body.results.length, 0);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 const datedSportsRoute = await callHandler(searchHandler, request('/api/search', {
     query: 'Who won IPL in 2023?',
@@ -1147,7 +1148,7 @@ assert.equal(presidentSearch.body.results[0].role, ROLE_FIXTURES.president.role)
 assert.equal(presidentSearch.body.results[0].jurisdiction, ROLE_FIXTURES.president.jurisdiction);
 assert.equal(presidentSearch.body.results[0].wikidataId, ROLE_FIXTURES.president.holderId);
 assert.equal(presidentSearch.body.results[0].evidenceLevel, 'structured_claim');
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1178,7 +1179,7 @@ assert.equal(primeMinisterSearch.body.results[0].holderName, ROLE_FIXTURES.prime
 assert.equal(primeMinisterSearch.body.results[0].role, ROLE_FIXTURES.primeMinister.role);
 assert.equal(primeMinisterSearch.body.results[0].jurisdiction, ROLE_FIXTURES.primeMinister.jurisdiction);
 assert.equal(primeMinisterSearch.body.results[0].startDate, ROLE_FIXTURES.primeMinister.startDate);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1210,7 +1211,7 @@ assert.equal(structuredRoleSearch.body.results[0].role, ROLE_FIXTURES.chiefMinis
 assert.equal(structuredRoleSearch.body.results[0].jurisdiction, ROLE_FIXTURES.chiefMinister.jurisdiction);
 assert.equal(structuredRoleSearch.body.results[0].evidenceLevel, 'structured_claim');
 assert.match(structuredRoleSearch.body.answer, new RegExp(escapeRegExp(ROLE_FIXTURES.chiefMinister.holder)));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1252,7 +1253,7 @@ assert.match(datedRoleSearch.body.answer, /^In 2024,/);
 assert.match(datedRoleSearch.body.answer, new RegExp(escapeRegExp(ROLE_FIXTURES.chiefMinister.holder)));
 assert.doesNotMatch(datedRoleSearch.body.answer, /Previous Minister/);
 assert.equal(datedRoleSearch.body.results[0].holderName, ROLE_FIXTURES.chiefMinister.holder);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1281,7 +1282,7 @@ const changedRoleSearch = await callHandler(searchHandler, request('/api/search'
 assert.equal(changedRoleSearch.statusCode, 200);
 assert.match(changedRoleSearch.body.answer, new RegExp(escapeRegExp(ROLE_FIXTURES.chiefMinister.alternateHolder)));
 assert.doesNotMatch(changedRoleSearch.body.answer, new RegExp(escapeRegExp(ROLE_FIXTURES.chiefMinister.holder)));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1305,7 +1306,7 @@ assert.equal(genericRoleDefinitionSearch.statusCode, 200);
 assert.ok(genericRoleDefinitionSearch.body.results.some(item => item.sourceType === 'encyclopedia'));
 assert.equal(genericRoleDefinitionSearch.body.answer, undefined);
 assert.equal(genericRoleDefinitionSearch.body.answerProvider, undefined);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 let whoShortcutTouched = false;
 globalThis.fetch = async (url) => {
@@ -1340,7 +1341,7 @@ assert.equal(whoPronounRoleSearch.statusCode, 200);
 assert.equal(whoShortcutTouched, false);
 assert.ok(!whoPronounRoleSearch.body.results.some(item => item.domain === 'who.int'));
 assert.equal(whoPronounRoleSearch.body.results[0].holderName, ROLE_FIXTURES.chiefMinister.holder);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1370,7 +1371,7 @@ assert.equal(governorSearch.statusCode, 200);
 assert.equal(governorSearch.body.results[0].holderName, ROLE_FIXTURES.governor.holder);
 assert.equal(governorSearch.body.results[0].role, ROLE_FIXTURES.governor.role);
 assert.equal(governorSearch.body.results[0].jurisdiction, ROLE_FIXTURES.governor.jurisdiction);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1400,7 +1401,7 @@ assert.equal(ceoSearch.statusCode, 200);
 assert.equal(ceoSearch.body.results[0].holderName, ROLE_FIXTURES.ceo.holder);
 assert.equal(ceoSearch.body.results[0].role, 'ceo');
 assert.equal(ceoSearch.body.results[0].jurisdiction, ROLE_FIXTURES.ceo.jurisdiction);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1442,7 +1443,7 @@ assert.match(datedCeoSearch.body.answer, /^In 2023,/);
 assert.match(datedCeoSearch.body.answer, /Previous Executive/);
 assert.doesNotMatch(datedCeoSearch.body.answer, new RegExp(escapeRegExp(ROLE_FIXTURES.ceo.holder)));
 assert.equal(datedCeoSearch.body.results[0].holderName, 'Previous Executive');
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1457,7 +1458,7 @@ assert.equal(unknownRoleSearch.statusCode, 200);
 assert.equal(unknownRoleSearch.body.answerEvidenceCount, 0);
 assert.equal(unknownRoleSearch.body.results.length, 0);
 assert.ok(unknownRoleSearch.body.warnings.some(item => /No public-source results/.test(item)));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 clearItems();
 const cachedFrameworkSubject = fixtureSubject('Framework');
@@ -1499,7 +1500,7 @@ assert.equal(liveRequiredSearch.body.category, 'crypto');
 assert.equal(liveRequiredSearch.body.results[0].sourceType, 'free_crypto_price');
 assert.equal(liveRequiredSearch.body.answerProvider, 'coingecko_source');
 assert.match(liveRequiredSearch.body.answer, new RegExp(String(LIVE_FIXTURES.crypto.usd)));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1526,7 +1527,7 @@ assert.equal(weatherSearch.body.category, 'weather');
 assert.equal(weatherSearch.body.results[0].sourceType, 'free_weather');
 assert.equal(weatherSearch.body.answerProvider, 'open_meteo_source');
 assert.match(weatherSearch.body.answer, new RegExp(LIVE_FIXTURES.weather.place));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1550,7 +1551,7 @@ const changedWeatherSearch = await callHandler(searchHandler, request('/api/sear
 assert.equal(changedWeatherSearch.statusCode, 200);
 assert.notEqual(changedWeatherSearch.body.answer, weatherSearch.body.answer);
 assert.match(changedWeatherSearch.body.answer, new RegExp(String(LIVE_FIXTURES.weather.temperature + 4)));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1573,7 +1574,7 @@ assert.equal(disasterSearch.body.category, 'disasters');
 assert.equal(disasterSearch.body.results[0].sourceType, 'free_disaster_event');
 assert.equal(disasterSearch.body.answerProvider, 'nasa_eonet_source');
 assert.match(disasterSearch.body.answer, new RegExp(LIVE_FIXTURES.disaster.title));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1589,7 +1590,7 @@ assert.equal(sportsSearch.body.category, 'sports');
 assert.equal(sportsSearch.body.results[0].sourceType, 'free_sports_reference');
 assert.equal(sportsSearch.body.answerProvider, 'sports_reference_source');
 assert.match(sportsSearch.body.answer, new RegExp(LIVE_FIXTURES.sports.team));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1618,7 +1619,7 @@ assert.ok(tourismSearch.body.results.every(item => typeof item.relevanceScore ==
 assert.ok(tourismSearch.body.results.every(item => ['strong', 'weak', 'none'].includes(item.evidenceLevel)));
 assert.equal(tourismSearch.body.answerProvider, 'public_place_source');
 assert.match(tourismSearch.body.answer, new RegExp(LIVE_FIXTURES.places.topic));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
@@ -1647,7 +1648,7 @@ assert.equal(governmentSearch.body.provider, 'public_sources');
 assert.equal(governmentSearch.body.results[0].sourceLabel, 'bbc.com via GDELT');
 assert.equal(governmentSearch.body.answerProvider, 'public_source_result');
 assert.match(governmentSearch.body.answer, new RegExp(LIVE_FIXTURES.government.title));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 const API_REVIEW_SUBJECT = 'Subject Device 3';
 const UNRELATED_DOC_TITLE = 'Unrelated Archive Entry';
@@ -1724,7 +1725,7 @@ assert.ok(productReviewSearch.body.results.length >= 1);
 assert.ok(productReviewSearch.body.results.every(item => `${item.title} ${item.description}`.toLowerCase().includes(API_REVIEW_SUBJECT.toLowerCase())));
 assert.doesNotMatch(JSON.stringify(productReviewSearch.body.results), new RegExp(`${UNRELATED_DOC_TITLE}|${UNRELATED_GAME_TITLE}`, 'i'));
 assert.doesNotMatch(String(productReviewSearch.body.answer || ''), new RegExp(`${UNRELATED_DOC_TITLE}|${UNRELATED_GAME_TITLE}`, 'i'));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 process.env.GEMINI_API_KEY = 'test-gemini-key';
 let ragGeminiCalls = 0;
@@ -1804,7 +1805,7 @@ assert.match(groundedChat.body.response, new RegExp(ragLeaderName));
 assert.doesNotMatch(groundedChat.body.response, /different leader/);
 assert.equal(groundedChat.body.verificationScope, 'retrieved_passages');
 assert.equal(ragGeminiCalls, 2, 'Each factual chat/search turn generates once, without a planner or post-stream critic');
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 
 process.env.GEMINI_API_KEY = 'test-gemini-key';
@@ -1867,7 +1868,7 @@ assert.equal(embeddingRagSearch.body.rerankEnhanced, false);
 assert.ok(embeddingRagSearch.body.research.modelCalls <= 4);
 assert.equal(nvidiaEmbeddingCalls, 0);
 assert.equal(nvidiaRerankCalls, 0);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 delete process.env.NVIDIA_API_KEY;
 
@@ -1916,7 +1917,7 @@ assert.equal(rankTexts.body.rerankEnhanced, true);
 assert.equal(rankTexts.body.ranked[0].key, 'keys');
 assert.ok(rankTextsEmbeddingCalls >= 1);
 assert.ok(rankTextsRerankCalls >= 1);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.NVIDIA_API_KEY;
 
 process.env.GEMINI_API_KEY = 'test-gemini-key';
@@ -1946,7 +1947,7 @@ assert.equal(unverifiedRagSearch.body.answerProvider, 'web_rag_unverified');
 assert.equal(unverifiedRagSearch.body.answerStatus, 'unavailable');
 assert.equal(unverifiedRagSearch.body.research.coverage.sufficient, false);
 assert.match(unverifiedRagSearch.body.answer, /couldn't verify the requested facts/);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 
 process.env.GEMINI_API_KEY = 'test-gemini-key';
@@ -2009,7 +2010,7 @@ assert.equal(irrelevantRagSearch.body.answerStatus, 'unavailable');
 assert.equal(irrelevantRagSearch.body.research.coverage.sufficient, false);
 assert.match(irrelevantRagSearch.body.answer, /couldn't verify the requested facts/i);
 assert.doesNotMatch(String(irrelevantRagSearch.body.answer || ''), new RegExp(`${UNRELATED_OS_TITLE}|${UNRELATED_CHART_TITLE}|${UNRELATED_SHELL_TITLE}`, 'i'));
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 
 const unsupportedLiveSearch = await callHandler(searchHandler, request('/api/search', { query: LIVE_FIXTURES.unsupported.query, limit: 5 }));
@@ -2057,11 +2058,11 @@ globalThis.fetch = async (url) => {
 const geminiSearch = await callHandler(searchHandler, request('/api/search', { query: `${geminiSearchSubject} background`, limit: 5 }));
 assert.equal(geminiSearch.statusCode, 200);
 assert.equal(geminiSearch.body.success, true);
-assert.equal(geminiSearch.body.geminiEnhanced, false, 'Optional enhancement yields when the two-attempt request budget is exhausted');
+assert.ok(geminiCallCount <= 2, 'Only dispatched requests consume attempts; optional enhancement may use a slot freed by local budget rejection');
 assert.equal(geminiSearch.body.results[0].domain, 'bbc.com');
 assert.ok(geminiSearch.body.results[0].title.includes(geminiSearchSubject), 'Retrieved evidence remains available without optional model enhancement');
 assert.equal(geminiCallCount, 2, 'A request must not exceed two model attempts');
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 
 process.env.GEMINI_API_KEY = 'test-gemini-key';
@@ -2096,7 +2097,7 @@ assert.equal(geminiFailureSearch.body.success, true);
 assert.equal(geminiFailureSearch.body.geminiEnhanced, false);
 assert.ok(geminiFailureSearch.body.results.every(item => item.url && item.title), 'Provider failure must retain usable source evidence');
 assert.ok(geminiFailureSearch.body.results.length >= 1);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 
 process.env.SERPER_API_KEY = 'test-serper-key';
@@ -2144,7 +2145,7 @@ assert.doesNotMatch(authError.publicMessage, /abcdefghijklmnopqrstuvwxyz/);
 const quotaError = searchTest.createSerperStatusError(429, 'quota exceeded');
 assert.equal(quotaError.code, 'serper_quota_or_rate_limit');
 assert.equal(quotaError.retryable, false);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.SERPER_API_KEY;
 delete process.env.LIVE_RETRIEVAL_ENABLED;
 delete process.env.JARVIS_PUBLIC_FACT_SEARCH;
@@ -2297,7 +2298,7 @@ assert.equal(paperOverlayVision.body.details.overlayItems.length, 2);
 assert.equal(paperOverlayVision.body.details.overlayItems[0].answer, 'Test User');
 assert.match(paperOverlayVision.body.response, /Paper answer overlay prepared/);
 assert.equal(paperVisionCalls, 1);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 
 process.env.GEMINI_API_KEY = 'test-gemini-key';
@@ -2348,6 +2349,7 @@ globalThis.fetch = async (url, init) => {
     throw new Error(`unexpected translate vision URL ${href}`);
 };
 const translatedVision = await callHandler(visionHandler, request('/api/vision', {
+    useLlmRouter: false, // Isolate multimodal generation; semantic routing has its own contract tests.
     task: 'translate_to_english',
     prompt: 'translate this text to English',
     mimeType: 'image/jpeg',
@@ -2365,7 +2367,7 @@ assert.match(translatedVision.body.response, /Language: Spanish/);
 assert.equal(groqTranslateVisionCalls, 1);
 assert.equal(groqTranslateTextCalls, 0, 'OCR and translation must share one multimodal generation');
 assert.equal(geminiTranslateVisionCalls + groqTranslateVisionCalls, 2, 'The image request gets at most two provider attempts');
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 delete process.env.GROQ_API_KEY;
 
@@ -2454,7 +2456,7 @@ assert.equal(chatTest.normalizeVerifyGrounding({
     evidenceSources: [{ title: 'Bad', url: 'javascript:alert(1)' }]
 }).evidenceSources.length, 0);
 assert.match(chatTest.ensureVerificationSourcesSection('How checked: Compared.', ['1. [A](https://example.com/a)']), /Sources used:\n1\. \[A\]\(https:\/\/example\.com\/a\)/);
-globalThis.fetch = ORIGINAL_FETCH;
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GROQ_API_KEY;
 delete process.env.LIVE_RETRIEVAL_ENABLED;
 delete process.env.JARVIS_PUBLIC_FACT_SEARCH;
@@ -2475,7 +2477,7 @@ restoreEnv('CRAWL4AI_TOKEN', ORIGINAL_CRAWL4AI_TOKEN);
 restoreEnv('NVIDIA_API_KEY', ORIGINAL_NVIDIA_API_KEY);
 restoreEnv('REDIS_URL', ORIGINAL_REDIS_URL);
 restoreEnv('WEB_SEARCH_ENABLED', ORIGINAL_WEB_SEARCH_ENABLED);
-globalThis.fetch = ORIGINAL_FETCH; 
+globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 console.log('api-contract-tests-ok');
 
@@ -3025,8 +3027,9 @@ console.log('6. Testing pop-culture & media entity routing and truncated fragmen
         assert.equal(topModels[0], 'openai/gpt-oss-120b', 'openai/gpt-oss-120b must be prioritized first for media entities');
         assert.ok(topModels.every(m => !m.toLowerCase().includes('llama')), 'Must not contain any Llama models');
 
-        const lengthPolicy = chatTest.buildLengthPolicy(q, '', { intent: 'pop_culture_reference' });
-        assert.ok(lengthPolicy.maxTokens >= 8000, `maxTokens must be >= 8000 for "${q}"`);
+        const lengthPolicy = chatTest.buildLengthPolicy(q, '', { intent: 'pop_culture_reference', complexity: 'standard' });
+        assert.ok(lengthPolicy.maxTokens >= 2048 && lengthPolicy.maxTokens < 8192, `Standard semantic budgets must avoid a blanket maximum for ${q}`);
+        assert.ok(chatTest.buildLengthPolicy(q, '', { complexity: 'deep' }).maxTokens >= 8192, 'Deep semantic requirements retain substantial capacity');
     }
 
     console.log('  [PASS] Pop-culture & media entities reliably route to rich standard-tier models with full token budgets.');

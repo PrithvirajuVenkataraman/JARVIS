@@ -1,3 +1,4 @@
+import { withRequestLifecycle } from './_lib/request-lifecycle.js';
 export const config = { maxDuration: 60 };
 
 import { applyApiSecurity, unsealSecret, isTrustedVercelBlobUrl } from './_lib/security.js';
@@ -411,4 +412,4 @@ export function createIngestAttachmentHandler(ops = {}) {
     };
 }
 
-export default createIngestAttachmentHandler();
+export default withRequestLifecycle(createIngestAttachmentHandler());

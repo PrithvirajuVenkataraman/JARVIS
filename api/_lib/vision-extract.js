@@ -249,7 +249,7 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
                 body: JSON.stringify({
                     model,
                     temperature: 0.1,
-                    max_tokens: 2500,
+                    max_tokens: 16384,
                     messages: [{
                         role: 'user',
                         content: [
@@ -330,6 +330,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                 }
                 if (!response.ok) {
                     failures.push({ status: response.status });
+                    if (response.headers?.get('x-jarvis-local-rejection') === 'true') continue;
                     if (retryOnNonAuthFailure || allowCompatibilityRetry) continue;
                     return '';
                 }
@@ -349,7 +350,7 @@ async function fetchWithTimeout(url, init = {}) {
     const { timeoutMs: _discard, ...fetchInit } = init;
     try {
         const signal = fetchInit.signal ? AbortSignal.any([fetchInit.signal, controller.signal]) : controller.signal;
-        return await fetch(url, { ...fetchInit, signal });
+        return await fetch(url, { ...fetchInit, signal, jarvisBudget: { purpose: 'extraction', responseRequirements: { targetOutputTokens: 8192, minOutputTokens: 256, reasoningEffort: 'none', reasoningFraction: 0 } } });
     } finally {
         clearTimeout(timeout);
     }
