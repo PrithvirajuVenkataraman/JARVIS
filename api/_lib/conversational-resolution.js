@@ -4,40 +4,52 @@ import { scanDlp } from '../../app/dlp-engine.js';
 import { getDomainTrustDelta, isScraperOrContentFarm } from './domain-trust-registry.js';
 import { computeEvidenceGroundingScore } from './entity-verifier.js';
 import { searchDuckDuckGoHtml } from './free-live/providers.js';
-import { inspectInputSafety } from './safety-guard.js';
+import { isPublicWebUrl } from './public-web-url.js';
+import { inspectInputSafety, isBlockedSafetyDomain } from './safety-guard.js';
 
-const terms = text => (String(text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || []);
-const includesLabel = (text, label) => {
-    const labelTerms = terms(label);
-    const contentTerms = new Set(terms(text));
-    return labelTerms.length > 0 && labelTerms.every(term => contentTerms.has(term));
-};
+const normalizedPhrase = text => (String(text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || []).join(' ');
+const containsPhrase = (text, phrase) => Boolean(phrase) && ` ${text} `.includes(` ${phrase} `);
 
 export async function buildClarification({ route, original, pending, history = [], webAllowed, signal, retainAttachments }, lookup = searchDuckDuckGoHtml) {
-    const labels = (route?.clarificationOptions || []).filter(label =>
+    const proposed = route?.clarificationOptions || [];
+    const labels = proposed.filter(label =>
         inspectInputSafety(label, { channel: 'chat' }).safe && scanDlp(label).decision === 'ALLOW');
     const supplied = history.filter(item => item.role === 'user').map(item => item.text || item.content || '');
-    const supportingText = [original, ...supplied];
+    const supportingText = [original, pending?.original, ...supplied].map(normalizedPhrase);
+    const contextualQuery = pending?.original ? `${pending.original.slice(0, 3000)}\n${original.slice(0, 1000)}` : original.slice(0, 4000);
     const signalForLookup = AbortSignal.any([AbortSignal.timeout(1600), ...(signal ? [signal] : [])]);
     const candidates = labels.length ? (await Promise.all(labels.map(async (label, index) => {
         const id = `option-${index + 1}`;
-        if (supportingText.some(text => includesLabel(text, label))) return { id, label, score: 2 };
+        const phrase = normalizedPhrase(label);
+        if (!phrase) return null;
+        if (supportingText.some(text => containsPhrase(text, phrase))) return { id, label, evidenceOrder: 0, score: 0 };
         if (!webAllowed) return null;
         try {
             const results = await lookup(label, { limit: 4, timeoutMs: 1400, signal: signalForLookup });
-            const matches = results.filter(item => !isScraperOrContentFarm(item.domain, item.url) && includesLabel(item.title, label))
-                .map(item => ({ item, score: getDomainTrustDelta(item.domain, item.url) + computeEvidenceGroundingScore(label, [{ text: item.title }]).score }))
-                .sort((a, b) => b.score - a.score);
+            const matches = [];
+            for (const item of results) {
+                if (!containsPhrase(normalizedPhrase(item.title), phrase) || !isPublicWebUrl(item.url) || isBlockedSafetyDomain(item.url)) continue;
+                const domain = new URL(item.url).hostname;
+                if (isScraperOrContentFarm(domain, item.url)) continue;
+                const similarity = computeEvidenceGroundingScore(contextualQuery, [{ text: item.title }]).score;
+                matches.push({ item, score: getDomainTrustDelta(domain, item.url) + similarity });
+            }
+            matches.sort((a, b) => b.score - a.score);
             const match = matches[0];
             if (!match) return null;
             const title = match.item.title.trim();
-            const detail = terms(title).join(' ') !== terms(label).join(' ') && scanDlp(title).decision === 'ALLOW' ? title : '';
-            return { id, label, detail, score: match.score };
+            const detail = normalizedPhrase(title) !== phrase && scanDlp(title).decision === 'ALLOW' ? title : '';
+            return { id, label, detail, evidenceOrder: 1, score: match.score };
         } catch { return null; }
-    }))).filter(Boolean).sort((a, b) => b.score - a.score) : pending?.candidates || [];
+    }))).filter(Boolean).sort((a, b) => a.evidenceOrder - b.evidenceOrder || b.score - a.score) : pending?.candidates || [];
+    const proposedQuestion = scanDlp(route?.clarification || '', { redactCredentials: true }).sanitizedText;
+    const unverifiedMention = proposed.some(label => containsPhrase(normalizedPhrase(proposedQuestion), normalizedPhrase(label)) &&
+        !candidates.some(candidate => candidate.label === label));
+    const needsSafeQuestion = unverifiedMention || (proposed.length > 0 && candidates.length === 0);
+    const fallbackQuestion = candidates.length ? 'Which option matches what you mean?' : 'What detail would identify the subject you mean?';
     return normalizeClarification({
         id: randomUUID(), original: pending?.original || original, intent: pending?.intent || route?.intent,
-        question: route?.clarification || 'What detail would identify the subject you mean?', candidates,
+        question: needsSafeQuestion ? fallbackQuestion : proposedQuestion || fallbackQuestion, candidates,
         retainAttachments: pending?.retainAttachments || retainAttachments, createdAt: Date.now()
     });
 }

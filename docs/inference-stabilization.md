@@ -38,6 +38,25 @@ The shipped default remains `managed`. Use `native` in an isolated Vercel Previe
 
 Run `npm run check`, `npm run build` and `npm run test:browser` from a locked install. Browser tests use synthetic provider responses and audio tracks. Windows WebKit without a Web Audio stream destination exercises the static fallback. Mobile viewport and touch emulation cover layout and interaction. Physical iOS and Android microphones and the current provider catalogs still need independent verification.
 
+### Deployment verification
+
+Commit `2be95d7` passed both connected Vercel deployment checks. The deployed frontend passed six clarification checks at 390px and 1280px across Chromium, Firefox, and WebKit. These checks load the real shell and assets. The browser intercepts answer and title requests so they consume no inference quota.
+
+Repeat the deployed frontend checks in PowerShell after installing the Playwright engines.
+
+```powershell
+$env:PLAYWRIGHT_BROWSERS_PATH = '0'
+$env:JARVIS_BROWSER_DEPLOYED_URL = 'https://jarvisjr.vercel.app/'
+npx playwright test tests/browser/clarification.spec.js
+Remove-Item Env:JARVIS_BROWSER_DEPLOYED_URL
+```
+
+The isolated verification branch also tightens candidate evidence. Titles must contain the candidate phrase and come from an eligible public URL. User-provided names rank ahead of search proposals. When a proposed name lacks support, the question asks for a distinguishing detail or presents only the supported options. The deployed frontend check exercises the previous production build. The new server-side matching behavior is covered by local regression tests.
+
+The verification branch passed the production build and 580 deterministic tests. Two tests that require optional camera files were skipped. The browser checks passed both locally and on the deployment, six per environment, with no uncaught page errors.
+
+The semantic evaluation passed four offline cases for provider fallback, invalid structured output, prompt injection and quota exhaustion. The sixteen cases requiring live providers were skipped because no provider credentials were configured in the workspace. Live A/B/C quality and production routing distribution still require comparable runs with verified free-tier credentials.
+
 ## Files
 
 - Server routing and inference in `api/chat-groq.js`, `api/_lib/llm-router.js`, `api/_lib/conversational-resolution.js`, `api/_lib/factual-answer.js`, `api/_lib/research-engine.js`, `api/_lib/provider-transport.js` and `api/_lib/token-budget.js`.

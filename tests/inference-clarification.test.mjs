@@ -78,7 +78,12 @@ test('clarification only presents supported candidates and never looks up privat
         original, route: { intent: 'historical comparison', clarification: 'Which encounter do you mean?',
             clarificationOptions: [ceylon, 'Nautilus of Atlantis', 'person@example.com'] },
         webAllowed: true
-    }, async label => { lookups.push(label); return label === ceylon ? [{ title: ceylon }] : []; });
+    }, async label => {
+        lookups.push(label);
+        return label === ceylon
+            ? [{ title: ceylon, url: 'https://www.awm.gov.au/collection/RELAWM12275' }]
+            : [{ title: 'The Nautilus was a fictional submarine, independent of accounts of Atlantis', url: 'https://www.navy.gov.au/history' }];
+    });
     assert.deepEqual(pending.candidates.map(item => item.label), [ceylon]);
     assert.deepEqual(lookups, [ceylon, 'Nautilus of Atlantis']);
     const route = { source: 'llm_router', interpretation: { action: 'select', candidateId: pending.candidates[0].id } };
@@ -91,6 +96,43 @@ test('clarification only presents supported candidates and never looks up privat
     const stored = structuredClone([{ role: 'assistant', ...clarificationMetadata({ clarification: pending }) }]);
     assert.equal(clarificationFromHistory(stored).id, pending.id);
     assert.equal(clarificationFromHistory([...stored, { role: 'assistant', text: 'Resolved.' }]), null);
+});
+
+test('clarification requires the supported entity phrase from a public source or the user', async () => {
+    const input = {
+        original: 'Which museum displays the Ceylon maps near the Emden exhibit?',
+        route: { clarification: 'Do you mean the Emden Ceylon Museum or SMS Emden (1908)?', clarificationOptions: ['Emden Ceylon Museum', 'SMS Emden (1908)', 'Moon Archive'] },
+        history: [{ role: 'assistant', text: 'The Moon Archive is fictional.' }],
+        webAllowed: true
+    };
+    const results = {
+        'Emden Ceylon Museum': [{ title: 'The Emden exhibit at a museum in Ceylon', url: 'https://www.navy.gov.au/history' }],
+        'SMS Emden (1908)': [{ title: 'SMS Emden — 1908 records', url: 'https://www.navy.gov.au/history' }],
+        'Moon Archive': [{ title: 'Moon Archive', url: 'http://127.0.0.1/archive' }]
+    };
+    const pending = await buildClarification(input, async label => results[label]);
+    assert.deepEqual(pending.candidates.map(item => [item.label, item.detail]), [['SMS Emden (1908)', 'SMS Emden — 1908 records']]);
+    assert.equal(pending.question, 'Which option matches what you mean?');
+    const unsupported = await buildClarification({ ...input, webAllowed: false });
+    assert.deepEqual(unsupported.candidates, []);
+    assert.equal(unsupported.question, 'What detail would identify the subject you mean?');
+
+    const narrowed = await buildClarification({
+        ...input, original: 'The World War I cruiser.', pending: { ...pending, original: 'Explain SMS Emden (1908).' }, webAllowed: false,
+        route: { ...input.route, clarificationOptions: ['SMS Emden (1908)'] }
+    });
+    assert.equal(narrowed.original, 'Explain SMS Emden (1908).');
+    assert.equal(narrowed.candidates[0].label, 'SMS Emden (1908)');
+});
+
+test('a name grounded in the user’s conversation ranks ahead of a web proposal', async () => {
+    const pending = await buildClarification({
+        original: 'Compare the two ships.',
+        history: [{ role: 'user', text: 'One is Emden (1925).' }],
+        route: { clarificationOptions: ['SMS Emden (1908)', 'Emden (1925)'] },
+        webAllowed: true
+    }, async () => [{ title: 'SMS Emden 1908', url: 'https://www.navy.gov.au/history' }]);
+    assert.deepEqual(pending.candidates.map(item => item.label), ['Emden (1925)', 'SMS Emden (1908)']);
 });
 
 test('chat handler streams a clarification, accepts a typed confirmation and binds the original task', async t => {
