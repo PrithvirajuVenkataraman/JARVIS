@@ -12,11 +12,11 @@ import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
-import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, allowGenerationAttempts, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates } from './_lib/request-lifecycle.js';
+import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, currentRequestCompletion, allowGenerationAttempts, allowAnswerContinuation, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates } from './_lib/request-lifecycle.js';
 import { answerInferenceMode, responseRequirements } from './_lib/token-budget.js';
 export const config = { maxDuration: 60 };
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
-import { validateAndRepairCodeAndMath, StreamingSpeculativeGuard } from './_lib/code-math-validator.js';
+import { validateAndRepairCodeAndMath } from './_lib/code-math-validator.js';
 import { inspectPromptSecurity } from './_lib/prompt-guard.js';
 import { inspectInputSafety, inspectOutputSafety, UNIFIED_SAFETY_POLICY_DIRECTIVE } from './_lib/safety-guard.js';
 import { redactSensitiveData } from './_lib/pii-redactor.js';
@@ -1309,8 +1309,11 @@ async function handler(req, res) {
                     preferences,
                     responseStyle: preferences?.responseStyle,
                     responseLength: preferences?.responseLength,
-                    complexity: routeDecision.complexity || (req.body?.forceReasoning === true || req.body?.tier === 'deep' ? 'deep' : llmRoute?.complexity),
-                    responseRequirements: llmRoute?.responseRequirements
+                    complexity: req.body?.forceReasoning === true || preferences?.forceReasoning === true || req.body?.tier === 'deep'
+                        ? 'deep' : routeDecision.complexity || llmRoute?.complexity,
+                    responseRequirements: llmRoute?.responseRequirements,
+                    analytical: ['analytical', 'reasoning'].includes(llmRoute?.answerScope) || llmRoute?.visionLane === 'math_diagram',
+                    hasImages: hasRequestImages
                 }),
                 { intent, stream: shouldStreamChatRequest(req.body, intent, grounding, routeDecision, isInternalSummary) }
             );
@@ -2057,6 +2060,16 @@ async function handler(req, res) {
         return messages;
     }
 
+    function continuationSuffix(previous, next) {
+        if (!next || previous.endsWith(next)) return '';
+        if (next.startsWith(previous)) return next.slice(previous.length);
+        const maxOverlap = Math.min(previous.length, next.length, 4096);
+        for (let size = maxOverlap; size >= 16; size--) {
+            if (previous.endsWith(next.slice(0, size))) return next.slice(size);
+        }
+        return next;
+    }
+
     async function handleStreamingChatRequest(res, options = {}) {
         const {
             requestId,
@@ -2188,35 +2201,16 @@ async function handler(req, res) {
                 ? images
                 : (Array.isArray(grounding?.images) ? grounding.images : undefined);
             const streamUserQuery = options?.routingMessage || options?.userMessage || effectiveMessage;
-            const isMathOrReasoningQuery = intent === 'deep_reasoning' ||
-                options?.tier === 'deep' ||
-                Boolean(options?.forceReasoning) ||
-                isMathematicalOrQuantitativeQuery(streamUserQuery, { hasImages: Boolean(streamImages?.length) });
-
-            let mathGuard = isMathOrReasoningQuery ? new StreamingSpeculativeGuard() : null;
-            let lastSseWriteAt = Date.now();
-
-            const streamResult = await streamModelWithFallback(effectivePrompt, lengthPolicy, delta => {
+            const publishDelta = delta => {
                 if (!delta) return;
                 if (!firstTokenReceivedAt) {
                     firstTokenReceivedAt = Date.now();
                     timing.ttftMs = firstTokenReceivedAt - (timing.startedAt || modelStartedAt);
                 }
                 streamedText += delta;
-                if (mathGuard) {
-                    const verifiedChunk = mathGuard.ingest(delta);
-                    if (verifiedChunk) {
-                        lastSseWriteAt = Date.now();
-                        writeSse(res, 'delta', { text: verifiedChunk });
-                    } else if (Date.now() - lastSseWriteAt > 4000) {
-                        lastSseWriteAt = Date.now();
-                        writeSse(res, 'ping', {});
-                    }
-                } else {
-                    lastSseWriteAt = Date.now();
-                    writeSse(res, 'delta', { text: delta });
-                }
-            }, selectedModel, streamImages, {
+                writeSse(res, 'delta', { text: delta });
+            };
+            const streamOptions = {
                 structuredMessages: structuredChat,
                 systemPrompt,
                 intent,
@@ -2259,18 +2253,35 @@ async function handler(req, res) {
                 onReset: () => {
                     streamedText = '';
                     firstTokenReceivedAt = null;
-                    if (mathGuard) mathGuard = new StreamingSpeculativeGuard();
                     writeSse(res, 'reset', { reason: 'failover' });
                 }
-            });
-            timing.modelMs += Date.now() - modelStartedAt;
-
-            if (mathGuard) {
-                const remaining = mathGuard.flushRemaining();
-                if (remaining) {
-                    writeSse(res, 'delta', { text: remaining });
+            };
+            let streamResult = await streamModelWithFallback(effectivePrompt, lengthPolicy, publishDelta, selectedModel, streamImages, streamOptions);
+            let continuation;
+            if (streamResult.completionStatus === 'output_limit' && streamedText.trim() && allowAnswerContinuation()) {
+                writeSse(res, 'status', { state: 'GENERATING', label: 'Continuing the answer…' });
+                const firstUsage = currentRequestCompletion()?.usage;
+                streamResult.usage = firstUsage;
+                const guidance = 'Resume the answer exactly where its last fragment ends. Output only the missing continuation, preserving any needed whitespace and completing open math, code or table syntax. Do not repeat the previous text or restart the answer.';
+                const messages = [...(streamOptions.structuredMessages || [{ role: 'user', content: effectivePrompt }]),
+                    { role: 'assistant', content: streamedText.slice(-12000) }, { role: 'user', content: guidance }];
+                const resumed = await streamModelWithFallback(effectivePrompt, lengthPolicy, () => {}, streamResult.modelUsed, streamImages, {
+                    ...streamOptions, structuredMessages: messages, prepareGroqContext: undefined,
+                    onModelContent: undefined, onReset: undefined
+                }).catch(() => null);
+                const tail = resumed?.ok && resumed.completionStatus !== 'safety' ? continuationSuffix(streamedText, resumed.text) : '';
+                if (tail.trim()) {
+                    publishDelta(tail);
+                    const nextUsage = currentRequestCompletion()?.usage;
+                    const usage = firstUsage && nextUsage ? Object.fromEntries(
+                        ['inputTokens', 'outputTokens', 'reasoningTokens', 'totalTokens'].map(name => [name, firstUsage[name] + nextUsage[name]])
+                    ) : undefined;
+                    continuation = { provider: resumed.provider, model: resumed.modelUsed };
+                    streamResult = { ...streamResult, text: streamedText, finishReason: resumed.finishReason,
+                        completionStatus: resumed.completionStatus, truncated: resumed.truncated, usage };
                 }
             }
+            timing.modelMs += Date.now() - modelStartedAt;
 
             if (!streamResult.ok) {
                 writeSse(res, 'error', {
@@ -2293,7 +2304,7 @@ async function handler(req, res) {
             }
             // Skip post-stream quality critic for low-risk answers to cut 3-9s of latency.
             const qualityStartedAt = Date.now();
-            const qualityResult = completionStatus !== 'complete' || shouldSkipStreamQualityReview(effectiveMessage, evaluationText, intent)
+            const qualityResult = continuation || completionStatus !== 'complete' || shouldSkipStreamQualityReview(effectiveMessage, evaluationText, intent)
                 ? {
                     correctedResponse: '',
                     metadata: {
@@ -2380,6 +2391,8 @@ async function handler(req, res) {
                 finishReason: streamResult.finishReason || undefined,
                 completionStatus,
                 truncated: Boolean(streamResult?.truncated),
+                continuation,
+                usage: streamResult.usage,
                 isContinuation: isContinuation,
                 sources: (Array.isArray(liveRag.sources) && liveRag.sources.length > 0)
                     ? liveRag.sources
@@ -2959,8 +2972,8 @@ async function handler(req, res) {
         const normalized = [];
         for (const m of msgs) {
             const role = m.role === 'assistant' ? 'model' : 'user';
-            const text = String(m.content || m.text || '').trim();
-            if (!text) continue;
+            const text = String(m.content || m.text || '');
+            if (!text.trim()) continue;
             if (normalized.length === 0 && role === 'model') {
                 // Gemini API multi-turn dialogue cannot start with model turn. Prepend prior context prompt instead of dropping model turn.
                 normalized.push({ role: 'user', parts: [{ text: '[Prior conversation context]' }] });
@@ -3007,17 +3020,19 @@ async function handler(req, res) {
         const queryComplexity = llmComplexityTier
             ? { tier: llmComplexityTier, preferSpeed: llmComplexityTier === 'instant', reason: 'llm_semantic_router' }
             : classifyQueryComplexity(routingQuery, { intent: options?.intent, tier: options?.tier, forceReasoning: options?.forceReasoning, hasImages });
-        const routingTier = options?.tier || queryComplexity.tier;
-        const speedPreferred = options?.preferSpeed !== undefined ? options.preferSpeed : queryComplexity.preferSpeed;
+        const analytical = lengthPolicy?.budgetProfile?.analytical;
+        const routingTier = options?.forceReasoning || options?.tier === 'deep' || lengthPolicy?.budgetProfile?.complexity === 'deep'
+            ? 'deep' : analytical ? 'standard' : options?.tier || queryComplexity.tier;
+        const speedPreferred = options?.preferSpeed ?? (!analytical && routingTier !== 'deep' && queryComplexity.preferSpeed);
         const isReasoningQuery = isExplicitReasoningIntent(options?.intent, routingQuery);
         const maxTokens = clampInt(lengthPolicy?.maxTokens, 16384, 128, 65536);
         options = { ...options, tokenProfile: lengthPolicy?.budgetProfile || { complexity: options?.forceReasoning || options?.tier === 'deep' ? 'deep' : llmComplexityTier || 'standard', responseRequirements: options?.routeDecision?.llmRoute?.responseRequirements } };
         const failures = [];
         const isExplicitGroq = Boolean(userSelectedModel && !String(userSelectedModel).toLowerCase().startsWith('gemini-') && userSelectedModel !== 'auto');
         const isExplicitGemini = Boolean(userSelectedModel && String(userSelectedModel).toLowerCase().startsWith('gemini-'));
-        const isSimpleFastChat = llmComplexityTier ? llmComplexityTier === 'instant' :
+        const isSimpleFastChat = !analytical && routingTier !== 'deep' && (llmComplexityTier ? routingTier === 'instant' :
             ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
-            (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg));
+            (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg)));
         const hasGroq = getAllGroqApiKeys(options?.customGroqKey).length > 0;
         const hasGemini = Boolean(options?.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
         const docAttachCount = Array.isArray(options?.grounding?.attachments) ? options.grounding.attachments.length : (options?.isAttachmentGrounding ? 1 : 0);
@@ -3387,8 +3402,10 @@ async function handler(req, res) {
         const queryComplexity = llmComplexityTier
             ? { tier: llmComplexityTier, preferSpeed: llmComplexityTier === 'instant', reason: 'llm_semantic_router' }
             : classifyQueryComplexity(routingQuery, { intent: options?.intent, tier: options?.tier, forceReasoning: options?.forceReasoning, hasImages });
-        const routingTier = options?.tier || queryComplexity.tier;
-        const speedPreferred = options?.preferSpeed !== undefined ? options.preferSpeed : (routingTier === 'instant' || queryComplexity.preferSpeed);
+        const analytical = lengthPolicy?.budgetProfile?.analytical;
+        const routingTier = options?.forceReasoning || options?.tier === 'deep' || lengthPolicy?.budgetProfile?.complexity === 'deep'
+            ? 'deep' : analytical ? 'standard' : options?.tier || queryComplexity.tier;
+        const speedPreferred = options?.preferSpeed ?? (!analytical && routingTier !== 'deep' && (routingTier === 'instant' || queryComplexity.preferSpeed));
         const isReasoningQuery = isExplicitReasoningIntent(options?.intent, routingQuery);
         const maxTokens = clampInt(lengthPolicy?.maxTokens, 16384, 128, 65536);
         options = { ...options, tokenProfile: lengthPolicy?.budgetProfile || { complexity: options?.forceReasoning || options?.tier === 'deep' ? 'deep' : llmComplexityTier || 'standard', responseRequirements: options?.routeDecision?.llmRoute?.responseRequirements } };
@@ -3397,9 +3414,9 @@ async function handler(req, res) {
         const failures = [];
         const isExplicitGroqStream = Boolean(userSelectedModel && !String(userSelectedModel).toLowerCase().startsWith('gemini-') && userSelectedModel !== 'auto');
         const isExplicitGeminiStream = Boolean(userSelectedModel && String(userSelectedModel).toLowerCase().startsWith('gemini-'));
-        const isSimpleFastChatStream = llmComplexityTier ? llmComplexityTier === 'instant' :
+        const isSimpleFastChatStream = !analytical && routingTier !== 'deep' && (llmComplexityTier ? routingTier === 'instant' :
             ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
-            (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg));
+            (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg)));
         const hasGroq = getAllGroqApiKeys(options?.customGroqKey).length > 0;
         const hasGemini = Boolean(options?.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
         const docAttachCountStream = Array.isArray(options?.grounding?.attachments) ? options.grounding.attachments.length : (options?.isAttachmentGrounding ? 1 : 0);
@@ -6147,6 +6164,19 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
                 : 'balanced');
         const intent = String(options?.intent || '');
         const budgetProfile = { complexity: options.complexity || 'standard', responseRequirements: options.responseRequirements, responseLength: options.responseLength || preferences.responseLength };
+        const analytical = options.analytical || isMathematicalOrQuantitativeQuery(message, { hasImages: options.hasImages });
+        if (!internalSummary && intent !== 'chat_title' && (analytical || budgetProfile.complexity === 'deep')) {
+            budgetProfile.analytical = Boolean(analytical);
+            const deep = budgetProfile.complexity === 'deep';
+            if (budgetProfile.complexity === 'instant') budgetProfile.complexity = 'standard';
+            const requirements = budgetProfile.responseRequirements || {};
+            const prior = responseRequirements(budgetProfile);
+            budgetProfile.responseRequirements = {
+                ...requirements,
+                targetOutputTokens: Math.max(prior.targetOutputTokens, deep ? 4096 : 2400),
+                minOutputTokens: Math.max(prior.minOutputTokens, deep ? 1536 : 900)
+            };
+        }
         const required = responseRequirements(budgetProfile);
         const completionCap = Math.min(65536, Math.ceil(required.targetOutputTokens * (1 + required.reasoningFraction)) + 128);
 

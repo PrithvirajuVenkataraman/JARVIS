@@ -73,6 +73,56 @@ test('vision JSON repair preserves unescaped LaTeX backslashes in OCR and math r
     assert.ok(result.text.includes('\\neq'), `Expected preserved \\neq, got: ${result.text}`);
 }));
 
+test('worksheet solving recovers the transcription after a truncated combined pass', async () => environment(async () => {
+    const transcription = '1. Evaluate $\\int_0^1 x^2\\,dx$.\n2. Compute $3^4$.';
+    const calls = [];
+    globalThis.fetch = async (input, init) => {
+        const body = JSON.parse(init.body);
+        const prompt = body.contents?.[0]?.parts?.[0]?.text || body.messages?.at(-1)?.content || '';
+        calls.push(prompt);
+        if (calls.length === 1) {
+            return Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{"problemText":"' }] } }] });
+        }
+        if (calls.length === 2) {
+            assert.match(prompt, /Transcribe this worksheet only/);
+            assert.equal(body.contents[0].parts[1].inlineData.data, png);
+            return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ fullText: transcription }) }] } }] });
+        }
+        assert.equal(JSON.parse(prompt).transcription, transcription);
+        assert.equal(typeof body.messages[1].content, 'string');
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '1. The integral is $1/3$.\n2. The power is $81$.' } }] });
+    };
+    const res = response();
+    await visionHandler(request({ task: 'math_ocr_solve', prompt: 'Solve and check both problems.', imageBase64: png, mimeType: 'image/png' }), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.data.details.fullText, transcription);
+    assert.equal(res.data.details.pipeline, 'ocr-then-solve');
+    assert.match(res.data.response, /81/);
+    assert.equal(res.data.completionStatus, 'complete');
+    assert.equal(calls.length, 3);
+}));
+
+test('dedicated transcription discards a provider cutoff and returns the complete fallback text', async () => environment(async () => {
+    const text = 'Form 407\n$I(a)=\\int_0^\\infty\\frac{\\ln(1+a^2x^2)}{x^2(1+x^2)}\\,dx$\nFind the final speed and combined invariant mass.';
+    const methods = [];
+    globalThis.fetch = async (url, init) => {
+        const body = JSON.parse(init.body);
+        methods.push(String(url).includes('api.groq.com') ? 'groq' : 'gemini');
+        if (methods.length === 1) {
+            return Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{"fullText":"Form 407' }] } }] });
+        }
+        assert.equal(body.messages[0].content[1].image_url.url, `data:image/png;base64,${png}`);
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ fullText: text }) } }] });
+    };
+    const res = response();
+    await visionHandler(request({ task: 'text_extract', prompt: 'Read only the worksheet text.', imageBase64: png, mimeType: 'image/png' }), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.data.response, text);
+    assert.equal(res.data.provider, 'groq');
+    assert.equal(res.data.completionStatus, 'complete');
+    assert.deepEqual(methods, ['gemini', 'groq']);
+}));
+
 test('attachment ingest and client OCR helpers handle edge cases (0-byte, encrypted PDF, short math, pptx, data URL base64)', async () => {
     const { ingestAttachmentPayload } = await import('../api/_lib/attachment-ingest.js');
     const attachmentsMod = await import('../app/attachments.js');

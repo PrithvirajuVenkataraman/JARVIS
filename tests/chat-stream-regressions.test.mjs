@@ -137,6 +137,66 @@ test('malformed provider SSE cannot turn a missing answer fragment into a comple
     assert.equal(calls, 1);
 });
 
+test('Automatic continues a provider token cutoff in the same response without replaying the answer', async t => {
+    const saved = { ...process.env };
+    for (const provider of ['groq', 'gemini']) {
+        resetTokenBudgetState();
+        if (provider === 'groq') {
+            process.env.GROQ_API_KEY = 'completion-recovery-groq';
+            delete process.env.GEMINI_API_KEY;
+            delete process.env.GOOGLE_API_KEY;
+        } else {
+            process.env.GEMINI_API_KEY = 'completion-recovery-gemini';
+            delete process.env.GROQ_API_KEY;
+            delete process.env.GROQ_KEY;
+        }
+        const prior = 'Using conservation of momentum, the speed is ';
+        const suffix = '$0.5c$.\n\nThe calculation is complete.';
+        let calls = 0;
+        t.mock.method(globalThis, 'fetch', async (url, init) => {
+            const body = JSON.parse(init.body);
+            if (String(body.model || '').includes('safety')) return Response.json({ choices: [{ message: { content: 'SAFE' } }] });
+            calls++;
+            if (calls === 1) return providerResponse(provider, ['Using conservation of ', 'momentum, the speed is '], { stream: true, reason: 'length' });
+            const wire = JSON.stringify(body);
+            assert.ok(wire.includes(prior));
+            assert.ok(wire.includes('Resume the answer exactly'));
+            return providerResponse(provider, [prior, suffix], { stream: true });
+        });
+        const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '127.0.0.1' }, body: { message: 'Derive the speed of a relativistic composite in a collision.',
+                intent: 'chat', stream: true, webMode: 'off', useLlmRouter: false, preferences: { selectedModel: 'auto' } } });
+        const events = [];
+        const decoder = createSseDecoder(({ event, data }) => events.push([event, JSON.parse(data)]));
+        const res = Object.assign(new EventEmitter(), { statusCode: 200, setHeader() {}, write(value) { decoder.push(new TextEncoder().encode(value)); },
+            status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; this.end(); }, end() { decoder.finish(); this.writableEnded = true; } });
+        await handler(req, res);
+        assert.equal(calls, 2);
+        const final = events.find(([event]) => event === 'done')?.[1];
+        assert.equal(final.completionStatus, 'complete');
+        assert.equal(final.continuation.provider, provider);
+        assert.equal(final.response, prior + suffix);
+        assert.equal(events.filter(([event]) => event === 'delta').map(([, data]) => data.text).join(''), final.response);
+        assert.ok(events.some(([event, data]) => event === 'status' && data.label.includes('Continuing')));
+        t.mock.restoreAll();
+    }
+    t.after(() => {
+        for (const name of ['GROQ_API_KEY', 'GROQ_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']) {
+            if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+        }
+        resetTokenBudgetState();
+    });
+});
+
+test('an undersized router hint cannot quietly assign a tiny budget to an analytical answer', () => {
+    const shortRouterPlan = { targetOutputTokens: 512, minOutputTokens: 128, reasoningEffort: 'low' };
+    const standardPlan = chat.buildLengthPolicy('Derive the charge balance and calculate the pH.', '', { complexity: 'standard', responseRequirements: shortRouterPlan });
+    assert.ok(standardPlan.budgetProfile.responseRequirements.targetOutputTokens >= 2400);
+    assert.ok(standardPlan.budgetProfile.responseRequirements.minOutputTokens >= 900);
+    const greeting = chat.buildLengthPolicy('Hello', '', { complexity: 'instant', responseRequirements: shortRouterPlan });
+    assert.equal(greeting.budgetProfile.responseRequirements.targetOutputTokens, 512);
+});
+
 test('the chat HTTP endpoint preserves provider deltas and reports final attribution and completion', async t => {
     process.env.GROQ_API_KEY = 'integrity-fixture-http-groq';
     process.env.GEMINI_API_KEY = 'integrity-fixture-http-gemini';
