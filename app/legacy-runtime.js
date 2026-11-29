@@ -4100,19 +4100,20 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
     }
     const label = options?.label || 'Model answer';
     const historyText = options?.historyText || null;
-    const rawAnswer = String(answerText || '').trim();
+    const canonical = Boolean(options?.messageMeta?.completionStatus);
     const streamedMessageId = String(options?.existingAssistantMessageId || '').trim();
+    const rawAnswer = String((canonical && streamedMessageId ? options?.messageMeta?.response : answerText) ?? answerText ?? '');
     const isStreamed = Boolean(streamedMessageId && rawAnswer);
     const fastFinalizeStreamed = options?.fastFinalizeStreamed === true || isStreamed;
-    const finalized = fastFinalizeStreamed
+    const finalized = canonical || fastFinalizeStreamed
         ? rawAnswer
         : await resolveFinalAssistantAnswer(userMessage, answerText);
-    let safeText = String(finalized || '').trim();
-    if (!safeText) {
+    let safeText = canonical ? String(finalized || '') : String(finalized || '').trim();
+    if (!safeText.trim()) {
         if (streamedMessageId) discardStreamingAssistantMessage(streamedMessageId);
         return false;
     }
-    if (options?.skipPythonAutoExec !== true && typeof autoExecutePythonInResponse === 'function') {
+    if ((!canonical || options?.messageMeta?.completionStatus === 'complete') && options?.skipPythonAutoExec !== true && typeof autoExecutePythonInResponse === 'function') {
         const autoExecText = await autoExecutePythonInResponse(userMessage, safeText, options);
         if (autoExecText) {
             safeText = autoExecText;
@@ -4126,6 +4127,7 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
     }
     const messageMeta = {
         ...options?.messageMeta,
+        canonical,
         routing: options?.routing || options?.messageMeta?.routing || null,
         detached: options?.detached === true,
         sources: options?.sources || options?.messageMeta?.sources || null,
@@ -4144,10 +4146,11 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
         ? existingRowId
         : addModelAssistantMessage(safeText, label, messageMeta);
     if (assistantMessageId) {
-        finalizeStreamingAssistantMessage(assistantMessageId, safeText, {
+        if (!isStreamed || safeText !== rawAnswer) finalizeStreamingAssistantMessage(assistantMessageId, safeText, {
             ...messageMeta,
             userMessage
         });
+        else if (messageMeta.completionStatus === 'complete') scheduleBackgroundResponseVerification(assistantMessageId, userMessage, safeText);
         logLatencyTrace('assistant_final_render', {
             messageId: assistantMessageId,
             streamed: Boolean(existingRowId),
@@ -4155,7 +4158,9 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
         });
     }
     saveToHistory(userMessage, historyText || safeText, {
-        recordContext: options?.recordContext !== false
+        recordContext: options?.recordContext !== false,
+        recordSession: !canonical,
+        canonical
     });
     if (options?.feedback !== false) {
         addFeedbackButtons(userMessage, historyText || safeText, assistantMessageId);
@@ -4507,13 +4512,11 @@ function logLatencyTrace(eventName, details = {}) {
 async function streamChatCompletion(payload, options = {}) {
     const signal = options?.signal;
     const latencyTrace = options?.latencyTrace || {};
-    const isContinuation = Boolean(options?.isContinuation || payload?.isContinuation);
-    const continuationPreviousText = String(options?.continuationPreviousText || payload?.continuationPreviousText || '');
     let userMessage = typeof options?.userMessage === 'string' && options.userMessage !== '[object Object]'
         ? options.userMessage
         : (typeof payload?.message === 'string' && payload.message !== '[object Object]' ? payload.message : '');
     userMessage = String(userMessage || '').trim();
-    let firstDeltaLogged = isContinuation;
+    let firstDeltaLogged = false;
     const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4522,9 +4525,7 @@ async function streamChatCompletion(payload, options = {}) {
             ...payload,
             webMode: payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto'),
             isWebForced: Boolean(payload?.isWebForced ?? ((payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto')) === 'force')),
-            stream: true,
-            isContinuation,
-            continuationPreviousText
+            stream: true
         })
     });
 
@@ -4551,9 +4552,7 @@ async function streamChatCompletion(payload, options = {}) {
     }
 
     const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let accumulated = isContinuation ? continuationPreviousText : '';
+    let accumulated = '';
     let accumulatedThought = '';
     let donePayload = null;
     let assistantMessageId = String(options?.assistantMessageId || '').trim();
@@ -4735,7 +4734,7 @@ async function streamChatCompletion(payload, options = {}) {
             updateStreamingAssistantMessage(id, accumulated, {
                 userMessage,
                 streaming: true,
-                thought: accumulatedThought,
+                canonical: true,
                 entity: pendingEntity?.entity || undefined,
                 notableWorks: pendingEntity?.notableWorks || undefined,
                 modelUsed: streamMeta.modelUsed || streamMeta.model || '',
@@ -4763,61 +4762,19 @@ async function streamChatCompletion(payload, options = {}) {
             return;
         }
         if (event.event === 'correction') {
-            const correctedText = String(event.data?.text || '').trim();
-            if (correctedText) {
-                accumulated = correctedText;
-                const id = ensureStreamMessage();
-                updateStreamingAssistantMessage(id, accumulated, {
-                    userMessage,
-                    streaming: true,
-                    modelUsed: streamMeta.modelUsed || streamMeta.model || '',
-                    provider: streamMeta.provider || '',
-                    failover: streamMeta.failover || false
-                });
-            }
+            if (typeof event.data?.text !== 'string') return;
+            accumulated = event.data.text;
+            updateStreamingAssistantMessage(ensureStreamMessage(), accumulated, {
+                userMessage, streaming: true, canonical: true,
+                modelUsed: streamMeta.modelUsed || streamMeta.model || '', provider: streamMeta.provider || ''
+            });
             return;
         }
         if (event.event === 'done') {
-            if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-            if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
             donePayload = event.data || {};
-            const rawDone = String(donePayload.response || '').trim();
-            const doneResponse = rawDone || accumulated.trim();
+            const completionStatus = window.JarvisResponseProtocol.publicCompletion(donePayload);
+            const doneResponse = typeof donePayload.response === 'string' ? donePayload.response : accumulated;
             const id = ensureStreamMessage();
-
-            const isTruncated = (donePayload.truncated === true ||
-                donePayload.finishReason === 'length' ||
-                donePayload.finishReason === 'MAX_TOKENS') &&
-                Boolean(doneResponse);
-
-            if (isTruncated && !signal?.aborted) {
-                // Seamless auto-continuation: resume streaming into the existing message bubble
-                consumeChatStream({
-                    ...payload,
-                    isContinuation: true,
-                    continuationPreviousText: doneResponse
-                }, {
-                    ...options,
-                    assistantMessageId: id,
-                    isContinuation: true,
-                    continuationPreviousText: doneResponse
-                }).catch(err => {
-                    console.warn('[AutoContinuation] Continuation stream failed, finalizing current output:', err);
-                    hideThinkingIndicator(true);
-                    updateStreamingAssistantMessage(id, doneResponse, {
-                        userMessage,
-                        streaming: false,
-                        modelUsed: donePayload.modelUsed || streamMeta.modelUsed || streamMeta.model || '',
-                        provider: donePayload.provider || streamMeta.provider || '',
-                        telemetry: {
-                            ttftMs: firstTokenAt ? Math.round(firstTokenAt - streamStartedAt) : 0,
-                            tps: 0,
-                            cacheHit: !!donePayload.cacheHit
-                        }
-                    });
-                });
-                return;
-            }
 
             if (isConverseStream && doneResponse) {
                 finishStreamingConverseSpeech(doneResponse, activeTurnId);
@@ -4847,7 +4804,9 @@ async function streamChatCompletion(payload, options = {}) {
             updateStreamingAssistantMessage(id, doneResponse, {
                 userMessage,
                 streaming: false,
-                thought: accumulatedThought,
+                canonical: true,
+                completionStatus,
+                failureCode: completionStatus === 'complete' ? '' : completionStatus,
                 sources: finalSources,
                 entity: resolvedDoneEntity,
                 notableWorks: resolvedDoneWorks,
@@ -4884,81 +4843,44 @@ async function streamChatCompletion(payload, options = {}) {
         }
     };
 
-    try {
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const parts = buffer.split(/\r?\n\r?\n/);
-            buffer = parts.pop() || '';
-            for (const part of parts) {
-                handleEvent(parseSseClientEvent(part));
-            }
-        }
-        const tail = decoder.decode();
-        if (tail) buffer += tail;
-        if (buffer.trim()) {
-            handleEvent(parseSseClientEvent(buffer));
-        }
-    } catch (error) {
-        if (streamTimedOut) {
-            error.timedOut = true;
-            error.code = 'timeout';
-            error.reason = streamTimeoutReason;
-        }
+    const parser = window.JarvisResponseProtocol.createSseDecoder(({ event, data }) => {
+        if (donePayload || signal?.aborted) return;
+        let message;
+        try { message = JSON.parse(data); } catch { return; }
+        handleEvent({ event, data: message });
+    });
+    const preservePartial = completionStatus => {
         hideThinkingIndicator();
-        if (isAbortError(error) && assistantMessageId) {
-            if (streamTimedOut && !accumulated.trim()) {
-                discardStreamingAssistantMessage(assistantMessageId);
-                return {
-                    response: '',
-                    timedOut: true,
-                    code: 'timeout',
-                    error: { code: 'timeout', message: 'Stream timed out' }
-                };
-            }
-            const parsed = extractThoughtAndAnswer(accumulated);
-            if (parsed.thought || accumulated.includes('<think>') || accumulated.trim()) {
-                updateStreamingAssistantMessage(assistantMessageId, parsed.answer || '', {
-                    userMessage,
-                    streaming: false,
-                    stopped: true,
-                    route: options?.routeDecision?.route || ''
-                });
-                return {
-                    response: parsed.answer || '',
-                    thought: parsed.thought || '',
-                    streamedToChat: true,
-                    assistantMessageId,
-                    aborted: true,
-                    intent: 'aborted'
-                };
-            }
-            if (options?.preserveMessageOnAbort !== true) {
-                discardStreamingAssistantMessage(assistantMessageId);
-            }
-            throw error;
+        const id = ensureStreamMessage();
+        updateStreamingAssistantMessage(id, accumulated, {
+            userMessage, streaming: false, canonical: true, completionStatus,
+            stopped: completionStatus === 'cancelled', failureCode: completionStatus,
+            modelUsed: streamMeta.modelUsed || streamMeta.model || '', provider: streamMeta.provider || '',
+            route: options?.routeDecision?.route || '', routeReason: options?.routeDecision?.reason || ''
+        });
+        return {
+            response: accumulated, assistantMessageId: id, streamedToChat: true, completionStatus,
+            partialRecovery: completionStatus !== 'cancelled', aborted: completionStatus === 'cancelled',
+            intent: completionStatus === 'cancelled' ? 'aborted' : 'partial_stream_recovery'
+        };
+    };
+    try {
+        while (!donePayload && !signal?.aborted) {
+            const { value, done } = await reader.read();
+            if (done) { parser.finish(); break; }
+            parser.push(value);
         }
-        if (window.JarvisFailurePolicy?.shouldPreservePartialStream?.(error, accumulated) && assistantMessageId && accumulated.trim()) {
-            finalizeStreamingAssistantMessage(assistantMessageId, accumulated, {
-                userMessage,
-                route: options?.routeDecision?.route || '',
-                routeReason: options?.routeDecision?.reason || '',
-                failureCode: window.JarvisFailurePolicy?.classifyFailure?.(error)?.code || 'stream_error',
-                interrupted: true
-            });
-            if (typeof showStreamInterruptedNotice === 'function') {
-                showStreamInterruptedNotice(assistantMessageId, userMessage);
-            }
-            return {
-                ...(donePayload || {}),
-                response: accumulated.trim(),
-                streamedToChat: true,
-                assistantMessageId,
-                partialRecovery: true,
-                intent: 'partial_stream_recovery'
-            };
-        }
+        if (donePayload) void reader.cancel().catch(() => {});
+        else if (accumulated.trim()) return preservePartial(signal?.aborted ? 'cancelled' : streamTimedOut ? 'timeout' : 'interrupted');
+        else if (signal?.aborted) signal.throwIfAborted();
+        else throw Object.assign(new Error(streamTimedOut ? 'Stream timed out.' : 'The streamed answer ended before completion.'), {
+            code: streamTimedOut ? 'timeout' : 'incomplete_response'
+        });
+    } catch (error) {
+        hideThinkingIndicator();
+        if (accumulated.trim()) return preservePartial(streamTimedOut || error?.name === 'TimeoutError' ? 'timeout'
+            : signal?.aborted || isAbortError(error) ? 'cancelled' : 'interrupted');
+        if (signal?.aborted && assistantMessageId && options?.preserveMessageOnAbort !== true) discardStreamingAssistantMessage(assistantMessageId);
         if (assistantMessageId && !error.assistantMessageId) {
             error.assistantMessageId = assistantMessageId;
         }
@@ -4973,35 +4895,11 @@ async function streamChatCompletion(payload, options = {}) {
     } finally {
         if (idleTimer) clearTimeout(idleTimer);
         if (deadlineTimer) clearTimeout(deadlineTimer);
+        reader.releaseLock();
     }
 
-    const finalResponse = String(donePayload?.response || accumulated || '').trim();
-    if (!finalResponse) throw new Error('The streamed answer was empty.');
-    if (!donePayload && assistantMessageId) {
-        let finalDisplay = finalResponse;
-        if (finalDisplay.includes('<think>') && !finalDisplay.includes('</think>')) {
-            finalDisplay += '\n</think>\n';
-        }
-        const parsed = extractThoughtAndAnswer(finalDisplay);
-        const isFastMinimal = Boolean(options?.routeDecision?.minimalThinking || options?.routeDecision?.route === 'fast_simple');
-        if (!parsed.answer && parsed.thought && !isFastMinimal) {
-            const thoughtLines = parsed.thought.split(/\n+/).map(l => l.trim()).filter(Boolean);
-            const summary = thoughtLines.slice(-3).join(' ') || parsed.thought;
-            finalDisplay = `${finalDisplay}\n\n${summary}`;
-        }
-        hideThinkingIndicator();
-        updateStreamingAssistantMessage(assistantMessageId, finalDisplay, {
-            userMessage,
-            streaming: false,
-            modelUsed: streamMeta.modelUsed || streamMeta.model || '',
-            provider: streamMeta.provider || '',
-            failover: streamMeta.failover || false,
-            route: options?.routeDecision?.route || '',
-            routeReason: options?.routeDecision?.reason || '',
-            turnSource: activeResponseRenderContext?.source || '',
-            sourcePolicy: options?.routeDecision?.sourcePolicy || ''
-        });
-    }
+    const finalResponse = typeof donePayload?.response === 'string' ? donePayload.response : accumulated;
+    if (!finalResponse.trim() && window.JarvisResponseProtocol.publicCompletion(donePayload) === 'complete') throw new Error('The streamed answer was empty.');
     logLatencyTrace('chat_stream_complete', {
         requestId: latencyTrace.requestId || donePayload?.requestId || '',
         chars: finalResponse.length,
@@ -5015,26 +4913,6 @@ async function streamChatCompletion(payload, options = {}) {
         streamedToChat: Boolean(assistantMessageId),
         assistantMessageId
     };
-}
-
-function parseSseClientEvent(rawEvent) {
-    const lines = String(rawEvent || '').split(/\r?\n/);
-    let event = 'message';
-    const dataLines = [];
-    lines.forEach(line => {
-        if (line.startsWith('event:')) event = line.slice(6).trim();
-        if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-    });
-    let data = {};
-    const dataText = dataLines.join('\n');
-    if (dataText) {
-        try {
-            data = JSON.parse(dataText);
-        } catch (_) {
-            data = { text: dataText };
-        }
-    }
-    return { event, data };
 }
 
 const USER_PROFILE_STORAGE_KEY = APP_CONFIG.storage.keys.userProfile;
@@ -5458,7 +5336,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             quality: data?.quality || null,
             routing: data?.routing || null
         });
-        if (requestOptions?.stream !== true) {
+        if (requestOptions?.stream !== true && !data?.completionStatus) {
             window.JarvisInteractionState?.transition?.('GENERATING', {
                 requestId: latencyTrace.requestId
             });
@@ -5472,14 +5350,13 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             }
         }
 
-        const allowWeakRetry = !requestOptions?.weakRetry &&
+        const allowWeakRetry = !data?.completionStatus && !requestOptions?.weakRetry &&
             requestOptions?.stream !== true &&
             !['fast_simple', 'fast_explainer', 'casual_chat'].includes(String(requestOptions?.intent || ''));
         const resolvedAnswerText = String(data.response || data.text || '').trim();
         console.debug('[JARVIS conversation diagnostics]', {
             recentTurnsCount: multiTierContext?.recentTurns?.length || 0,
             retrievedTurnsCount: multiTierContext?.retrievedTurns?.length || 0,
-            retrievedTurns: multiTierContext?.retrievedTurns?.map(t => ({ role: t.role, text: t.text ? t.text.slice(0, 60) : '', reason: t.retrievalReason })) || [],
             hasRollingSummary: Boolean(multiTierContext?.summaryText),
             contextCharsEstimate: JSON.stringify(requestPayload.context).length,
             hasFollowUpQuestion: /\?\s*$/.test(resolvedAnswerText),
@@ -5563,7 +5440,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             }
         }
 
-        if (requestOptions?.stream !== true && isLowSignalModelAnswer(data.response || data.text) &&
+        if (requestOptions?.stream !== true && !data?.completionStatus && isLowSignalModelAnswer(data.response || data.text) &&
             (isDirectExplainerQuery(normalizedUserMessage) || isConciseDirectFactQuery(normalizedUserMessage))) {
             if (requestOptions?.fastExplainer === true) return data;
             const searchFallback = await buildSearchFallbackAnswer(normalizedUserMessage || userMessage);
@@ -6279,7 +6156,7 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             const active = isDeepReasoningActive();
             btn.classList.toggle('is-active', active);
             btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-            btn.title = active ? 'Deep Reasoning active (click to turn off)' : 'Deep Reasoning (Think) — toggle on/off';
+            btn.title = 'Think';
         }
 
         function toggleDeepReasoningMode(forceState = null) {
@@ -7825,9 +7702,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             window.JarvisSpeechInput?.setProcessing?.(false);
             window.JarvisInteractionState?.resetToIdle?.('reset_composer');
             const compShell = document.getElementById('input-bar-inner');
-            const vttWave = document.getElementById('vtt-waveform-container');
             if (compShell) compShell.classList.remove('is-voice-active', 'is-processing');
-            if (vttWave) vttWave.classList.add('hidden');
             if (typeof document !== 'undefined' && document.body) {
                 document.body.classList.remove('is-processing');
             }
@@ -8066,9 +7941,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             window.JarvisSpeechInput?.setProcessing?.(false);
             const compShell = document.getElementById('input-bar-inner');
-            const vttWave = document.getElementById('vtt-waveform-container');
             if (compShell) compShell.classList.remove('is-voice-active', 'is-processing');
-            if (vttWave) vttWave.classList.add('hidden');
             if (typeof document !== 'undefined' && document.body) {
                 document.body.classList.remove('is-processing');
             }
@@ -8881,7 +8754,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!messageId) return; 
             const clean = { 
                 id: messageId, 
-                text: String(meta?.text || '').trim(), 
+                text: meta?.canonical ? String(meta?.text || '') : String(meta?.text || '').trim(),
                 priorUserPrompt: String(meta?.priorUserPrompt || '').trim(),
                 turnId: String(meta?.turnId || activeResponseRenderContext?.turnId || '').trim(),
                 sourceType: String(meta?.sourceType || 'default').trim(), 
@@ -10810,12 +10683,12 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 const activeConvId = (typeof currentConversationId !== 'undefined' && currentConversationId) ? currentConversationId : 'default';
                 messageText = window.JarvisDlp.rehydrateText(messageText, activeConvId);
             }
-            const parsedThought = isUser ? { thought: '', answer: messageText } : extractThoughtAndAnswer(messageText);
-            const rawDisplayText = normalizeUiTokens(parsedThought.answer.trim());
+            const parsedThought = isUser || meta?.canonical ? { thought: '', answer: messageText } : extractThoughtAndAnswer(messageText);
+            const rawDisplayText = meta?.canonical ? parsedThought.answer : normalizeUiTokens(parsedThought.answer.trim());
             const hasAttachments = Array.isArray(meta?.attachments) && meta.attachments.length > 0;
             if (isUser && !rawDisplayText.trim() && !hasAttachments) return;
             if (!isUser && !rawDisplayText.trim() && !allowEmptyAssistant) return '';
-            const displayText = isUser || /<(iframe|div|img|table|p|a|section|article|svg|button)\b/i.test(rawDisplayText) || /<\/(p|div|iframe|table|a|section|article)>/i.test(rawDisplayText)
+            const displayText = isUser || meta?.canonical || /<(iframe|div|img|table|p|a|section|article|svg|button)\b/i.test(rawDisplayText) || /<\/(p|div|iframe|table|a|section|article)>/i.test(rawDisplayText)
                 ? rawDisplayText
                 : ensureCompleteAssistantResponse(rawDisplayText);
             if (!isUser && shouldSuppressDuplicateAssistantMessage(displayText, meta)) {
@@ -10897,7 +10770,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 const riskFlags = analyzeAnswerRiskFlags(priorUserPrompt, plainMessageText); 
                 registerAssistantMessageMeta(messageId, { 
                     ...meta,
-                    text: parsedThought.answer.trim() || plainMessageText,
+                    text: meta?.canonical ? parsedThought.answer : parsedThought.answer.trim() || plainMessageText,
                     priorUserPrompt, 
                     turnId: meta?.restored ? meta.turnId : messageTurnId,
                     sourceType, 
@@ -10983,7 +10856,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                             </div> 
                         </div> 
                         <div class="assistant-next-steps-slot" data-message-id="${messageId}"></div>
-                        ${meta?.systemGreeting ? '' : buildAssistantActionsHtml(messageId, !!sourceTurn?.rawPrompt, modelInfo)} 
+                        ${meta?.systemGreeting ? '' : buildAssistantActionsHtml(messageId, Boolean(priorUserPrompt), modelInfo)}
                         </div> 
                     </div> 
                 `;
@@ -11126,7 +10999,9 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 updateChatEmptyStateVisibility();
                 if (!meta?.skipRecord && !meta?.restored) {
                     chatHistory.push({ text: displayText, isUser });
-                    recordActiveChatMessage('assistant', parsedThought.answer.trim() || displayText, messageTurnId, { qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality });
+                    recordActiveChatMessage('assistant', meta?.canonical ? parsedThought.answer : parsedThought.answer.trim() || displayText, messageTurnId, {
+                        completionStatus: meta.completionStatus, qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality
+                    });
                 }
                 if (!allowEmptyAssistant && !meta?.restored && !isRestoringChatSession) void window.JarvisPersonPhotos?.enrich(messageDiv, priorUserPrompt, { reference: meta?.contextReference, failureCode: meta?.failureCode, answerText: plainMessageText, answerVerified: Boolean(meta?.verified || meta?.sourceType === 'verified' || meta?.sourceType === 'retrieved') });
                 return messageId;
@@ -11221,7 +11096,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (!row.__thinkingStartedAt) {
                 row.__thinkingStartedAt = performance.now();
             }
-            const parsed = extractThoughtAndAnswer(text);
+            const parsed = meta?.canonical ? { answer: String(text ?? ''), thought: '' } : extractThoughtAndAnswer(text);
             const cleanAnswer = parsed.answer;
             const thoughtText = parsed.thought || String(meta?.thought || '');
 
@@ -11362,7 +11237,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const strippedMinimal = isMinimalThinking
                 ? String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim()
                 : '';
-            const textToRender = cleanAnswer || (isMinimalThinking ? strippedMinimal : (isThinkingStream || thoughtText ? '' : text));
+            const textToRender = meta?.canonical ? cleanAnswer : cleanAnswer || (isMinimalThinking ? strippedMinimal : (isThinkingStream || thoughtText ? '' : text));
             const isStreaming = meta?.streaming === true;
             const now = performance.now();
             if (isStreaming) {
@@ -11441,7 +11316,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             } catch (_) {
                 // Non-critical badge decoration should never crash text streaming
             }
-            const cleanText = String(cleanAnswer || text || '').trim();
+            const cleanText = meta?.canonical ? cleanAnswer : String(cleanAnswer || text || '').trim();
             const existing = getAssistantMessageMeta(messageId) || {};
             const turnId = String(existing.turnId || meta?.turnId || activeResponseRenderContext?.turnId || '').trim();
             const presentation = prepareAssistantSourcePresentation(cleanText, { ...existing, ...meta });
@@ -11468,7 +11343,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 riskFlags: analyzeAnswerRiskFlags(priorUserPrompt, cleanText)
             });
             if (meta?.streaming === false && !meta?.restored && !isRestoringChatSession && cleanText) {
-                if (['active', 'shadow'].includes(localStorage.getItem('jarvis_quality_routing_mode')) && isPersonalizationEnabled()) {
+                if ((!meta.completionStatus || meta.completionStatus === 'complete') && ['active', 'shadow'].includes(localStorage.getItem('jarvis_quality_routing_mode')) && isPersonalizationEnabled()) {
                     const qualityRecord = getAssistantMessageMeta(messageId);
                     if (qualityRecord?.quality?.provider && meta.modelUsed) {
                         setTimeout(() => void window.JarvisQuality.load().then(runtime =>
@@ -11476,22 +11351,25 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     }
                 }
                 recordActiveChatMessage('assistant', cleanText, turnId, {
-                    answerStatus: meta?.answerStatus, verified: meta?.verified, sources: presentation.sources,
+                    answerStatus: meta?.answerStatus, verified: meta?.verified, sources: presentation.sources, completionStatus: meta.completionStatus,
                     qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality
                 });
                 const userPromptForHistory = String(priorUserPrompt || meta?.userMessage || activeResponseRenderContext?.userPrompt || '').trim();
                 if (userPromptForHistory) {
-                    saveToHistory(userPromptForHistory, cleanText, { turnId, recordSession: false });
+                    saveToHistory(userPromptForHistory, cleanText, { turnId, recordSession: false, canonical: meta.canonical });
                     void window.JarvisPersonPhotos?.enrich(row, userPromptForHistory, { reference: meta?.contextReference, failureCode: meta?.failureCode || existing.failureCode, answerText: cleanText, answerVerified: Boolean(meta?.verified || existing.verified || meta?.sourceType === 'verified' || existing.sourceType === 'verified' || meta?.sourceType === 'retrieved' || existing.sourceType === 'retrieved') });
                 }
             }
             maybeAutoScroll(document.getElementById('chat-container'));
 
- if (meta.streaming === false) window.JarvisAnswerChecks?.render(row, meta.verification);
+            if (meta.streaming === false) {
+                window.JarvisAnswerChecks?.render(row, meta.verification);
+                renderAssistantCompletionNotice(row, meta.completionStatus);
+            }
 }
 
         function finalizeStreamingAssistantMessage(messageId, text, meta = {}) {
-            let cleanText = String(text || '').trim();
+            let cleanText = meta?.canonical ? String(text || '') : String(text || '').trim();
             if (window.JarvisDlp?.rehydrateText) {
                 const activeConvId = (typeof currentConversationId !== 'undefined' && currentConversationId) ? currentConversationId : 'default';
                 cleanText = window.JarvisDlp.rehydrateText(cleanText, activeConvId);
@@ -11514,7 +11392,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const turn = getConversationTurn(turnId);
             const userPrompt = String(meta?.userMessage || turn?.rawPrompt || '').trim();
             chatHistory.push({ text: cleanText, isUser: false });
-            recordActiveChatMessage('assistant', cleanText, turnId);
+            recordActiveChatMessage('assistant', cleanText, turnId, meta);
             const turnSource = String(turn?.source || meta?.turnSource || activeResponseRenderContext?.source || '').toLowerCase();
             const isConverse = turnSource === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled === true;
             if (isConverse) {
@@ -11602,11 +11480,18 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             container.appendChild(banner);
         }
 
-        function showStreamInterruptedNotice(assistantMessageId, userMessage) {
-            // Retry button explicitly removed per user directive.
-            // Message actions toolbar retains the clean in-place 🔄 Regenerate button.
+        function renderAssistantCompletionNotice(row, status) {
+            if (!row) return;
+            const message = window.JarvisResponseProtocol?.notices?.[status];
+            const previous = row.querySelector('.assistant-message-interrupted');
+            if (!message) { previous?.remove(); return; }
+            const notice = previous || document.createElement('p');
+            notice.className = 'assistant-message-interrupted';
+            notice.setAttribute('role', 'status');
+            notice.textContent = message;
+            if (!previous) row.querySelector('.assistant-message-text')?.after(notice);
+            window.dispatchEvent(new CustomEvent('jarvis:response-completion', { detail: { status } }));
         }
-        window.showStreamInterruptedNotice = showStreamInterruptedNotice;
 
         function discardStreamingAssistantMessage(messageId) {
             const id = String(messageId || '').trim();
@@ -11860,7 +11745,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
 
             const vttBtn = document.getElementById('voice-to-text-btn');
             const sendBtn = document.getElementById('send-message-btn');
-            const vttWaveform = document.getElementById('vtt-waveform-container');
             const speechStatus = document.getElementById('speech-input-status');
             const composerShell = document.getElementById('input-bar-inner');
 
@@ -11877,12 +11761,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 composerShell.classList.toggle('is-voice-active', isConverseActive);
                 composerShell.classList.toggle('is-processing', Boolean(speechState.processing));
             }
-            if (vttWaveform) {
-                vttWaveform.classList.toggle('hidden', !isConverseActive);
-                vttWaveform.classList.toggle('is-active', isConverseActive && !speechState.processing);
-                vttWaveform.classList.toggle('is-processing', Boolean(speechState.processing));
-            }
-
             if (speechStatus && isConverseActive) {
                 if (state === 'speaking') {
                     speechStatus.textContent = 'Speaking...';
@@ -12800,6 +12678,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         }
 
         function addModelAssistantMessage(text, label = 'Model answer', meta = {}) {
+            if (meta?.canonical) return addChatMessage(text, false, null, { ...meta, sourceType: 'model' });
             const body = String(text || '').trim();
             const memoryNote = window.JarvisMemoryQuality?.formatUsedMemoryNote?.(globalThis.__lastUsedMemoryKeys || []) || '';
             const finalText = `${body}${memoryNote}`.trim();
@@ -12854,7 +12733,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             };
             // The top interactive Sources Carousel displays the verified sources; omit the redundant bottom text list.
             const footerHtml = hasTopSources ? '' : (window.JarvisSourceTransparency?.buildSourceTransparencyHtml?.(footerMeta, raw) || '');
-            const cleanAnswer = (split.answer || raw).replace(/\n\s*Sources:\s*[\s\S]*$/i, '').trim();
+            const cleanAnswer = meta?.canonical && !split.sources?.length ? raw
+                : (split.answer || raw).replace(/\n\s*Sources:\s*[\s\S]*$/i, '').trim();
             return {
                 answerText: cleanAnswer || raw,
                 footerHtml,
@@ -13878,16 +13758,6 @@ ${code}
         function handleComposerInput() {
             const input = document.getElementById('text-input');
             if (input) window.JarvisSessionRecovery?.saveComposerDraft?.(input.value);
-            // Guarantee waveform is hidden and text input is visible during typing
-            const vttWave = document.getElementById('vtt-waveform-container');
-            const compShell = document.getElementById('input-bar-inner');
-            if (vttWave && !vttWave.classList.contains('hidden')) {
-                const spState = window.JarvisSpeechInput?.getState?.() || {};
-                if (!spState.listening) {
-                    vttWave.classList.add('hidden');
-                    compShell?.classList.remove('is-voice-active', 'is-processing');
-                }
-            }
             if (input && input.value.trim().length > 2) {
                 triggerPredictiveSocketPrewarm();
             }
@@ -14130,9 +14000,7 @@ async function sendTextInput(submission = {}) {
             }
             if (window.JarvisSpeechInput?.prepareSubmit && !await window.JarvisSpeechInput.prepareSubmit()) return;
             const isVoice = submission?.source === 'vtt' || submission?.source === 'converse';
-            const vttWave = document.getElementById('vtt-waveform-container');
             const compShell = document.getElementById('input-bar-inner');
-            if (vttWave) vttWave.classList.add('hidden');
             if (compShell) compShell.classList.remove('is-voice-active', 'is-processing');
             window.JarvisSpeechInput?.stop?.({ releaseStream: true });
             const sendTrace = {
@@ -14854,9 +14722,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                         hideSynthesizingBlinker();
                     }
                     const compShell = document.getElementById('input-bar-inner');
-                    const vttWave = document.getElementById('vtt-waveform-container');
                     if (compShell) compShell.classList.remove('is-voice-active', 'is-processing');
-                    if (vttWave) vttWave.classList.add('hidden');
                     if (typeof document !== 'undefined' && document.body) {
                         document.body.classList.remove('is-processing');
                     }
@@ -22878,8 +22744,8 @@ function detectInputLanguageHint(text) {
                 });
                 if (aiResponse?.aborted) return;
                 const isStreamed = Boolean(aiResponse?.streamedToChat || aiResponse?.assistantMessageId);
-                const rawStreamed = String(aiResponse?.response || aiResponse?.text || '').trim();
-                const finalizedResponse = isStreamed
+                const rawStreamed = String(aiResponse?.response || aiResponse?.text || '');
+                const finalizedResponse = isStreamed || aiResponse?.completionStatus
                     ? rawStreamed
                     : await resolveFinalAssistantAnswer(text, rawStreamed);
                 await publishResolvedModelMessage(text, finalizedResponse, {
@@ -22933,8 +22799,8 @@ function detectInputLanguageHint(text) {
                 });
                 if (aiResponse?.aborted) return;
                 const isStreamed = Boolean(aiResponse?.streamedToChat || aiResponse?.assistantMessageId);
-                const rawStreamed = String(aiResponse?.response || aiResponse?.text || '').trim();
-                const finalizedResponse = isStreamed
+                const rawStreamed = String(aiResponse?.response || aiResponse?.text || '');
+                const finalizedResponse = isStreamed || aiResponse?.completionStatus
                     ? rawStreamed
                     : await resolveFinalAssistantAnswer(text, rawStreamed);
                 await publishResolvedModelMessage(text, finalizedResponse, {
@@ -24302,11 +24168,11 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                 if (aiResponse?.aborted) return;
                 const inferredLocation = detectPrimaryLocationFromText(text);
                 const isStreamed = Boolean(aiResponse?.streamedToChat || aiResponse?.assistantMessageId);
-                const rawStreamed = String(aiResponse?.response || aiResponse?.text || '').trim();
-                const finalizedResponse = isStreamed
+                const rawStreamed = String(aiResponse?.response || aiResponse?.text || '');
+                const finalizedResponse = isStreamed || aiResponse?.completionStatus
                     ? rawStreamed
                     : await resolveFinalAssistantAnswer(text, rawStreamed);
-                const safeResponse = isStreamed
+                const safeResponse = isStreamed || aiResponse?.completionStatus
                     ? finalizedResponse
                     : sanitizeHallucinatedTerrain(finalizedResponse, text, inferredLocation);
                 await publishResolvedModelMessage(text, safeResponse, {
@@ -27191,7 +27057,8 @@ function normalizeChatSession(raw) {
         ? raw.messages
             .map(item => ({
                 role: item?.role === 'assistant' ? 'assistant' : 'user',
-                text: String(item?.text || '').trim(),
+                text: String(item?.text ?? ''),
+                ...(item?.completionStatus ? { completionStatus: window.JarvisResponseProtocol.publicCompletion(item) } : {}),
                 timestamp: String(item?.timestamp || raw.updatedAt || new Date().toISOString()),
                 turnId: String(item?.turnId || '').trim(),
                 ...(item.qualityId ? { qualityId: item.qualityId, quality: window.JarvisQuality?.metadata?.(item.quality) } : {}),
@@ -27601,10 +27468,11 @@ function compactChatSessionForStorage(session, options = {}) {
             .slice(-maxMessages)
             .map(item => ({
                 role: item?.role === 'assistant' ? 'assistant' : 'user',
-                text: String(item?.text || '').slice(0, maxChars),
+                text: item?.completionStatus ? String(item.text || '') : String(item?.text || '').slice(0, maxChars),
                 timestamp: String(item?.timestamp || ''),
                 turnId: String(item?.turnId || ''),
                 answerStatus: item?.answerStatus || '',
+                ...(item?.completionStatus ? { completionStatus: item.completionStatus } : {}),
                 verified: item?.answerStatus === 'complete' && item?.verified === true,
                 sources: (Array.isArray(item?.sources) ? item.sources : []).slice(0, 8).map(source => ({
                     id: source.id, title: source.title, url: source.url, domain: source.domain
@@ -28422,7 +28290,7 @@ function deriveChatTitleFromMessages(messages = []) {
 
 function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
     if (isRestoringChatSession) return;
-    const cleanText = String(text || '').trim();
+    const cleanText = role === 'assistant' ? String(text ?? '') : String(text || '').trim();
     const attachments = Array.isArray(extra?.attachments)
         ? extra.attachments.map(item => ({
             name: String(item?.name || 'attachment'),
@@ -28437,7 +28305,10 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
     if (normalizedRole === 'assistant' && !chatSessionHasUserMessage(session)) return;
     const now = new Date().toISOString();
     const effectiveTurnId = String(turnId || '').trim();
-    const qualityMeta = extra.qualityId ? { qualityId: extra.qualityId, quality: extra.quality } : {};
+    const qualityMeta = {
+        ...(extra.qualityId ? { qualityId: extra.qualityId, quality: extra.quality } : {}),
+        ...(extra.completionStatus ? { completionStatus: window.JarvisResponseProtocol.publicCompletion(extra) } : {})
+    };
     const researchMeta = ['complete', 'partial', 'unavailable', 'clarification'].includes(extra?.answerStatus) ? {
         answerStatus: extra.answerStatus,
         verified: extra.answerStatus === 'complete' && extra.verified === true,
@@ -28445,7 +28316,9 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
     } : {};
 
     // Deduplication: if the last message in the session matches this role and turn, update it instead of adding a duplicate
-    const lastMsg = Array.isArray(session.messages) && session.messages.length ? session.messages[session.messages.length - 1] : null;
+    const replacing = normalizedRole === 'assistant' && effectiveTurnId && activeResponseRenderContext?.isRegeneration;
+    const lastMsg = replacing ? session.messages.findLast(item => item.role === 'assistant' && item.turnId === effectiveTurnId)
+        : session.messages.at(-1);
     if (lastMsg && lastMsg.role === normalizedRole) {
         if (effectiveTurnId && lastMsg.turnId === effectiveTurnId) {
             lastMsg.text = cleanText;
@@ -28543,11 +28416,17 @@ function restoreChatSession(sessionId) {
     chatHistory = [];
     isRestoringChatSession = true;
     try {
+        let priorUserPrompt = '';
         session.messages.forEach((item, index) => {
+            if (item.role === 'user') priorUserPrompt = item.text;
             const restoredMessageId = addChatMessage(item.text, item.role === 'user', false, {
                 turnId: item.turnId || '',
                 detached: true,
                 restored: true,
+                userMessage: item.role === 'assistant' ? priorUserPrompt : '',
+                canonical: Boolean(item.completionStatus),
+                completionStatus: item.completionStatus,
+                failureCode: item.completionStatus && item.completionStatus !== 'complete' ? item.completionStatus : '',
                 qualityId: item.qualityId || (item.role === 'assistant' ? `legacy_${index}_${String(item.timestamp || '').replace(/[^\d]/g, '')}` : ''), quality: item.quality,
                 skipRecord: true,
                 answerStatus: item.answerStatus || '',
@@ -28556,6 +28435,7 @@ function restoreChatSession(sessionId) {
                 sources: item.sources || [],
                 attachments: Array.isArray(item.attachments) ? item.attachments : []
             });
+            if (item.completionStatus) renderAssistantCompletionNotice(findAssistantMessageRow(restoredMessageId), item.completionStatus);
             if (item.answerStatus) renderLiveResearchAnswerStatus(findAssistantMessageRow(restoredMessageId), item.answerStatus);
         });
     } finally {
@@ -30235,7 +30115,7 @@ function sanitizeConversationHistoryRecords(historyItems) {
 function saveToHistory(userMessage, aiResponse, options = {}) {
     const turnId = String(activeResponseRenderContext?.turnId || options?.turnId || '');
     const cleanUser = stripLargeBase64ForHistory(normalizeHistoryUserMessage(userMessage));
-    const cleanAi = stripLargeBase64ForHistory(normalizeHistoryAssistantMessage(aiResponse));
+    const cleanAi = stripLargeBase64ForHistory(options.canonical ? String(aiResponse || '') : normalizeHistoryAssistantMessage(aiResponse));
     if (cleanAi && options?.recordSession !== false) {
         recordActiveChatMessage('assistant', cleanAi, turnId);
     }

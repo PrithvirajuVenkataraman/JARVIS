@@ -1,0 +1,205 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import handler, { __test as chat } from '../api/chat-groq.js';
+import { createSseDecoder } from '../app/sse-decoder.js';
+import { publicCompletion } from '../app/response-completion.js';
+import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
+
+const groqModel = 'openai/gpt-oss-120b';
+const geminiModel = 'gemini-2.5-flash';
+const samples = [
+    ['What did Emden do?', ['World', ' War I', '\n\n', 'A com', 'merce raider.']],
+    ['Explain the story of Emden ship', ['## Early', ' War\n\nMaximilian', ' von Spee\n\n', 'There, it sank the Russian cruiser Zhemchug and a', ' destroyer.']],
+    ['Prove the identity', ['### Proof\n\n', '$\\int_0^1 x^2\\,dx', '=\\frac{1}{3}$\n\n', '- Substitute\n  - Evaluate']],
+    ['Write and test an algorithm', ['## Code\n\n```js\n', 'const value = [', '1, 2];\n```\n\n', '| Key | Value |\n| --- | --- |\n| A | 2 |']],
+    ['Translate the explanation', [' Français ', 'தமிழ்', ' 😀 ', '日本語\n\nالعربية ']]
+];
+
+function fragmented(payload, seed) {
+    const bytes = new TextEncoder().encode(payload);
+    let offset = 0;
+    return new ReadableStream({ pull(controller) {
+        if (offset === bytes.length) return controller.close();
+        seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+        const chunk = bytes.slice(offset, offset + 1 + (seed % 13));
+        controller.enqueue(chunk);
+        offset += chunk.length;
+    } });
+}
+
+function providerResponse(provider, pieces, { stream, seed = 1, reason = 'stop', eof = false, safety = false } = {}) {
+    const payload = (texts, finish) => provider === 'groq'
+        ? { choices: [{ [stream ? 'delta' : 'message']: { content: texts.join(''), reasoning: 'unused private text' }, ...(finish ? { finish_reason: finish } : {}) }] }
+        : { candidates: [{ content: { parts: [{ thought: true, text: 'unused private text' }, ...texts.map(text => ({ text }))] },
+            ...(finish ? { finishReason: finish === 'length' ? 'MAX_TOKENS' : finish.toUpperCase() } : {}) }] };
+    if (!stream) return Response.json(payload(pieces, reason));
+    const events = pieces.map(text => payload([text])).concat(eof ? [] : [payload([], safety ? 'safety' : reason)]);
+    const body = events.map(value => `data: ${JSON.stringify(value)}\r\n\r\n`).join('');
+    return new Response(fragmented(body, seed), { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+const standard = prompt => ({ effectiveMessage: prompt, intent: 'casual_chat',
+    routeDecision: { llmRoute: { source: 'llm_router', complexity: 'standard' } } });
+const policy = { maxTokens: 1200, timeoutMs: 5000 };
+
+test('SSE framing keeps whitespace, multiline data, Unicode and final byte flush', async () => {
+    const input = ': keepalive\r\nevent: delta\r\ndata:  first  \r\ndata: தமிழ்😀\r\n\r\ndata:   ';
+    for (let seed = 1; seed <= 30; seed++) {
+        const actual = [];
+        const decoder = createSseDecoder(event => actual.push(event));
+        for await (const chunk of fragmented(input, seed)) decoder.push(chunk);
+        decoder.finish();
+        assert.deepEqual(actual, [{ event: 'delta', data: ' first  \nதமிழ்😀' }, { event: 'message', data: '  ' }]);
+    }
+});
+
+test('Groq and Gemini preserve exact visible text in streaming and JSON answers', async t => {
+    process.env.GROQ_API_KEY = 'integrity-fixture-groq';
+    process.env.GEMINI_API_KEY = 'integrity-fixture-gemini';
+    for (const [provider, model] of [['groq', groqModel], ['gemini', geminiModel]]) {
+        for (const [prompt, parts] of samples) {
+            for (let seed = 1; seed <= 4; seed++) {
+                t.mock.method(globalThis, 'fetch', async (url, init) => {
+                    const stream = String(url).includes('streamGenerateContent') || JSON.parse(init.body).stream === true;
+                    return providerResponse(provider, parts, { stream, seed });
+                });
+                const deltas = [];
+                const result = await chat.streamModelWithFallback(prompt, policy, delta => deltas.push(delta), model, undefined, standard(prompt));
+                assert.equal(result.provider, provider);
+                assert.equal(result.completionStatus, 'complete');
+                assert.equal(deltas.join(''), parts.join(''));
+                assert.equal(result.text, parts.join(''));
+                const json = await chat.runModelWithFallback(prompt, policy, model, undefined, standard(prompt));
+                assert.equal(json.provider, provider);
+                assert.equal(json.parsedResponse.response, result.text);
+                t.mock.restoreAll();
+            }
+        }
+    }
+});
+
+test('automatic standard turns rotate actual providers and partial streams never invoke another provider', async t => {
+    delete process.env.JARVIS_CHAT_PROVIDER_ORDER;
+    process.env.GROQ_API_KEY = 'integrity-fixture-rotation-groq';
+    process.env.GEMINI_API_KEY = 'integrity-fixture-rotation-gemini';
+    const calls = [];
+    let settings = {};
+    t.mock.method(globalThis, 'fetch', async url => {
+        const provider = String(url).includes('api.groq.com') ? 'groq' : 'gemini';
+        calls.push(provider);
+        return providerResponse(provider, ['A verified fixture', ' sentence.'], { stream: true, ...settings });
+    });
+    const counts = {};
+    const models = {};
+    for (const [prompt] of [...samples, ...samples]) {
+        const result = await chat.streamModelWithFallback(prompt, policy, () => {}, 'auto', undefined, standard(prompt));
+        counts[result.provider] = (counts[result.provider] || 0) + 1;
+        models[result.modelUsed] = (models[result.modelUsed] || 0) + 1;
+        assert.equal(result.completionStatus, 'complete');
+    }
+    assert.deepEqual(counts, { groq: 5, gemini: 5 });
+    t.diagnostic(`Controlled standard turns: ${JSON.stringify(counts)}`);
+    t.diagnostic(`Responding models: ${JSON.stringify(models)}`);
+    for (const [config, expected] of [[{ eof: true }, 'interrupted'], [{ reason: 'length' }, 'output_limit'], [{ safety: true }, 'safety']]) {
+        settings = config;
+        const before = calls.length;
+        const result = await chat.streamModelWithFallback(samples[0][0], policy, () => {}, groqModel, undefined, standard(samples[0][0]));
+        assert.equal(result.completionStatus, expected);
+        assert.equal(result.provider, 'groq');
+        assert.equal(calls.length, before + 1);
+    }
+    assert.equal(publicCompletion({ finishReason: 'MAX_TOKENS' }), 'output_limit');
+});
+
+test('the chat HTTP endpoint preserves provider deltas and reports final attribution and completion', async t => {
+    process.env.GROQ_API_KEY = 'integrity-fixture-http-groq';
+    process.env.GEMINI_API_KEY = 'integrity-fixture-http-gemini';
+    const parts = ['## Early', ' War\n\nWorld', ' War I and a com', 'merce raider.\n\n', 'And then a  '];
+    const before = 'do not expose the mock prompt or credential';
+    for (const [provider, selectedModel] of [['groq', groqModel], ['gemini', geminiModel]]) {
+        for (const stream of [true, false]) {
+            t.mock.method(globalThis, 'fetch', async (url, init) => {
+                if (!/api\.groq\.com|generativelanguage\.googleapis\.com/.test(String(url))) return Response.json({});
+                const request = JSON.parse(init.body);
+                if (String(request.model || '').includes('safety')) return Response.json({ choices: [{ message: { content: 'SAFE' } }] });
+                return providerResponse(provider, parts, { stream, reason: 'length', seed: 19 });
+            });
+            const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' },
+                socket: { remoteAddress: '127.0.0.1' }, body: { message: 'Explain the story of Emden ship. ' + before,
+                    intent: 'chat', stream, webMode: 'off', useLlmRouter: false, preferences: { selectedModel } } });
+            const wire = [];
+            const res = Object.assign(new EventEmitter(), { statusCode: 200, setHeader() {}, write(piece) { wire.push(piece); },
+                status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; this.end(); }, end() { this.writableEnded = true; } });
+            await handler(req, res);
+            assert.equal(res.statusCode, 200);
+            let actual = res.body;
+            if (stream) {
+                const events = [];
+                const decoder = createSseDecoder(({ event, data }) => events.push([event, JSON.parse(data)]));
+                decoder.push(new TextEncoder().encode(wire.join('')));
+                decoder.finish();
+                assert.equal(events.filter(([event]) => event === 'delta').map(([, { text }]) => text).join(''), parts.join(''));
+                assert.equal(events.some(([event]) => ['thinking', 'correction', 'reset'].includes(event)), false);
+                actual = events.find(([event]) => event === 'done')[1];
+            }
+            assert.equal(actual.response, parts.join(''));
+            assert.equal(actual.completionStatus, 'output_limit');
+            assert.equal(actual.modelUsed, selectedModel);
+            assert.equal(actual.modelRouting.respondingProvider, provider);
+            assert.equal(actual.modelRouting.respondingModel, selectedModel);
+            assert.equal(actual.modelRouting.truncated, true);
+            assert.doesNotMatch(JSON.stringify(actual.modelRouting), /private text|mock prompt|fixture-http/);
+            t.mock.restoreAll();
+        }
+    }
+});
+
+test('credential availability and quota admission constrain both ordinary and personalized routing', async t => {
+    const original = { ...process.env };
+    const envNames = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'JARVIS_TOKEN_BUDGET_CONFIG', 'JARVIS_CHAT_PROVIDER_ORDER'];
+    t.after(() => {
+        resetTokenBudgetState();
+        for (const name of envNames) {
+            if (original[name] === undefined) delete process.env[name]; else process.env[name] = original[name];
+        }
+    });
+    const calls = [];
+    let rateLimited = false;
+    t.mock.method(globalThis, 'fetch', async url => {
+        const provider = String(url).includes('api.groq.com') ? 'groq' : 'gemini';
+        calls.push(provider);
+        if (provider === 'groq' && rateLimited) return Response.json({ error: { message: 'RPM exceeded' } }, { status: 429 });
+        return providerResponse(provider, ['A complete answer.'], { stream: true });
+    });
+    const prompt = 'Explain an orbital resonance.';
+    const run = (selected = 'auto', options = standard(prompt)) => chat.streamModelWithFallback(prompt, policy, () => {}, selected, undefined, options);
+    delete process.env.GROQ_API_KEY;
+    process.env.GEMINI_API_KEY = 'availability-fixture-gemini';
+    assert.equal((await run()).provider, 'gemini');
+    delete process.env.GEMINI_API_KEY;
+    process.env.GROQ_API_KEY = 'availability-fixture-groq';
+    assert.equal((await run()).provider, 'groq');
+    process.env.GEMINI_API_KEY = 'availability-fixture-gemini';
+    rateLimited = true;
+    calls.length = 0;
+    const limited = await run(groqModel);
+    assert.deepEqual(calls, ['groq', 'gemini']);
+    assert.equal(limited.provider, 'gemini');
+    assert.equal(limited.upstreamAttempts[0].reasonCode, 'rate_limited');
+
+    resetTokenBudgetState();
+    rateLimited = false;
+    calls.length = 0;
+    process.env.JARVIS_TOKEN_BUDGET_CONFIG = JSON.stringify({ providers: { groq: { limits: { rpd: 0 } } } });
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'groq';
+    const context = 'text.overview.standard';
+    const options = standard(prompt);
+    Object.assign(options.routeDecision, { qualityContext: context, qualityHint: { mode: 'active', contexts: { [context]: [
+        { model: groqModel, pulls: 15, alpha: 19, beta: 1 }, { model: 'openai/gpt-oss-20b', pulls: 9, alpha: 2, beta: 8 }
+    ] } } });
+    const exhausted = await run('auto', options);
+    assert.deepEqual(calls, ['gemini']);
+    assert.equal(exhausted.provider, 'gemini');
+    assert.ok(exhausted.upstreamAttempts.some(attempt => attempt.reasonCode === 'quota_exhausted'));
+});

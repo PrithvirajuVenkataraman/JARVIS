@@ -13,10 +13,10 @@ function response() {
 
 test('chat reserves both model attempts for the answer instead of consuming them on search planning', async () => {
     chatApi.resetModelAvailabilityCache();
-    const names = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'LIVE_RETRIEVAL_ENABLED', 'CHAT_ROUTER_MODE', 'SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE'];
+    const names = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'LIVE_RETRIEVAL_ENABLED', 'CHAT_ROUTER_MODE', 'SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE', 'JARVIS_CHAT_PROVIDER_ORDER'];
     const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
     const original = globalThis.fetch;
-    Object.assign(process.env, { GROQ_API_KEY: 'test-groq', GEMINI_API_KEY: 'test-gemini', LIVE_RETRIEVAL_ENABLED: 'true', CHAT_ROUTER_MODE: 'adaptive', SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE: 'true' });
+    Object.assign(process.env, { GROQ_API_KEY: 'test-groq', GEMINI_API_KEY: 'test-gemini', LIVE_RETRIEVAL_ENABLED: 'true', CHAT_ROUTER_MODE: 'adaptive', SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE: 'true', JARVIS_CHAT_PROVIDER_ORDER: 'gemini' });
     try {
         for (const [stream, webMode] of [[false, 'off'], [true, 'off'], [false, 'auto'], [false, 'force']]) {
             resetTokenBudgetState(); chatApi.resetModelAvailabilityCache();
@@ -82,9 +82,11 @@ test('chat reserves both model attempts for the answer instead of consuming them
                 assert.ok(!lookups.some(host => /news\.|duckduckgo|searx|gdelt/.test(host)), 'Web off must disable live-first as well as search routes');
             }
             if (webMode === 'force') assert.ok(lookups.length > 0, 'Forced search still retrieves public evidence');
-            const payload = stream ? res.chunks.flatMap(chunk => String(chunk).split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))).find(row => row.provider === 'groq') : res.data;
+            const payload = stream ? res.chunks.flatMap(chunk => String(chunk).split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))).find(row => row.success === true) : res.data;
             assert.equal(payload.provider, 'groq'); assert.match(payload.response, /ready/i);
             assert.equal(payload.upstreamAttempts[0].status, 503);
+            assert.equal(payload.modelRouting.respondingProvider, 'groq');
+            assert.equal(payload.modelRouting.completionStatus, 'complete');
         }
     } finally {
         chatApi.resetModelAvailabilityCache();

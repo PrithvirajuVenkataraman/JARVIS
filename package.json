@@ -33,7 +33,7 @@
     "test:browser": "node tools/run-browser-tests.mjs",
     "test:core": "node --test tests/core-experience.test.mjs",
     "test:boundaries": "node --test tests/security-boundaries.test.mjs tests/reference-reliability.test.mjs tests/person-photos.test.mjs tests/person-profiles.test.mjs tests/conversational-voice.test.mjs tests/chat-request-budget.test.mjs tests/vision-reliability.test.mjs tests/factual-answers.test.mjs",
-    "test:response-quality": "node --test tests/response-quality.test.mjs",
+    "test:response-quality": "node --test tests/response-quality.test.mjs tests/chat-stream-regressions.test.mjs",
     "test:budget": "node --test tests/token-budget.test.mjs"
   },
   "dependencies": {

@@ -43,7 +43,7 @@ export function publicAnswer(payload) {
     if (!payload || typeof payload !== 'object') return payload;
     const result = { ...payload };
     for (const key of ['thought', 'reasoning', 'reasoning_content']) delete result[key];
-    const stripThink = s => s.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
+    const stripThink = s => s.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '');
     if (typeof result.response === 'string') {
         result.response = stripThink(result.response);
         result.verification = verifyArithmeticClaims(result.response);

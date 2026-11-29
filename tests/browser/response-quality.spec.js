@@ -224,3 +224,51 @@ test('feedback and its attributed model persist across reload and are removable'
     await page.evaluate(async () => { await (await window.JarvisQuality.load()).reset(); });
     expect(await page.evaluate(async () => JSON.parse(await window.JarvisWorkspaceDurability.workspaceDb.getKv('response-quality-v1')).observations.length)).toBe(0);
 });
+
+for (const [name, status] of [['clean EOF', 'interrupted'], ['output limit', 'output_limit']]) {
+    test(`preserves the exact partial answer and status after ${name} and workspace restore`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const chunks = ['## Early', ' War\n\nWorld', ' War I: com', 'merce raider.\n\n',
+            'The calculation uses $x^2$.\n\nThere, it sank the Russian cruiser Zhemchug and a  '];
+        const response = chunks.join('');
+        const encode = (event, payload) => `event: ${event}\r\ndata: ${JSON.stringify(payload)}\r\n\r\n`;
+        let sends = 0;
+        await page.route('**/api/chat-groq', route => {
+            if (!route.request().postDataJSON()?.stream) return route.fulfill({ json: { response: 'History fixture' } });
+            sends++;
+            if (sends > 1) {
+                const replacement = 'A complete replacement answer.';
+                return route.fulfill({ contentType: 'text/event-stream', body: encode('delta', { text: replacement }) +
+                    encode('done', { response: replacement, completionStatus: 'complete', provider: 'groq', modelUsed: 'openai/gpt-oss-120b' }) });
+            }
+            const terminal = status === 'output_limit' ? encode('done', { response, completionStatus: status,
+                finishReason: 'length', provider: 'groq', modelUsed: 'openai/gpt-oss-120b' }) : '';
+            return route.fulfill({ contentType: 'text/event-stream', body: chunks.map(text => encode('delta', { text })).join('') + terminal });
+        });
+        const input = page.locator('#text-input');
+        await input.fill('Explain the story of Emden ship.');
+        await input.press('Enter');
+        const answer = page.locator('.assistant-message-text').last();
+        await expect(answer.locator('h3')).toHaveText('Early War');
+        await expect(answer).toContainText('World War I: commerce raider.');
+        await expect(answer.locator('annotation')).toHaveText('x^2');
+        const notice = page.locator('.assistant-message-interrupted');
+        await expect(notice).toContainText(status === 'output_limit' ? 'output limit' : 'before the answer was complete');
+        await expect.poll(() => page.evaluate(() => window.getActiveChatSession().messages.find(item => item.role === 'assistant')?.text)).toBe(response);
+        await expect.poll(() => page.evaluate(() => window.getActiveChatSession().messages.find(item => item.role === 'assistant')?.completionStatus)).toBe(status);
+        const id = await page.evaluate(() => { window.JarvisPersistence.flush(); return window.getActiveChatSession().id; });
+        await expect.poll(() => page.evaluate(async id => (await window.JarvisWorkspaceDurability.workspaceDb.loadAllSessions())
+            .find(session => session.id === id)?.messages.find(item => item.role === 'assistant')?.completionStatus, id)).toBe(status);
+        await page.reload();
+        await page.waitForFunction(() => window.__jarvisModernReady);
+        await page.evaluate(async id => { await window.hydrateDurableSessionsFromIndexedDb(); await window.restoreChatSession(id); }, id);
+        await expect(answer).toContainText('World War I: commerce raider.');
+        await expect(notice).toBeVisible();
+        expect(sends).toBe(1);
+        await page.getByRole('button', { name: 'More actions', exact: true }).last().click();
+        await page.getByRole('menuitem', { name: 'Regenerate' }).click();
+        await expect(answer).toHaveText('A complete replacement answer.');
+        await expect(notice).toHaveCount(0);
+        expect(sends).toBe(2);
+    });
+}

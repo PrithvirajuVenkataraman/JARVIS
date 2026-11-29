@@ -4,10 +4,11 @@ test.use({ serviceWorkers: 'block' });
 test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
         localStorage.setItem('jarvis_permission_intro_v1', 'true');
+        Object.defineProperty(navigator, 'userAgent', { configurable: true, value: localStorage.getItem('__test_shared_mic') ? 'Chrome/135.0' : 'JARVIS recognition fixture' });
         window.__recognitions = []; window.__recorders = []; window.__micRequests = 0;
         class Recognition {
             constructor() { window.__recognitions.push(this); }
-            start() { this.onstart?.(); }
+            start(track) { this.track = track; this.onstart?.(); }
             stop() { this.stopped = true; }
             abort() { this.onend?.(); }
             emit(text, isFinal = true) {
@@ -20,7 +21,8 @@ test.beforeEach(async ({ page }) => {
         window.SpeechRecognition = window.webkitSpeechRecognition = localStorage.getItem('__test_recorder_only') === 'true' ? undefined : Recognition;
         Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => {
             window.__micRequests++;
-            const track = { enabled: true, readyState: 'live', stop() { this.readyState = 'ended'; } };
+            if (window.__fixtureAudio) return window.__fixtureAudio.destination.stream;
+            const track = Object.assign(new EventTarget(), { enabled: true, readyState: 'live', stop() { this.readyState = 'ended'; } });
             window.__lastTrack = track;
             return { active: true, getTracks: () => [track], getAudioTracks: () => [track] };
         } } });
@@ -35,16 +37,115 @@ test.beforeEach(async ({ page }) => {
     await page.goto('/'); await page.waitForFunction(() => window.__jarvisModernReady);
 });
 
+const finish = page => page.getByRole('button', { name: 'Finish recording' }).click();
+
+test('desktop Think stays functional as an aligned 44-pixel icon control', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const think = page.getByRole('button', { name: 'Deep Reasoning (Think)' });
+    await expect(think).toHaveAttribute('title', 'Think');
+    await expect(think).toHaveText('');
+    await expect(think.locator('svg')).toBeVisible();
+    const metrics = await page.evaluate(() => ['composer-think-btn', 'voice-to-text-btn', 'send-message-btn'].map(id => {
+        const { width, height, y, x } = document.getElementById(id).getBoundingClientRect();
+        return { width, height, cy: y + height / 2, x };
+    }));
+    for (const control of metrics) {
+        expect(control.width).toBeGreaterThanOrEqual(44);
+        expect(control.height).toBeGreaterThanOrEqual(44);
+        expect(Math.abs(control.cy - metrics[0].cy)).toBeLessThan(2);
+    }
+    expect(metrics[2].x - metrics[1].x - metrics[1].width).toBeLessThanOrEqual(4);
+    await think.click();
+    await expect(think).toHaveAttribute('aria-pressed', 'true');
+    const request = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+    const input = page.locator('#text-input');
+    await input.fill('Explain a worked example of Gaussian elimination.');
+    await input.press('Enter');
+    expect((await request).postDataJSON().forceReasoning).toBe(true);
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+});
+
+test('a browser audio track drives the shared native meter and cancellation releases it', async ({ page }) => {
+    const hasAudioGraph = await page.evaluate(() => Boolean((globalThis.AudioContext || globalThis.webkitAudioContext)?.prototype.createMediaStreamDestination));
+    test.skip(!hasAudioGraph, 'This browser build does not expose the Web Audio stream fixture APIs.');
+    const transcriptions = [];
+    page.on('request', req => { if (req.url().endsWith('/api/stt')) transcriptions.push(req); });
+    await page.evaluate(() => localStorage.setItem('__test_shared_mic', 'true'));
+    await page.reload(); await page.waitForFunction(() => window.__jarvisModernReady);
+    await page.evaluate(() => document.getElementById('voice-to-text-btn').addEventListener('click', () => {
+        const AudioContext = globalThis.AudioContext || globalThis.webkitAudioContext;
+        const context = new AudioContext();
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        const destination = context.createMediaStreamDestination();
+        oscillator.frequency.value = 205;
+        gain.gain.value = 0;
+        oscillator.connect(gain).connect(destination);
+        oscillator.start();
+        void context.resume();
+        window.__fixtureAudio = { context, destination, gain };
+    }, { once: true, capture: true }));
+    const path = page.locator('#dictation-waveform');
+    const baseline = 'M0 20H320';
+    const streak = () => path.evaluate(el => Math.max(0, ...Array.from(el.getAttribute('d').matchAll(/L\d+ ([\d.]+)/g), m => Math.abs(20 - Number(m[1])))));
+    const setGain = value => page.evaluate(value => { window.__fixtureAudio.gain.gain.value = value; }, value);
+    await page.locator('#text-input').fill('Typed draft');
+    const before = await page.locator('#input-bar-inner').boundingBox();
+    await page.locator('#voice-to-text-btn').click();
+    await expect(page.getByRole('group', { name: 'Voice typing' })).toBeVisible();
+    await expect(path).toHaveAttribute('d', baseline);
+    await expect.poll(() => page.evaluate(() => window.__recognitions[0]?.track === window.__fixtureAudio?.destination.stream.getAudioTracks()[0])).toBe(true);
+    await setGain(.025); await expect.poll(streak).toBeGreaterThan(1);
+    const quiet = await streak();
+    await setGain(.10); await expect.poll(streak).toBeGreaterThan(quiet + 2);
+    const normal = await streak();
+    await setGain(.60); await expect.poll(streak).toBeGreaterThan(normal + 2);
+    expect(await streak()).toBeLessThanOrEqual(17);
+    await setGain(0); await expect(path).toHaveAttribute('d', baseline);
+    await expect(path).toHaveAttribute('d', baseline);
+    await expect(page.getByRole('button', { name: 'Finish recording' })).toBeEnabled();
+    await setGain(.05); await expect.poll(streak).toBeGreaterThan(1);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(path).toHaveAttribute('d', baseline);
+    expect((await page.locator('#input-bar-inner').boundingBox()).height).toBe(before.height);
+    await page.evaluate(() => window.__recognitions[0].emit('Discard this clip.', true));
+    await page.getByRole('button', { name: 'Cancel recording' }).click();
+    await expect(page.locator('#text-input')).toHaveValue('Typed draft');
+    expect(await page.evaluate(() => ({ requests: window.__micRequests, track: window.__fixtureAudio.destination.stream.getAudioTracks()[0].readyState }))).toEqual({ requests: 1, track: 'ended' });
+    expect(transcriptions).toHaveLength(0);
+    await page.evaluate(() => window.__fixtureAudio.context.close());
+});
+
+test('without Web Audio the static indicator works and disconnection releases the draft', async ({ page }) => {
+    await page.evaluate(() => localStorage.setItem('__test_recorder_only', 'true'));
+    await page.addInitScript(() => { window.AudioContext = window.webkitAudioContext = undefined; });
+    await page.reload(); await page.waitForFunction(() => window.__jarvisModernReady);
+    const input = page.locator('#text-input');
+    await input.fill('Keep this draft.');
+    await page.locator('#voice-to-text-btn').click();
+    await expect(page.getByRole('button', { name: 'Finish recording' })).toBeEnabled();
+    await expect(page.locator('#dictation-waveform')).toHaveAttribute('d', 'M0 20H320');
+    await expect(page.locator('#speech-input-status')).toContainText('Recording voice');
+    await page.evaluate(() => {
+        window.__lastTrack.readyState = 'ended';
+        window.__lastTrack.dispatchEvent(new Event('ended'));
+    });
+    await expect(page.getByRole('group', { name: 'Voice typing' })).toBeHidden();
+    await expect(page.locator('#speech-input-status')).toContainText('Microphone disconnected');
+    await expect(input).toHaveValue('Keep this draft.');
+    await expect(input).toBeEditable();
+});
+
 test('native dictation preserves the typed prefix and final words after Stop without auto-sending', async ({ page }) => {
     const calls = []; page.on('request', request => { if (request.url().endsWith('/api/chat-groq')) calls.push(request); });
     const prefix = 'keep f(x) [1, 2], ill and ID:';
     const input = page.locator('#text-input'), mic = page.locator('#voice-to-text-btn');
     await input.fill(prefix); await mic.click();
     await expect(mic).toHaveAttribute('aria-pressed', 'true');
-    await expect(input).toBeVisible(); await expect(input).toBeEditable();
+    await expect(input).toBeHidden(); await expect(page.getByRole('button', { name: 'Finish recording' })).toBeEnabled();
     await page.evaluate(() => window.__recognitions.at(-1).emit('um hello', false));
     await expect(input).toHaveValue(`${prefix} Hello`);
-    await mic.click(); await expect(mic).toHaveAttribute('aria-pressed', 'false');
+    await finish(page); await expect(mic).toHaveAttribute('aria-pressed', 'false');
     await page.evaluate(() => { const rec = window.__recognitions.at(-1); rec.emit('hello there', true); rec.onend?.(); });
     await expect(input).toHaveValue(`${prefix} Hello there`);
     expect(calls).toHaveLength(0); await expect(page.locator('.chat-row')).toHaveCount(0);
@@ -54,7 +155,7 @@ test('native dictation preserves the typed prefix and final words after Stop wit
 test('manual edits cancel a pending native final result', async ({ page }) => {
     const input = page.locator('#text-input'), mic = page.locator('#voice-to-text-btn');
     await mic.click(); await page.evaluate(() => window.__recognitions.at(-1).emit('temporary words', false));
-    await mic.click(); await input.fill('My edited text');
+    await finish(page); await input.fill('My edited text');
     await page.evaluate(() => { const rec = window.__recognitions.at(-1); rec.emit('obsolete final words', true); rec.onend?.(); });
     await expect(input).toHaveValue('My edited text');
 });
@@ -79,7 +180,7 @@ test('fallback recording releases the mic and writes the transcript only after c
     await page.evaluate(() => window.__recognitions.at(-1).onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
     expect(await page.evaluate(() => window.JarvisSpeechInput.getState().mode)).toBe('dictation');
-    await mic.click(); await expect.poll(() => requests.length).toBe(1);
+    await finish(page); await expect.poll(() => requests.length).toBe(1);
     await expect(page.locator('#speech-input-status')).toHaveText('Transcribing voice...');
     expect(await page.evaluate(() => window.__lastTrack.readyState)).toBe('ended');
     expect(requests[0].mimeType).toBe('audio/webm'); expect(requests[0].audioBase64).toBeTruthy();
@@ -94,7 +195,7 @@ test('typing while a fallback transcript is pending preserves the edit and ignor
     const mic = page.locator('#voice-to-text-btn'), input = page.locator('#text-input');
     await mic.click(); await page.evaluate(() => window.__recognitions.at(-1).onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
-    await mic.click(); await expect.poll(() => calls).toBe(1);
+    await finish(page); await expect.poll(() => calls).toBe(1);
     await input.fill('Keep this new draft'); release(); await done;
     await expect(input).toHaveValue('Keep this new draft');
     expect(await page.evaluate(() => window.JarvisSpeechInput.getState().transcribing)).toBe(false);
@@ -135,7 +236,7 @@ test('rapid Stop and restart preserves late native final words without duplicati
     await expect.poll(() => page.evaluate(() => window.__recognitions.length)).toBe(2);
     await page.evaluate(() => window.__recognitions[1].emit('second thought.', true));
     await expect(input).toHaveValue('Keep this: First thought. Second thought.');
-    await mic.click(); await page.evaluate(() => window.__recognitions[1].onend?.());
+    await finish(page); await page.evaluate(() => window.__recognitions[1].onend?.());
     await expect(page.locator('.chat-row')).toHaveCount(0);
 });
 
@@ -144,7 +245,7 @@ test('Stop retains the unfinished tail when no final recognition result arrives'
     await mic.click();
     await page.evaluate(() => { const rec = window.__recognitions[0]; rec.emit('First thought.', true); rec.emit('second thought', false); });
     await expect(input).toHaveValue('First thought. Second thought');
-    await mic.click(); await expect(mic).toHaveAttribute('aria-busy', 'false');
+    await finish(page); await expect(mic).toHaveAttribute('aria-busy', 'false');
     await expect(input).toHaveValue('First thought. Second thought');
 });
 
@@ -155,7 +256,7 @@ test('an older Whisper response inserts before newer native words and never repl
     await input.fill('Keep this:'); await mic.click();
     await page.evaluate(() => window.__recognitions[0].onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
-    await mic.click(); await expect.poll(() => calls).toBe(1);
+    await finish(page); await expect.poll(() => calls).toBe(1);
     await mic.click(); await page.evaluate(() => window.__recognitions.at(-1).emit('second thought.', true));
     await expect(input).toHaveValue('Keep this: Second thought.');
     release(); await expect(input).toHaveValue('Keep this: First thought. Second thought.');
@@ -174,8 +275,8 @@ test('recorder-only browsers retain both recordings when their transcripts finis
     });
     const input = page.locator('#text-input'), mic = page.locator('#voice-to-text-btn');
     await input.fill('Draft:');
-    await mic.click(); await mic.click(); await expect.poll(() => requests.length).toBe(1);
-    await mic.click(); await mic.click(); await expect.poll(() => requests.length).toBe(2);
+    await mic.click(); await finish(page); await expect.poll(() => requests.length).toBe(1);
+    await mic.click(); await finish(page); await expect.poll(() => requests.length).toBe(2);
     release[1](); await expect(input).toHaveValue('Draft: Second thought.');
     release[0](); await expect(input).toHaveValue('Draft: First thought. Second thought.');
     await expect(mic).toHaveAttribute('aria-busy', 'false');
@@ -188,7 +289,7 @@ test('a failed older clip reports its error without switching off the current mi
     const mic = page.locator('#voice-to-text-btn'), input = page.locator('#text-input');
     await mic.click(); await page.evaluate(() => window.__recognitions[0].onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
-    await mic.click(); await expect.poll(() => calls).toBe(1); await mic.click();
+    await finish(page); await expect.poll(() => calls).toBe(1); await mic.click();
     await page.evaluate(() => window.__recognitions.at(-1).emit('Keep recording.', true));
     release(); await expect(page.locator('#speech-input-status')).toContainText('temporarily unavailable');
     await expect(mic).toHaveAttribute('aria-pressed', 'true'); await expect(input).toHaveValue('Keep recording.');
@@ -201,9 +302,9 @@ test('editing the draft cancels both an old upload and the new native capture', 
     const mic = page.locator('#voice-to-text-btn'), input = page.locator('#text-input');
     await mic.click(); await page.evaluate(() => window.__recognitions[0].onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
-    await mic.click(); await expect.poll(() => calls).toBe(1); await mic.click();
+    await finish(page); await expect.poll(() => calls).toBe(1); await mic.click();
     await page.evaluate(() => window.__recognitions.at(-1).emit('Temporary words.', true));
-    await input.fill('My edited draft'); release();
+    await input.evaluate(element => { element.value = 'My edited draft'; element.dispatchEvent(new Event('input', { bubbles: true })); }); release();
     await page.evaluate(() => window.__recognitions.at(-1).emit('Obsolete final words.', true));
     await expect(input).toHaveValue('My edited draft'); await expect(mic).toHaveAttribute('aria-pressed', 'false');
     expect(await page.evaluate(() => window.JarvisSpeechInput.getState().pendingCount)).toBe(0);
@@ -215,7 +316,7 @@ test('sending typed text while transcription is pending cannot leak the late tra
     const mic = page.locator('#voice-to-text-btn'), input = page.locator('#text-input');
     await mic.click(); await page.evaluate(() => window.__recognitions[0].onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
-    await mic.click(); await expect.poll(() => calls).toBe(1);
+    await finish(page); await expect.poll(() => calls).toBe(1);
     await input.fill('Explain how to use substitution to evaluate integrals');
     await page.locator('#send-message-btn').click(); await expect(page.locator('.assistant-message-text')).toHaveCount(1);
     await input.fill('Fresh unsent draft'); release();
@@ -229,7 +330,7 @@ test('New chat cancels pending dictation rather than inserting it into the new c
     const mic = page.locator('#voice-to-text-btn'), input = page.locator('#text-input');
     await mic.click(); await page.evaluate(() => window.__recognitions[0].onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
-    await mic.click(); await expect.poll(() => calls).toBe(1);
+    await finish(page); await expect.poll(() => calls).toBe(1);
     await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
     await page.getByRole('button', { name: 'New chat', exact: true }).click(); release();
     await expect(input).toHaveValue(''); await expect(page.locator('.chat-row')).toHaveCount(0);
@@ -241,11 +342,11 @@ test.describe('touch dictation', () => {
     test('phone taps stop and resume dictation while preserving an editable draft', async ({ page }) => {
         const input = page.locator('#text-input'), mic = page.locator('#voice-to-text-btn');
         await mic.tap(); await page.evaluate(() => window.__recognitions[0].emit('First thought.', true));
-        await expect(input).toBeVisible(); await mic.tap();
+        await expect(input).toBeHidden(); await page.getByRole('button', { name: 'Finish recording' }).tap();
         await page.evaluate(() => window.__recognitions[0].onend?.());
         await mic.tap(); await page.evaluate(() => window.__recognitions.at(-1).emit('Second thought.', true));
         await expect(input).toHaveValue('First thought. Second thought.');
-        await mic.tap(); await page.evaluate(() => window.__recognitions.at(-1).onend?.());
+        await page.getByRole('button', { name: 'Finish recording' }).tap(); await page.evaluate(() => window.__recognitions.at(-1).onend?.());
         await expect(mic).toHaveAttribute('aria-pressed', 'false');
         await expect(input).toBeEditable();
     });
@@ -260,7 +361,7 @@ test('Send waits for the complete voice draft and sends it exactly once', async 
     await mic.click();
     await page.evaluate(() => { const rec = window.__recognitions[0]; rec.emit('Explain how to write a parser.', true); rec.onerror({ error: 'network' }); });
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
-    await mic.click(); await expect.poll(() => calls).toBe(1);
+    await finish(page); await expect.poll(() => calls).toBe(1);
     await page.locator('#send-message-btn').click();
     await expect(page.locator('#send-message-btn')).toBeDisabled();
     await expect(page.locator('#send-message-btn')).toHaveAttribute('aria-label', 'Finishing voice input');
@@ -278,7 +379,7 @@ test('editing while Send waits cancels that submission and preserves the correct
     await input.fill('Keep this draft:'); await mic.click();
     await page.evaluate(() => window.__recognitions[0].onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
-    await mic.click(); await expect.poll(() => calls).toBe(1); await page.locator('#send-message-btn').click();
+    await finish(page); await expect.poll(() => calls).toBe(1); await page.locator('#send-message-btn').click();
     await expect(page.locator('#send-message-btn')).toBeDisabled();
     await input.fill('My corrected unsent draft'); release();
     await expect(input).toHaveValue('My corrected unsent draft');

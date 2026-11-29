@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fetchWithTokenBudget } from './provider-transport.js';
+import { classifyCompletion } from '../../app/response-completion.js';
+import { getModelCapabilities } from '../../app/model-capabilities.js';
 
 export const REQUEST_DEADLINE_MS = 52000;
 const requestScope = new AsyncLocalStorage();
@@ -15,16 +17,56 @@ export function currentRequestCompletion() {
     return requestScope.getStore()?.completion || null;
 }
 
+const safeModel = model => model ? (getModelCapabilities(model).known ? getModelCapabilities(model).model : 'custom_model') : '';
+export function noteAnswerRouting(order, complexity, taskContext) {
+    const scope = requestScope.getStore();
+    if (scope && !scope.answerTrace) scope.answerTrace = {
+        ...order,
+        complexity: ['instant', 'standard', 'deep'].includes(complexity) ? complexity : 'standard',
+        task: /^(?:text|vision)\.[a-z_]{1,32}\.(?:instant|standard|deep)$/.test(taskContext || '') ? taskContext : 'unclassified',
+        candidates: [], attempts: []
+    };
+}
+export function noteAnswerCandidates(provider, eligible, excluded = []) {
+    const trace = requestScope.getStore()?.answerTrace;
+    if (!trace || trace.candidates.length >= 32) return;
+    const records = [...eligible.map(model => ({ provider, model: safeModel(model), status: 'candidate' })),
+        ...excluded.map(model => ({ provider, model: safeModel(model), status: 'excluded', reason: 'provider_model_unavailable' }))];
+    for (const record of records) {
+        if (!trace.candidates.some(item => item.provider === provider && item.model === record.model && item.status === record.status)) trace.candidates.push(record);
+    }
+}
+
+export function answerRoutingDiagnostics(payload = {}) {
+    const scope = requestScope.getStore();
+    const trace = scope?.answerTrace;
+    if (!trace) return undefined;
+    const first = trace.attempts.find(item => item.status === 'dispatched');
+    const finishReason = typeof payload.finishReason === 'string' && /^(?:stop|length|max_tokens|max_output_tokens|max_completion_tokens|safety|content_filter|recitation|blocklist|prohibited_content|spii|image_safety|image_prohibited_content|image_recitation|model_armor|tool_calls|function_call|other|malformed_function_call|unexpected_tool_call|no_image)$/i.test(payload.finishReason)
+        ? payload.finishReason : payload.finishReason ? 'other' : undefined;
+    const usedProvider = ['groq', 'gemini'].includes(payload.provider) ? payload.provider : undefined;
+    const notAttempted = trace.order.filter(provider => !trace.attempts.some(attempt => attempt.provider === provider))
+        .map(provider => ({ provider, reason: usedProvider ? 'prior_provider_returned_answer' : 'no_generation_dispatched' }));
+    return { ...trace, notAttempted, initialModel: first?.model, respondingProvider: usedProvider,
+        respondingModel: safeModel(payload.modelUsed), completionStatus: payload.completionStatus, finishReason, truncated: payload.truncated,
+        usage: payload.usage, ttftMs: payload.timing?.ttftMs, totalMs: payload.timing?.totalMs ?? Date.now() - scope.startedAt };
+}
+
 export function completionMetadata(payload) {
-    const outcome = currentRequestCompletion();
-    if (!outcome || !payload || typeof payload.response !== 'string') return payload;
-    const truncated = Boolean(outcome.truncated || payload.truncated);
-    const notice = ['length', 'MAX_TOKENS', 'max_output_tokens'].includes(outcome.finishReason)
-        ? 'This answer reached the available output limit. Ask me to continue for the remaining details.'
-        : 'The response ended before the provider confirmed completion. Ask me to continue or retry.';
-    return { ...payload, truncated, finishReason: outcome.finishReason || payload.finishReason,
-        ...(outcome.usage ? { usage: outcome.usage } : {}),
-        ...(truncated && !payload.response.includes(notice) ? { response: `${payload.response}\n\n${notice}` } : {}) };
+    const scope = requestScope.getStore();
+    const last = currentRequestCompletion();
+    const outcome = last && (!payload?.provider || payload.provider === last.provider) &&
+        (!payload?.modelUsed || payload.modelUsed === last.model) ? last : null;
+    if (!payload || typeof payload.response !== 'string' || (!outcome && !payload.completionStatus)) return payload;
+    const finishReason = payload.finishReason || outcome?.finishReason;
+    const completionStatus = payload.completionStatus || outcome?.completionStatus ||
+        classifyCompletion({ finishReason, requireTerminal: Boolean(payload.truncated || outcome?.truncated) });
+    const truncated = Boolean(payload.truncated || ['output_limit', 'interrupted', 'timeout'].includes(completionStatus));
+    const usage = payload.usage || outcome?.usage;
+    const modelRouting = answerRoutingDiagnostics({ ...payload, completionStatus, finishReason, usage, truncated });
+    if (scope && modelRouting) scope.finalAnswerTrace = modelRouting;
+    return { ...payload, completionStatus, truncated, finishReason, ...(usage ? { usage } : {}),
+        initialModel: modelRouting?.initialModel || payload.initialModel, modelRouting };
 }
 
 export function withRequestLifecycle(handler) {
@@ -32,7 +74,13 @@ export function withRequestLifecycle(handler) {
         const lifecycle = createRequestLifecycle(req, res);
         return requestScope.run(lifecycle, async () => {
             try { return await handler(req, res); }
-            finally { lifecycle.dispose(); }
+            finally {
+                const diagnostic = requestScope.getStore()?.finalAnswerTrace || answerRoutingDiagnostics();
+                if (diagnostic) console.info(JSON.stringify({ tag: 'ANSWER_ROUTING', requestId: req.jarvisRequestId, ...diagnostic,
+                    completionStatus: diagnostic.completionStatus || (lifecycle.signal.aborted
+                        ? classifyCompletion({ failure: lifecycle.signal.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled' }) : 'interrupted') }));
+                lifecycle.dispose();
+            }
         });
     };
 }
@@ -68,6 +116,11 @@ function scopedFetch(input, init, router) {
             if ((init.jarvisBudget?.purpose || (router ? 'router' : scope.profile?.purpose) || 'answer') === 'answer') scope.completion = null;
         },
         isAttemptLimit: error => ['router_budget_exhausted', 'attempt_budget_exhausted'].includes(error?.code),
+        onAttempt(attempt) {
+            const trace = scope?.answerTrace;
+            if (!trace || router || attempt.purpose !== 'answer' || trace.attempts.length >= 32) return;
+            trace.attempts.push({ ...attempt, model: safeModel(attempt.model) });
+        },
         onOutcome(outcome) { if (scope && outcome.purpose === 'answer') scope.completion = outcome.failure ? null : outcome; },
         onDiagnostic(record) { console.warn(JSON.stringify({ tag: 'LLM_BUDGET', ...record })); }
     });
@@ -89,6 +142,7 @@ export function createRequestLifecycle(req, res, timeoutMs = REQUEST_DEADLINE_MS
     if (req?.aborted || req?.signal?.aborted) abort();
     return {
         signal: controller.signal,
+        startedAt,
         budget: { generationAttempts: 0, maxGenerationAttempts: 2 },
         deadlineAt: startedAt + timeoutMs,
         remainingMs: () => Math.max(0, startedAt + timeoutMs - Date.now()),

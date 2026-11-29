@@ -108,6 +108,48 @@ body #input-bar-inner #composer-think-btn { position:relative; z-index:3; touch-
 body #input-bar-inner #composer-think-btn.is-active,
 body #input-bar-inner #composer-think-btn[aria-pressed="true"] { background:rgba(168,85,247,0.24) !important; border:1px solid rgba(192,132,252,0.65) !important; border-radius:999px !important; color:#e9d5ff !important; }
 body #send-message-btn.composer-send-stop { animation:none; box-shadow:none; }
+@media(min-width:641px) {
+    body #input-bar-inner .composer-trailing { gap:2px; }
+    body #input-bar-inner #composer-think-btn { width:44px; height:44px; padding:0; margin:0; }
+}
+
+body #input-bar-inner.is-dictating > :is(.composer-leading,.composer-entry,.composer-trailing) { visibility:hidden; }
+.dictation-controls {
+    position:absolute;
+    z-index:4;
+    inset:0 8px;
+    display:grid;
+    grid-template-columns:44px minmax(0,1fr) 44px;
+    align-items:center;
+    gap:clamp(6px,2vw,18px);
+    color:var(--ui-text);
+}
+.dictation-controls[hidden] { display:none; }
+.dictation-controls button {
+    width:44px;
+    height:44px;
+    border:1px solid transparent;
+    border-radius:50%;
+    display:grid;
+    place-items:center;
+    color:inherit;
+    background:transparent;
+    cursor:pointer;
+}
+.dictation-controls button:hover { background:var(--core-raised); }
+.dictation-controls button:focus-visible { outline-offset:-2px; }
+.dictation-controls #dictation-confirm { color:var(--ui-bg); background:var(--ui-text); }
+.dictation-controls #dictation-confirm:disabled { opacity:.42; cursor:default; }
+.dictation-waveform {
+    display:block;
+    width:100%;
+    height:40px;
+    color:var(--ui-text-muted);
+}
+@media(prefers-reduced-motion:no-preference) {
+    .dictation-controls { animation:dictation-enter 120ms ease-out; }
+    @keyframes dictation-enter { from { opacity:.75; } to { opacity:1; } }
+}
 @media(prefers-reduced-motion:reduce) { .has-web-search .composer-web-outline { animation:none; background:var(--web-search-accent); } }
 
 /* Consistent settings rows; technical details remain inside the relevant view. */
@@ -143,7 +185,6 @@ body #help-modal .settings-row:has(.settings-switch) { flex-wrap:nowrap; }
     body #input-bar-inner #text-input { padding:8px 10px; }
     body #input-bar-inner .composer-leading { grid-area:leading; min-width:0; }
     body #input-bar-inner .composer-trailing { grid-area:trailing; gap:0; }
-    body #input-bar-inner .composer-think-label { display:none; }
     body #input-bar-inner :is(.composer-plus-btn,.composer-think-btn,.speech-input-btn,.composer-send-btn) { min-width:44px; min-height:44px; width:44px; height:44px; padding:0; margin:0; }
     .composer-web-search-active { font-size:13px; padding:0 3px; gap:4px; }
     body #help-modal .help-modal-header { grid-template-columns:44px minmax(0,1fr) 68px; padding:12px 14px; }
@@ -156,7 +197,6 @@ body #help-modal .settings-row:has(.settings-switch) { flex-wrap:nowrap; }
     body #help-modal .settings-select { width:100%; }
     body #help-modal .settings-permissions-row { align-items:flex-start; }
     body #help-modal .settings-permissions-row > button { justify-self:start; margin-inline-start:46px; max-width:calc(100% - 46px); }
-    body #input-bar-inner.is-voice-active .composer-voice-visualizer { grid-area:input; }
 }
 
 /* Keep sidebar access visible while centering the title independently. */

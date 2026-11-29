@@ -277,9 +277,10 @@ test('provider fallback uses at most two total attempts and honors explicit prov
     } finally { globalThis.fetch = original; if (gemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = gemini; }
 });
 
-test('Automatic chat starts with Hydrogen for JSON and streams, reserves Groq fallback, and honors manual Groq selection', async () => {
-    const original = globalThis.fetch; const oldModel = process.env.GEMINI_MODEL;
+test('Configured Gemini-first chat honors Hydrogen, reserves Groq fallback, and honors manual Groq selection', async () => {
+    const original = globalThis.fetch; const oldModel = process.env.GEMINI_MODEL; const order = process.env.JARVIS_CHAT_PROVIDER_ORDER;
     process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
     const keys = { customGeminiKey: 'synthetic-hydrogen', customGroqKey: 'synthetic-groq' };
     try {
         for (const streaming of [false, true]) {
@@ -300,7 +301,11 @@ test('Automatic chat starts with Hydrogen for JSON and streams, reserves Groq fa
         assert.equal(chat.getPreferredGeminiCandidates('', 'gemini-2.5-flash')[0], 'gemini-2.5-flash');
         const groqFallback = chat.getPreferredGroqCandidates('gemini-4-hydrogen', { userSelectedModel: 'gemini-4-hydrogen' });
         assert.equal(groqFallback[0], 'openai/gpt-oss-120b'); assert.ok(groqFallback.every(model => !model.startsWith('gemini-')));
-    } finally { globalThis.fetch = original; if (oldModel === undefined) delete process.env.GEMINI_MODEL; else process.env.GEMINI_MODEL = oldModel; }
+    } finally {
+        globalThis.fetch = original;
+        if (oldModel === undefined) delete process.env.GEMINI_MODEL; else process.env.GEMINI_MODEL = oldModel;
+        if (order === undefined) delete process.env.JARVIS_CHAT_PROVIDER_ORDER; else process.env.JARVIS_CHAT_PROVIDER_ORDER = order;
+    }
 });
 
 test('upstream diagnostics expose safe categories and parameter names without error text or credentials', async () => {

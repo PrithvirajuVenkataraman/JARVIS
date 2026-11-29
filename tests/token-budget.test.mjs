@@ -298,7 +298,7 @@ test('request lifecycle decorates partial answers and cancellation reaches upstr
     try {
         globalThis.fetch = async () => success('length');
         const req = new EventEmitter(), res = new EventEmitter(); res.writableEnded = false;
-        await withRequestLifecycle(async () => { setRequestTokenProfile({ complexity: 'deep' }); await fetchWithLifecycle(url, request()); const result = completionMetadata({ response: 'Partial proof.' }); assert.equal(result.truncated, true); assert.match(result.response, /Ask me to continue/); })(req, res);
+        await withRequestLifecycle(async () => { setRequestTokenProfile({ complexity: 'deep' }); await fetchWithLifecycle(url, request()); const result = completionMetadata({ response: 'Partial proof.' }); assert.equal(result.truncated, true); assert.equal(result.completionStatus, 'output_limit'); assert.equal(result.response, 'Partial proof.'); })(req, res);
         let signal; globalThis.fetch = async (_url, init) => { signal = init.signal; return success(); };
         await withRequestLifecycle(async () => { await fetchWithLifecycle(url, request()); req.emit('aborted'); assert.equal(signal.aborted, true); })(req, res);
     } finally { globalThis.fetch = original; }

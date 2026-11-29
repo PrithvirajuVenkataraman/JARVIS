@@ -1,7 +1,7 @@
 // A recording owns its recognizer, recorder, timers and transcript until it settles.
 // Stopping capture and cancelling transcription are deliberately separate operations.
 export function createDictationController(options) {
-    const { Recognition, createRecorder, formatTranscript, normalizeLanguage } = options;
+    const { Recognition, createRecorder, formatTranscript, normalizeLanguage, acquireMicrophone } = options;
     const sessions = new Map();
     let nextId = 0, active = null, externallyProcessing = false;
     let pendingSubmission = null;
@@ -26,7 +26,25 @@ export function createDictationController(options) {
     const emitState = () => options.onState?.(getState());
     const live = s => sessions.get(s.id) === s && !s.done;
     function clearTimers(s) {
-        clearTimeout(s.finishTimer); clearTimeout(s.inactivityTimer);
+        clearTimeout(s.finishTimer); clearTimeout(s.inactivityTimer); clearTimeout(s.restartTimer);
+    }
+    function observeStream(s, stream) {
+        s.unwatch?.();
+        const track = stream?.getAudioTracks().find(item => item.readyState === 'live');
+        const disconnected = () => {
+            if (!live(s) || s.stopped) return;
+            s.recorder?.cancel();
+            fail(s, 'Microphone disconnected. Reconnect it and try again.');
+        };
+        track?.addEventListener?.('ended', disconnected);
+        s.unwatch = () => track?.removeEventListener?.('ended', disconnected);
+        if (active === s) options.onCaptureStream?.(stream);
+    }
+    function releaseMicrophone(s) {
+        s.unwatch?.();
+        s.unwatch = null;
+        s.stream?.getTracks().forEach(track => track.stop());
+        s.stream = null;
     }
     function detach(s, abort = false) {
         const rec = s.recognition;
@@ -36,7 +54,7 @@ export function createDictationController(options) {
         if (abort) { try { rec.abort?.(); } catch { /* The recognizer may have already ended. */ } }
     }
     function textFor(s) {
-        return formatTranscript([s.nativeText, s.recordedText].filter(Boolean).join(' '));
+        return formatTranscript([s.earlierText, s.nativeText, s.recordedText].filter(Boolean).join(' '));
     }
     function publish(s, final = false, settled = false) {
         if (!live(s)) return;
@@ -56,6 +74,7 @@ export function createDictationController(options) {
         clearTimers(s);
         detach(s, true);
         if (active === s) active = null;
+        releaseMicrophone(s);
         publish(s, true, true);
         s.done = true;
         sessions.delete(s.id);
@@ -74,6 +93,8 @@ export function createDictationController(options) {
             : error.code === 'transcription_empty' ? 'No speech could be transcribed. Please try again.'
             : error.code === 'audio_too_large' ? 'This recording is too large. Please record a shorter clip.'
             : error.code === 'transcription_timeout' ? 'Voice transcription timed out. Please try again.'
+            : error.code === 'microphone_unavailable' ? 'No working microphone was found.'
+            : error.code === 'unsupported_format' ? 'This browser could not start an audio recording. Try voice typing in another browser.'
             : error.code === 'unsupported' ? 'Voice input is unavailable in this browser.'
             : 'Voice transcription is temporarily unavailable. Please try again or type your message.';
     }
@@ -84,8 +105,8 @@ export function createDictationController(options) {
         // Each clip gets a recorder, so starting the next one cannot abort this one's upload.
         s.recorder = createRecorder({
             transcriptionTimeoutMs: options.transcriptionTimeoutMs,
-            shouldAutoStopOnSilence: () => false,
-            onSpeechDetected() { clearTimeout(s.inactivityTimer); },
+            monitorConverse: false,
+            onCaptureStream(stream) { observeStream(s, stream); },
             onState(state) {
                 if (!live(s)) return;
                 if (state.recording) s.phase = 'listening';
@@ -107,7 +128,9 @@ export function createDictationController(options) {
             },
             onError(error) { fail(s, recorderError(error)); }
         });
-        const started = await s.recorder.start(s.language);
+        const stream = s.stream;
+        s.stream = null; // The recorder now owns and releases this stream.
+        const started = await s.recorder.start(s.language, stream);
         if (!live(s)) return false;
         if (!started) { settle(s); return false; }
         if (s.stopped) s.recorder.stop();
@@ -134,7 +157,23 @@ export function createDictationController(options) {
                 publish(s);
                 if (s.results.some(r => r?.final)) publish(s, true);
             };
-            rec.onend = () => { if (live(s)) settle(s); };
+            rec.onend = () => {
+                if (!live(s)) return;
+                if (s.stopped) { settle(s); return; }
+                detach(s);
+                if (s.nativeText) {
+                    s.earlierText = [s.earlierText, s.nativeText].filter(Boolean).join(' ');
+                    s.nativeText = '';
+                    s.results = [];
+                    s.nativeRestarts = 0;
+                }
+                if (++s.nativeRestarts > 2 && globalThis.MediaRecorder && acquireMicrophone) {
+                    void startRecorder(s);
+                } else {
+                    const delay = Math.min(1600, 200 * 2 ** Math.min(3, s.nativeRestarts - 1));
+                    s.restartTimer = setTimeout(() => startNative(s), delay);
+                }
+            };
             rec.onerror = event => {
                 if (!live(s)) return;
                 if (s.stopped) { settle(s); return; }
@@ -149,8 +188,33 @@ export function createDictationController(options) {
                     void startRecorder(s);
                 }
             };
-            rec.start();
-        } catch { void startRecorder(s); }
+            const track = s.stream?.getAudioTracks().find(item => item.readyState === 'live');
+            if (track) rec.start(track);
+            else rec.start();
+        } catch {
+            if (globalThis.MediaRecorder) void startRecorder(s);
+            else fail(s, 'Voice input is unavailable in this browser.');
+        }
+    }
+    async function beginNative(s) {
+        if (options.shareRecognitionTrack && acquireMicrophone) {
+            try {
+                const stream = await acquireMicrophone();
+                if (!live(s) || s.stopped) {
+                    stream.getTracks().forEach(track => track.stop());
+                    return false;
+                }
+                s.stream = stream;
+                observeStream(s, stream);
+            } catch (error) {
+                if (!live(s)) return false;
+                const denied = ['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(error?.name);
+                fail(s, denied ? 'Microphone permission was denied. Allow microphone access in your browser settings.' : 'No working microphone was found.');
+                return false;
+            }
+        }
+        startNative(s);
+        return live(s);
     }
     async function start() {
         if (active) return true;
@@ -159,7 +223,7 @@ export function createDictationController(options) {
         if (globalThis.window?.isSecureContext === false && !['localhost', '127.0.0.1'].includes(globalThis.window.location?.hostname)) {
             options.onError?.('Microphone access requires HTTPS or localhost.'); return false;
         }
-        const s = { id: ++nextId, phase: 'starting', stopped: false, done: false, language, results: [], nativeText: '', recordedText: '', lastFinal: '' };
+        const s = { id: ++nextId, phase: 'starting', stopped: false, done: false, language, results: [], nativeText: '', earlierText: '', recordedText: '', lastFinal: '', nativeRestarts: 0 };
         s.finished = new Promise(resolve => { s.resolve = resolve; });
         const draining = [...sessions.values()].filter(previous => previous.recognition && previous.stopped);
         sessions.set(s.id, s); active = s;
@@ -167,9 +231,9 @@ export function createDictationController(options) {
         emitState();
         const begin = () => {
             if (!live(s) || s.stopped) return false;
-            // An initial no-speech timeout releases the mic; thinking pauses after speech do not finish a clip.
-            s.inactivityTimer = setTimeout(() => { if (active === s && !s.nativeText) stop(); }, Number(options.dictationInactivityTimeoutMs) || 8000);
-            if (Recognition) { startNative(s); return true; }
+            const inactivity = Number(options.dictationInactivityTimeoutMs);
+            if (inactivity > 0) s.inactivityTimer = setTimeout(() => { if (active === s && !s.nativeText) stop(); }, inactivity);
+            if (Recognition) return beginNative(s);
             return startRecorder(s);
         };
         if (draining.length) {
@@ -179,16 +243,17 @@ export function createDictationController(options) {
         }
         return await begin();
     }
-    function cancel() {
+    function cancel(activeOnly = false) {
+        const targets = activeOnly ? (active ? [active] : []) : [...sessions.values()];
         active = null;
         pendingSubmission = null;
-        for (const s of [...sessions.values()]) {
+        for (const s of targets) {
             s.done = true;
             sessions.delete(s.id);
-            clearTimers(s); detach(s, true); s.recorder?.cancel(); s.resolve();
+            clearTimers(s); detach(s, true); releaseMicrophone(s); s.recorder?.cancel(); s.resolve();
         }
-        externallyProcessing = false;
-        options.onCancel?.();
+        if (!activeOnly) externallyProcessing = false;
+        options.onCancel?.(targets.map(s => s.id));
         emitState();
     }
     function stop(settings = {}) {
@@ -196,12 +261,13 @@ export function createDictationController(options) {
         const s = active;
         if (!s) return;
         active = null; s.stopped = true;
-        clearTimeout(s.inactivityTimer);
+        clearTimeout(s.inactivityTimer); clearTimeout(s.restartTimer);
         if (s.recognition) {
             const timeout = settings.immediate ? 0 : Math.max(0, Number(settings.postStopCleanupMs ?? cleanupMs));
             // Preserve the complete last visible snapshot, including its unfinished tail.
             s.finishTimer = setTimeout(() => settle(s), timeout);
             try { s.recognition.stop(); } catch { settle(s); }
+            releaseMicrophone(s);
         } else if (s.recorder) {
             if (s.phase === 'starting') { s.recorder.cancel(); settle(s); }
             else s.recorder.stop({ keepStream: false });
@@ -209,7 +275,7 @@ export function createDictationController(options) {
         emitState();
     }
     return {
-        getState, start, stop,
+        getState, start, stop, cancelActive: () => cancel(true),
         async prepareSubmit() {
             if (pendingSubmission) return false;
             if (!sessions.size) return true;
@@ -253,5 +319,9 @@ export function createDictationDraft() {
         if ([...slots.values()].every(entry => entry.settled)) reset(rendered);
         return result;
     }
-    return { reset, begin, update };
+    function discard(ids, value) {
+        for (const id of ids) if (slots.has(id)) value = update(id, '', value, true) ?? value;
+        return value;
+    }
+    return { reset, begin, update, discard };
 }

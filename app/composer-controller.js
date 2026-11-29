@@ -1,3 +1,5 @@
+import { COMPLETION_NOTICES } from './response-completion.js';
+
 export function isCompositionEvent(event) { return Boolean(event?.isComposing || event?.keyCode === 229); }
 
 export function installComposerAccessibility() {
@@ -14,16 +16,20 @@ export function installComposerAccessibility() {
     let sequence = 0;
     let active = null;
     let sawAnswer = false;
+    let completionStatus = '';
+    window.addEventListener('jarvis:response-completion', event => {
+        if (active !== null) completionStatus = event.detail?.status;
+    });
     if (typeof send === 'function') window.sendTextInput = async (...args) => {
         const id = ++sequence;
-        active = id; sawAnswer = false;
+        active = id; sawAnswer = false; completionStatus = '';
         window.JarvisPerformance.startTurn(id);
         announce('Sending message.');
         try { return await send(...args); }
         finally {
             if (active === id) {
                 window.JarvisPerformance.markTurn(id, 'answer-complete');
-                announce('Response finished.'); active = null;
+                announce(COMPLETION_NOTICES[completionStatus] || 'Response finished.'); active = null;
                 window.JarvisPersistence.flush();
             }
         }

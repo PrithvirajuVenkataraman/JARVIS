@@ -53,7 +53,7 @@ assert.ok(indexHtml.includes('id="chat-empty-state"'), 'Empty state hero must ex
 assert.ok(!fs.readFileSync('index.html', 'utf8').includes('class="empty-state-capabilities"'), 'The welcome capability cards must be removed');
 assert.ok(indexHtml.includes('id="web-search-toggle-btn"'), 'Web search must remain available from the composer');
 assert.ok(indexHtml.includes('id="composer-think-btn"'), 'Permanent Think (Deep Reasoning) button must exist in prompt box');
-assert.ok(indexHtml.includes('class="composer-think-label"'), 'Think button label must exist');
+assert.ok(indexHtml.includes('title="Think"') && !indexHtml.includes('class="composer-think-label"'), 'Think keeps an accessible tooltip without a visible text label');
 assert.ok(indexHtml.includes('function toggleDeepReasoningMode('), 'toggleDeepReasoningMode function must be defined');
 assert.ok(indexHtml.includes('id="composer-file-input"'), 'Document upload must remain available from the composer');
 assert.ok(!indexHtml.includes("handleCapabilityPillClick('code_math')"), 'Code & Math pill must be deleted');
@@ -79,10 +79,9 @@ assert.ok(indexHtml.includes('triggerComposerFilePicker'), 'OCR action must invo
 assert.ok(indexHtml.includes('chatMain.scrollTop = chatMain.scrollHeight;'), 'Viewport auto-scroll must include chatMain');
 assert.ok(indexHtml.includes('function initDragAndDropFileUpload('), 'initDragAndDropFileUpload must be defined');
 
-// Typing waveform safeguard verification
-assert.ok(indexHtml.includes("if (!spState.listening)"), 'handleComposerInput hides waveform when not actively listening to voice');
-assert.ok(indexHtml.includes("if (vttWave) vttWave.classList.add('hidden')"), 'sendTextInput hides waveform on typed turns');
-console.log('  [PASS] 4. Client-side permanent dark mode, persistent empty state hero, typing waveform safeguards verified');
+assert.ok(indexHtml.includes('id="dictation-controls"') && indexHtml.includes('id="dictation-waveform"'), 'The dictation overlay supplies local audio visualization');
+assert.ok(!indexHtml.includes('vtt-waveform-container'), 'Legacy request state no longer manipulates the dictation waveform');
+console.log('  [PASS] 4. Client-side permanent dark mode, persistent empty state and dictation controls verified');
 
 // Next Steps & Action Plan Dynamic Engine Verification
 assert.ok(indexHtml.includes('function extractContextualEntities('), 'Contextual entity extractor must exist');

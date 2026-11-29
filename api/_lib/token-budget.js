@@ -166,9 +166,10 @@ export function createTokenBudgetManager({ now = () => Date.now(), store, log = 
         const id = randomUUID();
         const result = await storage().transact(key, raw => {
             const time = now(), state = roll(raw, time, settings);
-            const denied = (code, details = {}) => ({ state, value: { error: { code, ...details } } });
-            if (state.cooldownUntil > time) return denied(state.cooldownCategory || 'rate_limited', { retryAt: state.cooldownUntil });
             const capacity = allowance(state, settings, time), remaining = capacity.remaining;
+            const availableQuota = Object.fromEntries(LIMITS.map(name => [name, Number.isFinite(remaining[name]) ? remaining[name] : null]));
+            const denied = (code, details = {}) => ({ state, value: { error: { code, availableQuota, ...details } } });
+            if (state.cooldownUntil > time) return denied(state.cooldownCategory || 'rate_limited', { retryAt: state.cooldownUntil });
             if (remaining.rpd < 1 || remaining.tpd <= 0) return denied('quota_exhausted', { retryAt: state.day.resetAt });
             if (remaining.rpm < 1) {
                 const retryAt = Math.min(...state.events.filter(event => event.requests && event.requestExpiresAt > time).map(event => event.requestExpiresAt));
@@ -195,6 +196,7 @@ export function createTokenBudgetManager({ now = () => Date.now(), store, log = 
             const plan = { id, provider, model: canonicalModel(model), inputTokens: estimatedInput, inputEstimated: true, completionTokens: total, visibleTokens: total - reasoningTokens, reasoningTokens, reasoningEffort, reasoningMode: spec.reasoning, reasoningIncludedInCompletion: spec.reasoningIncludedInCompletion, canDisableReasoning: Boolean(spec.canDisableReasoning), limits: capacity.limits, coordination: storage().mode };
             const minuteTokens = settings.tpmAccounting === 'input' ? estimatedInput : estimatedInput + total;
             const dayTokens = settings.tpdAccounting === 'input' ? estimatedInput : estimatedInput + total;
+            plan.availableQuota = availableQuota;
             const reservation = { minuteTokens, dayTokens, dayId: state.day.id, inputEstimate: inputTokens, inputClass, plan, leaseUntil: deadlineAt + 5000 };
             state.active[id] = reservation;
             state.events.push({ id, tokens: minuteTokens, requests: 1, tokenExpiresAt: time + 60000, requestExpiresAt: time + 60000 });

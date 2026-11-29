@@ -1,3 +1,7 @@
+import { answerProviderOrder } from './_lib/answer-provider-order.js';
+import { normalizeUsage } from './_lib/provider-transport.js';
+import { createSseDecoder } from '../app/sse-decoder.js';
+import { classifyCompletion } from '../app/response-completion.js';
 import { orderQualityCandidates, ORGANIZATION_GUIDANCE, qualityContext } from '../app/quality-policy.js';
 import { visionFailurePayload, normalizeGeminiGenerationConfig, describeUpstreamFailure, upstreamAttemptSummary } from './_lib/model-failure.js';
 import { personProfileReply } from './_lib/person-profile.js';
@@ -6,7 +10,7 @@ import { publicAnswer, createAnswerFilter } from './_lib/answer-visibility.js';
 import { normalizeUserInstructions, userPreferenceDirective, conversationalVoiceDirective, contextReferenceDirective, bindServerConversation, bindAnswerConversation } from './_lib/answer-preferences.js';
 import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
-import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, allowGenerationAttempts, setRequestTokenProfile, completionMetadata } from './_lib/request-lifecycle.js';
+import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, allowGenerationAttempts, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates } from './_lib/request-lifecycle.js';
 import { responseRequirements } from './_lib/token-budget.js';
 export const config = { maxDuration: 60 };
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
@@ -940,6 +944,7 @@ async function handler(req, res) {
                 totalMs: 0
             };
             const requestId = `cg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+            req.jarvisRequestId = requestId;
             const request = normalizeChatRequest(req.body);
             if (!request.ok) {
                 return res.status(400).json({
@@ -1524,16 +1529,16 @@ async function handler(req, res) {
                 }
             }
 
-            let finalParsed = isAttachmentGrounding
+            let finalParsed = isAttachmentGrounding || selectedPass.completionStatus
                 ? selectedPass.parsedResponse
                 : enforceLiveAnswerStyle(selectedPass.parsedResponse, routingMessage, liveRag.sources, {
                     routeDecision,
                     retrievalAttempted: routeDecision.strategy === 'live_first' || Boolean(escalation.escalate),
                     webEscalationReason
                 });
-            finalParsed = applyResponseLengthPostCheck(finalParsed, lengthPolicy, effectiveMessage, '');
+            if (!selectedPass.completionStatus) finalParsed = applyResponseLengthPostCheck(finalParsed, lengthPolicy, effectiveMessage, '');
             const qualityStartedAt = Date.now();
-            const qualityResult = isAttachmentGrounding
+            const qualityResult = isAttachmentGrounding || selectedPass.completionStatus
                 ? {
                     correctedResponse: '',
                     metadata: {
@@ -1559,12 +1564,11 @@ async function handler(req, res) {
             if (qualityResult.correctedResponse) {
                 finalParsed = { ...finalParsed, response: qualityResult.correctedResponse };
             }
-            finalParsed = await applyResponseLengthFinalCheck(finalParsed, lengthPolicy, effectiveMessage, '', {
+            if (!selectedPass.completionStatus) finalParsed = await applyResponseLengthFinalCheck(finalParsed, lengthPolicy, effectiveMessage, '', {
                 systemPrompt,
                 contextBlock
             });
-            finalParsed = normalizeAssistantResponseStyle(finalParsed);
-            const nonStreamTip = ensureEntityWebSearchTip(finalParsed?.response || '', routingMessage, {
+            const nonStreamTip = !selectedPass.completionStatus && ensureEntityWebSearchTip(finalParsed?.response || '', routingMessage, {
                 intent,
                 needsContextClarification,
                 hasImages: Boolean(images?.length),
@@ -1575,13 +1579,14 @@ async function handler(req, res) {
                 hasSources: Boolean(liveRag.ragText || liveRag.sources?.length)
             });
             if (nonStreamTip && finalParsed) {
-                finalParsed.response = `${String(finalParsed.response || '').trim()}${nonStreamTip}`;
+                finalParsed.response += nonStreamTip;
             }
 
             // Recursive In-Flight Self-Critique & Refinement Loop
             let selfCritiqueMetadata = null;
+            let respondingPass = selectedPass;
             const isMcqQuery = isMultipleChoiceQuestion(effectiveMessage);
-            if (!isMcqQuery && (intent === 'deep_reasoning' || routeDecision?.tier === 'deep' || Boolean(req.body?.forceReasoning))) {
+            if (!selectedPass.completionStatus && !isMcqQuery && (intent === 'deep_reasoning' || routeDecision?.tier === 'deep' || Boolean(req.body?.forceReasoning))) {
                 const refinementStart = Date.now();
                 try {
                     const critiqueResult = evaluateDraftSolution(effectiveMessage, finalParsed?.response);
@@ -1598,8 +1603,9 @@ async function handler(req, res) {
                             customGroqKey,
                             customGeminiKey
                         });
-                        if (refinePass.ok && refinePass.parsedResponse?.response) {
+                        if (refinePass.ok && !refinePass.completionStatus && refinePass.parsedResponse?.response) {
                             finalParsed = { ...finalParsed, response: refinePass.parsedResponse.response };
+                            respondingPass = refinePass;
                             refined = true;
                         }
                     }
@@ -1622,7 +1628,7 @@ async function handler(req, res) {
             exportTraceSpan({
                 traceId: requestId,
                 route: 'chat-groq',
-                model: selectedPass.modelUsed,
+                model: respondingPass.modelUsed,
                 latencyMs: timing.totalMs,
                 dlpAction: dlpScanResult?.decision || 'none',
                 dlpFindings: dlpScanResult?.findings || []
@@ -1633,15 +1639,18 @@ async function handler(req, res) {
                 selfCritique: selfCritiqueMetadata || undefined,
                 sources: Array.isArray(liveRag.sources) && liveRag.sources.length > 0 ? liveRag.sources : undefined,
                 requestId,
-                modelUsed: selectedPass.modelUsed,
-                provider: selectedPass.provider,
-                visionModel: selectedPass.visionModel,
+                modelUsed: respondingPass.modelUsed,
+                provider: respondingPass.provider,
+                visionModel: respondingPass.visionModel,
                 initialModel: preferences?.selectedModel || 'auto',
                 failover: Boolean(selectedPass.selfHealing?.recovered),
                 verified: false,
                 verificationScope: 'none',
                 provenance: isAttachmentGrounding ? 'supplied_material' : 'model_knowledge',
                 upstreamAttempts: selectedPass.upstreamAttempts,
+                completionStatus: respondingPass.completionStatus || 'complete',
+                finishReason: respondingPass.finishReason,
+                usage: respondingPass.usage,
                 routing: {
                     mode: CHAT_ROUTER_MODE,
                     qualityContext: routeDecision.qualityContext, routeSource: routeDecision.qualityRouteSource,
@@ -1832,7 +1841,8 @@ async function handler(req, res) {
     }
 
     function writeSse(res, eventName, payload = {}) {
- payload = publicAnswer(eventName === 'done' ? completionMetadata(payload) : payload);
+        if (eventName === 'thinking') return;
+        if (eventName !== 'delta') payload = publicAnswer(eventName === 'done' ? completionMetadata(payload) : payload);
 
         if (res?.writableEnded || res?.destroyed) return;
         if (typeof res?.write === 'function') {
@@ -2143,11 +2153,6 @@ async function handler(req, res) {
                 forceReasoning: options?.forceReasoning,
                 userSelectedModel: selectedModel,
                 minimalThinking: options?.minimalThinking === true || isMultipleChoiceQuestion(streamUserQuery) || ['fast_simple', 'casual_chat', 'chat_title'].includes(String(intent || '')) || scoreChatIntent(String(streamUserQuery || '').toLowerCase(), 'trivial_greeting') >= 0.28,
-                onThought: thoughtDelta => {
-                    if (!thoughtDelta) return;
-                    lastSseWriteAt = Date.now();
-                    writeSse(res, 'thinking', { text: thoughtDelta });
-                },
                 customGroqKey,
                 customGeminiKey,
                 prepareGroqContext: buildGroqEntityContextPreparer({
@@ -2172,6 +2177,7 @@ async function handler(req, res) {
                     customGroqKey,
                     customGeminiKey
                 }),
+                onModelContent: (provider, modelUsed) => writeSse(res, 'meta', { requestId, provider, modelUsed }),
                 onReset: () => {
                     streamedText = '';
                     firstTokenReceivedAt = null;
@@ -2196,22 +2202,11 @@ async function handler(req, res) {
                 return res.end();
             }
 
-            let finalText = ensureCompleteAssistantResponse(
-                replaceLongDashes(String(streamResult.text || streamedText || '').trim())
-            );
-
-            // Terminal math and syntax verification
-            const postRepaired = validateAndRepairCodeAndMath(finalText);
-            if (postRepaired.modified) {
-                finalText = postRepaired.text;
-                writeSse(res, 'correction', { text: finalText });
-            }
-            // Preserve <think> reasoning for the client but strip it for quality/length evaluation.
-            const { thought: streamThought, response: answerOnly } = extractThoughtAndResponse(finalText);
-            let evaluationText = answerOnly || finalText;
+            const completionStatus = streamResult.completionStatus;
+            let evaluationText = streamResult.text ?? streamedText;
             // Only run expensive length rewrite when the user asked for a word count.
             let lengthChecked = { text: evaluationText, changed: false };
-            if (lengthPolicy?.wordSpec) {
+            if (completionStatus === 'complete' && lengthPolicy?.wordSpec) {
                 lengthChecked = await applyTextLengthFinalCheck(evaluationText, lengthPolicy, effectiveMessage, '', {
                     systemPrompt,
                     contextBlock
@@ -2220,7 +2215,7 @@ async function handler(req, res) {
             }
             // Skip post-stream quality critic for low-risk answers to cut 3-9s of latency.
             const qualityStartedAt = Date.now();
-            const qualityResult = shouldSkipStreamQualityReview(effectiveMessage, evaluationText, intent)
+            const qualityResult = completionStatus !== 'complete' || shouldSkipStreamQualityReview(effectiveMessage, evaluationText, intent)
                 ? {
                     correctedResponse: '',
                     metadata: {
@@ -2259,19 +2254,11 @@ async function handler(req, res) {
                     } finally { clearTimeout(reviewTimer); reviewAbort.abort(); }
                 })();
             timing.qualityMs = Date.now() - qualityStartedAt;
-            // For streaming completions, tokens were already rendered to the user.
-            // Omit post-stream correction rewrites to keep the user's displayed answer stable.
-            if (qualityResult.correctedResponse && !streamedText) {
-                evaluationText = ensureCompleteAssistantResponse(
-                    replaceLongDashes(String(qualityResult.correctedResponse || '').trim())
-                );
-            }
-            // Reattach <think> block for the final response payload.
-            finalText = evaluationText;
+            let finalText = evaluationText;
 
             let streamCritiqueMetadata = null;
             const isMcqStreamQuery = isMultipleChoiceQuestion(effectiveMessage);
-            if (!isMcqStreamQuery && (intent === 'deep_reasoning' || routeDecision?.tier === 'deep' || Boolean(options?.forceReasoning))) {
+            if (completionStatus === 'complete' && !isMcqStreamQuery && (intent === 'deep_reasoning' || routeDecision?.tier === 'deep' || Boolean(options?.forceReasoning))) {
                 try {
                     const critiqueResult = evaluateDraftSolution(effectiveMessage, evaluationText);
                     streamCritiqueMetadata = synthesizeSelfCritiqueMetadata(critiqueResult, false);
@@ -2284,7 +2271,7 @@ async function handler(req, res) {
                     finalText = outGuard.text;
                 }
             }
-            const streamTip = ensureEntityWebSearchTip(finalText, options?.routingMessage || effectiveMessage, {
+            const streamTip = completionStatus === 'complete' && ensureEntityWebSearchTip(finalText, options?.routingMessage || effectiveMessage, {
                 intent,
                 needsContextClarification: Boolean(options?.needsContextClarification),
                 hasImages: Boolean(streamImages?.length),
@@ -2293,9 +2280,11 @@ async function handler(req, res) {
                 hasSources: Boolean(liveRag.ragText || liveRag.sources?.length)
             });
             if (streamTip) {
-                finalText = `${String(finalText || '').trim()}${streamTip}`;
+                finalText += streamTip;
+                streamedText += streamTip;
                 writeSse(res, 'delta', { text: streamTip });
             }
+            if (finalText !== streamedText) writeSse(res, 'correction', { text: finalText });
             timing.totalMs = Date.now() - timing.startedAt;
             const visualData = resolvedVisualData;
             enrichment.abort();
@@ -2310,7 +2299,8 @@ async function handler(req, res) {
                 selfCritique: streamCritiqueMetadata || undefined,
                 entity: visualData?.entity || null,
                 notableWorks: visualData?.notableWorks || [],
-                finishReason: streamResult?.finishReason || 'stop',
+                finishReason: streamResult.finishReason || undefined,
+                completionStatus,
                 truncated: Boolean(streamResult?.truncated),
                 isContinuation: isContinuation,
                 sources: (Array.isArray(liveRag.sources) && liveRag.sources.length > 0)
@@ -2947,7 +2937,8 @@ async function handler(req, res) {
         const failures = [];
         const isExplicitGroq = Boolean(userSelectedModel && !String(userSelectedModel).toLowerCase().startsWith('gemini-') && userSelectedModel !== 'auto');
         const isExplicitGemini = Boolean(userSelectedModel && String(userSelectedModel).toLowerCase().startsWith('gemini-'));
-        const isSimpleFastChat = ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
+        const isSimpleFastChat = llmComplexityTier ? llmComplexityTier === 'instant' :
+            ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
             (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg));
         const hasGroq = getAllGroqApiKeys(options?.customGroqKey).length > 0;
         const hasGemini = Boolean(options?.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
@@ -2967,7 +2958,10 @@ async function handler(req, res) {
             : null;
         const preferCompactDocGroq = Boolean(attachmentRoute && attachmentRoute.provider === 'groq' && !hasImages);
         const preferFastGroq20b = (!hasImages && hasGroq && !isExplicitGemini && (!userSelectedModel || userSelectedModel === 'auto') && isSimpleFastChat) || preferCompactDocGroq;
-        const prioritizeGemini = hasImages || (hasGemini && !isExplicitGroq && !preferFastGroq20b && (attachmentRoute?.provider !== 'groq'));
+        const providerOrder = answerProviderOrder({ hasGroq, hasGemini, selectedModel: userSelectedModel, hasImages,
+            attachmentProvider: attachmentRoute?.provider, fastGroq: preferFastGroq20b });
+        noteAnswerRouting(providerOrder, options.tokenProfile.complexity, options.routeDecision?.qualityContext);
+        const prioritizeGemini = providerOrder.order[0] === 'gemini';
         const allowTwoGeminiAttempts = !hasImages && prioritizeGemini;
         const providerLimits = {
             gemini: hasGemini ? (allowTwoGeminiAttempts ? 2 : 1) : 0,
@@ -3049,6 +3043,7 @@ async function handler(req, res) {
                 attemptsRemaining = Math.max(attemptsRemaining, 2);
             }
 
+            noteAnswerCandidates('groq', groqCandidates);
             for (const key of keys) {
                 for (const model of groqCandidates) {
                     if (attemptsRemaining <= 0 || providerCalls.groq >= providerLimits.groq) return null;
@@ -3104,16 +3099,8 @@ async function handler(req, res) {
                         });
                         if (response.ok) {
                             const data = await response.json();
-                            const msg = data?.choices?.[0]?.message;
-                            const reasoning = String(msg?.reasoning || msg?.reasoning_content || '').trim();
-                            let text = String(msg?.content || '').trim();
-                            if (reasoning) {
-                                text = '<think>\n' + reasoning + '\n</think>\n' + text;
-                            }
-                            if (text && !isRawToolCallJson(text)) {
-                                advanceGroqKeyRotation();
-                                return { ok: true, parsedResponse: parseModelText(text), modelUsed: model, provider: 'groq', visionModel };
-                            }
+                            const answer = providerJsonAnswer('groq', model, data, visionModel);
+                            if (answer) { advanceGroqKeyRotation(); return answer; }
                         }
                     } catch (error) {
                         logUpstreamModelFailure('groq', model, error);
@@ -3135,6 +3122,7 @@ async function handler(req, res) {
             const availableGemini = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
             const geminiCandidates = hasImages ? availableGemini : orderQualityCandidates(availableGemini, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel);
 
+            noteAnswerCandidates('gemini', geminiCandidates, rawGeminiCandidates.filter(model => !availableGemini.includes(model)));
             for (const model of geminiCandidates) {
                 if (triedGeminiRunModels.has(model)) continue;
                 if (attemptsRemaining <= 0 || providerCalls.gemini >= providerLimits.gemini) return null;
@@ -3219,26 +3207,8 @@ async function handler(req, res) {
                     clearTransientModelFailure('gemini', model);
                     if (response.ok) {
                         const geminiData = await response.json();
-                        const geminiParts = Array.isArray(geminiData?.candidates?.[0]?.content?.parts)
-                            ? geminiData.candidates[0].content.parts
-                            : [];
-                        let thought = '';
-                        let text = '';
-                        for (const p of geminiParts) {
-                            if (p?.thought) {
-                                thought += (typeof p.thought === 'string' ? p.thought : String(p.text || ''));
-                            } else {
-                                text += String(p?.text || '');
-                            }
-                        }
-                        if (thought.trim()) {
-                            text = '<think>\n' + thought.trim() + '\n</think>\n' + text.trim();
-                        } else if (!text) {
-                            text = geminiParts.map(p => String(p?.text || '')).join('').trim();
-                        }
-                        if (text) {
-                            return { ok: true, parsedResponse: parseModelText(text), modelUsed: model, provider: 'gemini' };
-                        }
+                        const answer = providerJsonAnswer('gemini', model, geminiData);
+                        if (answer) return answer;
                     }
                 } catch (error) {
                     recordTransientModelFailure('gemini', model, error?.name || error?.code || 'timeout');
@@ -3248,7 +3218,7 @@ async function handler(req, res) {
             return null;
         };
 
-        const providerFns = prioritizeGemini ? [tryRunGemini, tryRunGroq] : [tryRunGroq, tryRunGemini];
+        const providerFns = providerOrder.order.map(provider => provider === 'gemini' ? tryRunGemini : tryRunGroq);
 
         let attemptIndex = 0;
         for (const fn of providerFns) {
@@ -3311,6 +3281,23 @@ async function handler(req, res) {
         };
     }
 
+    function providerJsonAnswer(provider, modelUsed, data, visionModel) {
+        const candidate = provider === 'gemini' ? data?.candidates?.[0] : data?.choices?.[0];
+        const finishReason = provider === 'gemini' ? candidate?.finishReason || (data?.promptFeedback?.blockReason ? 'SAFETY' : undefined) : candidate?.finish_reason;
+        const status = classifyCompletion({ finishReason, requireTerminal: false });
+        const text = provider === 'gemini' ? (candidate?.content?.parts || []).filter(part => !part.thought).map(part => part.text || '').join('')
+            : String(candidate?.message?.content ?? '');
+        const answerFilter = createAnswerFilter();
+        const visible = answerFilter.push(text) + answerFilter.flush();
+        const parsedResponse = status === 'safety'
+            ? { response: 'The provider stopped this response for safety.', intent: 'casual_chat', action: null }
+            : visible.trim() && !isRawToolCallJson(visible)
+                ? /^\s*(?:\{|```json\b)/i.test(visible) ? parseModelText(visible) : { response: visible, intent: 'casual_chat', action: null }
+                : null;
+        return parsedResponse ? { ok: true, provider, modelUsed, visionModel, parsedResponse, finishReason,
+            ...(status !== 'complete' ? { completionStatus: status } : {}), usage: normalizeUsage(provider, data) } : null;
+    }
+
     async function streamModelWithFallback(finalPrompt, lengthPolicy = {}, onDelta = () => {}, userSelectedModel = null, images = undefined, options = {}) {
         const temp = Number.isFinite(Number(lengthPolicy?.temperature)) ? Number(lengthPolicy.temperature) : 0.7;
         const hasImages = Array.isArray(images) && images.length > 0;
@@ -3332,7 +3319,8 @@ async function handler(req, res) {
         const failures = [];
         const isExplicitGroqStream = Boolean(userSelectedModel && !String(userSelectedModel).toLowerCase().startsWith('gemini-') && userSelectedModel !== 'auto');
         const isExplicitGeminiStream = Boolean(userSelectedModel && String(userSelectedModel).toLowerCase().startsWith('gemini-'));
-        const isSimpleFastChatStream = ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
+        const isSimpleFastChatStream = llmComplexityTier ? llmComplexityTier === 'instant' :
+            ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
             (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg));
         const hasGroq = getAllGroqApiKeys(options?.customGroqKey).length > 0;
         const hasGemini = Boolean(options?.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
@@ -3349,7 +3337,10 @@ async function handler(req, res) {
             : null;
         const preferCompactDocGroqStream = Boolean(attachmentRouteStream && attachmentRouteStream.provider === 'groq' && !hasImages);
         const preferFastGroq20bStream = (!hasImages && hasGroq && !isExplicitGeminiStream && (!userSelectedModel || userSelectedModel === 'auto') && isSimpleFastChatStream) || preferCompactDocGroqStream;
-        const prioritizeGemini = hasImages || (hasGemini && !isExplicitGroqStream && !preferFastGroq20bStream && (attachmentRouteStream?.provider !== 'groq'));
+        const providerOrder = answerProviderOrder({ hasGroq, hasGemini, selectedModel: userSelectedModel, hasImages,
+            attachmentProvider: attachmentRouteStream?.provider, fastGroq: preferFastGroq20bStream });
+        noteAnswerRouting(providerOrder, options.tokenProfile.complexity, options.routeDecision?.qualityContext);
+        const prioritizeGemini = providerOrder.order[0] === 'gemini';
         const allowTwoGeminiStreamAttempts = !hasImages && prioritizeGemini;
         const streamProviderLimits = {
             gemini: hasGemini ? (allowTwoGeminiStreamAttempts ? 2 : 1) : 0,
@@ -3416,12 +3407,14 @@ async function handler(req, res) {
             const maxGroqAttempts = (hasImages && hasExtractedImageText)
                 ? Math.max(streamProviderLimits.groq, 2)
                 : streamProviderLimits.groq;
+            noteAnswerCandidates('groq', groqCandidates);
             for (const key of keys) {
                 for (const model of groqCandidates) {
                     if (groqAttempts >= maxGroqAttempts) break;
                     groqAttempts++;
                     let currentModelDeltasEmitted = false;
                     const perModelDelta = (delta) => {
+                        if (!currentModelDeltasEmitted) options.onModelContent?.('groq', model);
                         currentModelDeltasEmitted = true;
                         onDelta(delta);
                     };
@@ -3467,6 +3460,7 @@ async function handler(req, res) {
 
             let geminiAttempts = 0;
             let geminiModelMisses = 0;
+            noteAnswerCandidates('gemini', geminiCandidates, rawGeminiCandidates.filter(model => !availableGemini.includes(model)));
             for (const model of geminiCandidates) {
                 if (triedGeminiStreamModels.has(model)) continue;
                 if (geminiAttempts >= streamProviderLimits.gemini || attemptsRemaining <= 0) return null;
@@ -3475,6 +3469,7 @@ async function handler(req, res) {
                 attemptsRemaining--;
                 let currentModelDeltasEmitted = false;
                 const perModelDelta = (delta) => {
+                    if (!currentModelDeltasEmitted) options.onModelContent?.('gemini', model);
                     currentModelDeltasEmitted = true;
                     onDelta(delta);
                 };
@@ -3523,7 +3518,7 @@ async function handler(req, res) {
             return null;
         };
 
-        const streamFns = prioritizeGemini ? [tryStreamGemini, tryStreamGroq] : [tryStreamGroq, tryStreamGemini];
+        const streamFns = providerOrder.order.map(provider => provider === 'gemini' ? tryStreamGemini : tryStreamGroq);
 
         let streamAttemptIndex = 0;
         for (const fn of streamFns) {
@@ -3578,7 +3573,23 @@ async function handler(req, res) {
     }
 
     async function streamGroqModel({ apiKey, model, prompt, images = [], temperature, maxTokens, timeoutMs, onDelta, options = {} }) {
- const answerFilter = createAnswerFilter(typeof options?.onThought === 'function' ? options.onThought : null); const emitAnswer = onDelta; onDelta = text => { const visible = answerFilter.push(text); if (visible) emitAnswer(visible); };
+        const answerFilter = createAnswerFilter();
+        let visibleText = '', finishReason = '', streaming = false;
+        const publish = text => {
+            if (!text) return;
+            visibleText += text;
+            onDelta(text);
+        };
+        const result = (failure, terminal = false, sources) => {
+            const completionStatus = classifyCompletion({ finishReason, failure, terminal });
+            const truncated = ['output_limit', 'interrupted', 'timeout'].includes(completionStatus);
+            if (completionStatus === 'safety') return {
+                ok: true, provider: 'groq', modelUsed: model, text: 'The provider declined to generate an answer.', finishReason, completionStatus, truncated
+            };
+            return visibleText.trim() ? {
+                ok: true, provider: 'groq', modelUsed: model, text: visibleText, finishReason, completionStatus, truncated, sources
+            } : { ok: false, failure: completionStatus === 'complete' ? 'model_empty' : completionStatus };
+        };
 
         const controller = new AbortController();
         const effectiveTimeoutMs = Math.max(Number(timeoutMs) || 0, STREAM_MODEL_FETCH_TIMEOUT_MS);
@@ -3654,12 +3665,10 @@ async function handler(req, res) {
                 const status = response?.status;
                 return { ok: false, status: response.status, upstream: await describeUpstreamFailure(response, 'groq', model) };
             }
-            let text = '';
-            let inReasoning = false;
-            let finishReason = null;
+            streaming = true;
             let sseError = null;
 
-            await readSseStream(response.body, payload => {
+            const terminal = await readSseStream(response.body, payload => {
                 if (initialTimer) {
                     clearTimeout(initialTimer);
                     initialTimer = null;
@@ -3675,72 +3684,18 @@ async function handler(req, res) {
                 if (choice?.finish_reason) {
                     finishReason = choice.finish_reason;
                 }
-                const deltaObj = choice?.delta;
-                const reasoning = String(deltaObj?.reasoning || '');
-                const content = String(deltaObj?.content || '');
-                
-                if (reasoning) {
-                    if (shouldSuppressReasoning) {
-                        // Silent absorption: retain CoT state internally in case needed, but never emit to client
-                        if (!inReasoning) {
-                            inReasoning = true;
-                            text += '<think>\n';
-                        }
-                        text += reasoning;
-                    } else {
-                        if (!inReasoning) {
-                            inReasoning = true;
-                            text += '<think>\n';
-                            onDelta('<think>\n');
-                        }
-                        text += reasoning;
-                        onDelta(reasoning);
-                    }
-                }
-                if (content) {
-                    if (inReasoning) {
-                        inReasoning = false;
-                        text += '\n</think>\n';
-                        if (!shouldSuppressReasoning) onDelta('\n</think>\n');
-                    }
-                    text += content;
-                    onDelta(content);
-                }
+                publish(answerFilter.push(choice?.delta?.content));
             });
-            if (inReasoning) {
-                text += '\n</think>\n';
-                if (!shouldSuppressReasoning) onDelta('\n</think>\n');
-            }
-            const remainingGroqTail = answerFilter.flush();
-            if (remainingGroqTail) emitAnswer(remainingGroqTail);
-            if (sseError) {
-                const errStatus = Number(sseError?.code || sseError?.status) || 502;
-                return { ok: false, status: errStatus };
-            }
-            let cleanContent = text
-                .replace(/<think>[\s\S]*?<\/think>/gi, '')
-                .replace(/^<think>[\s\S]*$/gi, '')
-                .replace(/<\/?think>/gi, '')
-                .trim();
-
-            // If the model hit a length cutoff on an incomplete header/section or truncated short, do not treat as success
-            const isTruncatedShort = finishReason === 'length' && cleanContent.length < 200;
-            const isUnclosedMarkdownFragment = /^[*#_`"']{1,4}[^*#_`"'\n]+$/.test(cleanContent) && cleanContent.length < 60;
-            const isToolCallJson = isRawToolCallJson(cleanContent);
-            if (cleanContent.length > 0 && !isTruncatedShort && !isUnclosedMarkdownFragment && !isToolCallJson) {
-                return {
-                    ok: true,
-                    provider: 'groq',
-                    modelUsed: model,
-                    text,
-                    finishReason: finishReason || 'stop',
-                    truncated: finishReason === 'length'
-                };
-            }
-            // If the model solely emitted reasoning thoughts or truncated mid-header, cascade to next model
-            return { ok: false };
+            publish(answerFilter.flush());
+            if (sseError && !visibleText.trim()) return { ok: false, status: Number(sseError.code || sseError.status) || 502 };
+            return result(sseError ? 'provider_error' : '', terminal);
         } catch (error) {
-            return { ok: false, name: error?.name };
+            if (streaming) publish(answerFilter.flush());
+            const requestSignal = currentRequestSignal();
+            const failure = requestSignal?.reason?.name === 'AbortError' ? 'cancelled'
+                : requestSignal?.reason?.name === 'TimeoutError' || controller.signal.aborted || error?.name === 'TimeoutError' ? 'timeout' : 'network_error';
+            if (visibleText.trim() && failure !== 'cancelled') return result(failure);
+            return { ok: false, name: error?.name, failure };
         } finally {
             if (initialTimer) clearTimeout(initialTimer);
             if (idleTimer) clearTimeout(idleTimer);
@@ -3749,7 +3704,23 @@ async function handler(req, res) {
     }
 
     async function streamGeminiModel({ apiKey, model, prompt, images = [], temperature, maxTokens, timeoutMs, onDelta, options = {} }) {
- const answerFilter = createAnswerFilter(typeof options?.onThought === 'function' ? options.onThought : null); const emitAnswer = onDelta; onDelta = text => { const visible = answerFilter.push(text); if (visible) emitAnswer(visible); };
+        const answerFilter = createAnswerFilter();
+        let visibleText = '', finishReason = '', streaming = false;
+        const publish = text => {
+            if (!text) return;
+            visibleText += text;
+            onDelta(text);
+        };
+        const result = (failure, terminal = false, sources) => {
+            const completionStatus = classifyCompletion({ finishReason, failure, terminal });
+            const truncated = ['output_limit', 'interrupted', 'timeout'].includes(completionStatus);
+            if (completionStatus === 'safety') return {
+                ok: true, provider: 'gemini', modelUsed: model, text: 'The provider declined to generate an answer.', finishReason, completionStatus, truncated
+            };
+            return visibleText.trim() ? {
+                ok: true, provider: 'gemini', modelUsed: model, text: visibleText, finishReason, completionStatus, truncated, sources
+            } : { ok: false, failure: completionStatus === 'complete' ? 'model_empty' : completionStatus };
+        };
 
         const controller = new AbortController();
         const effectiveTimeoutMs = Math.max(Number(timeoutMs) || 0, STREAM_MODEL_FETCH_TIMEOUT_MS);
@@ -3801,13 +3772,8 @@ async function handler(req, res) {
                 ? String(options.routingMessage || options.userMessage)
                 : prompt;
             const visionLane = hasStreamImages ? (options?.visionLane || classifyVisionLane(streamVisionQuery, true)) : 'none';
-            const isUserChosenR1 = String(options?.userSelectedModel || '').toLowerCase().includes('r1');
             const isMathStream = isMathematicalOrQuantitativeQuery(streamVisionQuery, { hasImages: hasStreamImages });
             const isFineGrainedVision = hasStreamImages && visionLane === 'fine_grained_id';
-            const isTrivialGreetingStream = scoreChatIntent(String(options?.effectiveMessage || streamVisionQuery || '').toLowerCase(), 'trivial_greeting') >= 0.28;
-            const isReasoning = isMathStream || isFineGrainedVision || isExplicitReasoningIntent(options?.intent, streamVisionQuery) || isUserChosenR1 || options?.tier === 'deep' || options?.forceReasoning === true;
-            const isSuppressedIntent = ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) || isTrivialGreetingStream;
-            const shouldSuppressReasoning = options?.minimalThinking === true || (isSuppressedIntent && !isReasoning);
             const effectiveTemp = hasStreamImages
                 ? (isMathStream ? 0.1 : (isFineGrainedVision ? 0.12 : 0.15))
                 : temperature;
@@ -3860,12 +3826,10 @@ async function handler(req, res) {
                 return { ok: false, status: response.status, upstream: await describeUpstreamFailure(response, 'gemini', model) };
             }
             if (!response.ok || !response.body) return { ok: false, status: response.status, upstream: await describeUpstreamFailure(response, 'gemini', model) };
-            let text = '';
-            let inReasoning = false;
-            let groundingSources = [];
-            let finishReason = null;
+            streaming = true;
+            const groundingSources = [];
             let sseError = null;
-            await readSseStream(response.body, payload => {
+            const terminal = await readSseStream(response.body, payload => {
                 if (initialTimer) {
                     clearTimeout(initialTimer);
                     initialTimer = null;
@@ -3878,6 +3842,7 @@ async function handler(req, res) {
                 }
 
                 const candidate = payload?.candidates?.[0];
+                if (payload?.promptFeedback?.blockReason) finishReason = 'SAFETY';
                 if (candidate?.finishReason) {
                     finishReason = candidate.finishReason;
                 }
@@ -3896,71 +3861,20 @@ async function handler(req, res) {
                     }
                 }
 
-                const parts = Array.isArray(candidate?.content?.parts)
-                    ? candidate.content.parts
-                    : [];
-                for (const part of parts) {
-                    const isThought = Boolean(part?.thought);
-                    const thoughtText = typeof part?.thought === 'string'
-                        ? part.thought
-                        : (isThought ? String(part?.text || '') : '');
-                    const contentText = !isThought ? String(part?.text || '') : '';
-
-                    if (thoughtText) {
-                        if (!shouldSuppressReasoning) {
-                            if (!inReasoning) {
-                                inReasoning = true;
-                                text += '<think>\n';
-                                onDelta('<think>\n');
-                            }
-                            text += thoughtText;
-                            onDelta(thoughtText);
-                        } else {
-                            text += thoughtText;
-                        }
-                    } else if (contentText) {
-                        if (inReasoning) {
-                            inReasoning = false;
-                            text += '\n</think>\n';
-                            if (!shouldSuppressReasoning) onDelta('\n</think>\n');
-                        }
-                        text += contentText;
-                        onDelta(contentText);
-                    }
+                for (const part of candidate?.content?.parts || []) {
+                    if (!part?.thought) publish(answerFilter.push(part?.text));
                 }
             });
-            if (inReasoning) {
-                text += '\n</think>\n';
-                if (!shouldSuppressReasoning) onDelta('\n</think>\n');
-            }
-            const remainingGeminiTail = answerFilter.flush();
-            if (remainingGeminiTail) emitAnswer(remainingGeminiTail);
-            if (sseError) {
-                const errStatus = Number(sseError?.code || sseError?.status) || 502;
-                return { ok: false, status: errStatus };
-            }
-            let cleanContent = text
-                .replace(/<think>[\s\S]*?<\/think>/gi, '')
-                .replace(/^<think>[\s\S]*$/gi, '')
-                .replace(/<\/?think>/gi, '')
-                .trim();
-
-
-
-            const isUnclosedMarkdownFragment = /^[*#_`"']{1,4}[^*#_`"'\n]+$/.test(cleanContent) && cleanContent.length < 60;
-            return (cleanContent.length > 0 && !isUnclosedMarkdownFragment)
-                ? {
-                    ok: true,
-                    provider: 'gemini',
-                    modelUsed: model,
-                    text,
-                    finishReason: finishReason || 'STOP',
-                    truncated: finishReason === 'MAX_TOKENS',
-                    sources: groundingSources.length > 0 ? groundingSources : undefined
-                }
-                : { ok: false };
+            publish(answerFilter.flush());
+            if (sseError && !visibleText.trim()) return { ok: false, status: Number(sseError.code || sseError.status) || 502 };
+            return result(sseError ? 'provider_error' : '', terminal, groundingSources.length ? groundingSources : undefined);
         } catch (error) {
-            return { ok: false, name: error?.name };
+            if (streaming) publish(answerFilter.flush());
+            const requestSignal = currentRequestSignal();
+            const failure = requestSignal?.reason?.name === 'AbortError' ? 'cancelled'
+                : requestSignal?.reason?.name === 'TimeoutError' || controller.signal.aborted || error?.name === 'TimeoutError' ? 'timeout' : 'network_error';
+            if (visibleText.trim() && failure !== 'cancelled') return result(failure);
+            return { ok: false, name: error?.name, failure };
         } finally {
             if (initialTimer) clearTimeout(initialTimer);
             if (idleTimer) clearTimeout(idleTimer);
@@ -3970,42 +3884,28 @@ async function handler(req, res) {
 
     async function readSseStream(body, onPayload) {
         const reader = body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const events = buffer.split(/\r?\n\r?\n/);
-            buffer = events.pop() || '';
-            for (const eventText of events) {
-                const dataLines = eventText
-                    .split(/\r?\n/)
-                    .filter(line => line.startsWith('data:'))
-                    .map(line => line.slice(5).trim());
-                if (!dataLines.length) continue;
-                const dataText = dataLines.join('\n');
-                if (!dataText || dataText === '[DONE]') continue;
-                try {
-                    const payload = JSON.parse(dataText);
-                    onPayload(payload);
-                } catch (_) {}
+        let terminal = false;
+        const parser = createSseDecoder(({ data }) => {
+            if (data === '[DONE]') { terminal = true; return; }
+            if (terminal) return;
+            let payload;
+            try { payload = JSON.parse(data); } catch { return; }
+            onPayload(payload);
+        });
+        try {
+            while (true) {
+                const { value, done } = await reader.read();
+                currentRequestSignal()?.throwIfAborted();
+                if (done) break;
+                parser.push(value);
+                if (terminal) {
+                    await reader.cancel().catch(() => {});
+                    return true;
+                }
             }
-        }
-        const tail = decoder.decode();
-        if (tail) buffer += tail;
-        if (buffer.trim()) {
-            const dataLines = buffer
-                .split(/\r?\n/)
-                .filter(line => line.startsWith('data:'))
-                .map(line => line.slice(5).trim());
-            const dataText = dataLines.join('\n');
-            if (dataText && dataText !== '[DONE]') {
-                try {
-                    onPayload(JSON.parse(dataText));
-                } catch (_) {}
-            }
-        }
+            parser.finish();
+            return terminal;
+        } finally { reader.releaseLock(); }
     }
 
     function extractThoughtAndResponse(rawText) {
@@ -4124,8 +4024,8 @@ async function handler(req, res) {
                 ? normalized.intent
                 : 'casual_chat';
 
-            const primaryResponse = typeof normalized.response === 'string' ? normalized.response.trim() : '';
-            const alternateResponse = typeof normalized.text === 'string' ? normalized.text.trim() : '';
+            const primaryResponse = typeof normalized.response === 'string' && normalized.response.trim() ? normalized.response : '';
+            const alternateResponse = typeof normalized.text === 'string' && normalized.text.trim() ? normalized.text : '';
             const candidateResponse = primaryResponse || alternateResponse || 'I could not generate a response this time. Please try again.';
             
             const repairFn = typeof validateAndRepairCodeAndMath === 'function'

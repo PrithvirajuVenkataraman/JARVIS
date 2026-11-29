@@ -2,8 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cleanSpeechFillers, cleanPostStopTranscript, mergeTranscriptSegment, createWhisperRecorder, createSpeechInputController } from '../app/speech-input.js';
 import { createDictationDraft } from '../app/dictation-session.js';
+import { createWaveformEnvelope } from '../app/dictation-waveform.js';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+test('time-domain envelope gates silence and background noise, tracks louder speech, and recovers immediately', () => {
+    const meter = createWaveformEnvelope();
+    const samples = amplitude => Float32Array.from({ length: 1024 }, (_, i) => 0.01 + amplitude * Math.sin(i * 0.16));
+    const level = amplitude => meter(samples(amplitude), 33).level;
+    assert.equal(level(0), 0);
+    for (let i = 0; i < 28; i++) level(0.0075);
+    assert.equal(level(0.0075), 0);
+    const quiet = level(0.019);
+    const normal = level(0.09);
+    const loud = level(0.45);
+    assert.ok(quiet > 0 && quiet < normal && normal < loud && loud <= 1);
+    assert.ok(level(0) > 0, 'The envelope releases smoothly after speech');
+    for (let i = 0; i < 18; i++) level(0);
+    assert.equal(level(0), 0);
+    assert.equal(level(0), 0);
+    assert.ok(level(0.019) > 0);
+});
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 function stream() {
     const track = { enabled: true, readyState: 'live', stop() { this.readyState = 'ended'; } };
@@ -77,6 +95,25 @@ class Recognition {
     abort() { this.onend?.(); }
 }
 
+test('a native speech pause keeps the clip open and retains words across a recognition restart', async () => {
+    const finals = [];
+    const controller = createSpeechInputController({ Recognition, onFinal: (text, event) => { if (event.settled) finals.push(text); } });
+    const result = text => ({ resultIndex: 0, results: [Object.assign([{ transcript: text }], { isFinal: true })] });
+    try {
+        await controller.start();
+        const first = Recognition.instances.at(-1);
+        first.onresult(result('First thought.'));
+        first.onend();
+        await new Promise(resolve => setTimeout(resolve, 240));
+        const second = Recognition.instances.at(-1);
+        assert.notEqual(second, first);
+        assert.equal(controller.getState().listening, true);
+        second.onresult(result('Second thought.'));
+        controller.stop();
+        assert.deepEqual(finals, ['First thought. Second thought.']);
+    } finally { controller.stop({ cancelled: true }); }
+});
+
 test('permission denial is terminal and does not open a second microphone capture', async () => recorderEnvironment(async env => {
     const errors = [], controller = createSpeechInputController({ Recognition, onError: error => errors.push(error) });
     try {
@@ -91,6 +128,40 @@ test('recognition-service failure switches to recording without its abort event 
         await controller.toggleDictation(); Recognition.instances.at(-1).onerror({ error: 'network' }); await tick();
         assert.equal(controller.getState().mode, 'dictation'); assert.equal(controller.getState().listening, true); assert.equal(env.recordings.length, 1);
     } finally { controller.stop({ disableConverse: true, cancelled: true }); }
+}));
+
+test('shared-track native recognition hands the same microphone to the existing recorder on fallback', async () => recorderEnvironment(async env => {
+    const streams = [];
+    class TrackRecognition extends Recognition { start(track) { this.track = track; super.start(); } }
+    const controller = createSpeechInputController({ Recognition: TrackRecognition, shareRecognitionTrack: true, onCaptureStream: value => streams.push(value) });
+    try {
+        await controller.start();
+        const recognition = Recognition.instances.at(-1);
+        assert.equal(recognition.track, env.tracks[0].track);
+        recognition.onerror({ error: 'network' });
+        await tick();
+        assert.equal(env.tracks.length, 1);
+        assert.equal(env.recordings[0].stream, env.tracks[0]);
+        assert.equal(streams.find(Boolean), env.tracks[0]);
+        controller.cancelDictation();
+        await tick();
+        assert.equal(env.tracks[0].track.readyState, 'ended');
+        assert.equal(env.requests.length, 0);
+    } finally { controller.stop({ cancelled: true }); }
+}));
+
+test('cancel while shared microphone permission is pending releases a later grant', async () => recorderEnvironment(async env => {
+    const permission = deferred();
+    env.getUserMedia = () => permission.promise;
+    const before = Recognition.instances.length;
+    const controller = createSpeechInputController({ Recognition, shareRecognitionTrack: true });
+    const start = controller.start();
+    controller.cancelDictation();
+    const granted = stream();
+    permission.resolve(granted);
+    assert.equal(await start, false);
+    assert.equal(granted.track.readyState, 'ended');
+    assert.equal(Recognition.instances.length, before);
 }));
 
 test('oversized audio is rejected locally without a Vercel request', async () => recorderEnvironment(async env => {

@@ -154,23 +154,15 @@ assert.equal(cleanSpeechFillers('yes sure'), 'Yes sure');
 assert.equal(cleanSpeechFillers('um i dont know like what is the answer'), "I don't know what is the answer");
 assert.equal(cleanSpeechFillers('the the algorithm is is optimal'), "The algorithm is optimal");
 
-// 10. Test Dictation onend Natural Completion and Single-Click Restart
-const dictTestController = createSpeechInputController({
-    Recognition: FakeRecognition,
-    language: 'en-US'
-});
+// 10. A browser recognition pause keeps the user in the current clip.
+const dictTestController = createSpeechInputController({ Recognition: FakeRecognition, language: 'en-US' });
 await dictTestController.toggleDictation();
-assert.equal(dictTestController.getState().mode, 'dictation');
 const dictRec = FakeRecognition.instances.at(-1);
-assert.ok(dictRec);
-// Recognition naturally ends after speaker pause
 dictRec.onend?.();
-assert.equal(dictTestController.getState().mode, 'idle');
-assert.equal(dictTestController.getState().listening, false);
-// Subsequent single click starts dictation immediately (no double click bug)
-const restarted = await dictTestController.toggleDictation();
-assert.equal(restarted, true);
 assert.equal(dictTestController.getState().mode, 'dictation');
+await new Promise(resolve => setTimeout(resolve, 240));
+assert.notEqual(FakeRecognition.instances.at(-1), dictRec);
+assert.equal(dictTestController.getState().listening, true);
 dictTestController.stop();
 assert.equal(dictTestController.getState().mode, 'idle');
 
@@ -392,9 +384,9 @@ await globalThis.toggleVoiceToText(); // stop
     globalThis.fetch = origFetch;
 }
 
-// 13. Test createAudioVisualizer & installSpeechInputUI UI polish
+// 13. Test the dictation recording interface
 {
-    const { createAudioVisualizer, installSpeechInputUI } = await import('../app/speech-input.js');
+    const { installSpeechInputUI } = await import('../app/speech-input.js');
 
     // Test DOM mock elements
     class MockElement {
@@ -440,13 +432,7 @@ await globalThis.toggleVoiceToText(); // stop
         focus() {}
     }
 
-    const containerEl = new MockElement('vtt-waveform-container');
-    const visualizer = createAudioVisualizer(containerEl);
-    assert.equal(typeof visualizer.start, 'function');
-    assert.equal(typeof visualizer.stop, 'function');
-
-    // Visualizer DOM init
-    visualizer.stop();
+    const recordingControls = new MockElement('dictation-controls');
 
     // Test installSpeechInputUI
     const textInput = new MockElement('text-input');
@@ -459,7 +445,7 @@ await globalThis.toggleVoiceToText(); // stop
             if (id === 'text-input') return textInput;
             if (id === 'voice-to-text-btn') return vttBtn;
             if (id === 'speech-input-status') return statusEl;
-            if (id === 'vtt-waveform-container') return containerEl;
+            if (id === 'dictation-controls') return recordingControls;
             if (id === 'input-bar-inner') return composerShell;
             return null;
         },
@@ -475,12 +461,14 @@ await globalThis.toggleVoiceToText(); // stop
     // Toggle dictation
     await uiController.toggleDictation();
     assert.equal(composerShell.classList.contains('is-voice-active'), false, 'Dictation keeps the normal composer visible and editable');
-    assert.equal(statusEl.textContent, '', 'Status text should not contain prototype Listening text');
+    assert.equal(recordingControls.hidden, false);
+    assert.match(statusEl.textContent, /Recording voice/);
 
     // Stop dictation
     uiController.stop();
     assert.equal(composerShell.classList.contains('is-voice-active'), false);
-    assert.equal(statusEl.textContent, '', 'Status text should remain clean');
+    assert.equal(recordingControls.hidden, true);
+    assert.equal(statusEl.textContent, '', 'Status text returns to idle');
 }
 
 // 18. Test Adaptive Turn Evaluation
@@ -1049,10 +1037,11 @@ console.log('\n--- Test 7: Backend streamModelWithFallback onReset Integration -
             }
         );
 
-        assert.equal(result.ok, true, 'Fallback should succeed on secondary engine');
-        assert.equal(resetCount >= 1, true, 'onReset must have been invoked when primary model failed mid-stream');
-        assert.equal(streamedChunks.join(''), 'Full clean Gemini response', 'Streamed chunks should only contain tokens from the successful model');
-        console.log('  [PASS] 7.1 Backend streamModelWithFallback triggers onReset on mid-stream failure');
+        assert.equal(result.ok, true, 'Received answer text should survive an interruption');
+        assert.equal(result.completionStatus, 'interrupted');
+        assert.equal(resetCount, 0, 'A partial answer requires an explicit retry');
+        assert.equal(streamedChunks.join(''), 'Partial Groq token');
+        console.log('  [PASS] 7.1 Backend preserves and labels a partially delivered answer');
     } finally {
         globalThis.fetch = originalFetch;
         process.env.GROQ_API_KEY = originalGroqKey;

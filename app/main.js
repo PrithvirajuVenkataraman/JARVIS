@@ -6,6 +6,8 @@ import settingsUrl from './features/settings-runtime.js?url&no-inline';
 import visionUrl from './features/vision-runtime.js?url&no-inline';
 import * as JarvisStreamRenderer from './stream-renderer.js';
 import { createResponseStream } from './response-stream.js';
+import { createSseDecoder } from './sse-decoder.js';
+import { COMPLETION_NOTICES, publicCompletion } from './response-completion.js';
 import { CATEGORIES, qualityMetadata } from './quality-policy.js';
 import { reportRenderFailure } from './math-renderer.js';
 import * as JarvisPersistence from './persistence-controller.js';
@@ -28,6 +30,7 @@ import * as JarvisPersonPhotos from './person-photos.js';
 import './core-ux.css';
 
 Object.assign(window, { JarvisStreamRenderer, JarvisPersistence, JarvisPerformance, JarvisCodeRunner, JarvisCapabilities, JarvisPermissions, JarvisLocation, JarvisPaste, JarvisSettings, JarvisRecall, JarvisLocalVision, JarvisAnswerChecks, JarvisSlashCommands, JarvisComposerTools });
+window.JarvisResponseProtocol = { createSseDecoder, publicCompletion, notices: COMPLETION_NOTICES };
 const responseStreams = new WeakMap();
 let checkedMathFont = false;
 function inspectRenderedMath(element) {

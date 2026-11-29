@@ -323,38 +323,19 @@
 
                      aria-label="Message JARVIS" data-ui-static="shell-35"></textarea>
                 </div>
-                <div id="vtt-waveform-container" class="composer-voice-visualizer hidden" aria-hidden="true">
-                    <div class="composer-voice-waveform" id="composer-voice-waveform">
-                        <span class="voice-wave-bar" style="--bar-index:0; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:1; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:2; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:3; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:4; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:5; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:6; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:7; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:8; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:9; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:10; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:11; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:12; --bar-scale:0.12"></span>
-                        <span class="voice-wave-bar" style="--bar-index:13; --bar-scale:0.12"></span>
-                    </div>
-                </div>
                 <div class="composer-trailing">
                     <button
                         id="composer-think-btn"
                         type="button"
                         class="composer-think-btn"
 
-                        title="Deep Reasoning (Think) — toggle on/off"
+                        title="Think"
                         aria-label="Deep Reasoning (Think)"
                         aria-pressed="false" data-ui-static="shell-36">
                         <svg class="composer-think-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-2.04z"></path>
                             <path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-2.04z"></path>
                         </svg>
-                        <span class="composer-think-label">Think</span>
                     </button>
                     <button
                         id="voice-to-text-btn"
@@ -383,6 +364,17 @@
                             <line x1="12" y1="19" x2="12" y2="5"></line>
                             <polyline points="5 12 12 5 19 12"></polyline>
                         </svg>
+                    </button>
+                </div>
+                <div id="dictation-controls" class="dictation-controls" role="group" aria-label="Voice typing" hidden>
+                    <button id="dictation-cancel" type="button" title="Cancel recording" aria-label="Cancel recording">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg>
+                    </button>
+                    <svg class="dictation-waveform" viewBox="0 0 320 40" preserveAspectRatio="none" aria-hidden="true">
+                        <path id="dictation-waveform" d="M0 20H320" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"></path>
+                    </svg>
+                    <button id="dictation-confirm" type="button" title="Finish recording" aria-label="Finish recording">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"></path></svg>
                     </button>
                 </div>
             </div>

@@ -211,8 +211,9 @@ test('streaming fallback from Gemini to Groq marks failover accurately', async (
 });
 
 test('429 rate limit or 503 error on fast-path gemini-2.5-flash retries gemini-2.5-pro before Groq failover, while 401/403 fails over immediately', async () => {
-    const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY };
+    const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER };
     process.env.GROQ_API_KEY = 'test-groq'; process.env.GEMINI_API_KEY = 'test-gemini';
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
     try {
         for (const status of [429, 503]) {
             chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
@@ -251,8 +252,9 @@ test('429 rate limit or 503 error on fast-path gemini-2.5-flash retries gemini-2
 });
 
 test('bare entity lookups silently enrich Groq 120B (both on failover and explicit selection) without emitting sources when web search is off', async () => {
-    const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY };
+    const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER };
     process.env.GROQ_API_KEY = 'test-groq'; process.env.GEMINI_API_KEY = 'test-gemini';
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
     try {
         for (const [selectedModel, queryName] of [['auto', 'Morgan Vance'], ['openai/gpt-oss-120b', 'Taylor Quinn']]) {
             let groqSystemPrompt = '';
@@ -284,8 +286,9 @@ test('bare entity lookups silently enrich Groq 120B (both on failover and explic
 });
 
 test('a 404 or 400 miss on gemini-4-hydrogen falls back within Gemini to gemini-2.5-pro instead of dropping to Groq, while deep thinking also prioritizes gemini-4-hydrogen', async () => {
-    const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY };
+    const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER };
     process.env.GROQ_API_KEY = 'test-groq'; process.env.GEMINI_API_KEY = 'test-gemini';
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
     try {
         for (const status of [400, 404]) for (const stream of [false, true]) {
             chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
@@ -496,7 +499,7 @@ test('image chat failover extracts OCR text and falls back to text-only Groq mod
     }
 });
 
-test('simple casual chat routes directly to Groq gpt-oss-20b while normal chat streams chain-of-thought via thinking SSE events', async () => {
+test('simple casual chat routes directly to Groq gpt-oss-20b and chat never exposes private reasoning in SSE events', async () => {
     const original = globalThis.fetch;
     const saved = {
         GROQ_API_KEY: process.env.GROQ_API_KEY,
@@ -526,7 +529,7 @@ test('simple casual chat routes directly to Groq gpt-oss-20b while normal chat s
         assert.equal(fastRes.statusCode, 200);
         assert.equal(fastCalls[0].model, 'openai/gpt-oss-20b');
 
-        // Normal chat falling back to Groq emits separate thinking SSE events cleanly
+        // Model reasoning fields are never exposed on the public answer stream.
         globalThis.fetch = async (input, init = {}) => {
             const url = String(input);
             if (url.includes('generativelanguage.googleapis.com')) {
@@ -556,7 +559,7 @@ test('simple casual chat routes directly to Groq gpt-oss-20b while normal chat s
         await handler(cotReq, cotRes);
         assert.equal(cotRes.statusCode, 200);
         const sseRaw = cotRes.chunks.join('');
-        assert.match(sseRaw, /event: thinking[\s\S]*Step 1: check orbital mechanics\./);
+        assert.doesNotMatch(sseRaw, /event: thinking|Step 1: check orbital mechanics\./);
         assert.match(sseRaw, /event: delta[\s\S]*Resonance occurs when orbital periods form a ratio\./);
         assert.ok(!/event: delta[\s\S]*<think>/.test(sseRaw), 'delta SSE events must never leak raw <think> tags');
     } finally {
@@ -572,9 +575,10 @@ test('repeated 503 or timeouts cool down degraded deep Gemini models and promote
     const { __test: chatApi } = await import('../api/chat-groq.js');
     chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
     const original = globalThis.fetch;
-    const saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY };
+    const saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER };
     process.env.GROQ_API_KEY = 'test-groq';
     process.env.GEMINI_API_KEY = 'test-gemini';
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
     try {
         // 3 consecutive 503s on gemini-4-hydrogen put it into transient cooldown for deep queries
         for (let i = 0; i < 3; i++) {

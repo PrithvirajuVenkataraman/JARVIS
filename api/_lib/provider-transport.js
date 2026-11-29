@@ -1,5 +1,7 @@
 import { tokenBudgetManager, estimateGenerationInput, TokenBudgetError, getTokenBudgetConfig } from './token-budget.js';
 import { classifyProviderFailure, failureMessage } from './provider-failure.js';
+import { classifyCompletion } from '../../app/response-completion.js';
+import { createSseDecoder } from '../../app/sse-decoder.js';
 
 export function generationRequest(input, init = {}) {
     let url, body;
@@ -76,8 +78,9 @@ async function readError(response, signal) {
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); signal?.removeEventListener('abort', abort); }
 }
 
-function finishReason(payload) { return payload?.choices?.[0]?.finish_reason || payload?.candidates?.[0]?.finishReason || ''; }
-const limited = reason => ['length', 'MAX_TOKENS', 'max_output_tokens'].includes(reason);
+function finishReason(payload) {
+    return payload?.choices?.[0]?.finish_reason || payload?.candidates?.[0]?.finishReason || (payload?.promptFeedback?.blockReason ? 'SAFETY' : '');
+}
 function abortable(task, signal) {
     return new Promise((resolve, reject) => {
         const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason); };
@@ -100,6 +103,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
     const deadlineAt = Math.min(context.deadlineAt || Date.now() + 52000, profile.deadlineAt || Infinity);
     const signal = AbortSignal.any([...(init.signal ? [init.signal] : []), AbortSignal.timeout(Math.max(1, deadlineAt - Date.now()))]);
     const safeUpdate = async task => { try { return await task(); } catch { context.onDiagnostic?.({ event: 'quota_update_unavailable', provider: request.provider }); } };
+    const attempt = fields => context.onAttempt?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', ...fields });
     let correction = 0;
     while (correction <= 1) {
         let receipt, sent = false;
@@ -112,6 +116,8 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
             signal.throwIfAborted();
             context.beforeDispatch?.();
             sent = true;
+            attempt({ status: 'dispatched', inputTokens: receipt.plan.inputTokens, completionTokens: receipt.plan.completionTokens,
+                reasoningTokens: receipt.plan.reasoningTokens, availableQuota: receipt.plan.availableQuota });
             const response = await abortable(rawFetch(input, { ...wireInit, signal, body: JSON.stringify(request.body) }), signal);
             const headers = new Headers(response.headers);
             await safeUpdate(() => manager.observe(receipt, headers));
@@ -119,6 +125,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 const body = await readError(response, signal);
                 const failure = classifyProviderFailure({ status: response.status, body, headers: response.headers });
                 await safeUpdate(() => manager.settle(receipt, { failure }));
+                attempt({ status: 'failed', reason: failure.category, retryAt: failure.retryAt });
                 context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', failure: failure.category });
                 if (failure.category === 'request_too_large' && failure.limit && correction === 0 && request.provider === 'groq') { correction++; continue; }
                 return safeError(failure.category, response.status, failure);
@@ -126,29 +133,41 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
             const structured = Boolean(request.body.response_format || request.body.generationConfig?.responseMimeType === 'application/json');
             if (!/text\/event-stream/i.test(headers.get('content-type') || '') && (headers.has('content-type') || (!request.body.stream && !String(input).includes(':streamGenerateContent')))) {
                 let data;
-                try { data = await abortable(response.json(), signal); } catch (error) { if (signal.aborted) throw error; await safeUpdate(() => manager.settle(receipt)); return safeError('incomplete_response', 502); }
+                try { data = await abortable(response.json(), signal); } catch (error) {
+                    if (signal.aborted) throw error;
+                    await safeUpdate(() => manager.settle(receipt));
+                    attempt({ status: 'failed', reason: 'incomplete_response' });
+                    return safeError('incomplete_response', 502);
+                }
                 const reason = finishReason(data), usage = normalizeUsage(request.provider, data);
-                await safeUpdate(() => manager.settle(receipt, { usage, finishReason: reason, truncated: limited(reason) }));
-                context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', usage, truncated: limited(reason), finishReason: reason, structured });
-                if (limited(reason) && (structured || profile.purpose === 'extraction')) return safeError('incomplete_response', 502);
+                const completionStatus = classifyCompletion({ finishReason: reason, requireTerminal: false });
+                const truncated = ['output_limit', 'interrupted'].includes(completionStatus);
+                await safeUpdate(() => manager.settle(receipt, { usage, finishReason: reason, truncated }));
+                attempt({ status: 'finished', completionStatus });
+                context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', usage, truncated, finishReason: reason, completionStatus, structured });
+                if (truncated && (structured || profile.purpose === 'extraction')) return safeError('incomplete_response', 502);
                 return Response.json(data, { status: response.status, headers: decodedHeaders(response) });
             }
-            const reader = response.body.getReader(), decoder = new TextDecoder();
-            let buffer = '', usage = null, reason = '', done = false, completed = false, streamFailure;
-            const inspect = text => {
-                for (const line of text.split(/\r?\n/)) {
-                    if (!line.startsWith('data:')) continue;
-                    const value = line.slice(5).trim();
-                    if (value === '[DONE]') { done = true; continue; }
-                    try { const payload = JSON.parse(value); usage = normalizeUsage(request.provider, payload) || usage; reason = finishReason(payload) || reason; if (payload.error) streamFailure = classifyProviderFailure({ status: Number(payload.error.code) || 0, body: payload }); } catch { /* Partial protocol lines are retained until the next chunk. */ }
-                }
-            };
+            const reader = response.body.getReader();
+            let usage = null, reason = '', done = false, completed = false, streamFailure;
+            const parser = createSseDecoder(({ data }) => {
+                if (data === '[DONE]') { done = true; return; }
+                try {
+                    const payload = JSON.parse(data);
+                    usage = normalizeUsage(request.provider, payload) || usage;
+                    reason = finishReason(payload) || reason;
+                    if (payload.error) streamFailure = classifyProviderFailure({ status: Number(payload.error.code) || 0, body: payload });
+                } catch { /* Ignore a malformed provider event. */ }
+            });
             const complete = async failure => {
                 if (completed) return; completed = true;
                 failure = streamFailure || failure;
                 signal.removeEventListener('abort', abortReader);
-                await safeUpdate(() => manager.settle(receipt, { usage, failure, finishReason: reason, truncated: limited(reason) || (!done && !reason) }));
-                context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', usage, truncated: limited(reason) || (!done && !reason), finishReason: reason, structured, failure: failure?.category });
+                const completionStatus = classifyCompletion({ finishReason: reason, failure: failure?.category, terminal: done });
+                const truncated = ['output_limit', 'interrupted', 'timeout'].includes(completionStatus);
+                await safeUpdate(() => manager.settle(receipt, { usage, failure, finishReason: reason, truncated }));
+                attempt({ status: 'finished', ...(failure?.category ? { reason: failure.category } : {}), completionStatus });
+                context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', usage, truncated, finishReason: reason, completionStatus, structured, failure: failure?.category });
             };
             const abortReader = () => { void reader.cancel(signal.reason).catch(() => {}); void complete(classifyProviderFailure({ error: signal.reason })); };
             signal.addEventListener('abort', abortReader, { once: true });
@@ -157,15 +176,22 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 async pull(controller) {
                     try {
                         const chunk = await reader.read();
-                        if (chunk.done) { buffer += decoder.decode(); inspect(buffer); await complete(); reader.releaseLock(); controller.close(); return; }
-                        buffer += decoder.decode(chunk.value, { stream: true });
-                        const end = buffer.lastIndexOf('\n');
-                        if (end >= 0) { inspect(buffer.slice(0, end)); buffer = buffer.slice(end + 1); }
-                        if (buffer.length > 262144) buffer = '';
+                        signal.throwIfAborted();
+                        if (chunk.done) { parser.finish(); await complete(); reader.releaseLock(); controller.close(); return; }
+                        parser.push(chunk.value);
                         controller.enqueue(chunk.value);
-                    } catch (error) { await complete(classifyProviderFailure({ error: signal.aborted ? signal.reason : error })); controller.error(error); }
+                    } catch (error) {
+                        await reader.cancel(error).catch(() => {});
+                        reader.releaseLock();
+                        await complete(classifyProviderFailure({ error: signal.aborted ? signal.reason : error }));
+                        controller.error(error);
+                    }
                 },
-                async cancel() { await reader.cancel().catch(() => {}); await complete({ category: 'cancelled' }); }
+                async cancel() {
+                    await reader.cancel().catch(() => {});
+                    reader.releaseLock();
+                    await complete(done ? undefined : { category: 'cancelled' });
+                }
             });
             return new Response(body, { status: response.status, headers: decodedHeaders(response) });
         } catch (error) {
@@ -173,6 +199,8 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 ? { category: error.code, retryAt: error.retryAt }
                 : classifyProviderFailure({ error: signal.aborted ? signal.reason : error });
             await safeUpdate(() => manager.settle(receipt, { failure, sent }));
+            attempt({ status: sent ? 'failed' : 'excluded', reason: failure.category, retryAt: failure.retryAt,
+                ...(error instanceof TokenBudgetError && error.availableQuota ? { availableQuota: error.availableQuota } : {}) });
             if (!sent && context.isAttemptLimit?.(error)) throw error;
             const status = error.status || failure.status || (failure.category === 'authentication_failed' ? 401 : ['rate_limited', 'quota_exhausted', 'token_quota_exhausted', 'insufficient_completion_capacity'].includes(failure.category) ? 429 : failure.category === 'context_exceeded' ? 413 : failure.category === 'timeout' || failure.category === 'deadline_exceeded' ? 504 : 503);
             context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', failure: failure.category });

@@ -1,5 +1,6 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
 import { createDictationController, createDictationDraft } from './dictation-session.js';
+import { createDictationWaveform } from './dictation-waveform.js';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -262,6 +263,20 @@ export function detectLanguageSwitchCommand(text = '') {
 /**
  * Creates a clean MediaRecorder audio recorder that sends audio chunks to /api/stt.
  */
+function acquireMicrophone() {
+    return navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+}
+
+function supportsRecognitionTrack() {
+    // The overload is optional, so start.length cannot tell whether a browser
+    // would ignore the track and open its own microphone instead.
+    const ua = globalThis.navigator?.userAgent || '';
+    const version = Number(/\bChrome\/(\d+)/.exec(ua)?.[1]);
+    return version >= 135 && !/Android|iPhone|iPad|iPod/.test(ua) && Boolean(globalThis.navigator?.mediaDevices?.getUserMedia);
+}
+
 export function createWhisperRecorder(options = {}) {
     let mediaStream = null;
     let mediaRecorder = null;
@@ -299,6 +314,7 @@ export function createWhisperRecorder(options = {}) {
                 mediaStream.getTracks().forEach(t => t.stop());
             } catch (_) {}
             mediaStream = null;
+            options.onCaptureStream?.(null);
         }
     }
 
@@ -359,9 +375,10 @@ export function createWhisperRecorder(options = {}) {
         } catch (_) {}
     }
 
-    async function start(language = 'en-US') {
+    async function start(language = 'en-US', existingStream = null) {
         if (isRecording || starting) return true;
         if (!isSupported()) {
+            existingStream?.getTracks().forEach(track => track.stop());
             onError({ code: 'unsupported' });
             return false;
         }
@@ -373,28 +390,28 @@ export function createWhisperRecorder(options = {}) {
         keepStreamOnStop = false;
         const audioChunks = [];
         try {
+            if (existingStream) mediaStream = existingStream;
             const hasLiveTracks = mediaStream && mediaStream.active && mediaStream.getAudioTracks().some(t => t.readyState === 'live');
             if (hasLiveTracks) {
                 mediaStream.getAudioTracks().forEach(t => { t.enabled = true; });
             } else {
-                const acquired = await navigator.mediaDevices.getUserMedia({
-                    audio: {
-                        echoCancellation: true,
-                        noiseSuppression: true,
-                        autoGainControl: true
-                    }
-                });
+                const acquired = await acquireMicrophone();
                 if (id !== captureId) { acquired.getTracks().forEach(track => track.stop()); return false; }
                 mediaStream = acquired;
             }
 
-            setupAudioAnalyser(mediaStream);
+            if (options.monitorConverse !== false) setupAudioAnalyser(mediaStream);
 
             const mimeTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/wav'];
             const chosenMime = mimeTypes.find(t => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(t)) || '';
 
             const recorder = chosenMime ? new MediaRecorder(mediaStream, { mimeType: chosenMime }) : new MediaRecorder(mediaStream);
             mediaRecorder = recorder;
+            recorder.onerror = event => {
+                if (id !== captureId) return;
+                cancel();
+                onError({ code: 'recorder_error', error: event.error });
+            };
             recorder.ondataavailable = event => {
                 if (id === captureId && event.data && event.data.size > 0) {
                     audioChunks.push(event.data);
@@ -425,7 +442,7 @@ export function createWhisperRecorder(options = {}) {
                     return;
                 }
 
-                const mime = recorder.mimeType || 'audio/webm';
+                const mime = recorder.mimeType || audioChunks[0]?.type || 'audio/webm';
                 const audioBlob = new Blob(audioChunks, { type: mime });
                 audioChunks.length = 0;
                 const requestController = new AbortController();
@@ -485,13 +502,15 @@ export function createWhisperRecorder(options = {}) {
 
             mediaRecorder.start();
             isRecording = true;
+            options.onCaptureStream?.(mediaStream);
             onState({ recording: true, processing: false });
             return true;
         } catch (err) {
             if (id !== captureId) return false;
             isRecording = false;
             releaseStreamTracks();
-            onError({ code: 'mic_permission_error', error: err });
+            onError({ code: err?.name === 'NotFoundError' || err?.name === 'NotReadableError' ? 'microphone_unavailable'
+                : err?.name === 'NotSupportedError' ? 'unsupported_format' : 'mic_permission_error', error: err });
             return false;
         } finally {
             if (id === captureId) starting = false;
@@ -563,7 +582,8 @@ export function createSpeechInputController(options = {}) {
         ? (globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition || null)
         : options.Recognition;
     const dictation = createDictationController({
-        ...options, Recognition, createRecorder: createWhisperRecorder,
+        ...options, Recognition, createRecorder: createWhisperRecorder, acquireMicrophone,
+        shareRecognitionTrack: options.shareRecognitionTrack ?? supportsRecognitionTrack(),
         formatTranscript: cleanPostStopTranscript, normalizeLanguage: normalizeVoiceInputLanguage
     });
     // Keep the existing, disabled Converse API compatible without sharing dictation state.
@@ -572,6 +592,7 @@ export function createSpeechInputController(options = {}) {
     const current = () => converseActive ? converse : dictation;
     return {
         getState: () => current().getState(),
+        cancelDictation: () => dictation.cancelActive(),
         setLanguage: value => current().setLanguage(value),
         async toggleDictation(settings) {
             if (converseActive) { converse.stop({ disableConverse: true, cancelled: true }); converseActive = false; }
@@ -1253,169 +1274,6 @@ function createLegacyConverseController(options = {}) {
 }
 
 /**
- * Creates a real-time Web Audio API amplitude visualizer attached to the active mic stream.
- */
-export function createAudioVisualizer(containerEl) {
-    let audioContext = null;
-    let analyser = null;
-    let source = null;
-    let activeStream = null;
-    let animationFrameId = null;
-    let barElements = [];
-    let smoothedLevels = [];
-    let speechPulseEnergy = 0;
-    const NUM_BARS = 14;
-
-    function pulse(energy = 0.8) {
-        speechPulseEnergy = Math.min(1.0, Math.max(speechPulseEnergy, energy));
-    }
-
-    function initDom() {
-        if (!containerEl || typeof document === 'undefined' || typeof document.createElement !== 'function') return;
-        containerEl.innerHTML = '';
-        const waveWrap = document.createElement('div');
-        waveWrap.className = 'composer-voice-waveform';
-        barElements = [];
-        smoothedLevels = new Array(NUM_BARS).fill(0.12);
-        for (let i = 0; i < NUM_BARS; i++) {
-            const bar = document.createElement('span');
-            bar.className = 'voice-wave-bar';
-            bar.style.setProperty?.('--bar-index', String(i));
-            bar.style.setProperty?.('--bar-scale', '0.12');
-            waveWrap.appendChild(bar);
-            barElements.push(bar);
-        }
-        containerEl.appendChild(waveWrap);
-    }
-
-    async function start(existingStream = null) {
-        stop();
-        initDom();
-
-        const requestAnimFrame = typeof globalThis.requestAnimationFrame === 'function'
-            ? globalThis.requestAnimationFrame
-            : (cb) => setTimeout(cb, 16);
-
-        function drawAmbientFallback() {
-            let frame = 0;
-            function drawLoop() {
-                animationFrameId = requestAnimFrame(drawLoop);
-                frame += 0.08;
-                speechPulseEnergy *= 0.92;
-                const dynamicBoost = Math.max(0, speechPulseEnergy);
-                for (let i = 0; i < NUM_BARS; i++) {
-                    const dist = Math.abs(i - NUM_BARS / 2) / (NUM_BARS / 2);
-                    const baseWave = Math.sin(frame + i * 0.45) * 0.14 + 0.22;
-                    const speechWave = (Math.sin(frame * 1.6 + i * 0.8) * 0.35 + 0.45) * dynamicBoost;
-                    const targetScale = Math.min(1.0, Math.max(0.12, (baseWave + speechWave) * (1 - dist * 0.3)));
-                    smoothedLevels[i] += (targetScale - smoothedLevels[i]) * 0.35;
-                    if (barElements[i]) {
-                        barElements[i].style.setProperty?.('--bar-scale', smoothedLevels[i].toFixed(3));
-                    }
-                }
-            }
-            drawLoop();
-        }
-
-        try {
-            if (existingStream && existingStream.active && existingStream.getAudioTracks().some(t => t.readyState === 'live')) {
-                activeStream = existingStream;
-            } else {
-                drawAmbientFallback();
-                return;
-            }
-
-            const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
-            if (!AudioCtx) {
-                drawAmbientFallback();
-                return;
-            }
-            audioContext = new AudioCtx();
-            if (audioContext.state === 'suspended') {
-                try { await audioContext.resume(); } catch (_) {}
-            }
-
-            analyser = audioContext.createAnalyser();
-            analyser.fftSize = 64;
-            analyser.smoothingTimeConstant = 0.75;
-
-            source = audioContext.createMediaStreamSource(activeStream);
-            source.connect(analyser);
-
-            const bufferLength = analyser.frequencyBinCount;
-            const dataArray = new Uint8Array(bufferLength);
-
-            function draw() {
-                animationFrameId = requestAnimFrame(draw);
-                if (!analyser || barElements.length === 0) return;
-
-                analyser.getByteFrequencyData(dataArray);
-
-                let total = 0;
-                for (let i = 0; i < bufferLength; i++) {
-                    total += dataArray[i];
-                }
-                const avgVolume = total / (bufferLength * 255);
-
-                for (let i = 0; i < NUM_BARS; i++) {
-                    const half = NUM_BARS / 2;
-                    const distFromCenter = Math.abs(i - half) / half;
-                    const binIndex = Math.min(bufferLength - 1, Math.floor((1 - distFromCenter * 0.5) * (bufferLength / 2)));
-                    const rawVal = (dataArray[binIndex] || 0) / 255;
-
-                    const centerWeight = Math.cos(distFromCenter * Math.PI * 0.42);
-                    const targetScale = Math.min(1.0, Math.max(0.12, (rawVal * 0.85 + avgVolume * 0.5) * centerWeight * 1.9));
-
-                    smoothedLevels[i] += (targetScale - smoothedLevels[i]) * 0.32;
-                    if (barElements[i]) {
-                        barElements[i].style.setProperty?.('--bar-scale', smoothedLevels[i].toFixed(3));
-                    }
-                }
-            }
-
-            draw();
-        } catch (err) {
-            drawAmbientFallback();
-        }
-    }
-
-    function stop() {
-        if (animationFrameId) {
-            if (typeof globalThis.cancelAnimationFrame === 'function') {
-                globalThis.cancelAnimationFrame(animationFrameId);
-            } else {
-                clearTimeout(animationFrameId);
-            }
-            animationFrameId = null;
-        }
-        if (source) {
-            try { source.disconnect(); } catch (_) {}
-            source = null;
-        }
-        if (analyser) {
-            try { analyser.disconnect(); } catch (_) {}
-            analyser = null;
-        }
-        if (audioContext && audioContext.state !== 'closed') {
-            try { audioContext.close(); } catch (_) {}
-            audioContext = null;
-        }
-        activeStream = null;
-        smoothedLevels = new Array(NUM_BARS).fill(0.12);
-        barElements.forEach(bar => {
-            bar.style?.setProperty?.('--bar-scale', '0.12');
-        });
-    }
-
-    return {
-        start,
-        stop,
-        pulse,
-        getBarCount: () => barElements.length
-    };
-}
-
-/**
  * Ensures SpeechSynthesis permission/support is verified before speaking.
  * @returns {Promise<void>} Resolves when speech synthesis is ready.
  */
@@ -1476,16 +1334,20 @@ export function installSpeechInputUI(options = {}) {
     const input = document.getElementById('text-input');
     const vttButton = document.getElementById('voice-to-text-btn');
     const status = document.getElementById('speech-input-status');
-    const vttWaveform = document.getElementById('vtt-waveform-container');
     const composerShell = document.getElementById('input-bar-inner');
     const sendBtn = document.getElementById('send-message-btn');
+    const controls = document.getElementById('dictation-controls');
+    const cancelButton = document.getElementById('dictation-cancel');
+    const confirmButton = document.getElementById('dictation-confirm');
     if (!input || !vttButton) return null;
 
-    const visualizer = vttWaveform ? createAudioVisualizer(vttWaveform) : null;
+    const visualizer = createDictationWaveform(document.getElementById('dictation-waveform'));
+    const draftControls = composerShell?.querySelectorAll?.('.composer-leading, .composer-entry, .composer-trailing') || [];
     const Recognition = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
     const dictationDraft = createDictationDraft();
     dictationDraft.reset(input.value || '');
     let writingTranscript = false;
+    let recordingUi = false;
 
     input.addEventListener('input', event => {
         if (writingTranscript) return;
@@ -1507,14 +1369,40 @@ export function installSpeechInputUI(options = {}) {
     function setStatusText(message = '') {
         if (!status) return;
         status.classList.remove('speech-listening-status');
-        status.textContent = message;
+        if (status.textContent !== message) status.textContent = message;
+    }
+
+    function notifyDraft() {
+        if (!input.dispatchEvent) return;
+        writingTranscript = true;
+        try { input.dispatchEvent(new Event('input', { bubbles: true })); }
+        finally { writingTranscript = false; }
+    }
+
+    function showRecording(active, ready) {
+        if (!controls) return;
+        controls.hidden = !active;
+        if (confirmButton) confirmButton.disabled = !ready;
+        composerShell?.classList.toggle('is-dictating', active);
+        if (recordingUi === active) return;
+        for (const element of draftControls) element.inert = active;
+        recordingUi = active;
+        if (active) (ready ? confirmButton : cancelButton)?.focus?.();
+        else {
+            input.focus?.({ preventScroll: true });
+            globalThis.autoResizeComposerTextarea?.();
+        }
     }
 
     const controller = createSpeechInputController({
         Recognition,
         language: 'en-US',
         onSessionStart({ sessionId }) { dictationDraft.begin(sessionId, input.value); },
-        onCancel() { dictationDraft.reset(input.value); },
+        onCaptureStream(stream) { if (stream) visualizer.start(stream); else visualizer.stop(); },
+        onCancel(ids) {
+            const value = dictationDraft.discard(ids, input.value);
+            if (value !== input.value) { input.value = value; notifyDraft(); }
+        },
         onInterim(text, state) {
             const isConverse = Boolean(state?.converseEnabled);
             const cleaned = cleanSpeechFillers(text);
@@ -1525,14 +1413,10 @@ export function installSpeechInputUI(options = {}) {
                 if (fullText === null) return;
                 input.value = fullText;
                 delete input.dataset.inputSource;
-                options.onComposerChanged?.();
-                globalThis.handleComposerInput?.();
-                globalThis.autoResizeComposerTextarea?.();
-                globalThis.toggleSendButton?.();
+                if (!recordingUi) options.onComposerChanged?.();
             } else {
                 globalThis.updateLiveSpeechTranscriptionOnScreen?.(cleaned, true, 'converse');
             }
-            visualizer?.pulse?.(0.9);
         },
         async onFinal(text, event) {
             const cleaned = cleanPostStopTranscript(text);
@@ -1563,6 +1447,7 @@ export function installSpeechInputUI(options = {}) {
                 if (fullText === null) return;
                 input.value = fullText;
                 delete input.dataset.inputSource;
+                if (recordingUi) return;
 
                 try {
                     if (typeof input.dispatchEvent === 'function') {
@@ -1606,6 +1491,8 @@ export function installSpeechInputUI(options = {}) {
             const isCleaningUp = Boolean(state.transcribing) && !isListening;
             const isDictation = state.mode === 'dictation' && (isListening || state.starting);
             const isConverse = Boolean(state.converseEnabled);
+            showRecording(isDictation, isListening);
+            if (!isDictation) visualizer.stop();
 
             vttButton.classList.toggle('is-listening', isDictation);
             vttButton.classList.toggle('is-processing', isCleaningUp);
@@ -1620,17 +1507,12 @@ export function installSpeechInputUI(options = {}) {
                 composerShell.classList.toggle('is-processing', isConverse && (isCleaningUp || (isListening && isProcessing)));
             }
 
-            if (vttWaveform) {
-                vttWaveform.classList.add('hidden');
-                vttWaveform.classList.remove('is-active', 'is-processing');
-            }
-            visualizer?.stop();
-
             if (status) {
                 if (!state.supported) {
                     setStatusText('Voice input unavailable in this browser.');
                 } else {
-                    setStatusText(state.transcribing ? (state.transcriptionPhase === 'cleanup' ? 'Cleaning up transcript...' : 'Transcribing voice...') : '');
+                    setStatusText(isDictation ? (isListening ? 'Recording voice. Finish or cancel when ready.' : 'Starting microphone...')
+                        : state.transcribing ? (state.transcriptionPhase === 'cleanup' ? 'Cleaning up transcript...' : 'Transcribing voice...') : '');
                 }
             }
 
@@ -1643,14 +1525,9 @@ export function installSpeechInputUI(options = {}) {
             const stillDictating = controller.getState().mode === 'dictation';
             vttButton.classList.toggle('is-listening', stillDictating);
             vttButton.setAttribute('aria-pressed', stillDictating ? 'true' : 'false');
-            if (vttWaveform) {
-                vttWaveform.classList.add('hidden');
-                vttWaveform.classList.remove('is-active', 'is-processing');
-            }
             if (composerShell && !stillDictating) {
                 composerShell.classList.remove('is-voice-active', 'is-processing');
             }
-            visualizer?.stop();
             setStatusText(message);
             showErrorToast(message);
             options.onError?.(message);
@@ -1703,6 +1580,8 @@ export function installSpeechInputUI(options = {}) {
     globalThis.JarvisSpeechInput.resetCommittedText = globalThis.resetSpeechInputCommittedText;
     globalThis.syncVttUiState = () => controller.getState();
     globalThis.setVoiceInputLanguage = language => controller.setLanguage(language);
+    confirmButton?.addEventListener('click', () => controller.stop());
+    cancelButton?.addEventListener('click', () => controller.cancelDictation());
 
     // VTT button toggles dictation (Voice-to-Text)
     const hasInlineOnclick = typeof vttButton?.getAttribute === 'function' && Boolean(vttButton.getAttribute('onclick'));
@@ -1730,7 +1609,8 @@ export function installSpeechInputUI(options = {}) {
         document.addEventListener('keydown', event => {
             const state = controller.getState();
             if (event.key === 'Escape' && (state.mode === 'dictation' || state.converseEnabled || state.transcribing || state.finishing)) {
-                controller.stop({ disableConverse: true });
+                if (state.mode === 'dictation') controller.cancelDictation();
+                else controller.stop({ disableConverse: true });
             }
         });
     }
