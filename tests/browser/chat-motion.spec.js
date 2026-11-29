@@ -1,0 +1,185 @@
+import { test, expect } from '@playwright/test';
+
+test.use({ serviceWorkers: 'block', trace: 'on' });
+const prompt = 'Explain a concrete example for the frame sampling fixture.';
+
+test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+        localStorage.setItem('jarvis_permission_intro_v1', 'true');
+        window.motionRequests = [];
+        const fetch = window.fetch;
+        window.fetch = (url, init) => {
+            if (String(url).endsWith('/api/chat-groq') && String(init?.body).includes('frame sampling fixture')) {
+                window.motionRequests.push(performance.now());
+            }
+            return fetch(url, init);
+        };
+    });
+    await page.route('https://**/*', route => route.abort());
+    await page.goto('/');
+    await page.waitForFunction(() => window.__jarvisModernReady);
+});
+
+for (const method of ['Enter', 'Send']) {
+    test(`a prompt submitted with ${method} moves while the request is in flight`, async ({ page }, info) => {
+        await page.setViewportSize(method === 'Enter' ? { width: 1100, height: 820 } : { width: 390, height: 844 });
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        const input = page.locator('#text-input');
+        await input.fill(prompt);
+        const from = await input.boundingBox();
+        await page.evaluate(() => {
+            window.flight = { frames: [], finished: false };
+            const observer = new MutationObserver(() => {
+                const overlay = document.querySelector('.prompt-flight');
+                if (!overlay) return;
+                observer.disconnect();
+                const animation = overlay.getAnimations()[0];
+                window.flight.duration = animation.effect.getTiming().duration;
+                // Holding the visual animation proves that inference does not await it,
+                // even when a slow browser takes longer to prepare the request.
+                animation.pause();
+                animation.currentTime = 0;
+                const frame = time => {
+                    if (!overlay.isConnected) return;
+                    const { left, top } = overlay.getBoundingClientRect();
+                    window.flight.frames.push({ time, left, top });
+                    requestAnimationFrame(frame);
+                };
+                const start = () => {
+                    if (!overlay.isConnected) return;
+                    if (!window.motionRequests.length) { requestAnimationFrame(start); return; }
+                    animation.play();
+                    frame(performance.now());
+                };
+                start();
+                animation.finished.then(() => {
+                    window.flight.finished = true;
+                    window.flight.endTime = performance.now();
+                }).catch(() => { window.flight.cancelled = true; });
+            });
+            observer.observe(document.body, { childList: true });
+        });
+        if (method === 'Enter') await input.press('Enter');
+        else await page.getByRole('button', { name: 'Send message', exact: true }).click();
+        await expect.poll(() => page.evaluate(() => window.flight.finished), { timeout: 15000 }).toBe(true);
+        const { frames, duration, requestTime, endTime } = await page.evaluate(() => ({ ...window.flight, requestTime: window.motionRequests[0] }));
+        const bubble = page.locator('.chat-bubble-user').last();
+        await expect(bubble.locator('p')).toHaveText(prompt);
+        const to = await bubble.boundingBox();
+        expect(duration).toBeGreaterThanOrEqual(250);
+        expect(duration).toBeLessThanOrEqual(350);
+        expect(frames.length).toBeGreaterThanOrEqual(4);
+        expect(Math.abs(frames[0].top - from.y)).toBeLessThan(100);
+        expect(Math.abs(frames[0].top - frames.at(-1).top)).toBeGreaterThan(45);
+        expect(frames.slice(1, -1).some(frame => Math.abs(frame.top - frames[0].top) > 15 && Math.abs(frame.top - frames.at(-1).top) > 15)).toBe(true);
+        // The streamed answer may already have pushed the bubble upward.
+        expect(Math.abs(frames.at(-1).left - to.x)).toBeLessThan(14);
+        expect(requestTime).toBeLessThan(endTime);
+        await expect(input).toHaveValue('');
+        await expect(page.locator('.prompt-flight')).toHaveCount(0);
+        await expect(page.locator('.chat-row[data-prompt-transition]')).toHaveCount(0);
+        expect(await bubble.evaluate(element => getComputedStyle(element.closest('.chat-row')).animationName)).toBe('none');
+        await expect(page.locator('.assistant-message-text').last()).toContainText('A final line 🌍.');
+        await info.attach('prompt-frames', { body: JSON.stringify({ frames, duration, requestTime, endTime }), contentType: 'application/json' });
+        await page.screenshot({ path: info.outputPath('settled-chat.png') });
+    });
+}
+
+test('network streaming paints structured content in order and retains settled nodes', async ({ page }, info) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+        const seen = new Map();
+        window.responseMotion = { times: {}, replaced: [], visible: [] };
+        const selectors = ['h3', 'p', 'ul li', 'ul ul li', 'ol li', 'blockquote', 'table tbody tr', '.math-display-block', '.math-inline', 'pre'];
+        const chat = document.querySelector('#chat-container');
+        chat.addEventListener('animationstart', event => {
+            if (event.animationName === 'response-enter') window.responseMotion.visible.push(event.target.className);
+        });
+        new MutationObserver(() => {
+            for (const selector of selectors) {
+                const node = chat.querySelector(`.assistant-message-text ${selector}`);
+                if (!node) continue;
+                if (!seen.has(selector)) { seen.set(selector, node); window.responseMotion.times[selector] = performance.now(); }
+                else if (node !== seen.get(selector)) window.responseMotion.replaced.push(selector);
+            }
+        }).observe(chat, { childList: true, subtree: true, characterData: true });
+    });
+    const input = page.locator('#text-input');
+    await input.fill(prompt); await input.press('Enter');
+    const answer = page.locator('.assistant-message-text').last();
+    await expect(answer.locator('h3')).toHaveText('Motion fixture');
+    await expect(page.locator('#send-message-btn')).toHaveAttribute('aria-label', 'Stop generating');
+    await expect(answer).toContainText('A final line 🌍.');
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    const motion = await page.evaluate(() => window.responseMotion);
+    expect(motion.times['table tbody tr']).toBeGreaterThan(motion.times.h3);
+    expect(motion.times['.math-display-block']).toBeGreaterThan(motion.times['table tbody tr']);
+    expect(motion.times.pre).toBeGreaterThan(motion.times['.math-display-block']);
+    expect(motion.replaced.filter(value => ['h3', 'ul li', 'ul ul li', 'table tbody tr', '.math-display-block', '.math-inline'].includes(value))).toEqual([]);
+    expect(motion.visible.some(name => /heading/.test(name))).toBe(true);
+    expect(motion.visible.some(name => /table-wrap/.test(name))).toBe(true);
+    expect(motion.visible.some(name => /math-display/.test(name))).toBe(true);
+    await expect(answer).toContainText('World War and commerce.');
+    await expect(answer.locator('annotation')).toHaveText([String.raw`\frac{1}{2}`, 'x^2']);
+    await expect(answer.locator('ul ul li')).toHaveText('Nested point');
+    await expect(answer.locator('ol li')).toHaveText('Numbered detail');
+    await expect(answer.locator('pre')).toHaveText('const value = 2;');
+    await info.attach('stream-motion', { body: JSON.stringify(motion), contentType: 'application/json' });
+});
+
+test('reduced motion skips prompt flight and response animation while still sending and rendering', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => {
+        window.unwantedAnimation = false;
+        document.addEventListener('animationstart', () => { window.unwantedAnimation = true; });
+        new MutationObserver(records => {
+            if (records.some(record => [...record.addedNodes].some(node => node.classList?.contains('prompt-flight')))) window.unwantedAnimation = true;
+        }).observe(document.body, { childList: true });
+    });
+    const input = page.locator('#text-input');
+    await input.fill(prompt); await input.press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('A final line 🌍.');
+    expect(await page.evaluate(() => window.unwantedAnimation)).toBe(false);
+});
+
+test('composer resize, drawer, menus and attachment preview have visible motion', async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+        window.interfaceMotion = [];
+        for (const type of ['animationstart', 'transitionrun', 'transitionend']) document.addEventListener(type, event => {
+            if (event.target.id) window.interfaceMotion.push([event.target.id, event.animationName || event.propertyName, type]);
+        });
+        document.querySelector('#chat-sidebar-panel').addEventListener('transitionrun', event => {
+            if (event.propertyName === 'transform') window.sidebarDuringMotion = event.target.getBoundingClientRect().left;
+        });
+    });
+    const input = page.locator('#text-input');
+    const before = await input.boundingBox();
+    await input.fill('First draft line\nSecond draft line\nThird draft line\nFourth draft line');
+    const animatedHeight = await input.evaluate(element => element.getAnimations().some(animation => animation.effect.getKeyframes().some(frame => frame.height)));
+    expect(animatedHeight).toBe(true);
+    await expect.poll(async () => (await input.boundingBox()).height).toBeGreaterThan(before.height + 38);
+    await input.fill('');
+    await expect.poll(async () => (await input.boundingBox()).height).toBe(before.height);
+    const plus = page.locator('#composer-plus-btn');
+    await plus.click();
+    await expect(page.locator('#composer-actions-menu')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.interfaceMotion.some(([id, name]) => id === 'composer-actions-menu' && name === 'chat-menu-enter'))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#composer-actions-menu')).toBeHidden();
+    await page.locator('#composer-file-input').setInputFiles({ name: 'sample.txt', mimeType: 'text/plain', buffer: Buffer.from('An attachment preview.') });
+    await expect(page.locator('.composer-attachment-name')).toHaveText('sample.txt');
+    await expect.poll(() => page.evaluate(() => window.interfaceMotion.some(([id, name]) => id === 'composer-attachment-tray' && name === 'chat-menu-enter'))).toBe(true);
+    await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
+    const sidebar = page.locator('#chat-sidebar-panel');
+    await expect(sidebar).toHaveAttribute('aria-hidden', 'false');
+    await expect.poll(() => page.evaluate(() => window.sidebarDuringMotion)).toBeLessThan(-20);
+    await expect.poll(async () => Math.abs((await sidebar.boundingBox()).x)).toBeLessThan(1);
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.querySelector('#help-modal .help-modal-enhanced')).animationName)).toBe('settings-panel-enter');
+    await page.getByRole('button', { name: 'Close settings' }).last().click();
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
+    await info.attach('control-motion', { body: JSON.stringify(await page.evaluate(() => window.interfaceMotion)), contentType: 'application/json' });
+});

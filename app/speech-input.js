@@ -1383,6 +1383,7 @@ export function installSpeechInputUI(options = {}) {
         if (!controls) return;
         controls.hidden = !active;
         if (confirmButton) confirmButton.disabled = !ready;
+        if (active) composerShell?.classList.add('dictation-has-recorded');
         composerShell?.classList.toggle('is-dictating', active);
         if (recordingUi === active) return;
         for (const element of draftControls) element.inert = active;

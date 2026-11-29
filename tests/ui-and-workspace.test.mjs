@@ -867,19 +867,38 @@ console.log('\n--- Test 1: TreeWalker Bypass During Active Streaming ---');
 // ============================================================================
 console.log('\n--- Test 2: Animation Frame Throttling of Streaming Assistant DOM Updates ---');
 {
-    assert.ok(
-        indexHtml.includes('row.__streamRafId'),
-        'updateStreamingAssistantMessage must track stream animation frame via __streamRafId'
-    );
-    assert.ok(
-        indexHtml.includes('row.__pendingStreamText = textToRender'),
-        'Streaming text must be queued in __pendingStreamText'
-    );
-    assert.ok(
-        indexHtml.includes('cancelAnimationFrame(row.__streamRafId)'),
-        'Stream completion or discard must cancel pending animation frame'
-    );
-    console.log('  [PASS] 2.1 Incoming token deltas throttled to animation frame rate to prevent DOM thrashing');
+    const { queueResponsePaint, cancelResponsePaint } = await import('../app/chat-motion.js');
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCancel = globalThis.cancelAnimationFrame;
+    const pending = new Map();
+    let frame = 0;
+    globalThis.requestAnimationFrame = callback => { pending.set(++frame, callback); return frame; };
+    globalThis.cancelAnimationFrame = id => pending.delete(id);
+    const flushFrame = timestamp => {
+        const callbacks = [...pending.values()];
+        pending.clear();
+        for (const callback of callbacks) callback(timestamp);
+    };
+    try {
+        const row = { isConnected: true };
+        const paints = [];
+        queueResponsePaint(row, () => paints.push('old delta'));
+        queueResponsePaint(row, () => paints.push('latest delta'));
+        assert.equal(pending.size, 1);
+        flushFrame(17);
+        assert.deepEqual(paints, ['latest delta']);
+        queueResponsePaint(row, () => paints.push('after terminal'));
+        cancelResponsePaint(row);
+        assert.equal(pending.size, 0);
+        row.isConnected = false;
+        queueResponsePaint(row, () => paints.push('after removal'));
+        flushFrame(34);
+        assert.deepEqual(paints, ['latest delta']);
+    } finally {
+        globalThis.requestAnimationFrame = originalRaf;
+        globalThis.cancelAnimationFrame = originalCancel;
+    }
+    console.log('  [PASS] 2.1 Deltas coalesce by frame; terminal and detached rows discard stale renders');
 }
 
 // ============================================================================

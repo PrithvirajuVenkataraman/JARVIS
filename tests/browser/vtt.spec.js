@@ -102,11 +102,21 @@ test('a browser audio track drives the shared native meter and cancellation rele
     await setGain(.60); await expect.poll(streak).toBeGreaterThan(normal + 2);
     expect(await streak()).toBeLessThanOrEqual(17);
     await setGain(0); await expect(path).toHaveAttribute('d', baseline);
-    await expect(path).toHaveAttribute('d', baseline);
+    const silentFrames = await path.evaluate(async element => {
+        const frames = [];
+        for (let i = 0; i < 8; i++) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            frames.push(element.getAttribute('d'));
+        }
+        return frames;
+    });
+    expect(new Set(silentFrames)).toEqual(new Set([baseline]));
     await expect(page.getByRole('button', { name: 'Finish recording' })).toBeEnabled();
     await setGain(.05); await expect.poll(streak).toBeGreaterThan(1);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(path).toHaveAttribute('d', baseline);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect.poll(streak).toBeGreaterThan(1);
     expect((await page.locator('#input-bar-inner').boundingBox()).height).toBe(before.height);
     await page.evaluate(() => window.__recognitions[0].emit('Discard this clip.', true));
     await page.getByRole('button', { name: 'Cancel recording' }).click();
@@ -114,6 +124,24 @@ test('a browser audio track drives the shared native meter and cancellation rele
     expect(await page.evaluate(() => ({ requests: window.__micRequests, track: window.__fixtureAudio.destination.stream.getAudioTracks()[0].readyState }))).toEqual({ requests: 1, track: 'ended' });
     expect(transcriptions).toHaveLength(0);
     await page.evaluate(() => window.__fixtureAudio.context.close());
+});
+
+test('recording controls and composer restoration play their entrance transitions', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+        window.dictationTransitions = [];
+        document.querySelector('#input-bar-inner').addEventListener('animationend', event => {
+            if (event.animationName === 'dictation-enter') window.dictationTransitions.push(event.target.className);
+        });
+    });
+    const input = page.locator('#text-input');
+    await input.fill('Keep this draft');
+    await page.locator('#voice-to-text-btn').click();
+    await expect.poll(() => page.evaluate(() => window.dictationTransitions.some(name => name.includes('dictation-controls')))).toBe(true);
+    await page.getByRole('button', { name: 'Cancel recording' }).click();
+    await expect.poll(() => page.evaluate(() => window.dictationTransitions.some(name => name.includes('composer-entry')))).toBe(true);
+    await expect(input).toHaveValue('Keep this draft');
+    await expect(input).toBeFocused();
 });
 
 test('without Web Audio the static indicator works and disconnection releases the draft', async ({ page }) => {

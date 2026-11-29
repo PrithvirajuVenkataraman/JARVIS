@@ -1,6 +1,7 @@
 const structuralTags = new Set(['P', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'BLOCKQUOTE',
-    'DIV', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'PRE', 'CODE', 'STRONG', 'EM', 'DEL', 'A', 'BUTTON']);
-const entranceTags = new Set(['P', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE']);
+    'DIV', 'SPAN', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'PRE', 'CODE', 'STRONG', 'EM', 'DEL', 'A', 'BUTTON']);
+const entranceTags = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE', 'TR', 'PRE']);
+const entranceBlocks = '.assistant-md-table-wrap, .assistant-md-code-container, .math-display-block, .math-inline, .citation-badge, .citation-source-logo';
 /** @param {string} name */
 const presentationAttribute = name => name === 'data-response-enter' || name.startsWith('data-ui-bind-');
 
@@ -20,11 +21,17 @@ function enter(node, motion) {
         for (const item of node.children) enter(item, motion);
         return;
     }
-    if (!entranceTags.has(node.nodeName)) return;
+    if (!entranceTags.has(node.nodeName) && !node.matches(entranceBlocks)) return;
     node.setAttribute('data-response-enter', '');
-    node.addEventListener('animationend', event => {
-        if (event.target === node) node.removeAttribute('data-response-enter');
-    });
+    /** @param {Event} event */
+    const finish = event => {
+        if (event.target !== node || !('animationName' in event) || event.animationName !== 'response-enter') return;
+        node.removeAttribute('data-response-enter');
+        node.removeEventListener('animationend', finish);
+        node.removeEventListener('animationcancel', finish);
+    };
+    node.addEventListener('animationend', finish);
+    node.addEventListener('animationcancel', finish);
 }
 
 /** @param {Element} parent @param {ChildNode[]} incoming @param {number} start @param {boolean} motion */

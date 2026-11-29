@@ -4730,7 +4730,6 @@ async function streamChatCompletion(payload, options = {}) {
             }
             const id = ensureStreamMessage();
             const pendingEntity = pendingEntityPayload;
-            pendingEntityPayload = null;
             updateStreamingAssistantMessage(id, accumulated, {
                 userMessage,
                 streaming: true,
@@ -7296,8 +7295,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function setPrimaryActionButtonToStop() {
             const btn = document.getElementById('send-message-btn');
             if (!btn) return;
+            if (btn.dataset.mode !== 'stop') btn.innerHTML = getStopIconSvg();
             btn.dataset.mode = 'stop';
-            btn.innerHTML = getStopIconSvg();
             btn.classList.add('is-send-ready', 'composer-send-btn', 'composer-send-stop');
             btn.classList.remove('is-converse-ready', 'is-converse-active');
             btn.disabled = false;
@@ -7338,17 +7337,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             sendBtn.classList.remove('is-converse-ready', 'is-converse-active');
             const isBusy = Boolean(window.JarvisInteractionState?.isBusy?.() || activeRequestController || isAssistantProcessing());
             if (isBusy) {
-                sendBtn.disabled = false;
-                sendBtn.classList.add('composer-send-stop');
-                sendBtn.title = 'Stop generating';
-                sendBtn.setAttribute('aria-label', 'Stop generating');
-                sendBtn.innerHTML = getStopIconSvg();
+                setPrimaryActionButtonToStop();
                 return;
             }
             sendBtn.classList.remove('composer-send-stop');
             sendBtn.title = 'Send message';
             sendBtn.setAttribute('aria-label', 'Send message');
-            sendBtn.innerHTML = getSendIconSvg();
+            if (sendBtn.dataset.mode !== 'send') sendBtn.innerHTML = getSendIconSvg();
+            sendBtn.dataset.mode = 'send';
             if (window.JarvisSpeechInput?.getState?.().submissionPending) {
                 sendBtn.disabled = true;
                 sendBtn.title = 'Finishing voice input';
@@ -7392,7 +7388,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const hasInput = !!(input && hasSearchableContent(input.value));
             const hasAttachments = window.JarvisAttachments?.hasPendingAttachments?.() === true;
             if (hasInput || hasAttachments) {
-                dismissMobileKeyboardAfterSubmit(input);
                 void sendTextInput();
             } else {
                 input?.focus?.();
@@ -7928,14 +7923,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         clearInterval(row.__thinkingTimerInterval);
                         row.__thinkingTimerInterval = null;
                     }
-                    if (row.__streamRafId) {
-                        if (typeof cancelAnimationFrame === 'function') {
-                            cancelAnimationFrame(row.__streamRafId);
-                        } else {
-                            clearTimeout(row.__streamRafId);
-                        }
-                        row.__streamRafId = null;
-                    }
+                    window.JarvisChatMotion?.cancelResponsePaint(row);
                 }
             });
 
@@ -8276,7 +8264,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return remaining <= 160;
         }
 
-        function maybeAutoScroll(chatContainer, force = false) {
+        function maybeAutoScroll(chatContainer, force = false, retryNextFrame = true) {
             const chatMain = document.getElementById('chat-main');
             const targetContainer = chatContainer || document.getElementById('chat-container');
             if (!targetContainer && !chatMain) return;
@@ -8295,7 +8283,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
             };
             applyScroll();
-            if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+            if (retryNextFrame && typeof window.requestAnimationFrame === 'function') {
                 window.requestAnimationFrame(() => applyScroll());
             }
             chatUnreadWhileScrolledUp = false;
@@ -10697,6 +10685,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const messageDiv = document.createElement('div');
             messageDiv.className = `chat-row flex ${isUser ? 'justify-end' : 'justify-start'} items-start gap-3`;
             messageDiv.dataset.role = isUser ? 'user' : 'assistant';
+            if (meta.restored) messageDiv.dataset.restored = '';
+            if (meta.promptSnapshot) messageDiv.classList.add('has-prompt-motion');
             if (!isUser && !meta?.restored) window.JarvisPersonPhotos?.track(messageDiv);
             if (allowEmptyAssistant) {
                 messageDiv.style.display = 'none';
@@ -11021,6 +11011,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 });
             }
             updateChatEmptyStateVisibility();
+            if (meta.promptSnapshot) window.JarvisChatMotion?.animatePrompt(meta.promptSnapshot, messageDiv.querySelector('.chat-bubble-user'));
             if (!meta?.skipRecord && !meta?.restored) {
                 chatHistory.push({ text: displayText, isUser });
                 recordActiveChatMessage(isUser ? 'user' : 'assistant', displayText, messageTurnId, {
@@ -11081,6 +11072,17 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         function updateStreamingAssistantMessage(messageId, text, meta = {}) {
             const row = findAssistantMessageRow(messageId);
             if (!row) return;
+            const motion = window.JarvisChatMotion;
+            const paint = () => paintStreamingAssistantMessage(row, messageId, text, meta);
+            if (meta.streaming === true && motion) {
+                motion.queueResponsePaint(row, paint);
+                return;
+            }
+            motion?.cancelResponsePaint(row);
+            paint();
+        }
+
+        function paintStreamingAssistantMessage(row, messageId, text, meta) {
             if (meta?.streaming === false) {
                 if (typeof hideSynthesizingBlinker === 'function') {
                     hideSynthesizingBlinker(true);
@@ -11101,7 +11103,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const thoughtText = parsed.thought || String(meta?.thought || '');
 
             // Render Dynamic Visual Entity Header & Notable Works if entity metadata is attached
-            if (meta?.entity) {
+            if (meta?.entity && meta.entity !== row.__streamEntity) {
+                row.__streamEntity = meta.entity;
                 const renderVisualFn = window.JarvisLiveResearch?.renderOrUpdateVisualEntityHeader || globalThis.JarvisLiveResearch?.renderOrUpdateVisualEntityHeader;
                 if (typeof renderVisualFn === 'function') {
                     renderVisualFn(row, meta.entity, meta.notableWorks || []);
@@ -11238,67 +11241,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 ? String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim()
                 : '';
             const textToRender = meta?.canonical ? cleanAnswer : cleanAnswer || (isMinimalThinking ? strippedMinimal : (isThinkingStream || thoughtText ? '' : text));
-            const isStreaming = meta?.streaming === true;
-            const now = performance.now();
-            if (isStreaming) {
-                row.__streamFinalized = false;
-                row.__pendingStreamText = textToRender;
-                row.__pendingStreamMeta = meta;
-                const elapsedSinceLast = now - (row.__lastStreamRenderAt || 0);
-                const MIN_STREAM_INTERVAL_MS = 65; // ~15 FPS max throttle for DOM re-parsing on long text
-                if (!row.__streamTimerId && !row.__streamAnimFrameId) {
-                    const renderSeq = (row.__streamRenderSeq || 0) + 1;
-                    row.__streamRenderSeq = renderSeq;
-                    const delay = Math.max(0, MIN_STREAM_INTERVAL_MS - elapsedSinceLast);
-                    row.__streamTimerId = setTimeout(() => {
-                        row.__streamTimerId = null;
-                        if (row.__streamFinalized || row.__streamRenderSeq !== renderSeq) return;
-                        const runRender = () => {
-                            row.__streamAnimFrameId = null;
-                            if (row.__streamFinalized || row.__streamRenderSeq !== renderSeq) return;
-                            row.__lastStreamRenderAt = performance.now();
-                            try {
-                                renderAssistantTextIntoElement(textElement, row.__pendingStreamText, { streaming: true, meta: row.__pendingStreamMeta, messageId });
-                            } catch (err) {
-                                console.warn('Streaming render error (recovered):', err);
-                            }
-                        };
-                        if (typeof requestAnimationFrame === 'function') {
-                            row.__streamAnimFrameId = requestAnimationFrame(runRender);
-                        } else {
-                            row.__streamTimerId = setTimeout(() => {
-                                row.__streamTimerId = null;
-                                runRender();
-                            }, 20);
-                        }
-                    }, delay);
-                }
-            } else {
-                row.__streamFinalized = true;
-                row.__streamRenderSeq = (row.__streamRenderSeq || 0) + 1;
-                if (row.__streamTimerId) {
-                    clearTimeout(row.__streamTimerId);
-                    row.__streamTimerId = null;
-                }
-                if (row.__streamAnimFrameId && typeof cancelAnimationFrame === 'function') {
-                    cancelAnimationFrame(row.__streamAnimFrameId);
-                    row.__streamAnimFrameId = null;
-                }
-                if (row.__streamRafId) {
-                    clearTimeout(row.__streamRafId);
-                    row.__streamRafId = null;
-                }
-                row.__lastStreamRenderAt = performance.now();
-                try {
-                    renderAssistantTextIntoElement(textElement, textToRender, { streaming: false, meta, messageId });
-                } catch (err) {
-                    console.warn('Final render error (fallback to safe text):', err);
-                    if (textElement) textElement.textContent = textToRender;
-                }
-                if (textElement) {
-                    textElement.classList.remove('is-streaming');
-                }
-            }
+            const isStreaming = meta.streaming === true;
+            renderAssistantTextIntoElement(textElement, textToRender, { streaming: isStreaming, meta, messageId });
 
             try {
                 const actionRow = row.querySelector('.assistant-action-row');
@@ -11360,7 +11304,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     void window.JarvisPersonPhotos?.enrich(row, userPromptForHistory, { reference: meta?.contextReference, failureCode: meta?.failureCode || existing.failureCode, answerText: cleanText, answerVerified: Boolean(meta?.verified || existing.verified || meta?.sourceType === 'verified' || existing.sourceType === 'verified' || meta?.sourceType === 'retrieved' || existing.sourceType === 'retrieved') });
                 }
             }
-            maybeAutoScroll(document.getElementById('chat-container'));
+            maybeAutoScroll(document.getElementById('chat-container'), false, !isStreaming);
 
             if (meta.streaming === false) {
                 window.JarvisAnswerChecks?.render(row, meta.verification);
@@ -11509,14 +11453,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     clearInterval(row.__thinkingTimerInterval);
                     row.__thinkingTimerInterval = null;
                 }
-                if (row.__streamRafId) {
-                    if (typeof cancelAnimationFrame === 'function') {
-                        cancelAnimationFrame(row.__streamRafId);
-                    } else {
-                        clearTimeout(row.__streamRafId);
-                    }
-                    row.__streamRafId = null;
-                }
+                window.JarvisChatMotion?.cancelResponsePaint(row);
                 if (row.parentNode) row.parentNode.removeChild(row);
             }
         }
@@ -13724,13 +13661,17 @@ ${code}
             }
         }
 
-        function autoResizeComposerTextarea(element) {
+        function autoResizeComposerTextarea(element, beforeHeight) {
             const input = element || document.getElementById('text-input');
             if (!input) return;
+            const motion = window.JarvisChatMotion;
+            const from = beforeHeight || (motion && document.activeElement === input ? input.getBoundingClientRect().height : 0);
+            motion?.cancelComposerResize(input);
             if (!input.value || !input.value.trim()) {
                 input.style.height = '';
                 input.style.overflowY = 'hidden';
                 if (input.rows !== 1) input.rows = 1;
+                motion?.animateComposerResize(input, from);
                 return;
             }
             input.style.height = 'auto';
@@ -13740,6 +13681,7 @@ ${code}
             const next = Math.min(effectiveMaxHeight, Math.max(40, input.scrollHeight));
             input.style.height = `${next}px`;
             input.style.overflowY = input.scrollHeight > effectiveMaxHeight ? 'auto' : 'hidden';
+            motion?.animateComposerResize(input, from);
         }
 
         let _prewarmDebounceTimer = null;
@@ -13847,7 +13789,6 @@ ${code}
                 const input = document.getElementById('text-input');
                 const val = String(input?.value || '').trim();
                 event.preventDefault();
-                dismissMobileKeyboardAfterSubmit(input);
                 sendTextInput();
             }
         }
@@ -14044,6 +13985,8 @@ async function sendTextInput(submission = {}) {
                 return;
             }
             if (hasText || pendingAttachments.length) {
+                const promptSnapshot = !submission.isRetry && !pendingAttachments.length && submission?.text === undefined
+                    ? window.JarvisChatMotion?.capturePrompt(input, text) : null;
                 dismissMobileKeyboardAfterSubmit(input);
                 if (hasText && handleLocalVoiceCommand(text, inputSource)) {
                     input.value = '';
@@ -14163,7 +14106,7 @@ async function sendTextInput(submission = {}) {
                     input.value = '';
                     delete input.dataset.inputSource;
                     input.style.height = '';
-                    autoResizeComposerTextarea();
+                    autoResizeComposerTextarea(input, promptSnapshot?.rect.height);
                     globalThis.resetSpeechInputCommittedText?.();
                     input.placeholder = 'Ask Jarvis...';
                     toggleSendButton();
@@ -14175,7 +14118,8 @@ async function sendTextInput(submission = {}) {
                     chatUnreadWhileScrolledUp = false;
                     addChatMessage(displayOutgoingText, true, null, {
                         turnId: turn.id,
-                        attachments: attachmentMeta
+                        attachments: attachmentMeta,
+                        promptSnapshot
                     });
                     const hasImageFiles = attachmentsForSend.some(a =>
                         /^image\//i.test(a.mimeType || '') ||
@@ -28441,6 +28385,7 @@ function restoreChatSession(sessionId) {
     } finally {
         isRestoringChatSession = false;
     }
+    if (chatContainer) window.JarvisChatMotion?.animateChatRestore(chatContainer);
     updateChatEmptyStateVisibility();
     if (window.innerWidth < 1024) {
         closeChatSidebar();

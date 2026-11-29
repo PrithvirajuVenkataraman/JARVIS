@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import {
     LIVE_RESEARCH_BUDGETS,
     RESEARCH_STATES,
@@ -1474,32 +1475,10 @@ test('Regression 9: Answer-First Streaming & Carousel Placement Below Text', () 
 
 test('Regression 10: Prompt Box Resizing & Textarea Reset Invariant', () => {
     const indexHtml = readAppSource();
-
-    // 1. autoResizeComposerTextarea must immediately collapse when value is empty or whitespace
-    assert.ok(
-        indexHtml.includes("if (!input.value || !input.value.trim()) {\n                input.style.height = '';\n                input.style.overflowY = 'hidden';\n                if (input.rows !== 1) input.rows = 1;\n                return;\n            }"),
-        'autoResizeComposerTextarea must clear inline height and hide overflow when value is empty or whitespace'
-    );
-
-    // 2. All input clear locations in sendTextInput must reset height and call autoResizeComposerTextarea
-    assert.ok(
-        indexHtml.includes("input.value = '';\n                    input.style.height = '';\n                    autoResizeComposerTextarea();"),
-        'sendTextInput clearing paths must reset input.style.height and invoke autoResizeComposerTextarea'
-    );
-
-    // 3. Functional behavior test of the auto-resize logic
-    function simulateAutoResize(input) {
-        if (!input.value) {
-            input.style.height = '';
-            input.style.overflowY = 'hidden';
-            return;
-        }
-        input.style.height = 'auto';
-        const maxHeight = 180;
-        const next = Math.min(maxHeight, Math.max(40, input.scrollHeight));
-        input.style.height = `${next}px`;
-        input.style.overflowY = input.scrollHeight > maxHeight ? 'auto' : 'hidden';
-    }
+    const start = indexHtml.indexOf('function autoResizeComposerTextarea(');
+    const end = indexHtml.indexOf('let _prewarmDebounceTimer', start);
+    assert.ok(start >= 0 && end > start);
+    const resize = vm.runInNewContext(`${indexHtml.slice(start, end)}\nautoResizeComposerTextarea;`, { window: { innerHeight: 720 } });
 
     const mockTextarea = {
         value: '',
@@ -1508,29 +1487,28 @@ test('Regression 10: Prompt Box Resizing & Textarea Reset Invariant', () => {
     };
 
     // Initially empty: height is empty string (defaults to CSS min-height: 40px)
-    simulateAutoResize(mockTextarea);
+    resize(mockTextarea);
     assert.equal(mockTextarea.style.height, '');
     assert.equal(mockTextarea.style.overflowY, 'hidden');
 
     // User types multi-line long prompt (scrollHeight expands to 120px)
     mockTextarea.value = 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5';
     mockTextarea.scrollHeight = 120;
-    simulateAutoResize(mockTextarea);
+    resize(mockTextarea);
     assert.equal(mockTextarea.style.height, '120px');
     assert.equal(mockTextarea.style.overflowY, 'hidden');
 
     // User submits prompt: textarea value is cleared
     mockTextarea.value = '';
     mockTextarea.scrollHeight = 40;
-    mockTextarea.style.height = '';
-    simulateAutoResize(mockTextarea);
+    resize(mockTextarea);
     assert.equal(mockTextarea.style.height, '', 'Textarea height must collapse to empty/default upon clearing');
     assert.equal(mockTextarea.style.overflowY, 'hidden');
 
     // Subsequent short prompt expands correctly without being stuck
     mockTextarea.value = 'Short prompt';
     mockTextarea.scrollHeight = 40;
-    simulateAutoResize(mockTextarea);
+    resize(mockTextarea);
     assert.equal(mockTextarea.style.height, '40px', 'Textarea must adapt cleanly to next keystrokes');
 });
 

@@ -147,8 +147,9 @@ body #input-bar-inner.is-dictating > :is(.composer-leading,.composer-entry,.comp
     color:var(--ui-text-muted);
 }
 @media(prefers-reduced-motion:no-preference) {
-    .dictation-controls { animation:dictation-enter 120ms ease-out; }
-    @keyframes dictation-enter { from { opacity:.75; } to { opacity:1; } }
+    .dictation-controls,
+    .dictation-has-recorded:not(.is-dictating) > :is(.composer-leading,.composer-entry,.composer-trailing) { animation:dictation-enter 150ms ease-out; }
+    @keyframes dictation-enter { from { opacity:.35; } to { opacity:1; } }
 }
 @media(prefers-reduced-motion:reduce) { .has-web-search .composer-web-outline { animation:none; background:var(--web-search-accent); } }
 
@@ -359,13 +360,34 @@ body .composer-disclaimer { font-size:12px; line-height:1.5; color:var(--core-mu
     body #help-modal .settings-presets-pills { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
 
-/* Content entrance never reserves space or delays interaction. */
+.prompt-flight {
+    position:fixed;
+    z-index:9997;
+    box-sizing:border-box;
+    pointer-events:none;
+    transform-origin:top left;
+    overflow:hidden;
+    white-space:pre-wrap;
+    overflow-wrap:anywhere;
+}
+.chat-row:is(.has-prompt-motion,[data-restored]) { animation:none; }
+.chat-row[data-prompt-transition] .chat-bubble-user { opacity:0; }
+
+/* Entrance motion changes paint only, so completed blocks keep their layout. */
+@media (prefers-reduced-motion: no-preference) {
+    .assistant-message-text [data-response-enter] { animation:response-enter 140ms ease-out; }
+    @keyframes response-enter { from { opacity:.72; } to { opacity:1; } }
+    :is(.composer-actions-menu,.slash-command-picker,.assistant-action-menu):not(.hidden):not([hidden]) { animation:chat-menu-enter 130ms ease-out; }
+    .composer-attachment-tray:not(.hidden) { animation:chat-menu-enter 130ms ease-out; }
+    #send-message-btn > svg { animation:composer-action-enter 130ms ease-out; }
+    #help-modal .help-modal-enhanced,
+    #help-modal .settings-view-panel.active:not(#settings-view-main) { animation:settings-panel-enter 180ms ease-out; }
+    @keyframes chat-menu-enter { from { opacity:0; } to { opacity:1; } }
+    @keyframes composer-action-enter { from { opacity:.55; scale:.85; } to { opacity:1; scale:1; } }
+    @keyframes settings-panel-enter { from { opacity:.72; transform:translateY(6px); } to { opacity:1; transform:none; } }
+}
 @layer static-interface {
     html { scroll-behavior:auto !important; }
-    @media (prefers-reduced-motion: no-preference) {
-        .assistant-message-text [data-response-enter] { animation:response-enter 120ms ease-out; }
-        @keyframes response-enter { from { opacity:.86; } to { opacity:1; } }
-    }
     @media (prefers-reduced-motion: reduce) {
         body *, body *::before, body *::after {
             animation:none !important;

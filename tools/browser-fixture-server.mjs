@@ -5,6 +5,9 @@ import { readFile } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
 const directory = resolve('dist');
+const vite = process.env.JARVIS_BROWSER_DEV === '1'
+    ? await import('vite').then(({ createServer }) => createServer({ server: { middlewareMode: true, hmr: false } }))
+    : null;
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const capabilities = Object.fromEntries(['chat', 'search', 'vision', 'images', 'byok'].map(name => [name, { available: name !== 'byok', reasonCode: name === 'byok' ? 'persistent_keypair_required' : 'available' }]));
 let failWorkerUpdate = false;
@@ -34,6 +37,21 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         const send = (event, value) => { if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`); };
         send('meta', { requestId: 'browser-fixture' });
+        if (/frame sampling fixture/i.test(body.message)) {
+            const pieces = ['## Motion fixture\n\nWorld', ' War and com', 'merce.\n\n- First point\n',
+                '  - Nested point\n\n', '  1. Numbered detail\n\n', '> A block quote.\n\n',
+                '| Label | Value |\n| --- | --- |\n', '| Angle | 45 |\n\n', '$$\\frac{1}{', '2}$$\n\n',
+                '```js\nconst value = ', '2;\n```\n\n', 'Inline $x^2$', ' stays mounted.\n\n', 'A final line 🌍.'];
+            const timer = setInterval(() => {
+                if (index < pieces.length) { send('delta', { text: pieces[index++] }); return; }
+                clearInterval(timer);
+                send('done', { response: pieces.join(''), completionStatus: 'complete', provider: 'fixture', modelUsed: 'fixture' });
+                res.end();
+            }, 72);
+            let index = 0;
+            res.on('close', () => clearInterval(timer));
+            return;
+        }
         const text = /stop fixture/i.test(body.message) ? 'A partial answer that can be stopped.' : String.raw`Use the substitution $t=\arctan x$. Then $dx/(1+x^2)=dt$.
 
 $$I=\int_0^{\pi/4}\ln(1+\tan t)\,dt=\frac{\pi\ln 2}{8}.$$
@@ -49,6 +67,7 @@ The exact answer is $\frac{\pi\ln 2}{8}$.`;
         return;
     }
     if (url.pathname.startsWith('/api/')) { res.writeHead(503, { 'content-type': 'application/json' }); return res.end('{"success":false,"error":{"code":"fixture_unavailable"}}'); }
+    if (vite) return vite.middlewares(req, res, () => { res.writeHead(404); res.end(); });
     const path = resolve(directory, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
     if (!path.startsWith(directory + sep)) { res.writeHead(403); return res.end(); }
     try {
@@ -58,4 +77,4 @@ The exact answer is $\frac{\pi\ln 2}{8}$.`;
         res.end(compress ? gzipSync(contents) : contents);
     } catch { res.writeHead(404); res.end(); }
 });
-server.listen(4173, '127.0.0.1');
+server.listen(vite ? 4174 : 4173, '127.0.0.1');

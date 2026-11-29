@@ -191,8 +191,9 @@ test('bare and vague person queries receive direct lookup guidance and append th
 });
 
 test('streaming fallback from Gemini to Groq marks failover accurately', async () => {
-    const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY };
+    const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER };
     process.env.GROQ_API_KEY = 'test-groq'; process.env.GEMINI_API_KEY = 'test-gemini';
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
     try {
         globalThis.fetch = async (input) => {
             const url = String(input);

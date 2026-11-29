@@ -39,10 +39,17 @@ export function createDictationWaveform(path) {
     let stopMeter = null;
     let stream = null;
 
+    function syncMotion() {
+        stopMeter?.();
+        stopMeter = null;
+        if (!motion?.matches) attach(stream);
+    }
+
     function stop() {
         stopMeter?.();
         stopMeter = null;
         stream = null;
+        motion?.removeEventListener?.('change', syncMotion);
         path?.setAttribute('d', BASELINE);
     }
 
@@ -50,21 +57,25 @@ export function createDictationWaveform(path) {
         if (input === stream) return;
         stop();
         stream = input;
+        if (!input || !path) return;
+        motion?.addEventListener?.('change', syncMotion);
+        syncMotion();
+    }
+
+    function attach(input) {
         const AudioContext = globalThis.AudioContext || globalThis.webkitAudioContext;
-        if (!input || !path || !AudioContext || motion?.matches || !globalThis.requestAnimationFrame) return;
+        if (!input || !path || !AudioContext || !globalThis.requestAnimationFrame) return;
         let ctx, source, analyser, frame;
         let disposed = false;
         const stopGraph = () => {
             if (disposed) return;
             disposed = true;
             if (frame !== undefined) globalThis.cancelAnimationFrame(frame);
-            motion?.removeEventListener?.('change', onMotion);
             try { source?.disconnect(); } catch { /* Node may have been disconnected by the browser. */ }
             try { analyser?.disconnect(); } catch { /* Same cleanup applies to incomplete graphs. */ }
             if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
             path.setAttribute('d', BASELINE);
         };
-        const onMotion = () => { if (motion.matches) stopGraph(); };
         stopMeter = stopGraph;
         try {
             ctx = new AudioContext();
@@ -106,7 +117,6 @@ export function createDictationWaveform(path) {
                 if (next !== previousPath) path.setAttribute('d', next);
                 previousPath = next;
             };
-            motion?.addEventListener?.('change', onMotion);
             if (ctx.state === 'running') frame = requestAnimationFrame(draw);
             else void ctx.resume().then(() => {
                 if (!disposed && ctx.state === 'running') frame = requestAnimationFrame(draw);
