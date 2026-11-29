@@ -65,7 +65,7 @@ test('desktop Think stays functional as an aligned 44-pixel icon control', async
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
 });
 
-test('a browser audio track drives the shared native meter and cancellation releases it', async ({ page }) => {
+test('a browser audio track drives the shared native meter and cancellation releases it', async ({ page }, info) => {
     const hasAudioGraph = await page.evaluate(() => Boolean((globalThis.AudioContext || globalThis.webkitAudioContext)?.prototype.createMediaStreamDestination));
     test.skip(!hasAudioGraph, 'This browser build does not expose the Web Audio stream fixture APIs.');
     const transcriptions = [];
@@ -87,7 +87,8 @@ test('a browser audio track drives the shared native meter and cancellation rele
     }, { once: true, capture: true }));
     const path = page.locator('#dictation-waveform');
     const baseline = 'M0 20H320';
-    const streak = () => path.evaluate(el => Math.max(0, ...Array.from(el.getAttribute('d').matchAll(/L\d+ ([\d.]+)/g), m => Math.abs(20 - Number(m[1])))));
+    const bars = () => path.evaluate(el => Array.from(el.getAttribute('d').matchAll(/M[\d.]+ ([\d.]+)V([\d.]+)/g), m => m.slice(1).map(Number)));
+    const streak = async () => Math.max(0, ...(await bars()).map(([start]) => 20 - start));
     const setGain = value => page.evaluate(value => { window.__fixtureAudio.gain.gain.value = value; }, value);
     await page.locator('#text-input').fill('Typed draft');
     const before = await page.locator('#input-bar-inner').boundingBox();
@@ -100,7 +101,9 @@ test('a browser audio track drives the shared native meter and cancellation rele
     await setGain(.10); await expect.poll(streak).toBeGreaterThan(quiet + 2);
     const normal = await streak();
     await setGain(.60); await expect.poll(streak).toBeGreaterThan(normal + 2);
-    expect(await streak()).toBeLessThanOrEqual(17);
+    expect(await streak()).toBeLessThanOrEqual(16);
+    expect((await bars()).every(([start, end]) => Math.abs(start + end - 40) < .01)).toBe(true);
+    await info.attach('dictation-speaking', { body: await page.getByRole('group', { name: 'Voice typing' }).screenshot(), contentType: 'image/png' });
     await setGain(0); await expect(path).toHaveAttribute('d', baseline);
     const silentFrames = await path.evaluate(async element => {
         const frames = [];
@@ -111,7 +114,10 @@ test('a browser audio track drives the shared native meter and cancellation rele
         return frames;
     });
     expect(new Set(silentFrames)).toEqual(new Set([baseline]));
-    await expect(page.getByRole('button', { name: 'Finish recording' })).toBeEnabled();
+    const confirm = page.getByRole('button', { name: 'Finish recording' });
+    await expect(confirm).toBeEnabled();
+    await expect(confirm).toHaveCSS('background-color', 'rgb(244, 244, 244)');
+    await expect(confirm.locator('path')).toHaveCSS('stroke', 'rgb(23, 23, 23)');
     await setGain(.05); await expect.poll(streak).toBeGreaterThan(1);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(path).toHaveAttribute('d', baseline);

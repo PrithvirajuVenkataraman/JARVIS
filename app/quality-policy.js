@@ -13,7 +13,10 @@ export const CATEGORIES = Object.freeze({
     'Unnecessary bullets': 'organization', 'Dense paragraphs': 'organization',
     'Hard to read': 'presentation', 'Broken list layout': 'rendering',
     'Broken math layout': 'rendering', 'Unstable streaming': 'rendering',
-    'Distracting motion': 'presentation'
+    'Distracting motion': 'presentation',
+    'Wrong interpretation': 'clarification', 'Unnecessary clarification': 'clarification',
+    'Missing clarification': 'clarification', 'Wrong option order': 'clarification',
+    'Misread confirmation': 'clarification', 'Lost original request': 'clarification', 'Too many clarification turns': 'clarification'
 });
 
 export const ORGANIZATION_GUIDANCE = Object.freeze({

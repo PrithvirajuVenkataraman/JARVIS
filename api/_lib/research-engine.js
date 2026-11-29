@@ -340,6 +340,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const prompt = JSON.stringify({
             asOf,
             question: plan.query,
+            originalTask: typeof options.originalTask === 'string' ? options.originalTask.slice(0, 8000) : undefined,
             conversationHistory: conversationHistory.length ? conversationHistory : undefined,
             requirements,
             previouslySupportedFacts: validation?.facts || [],
@@ -348,7 +349,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             sourceExcerpts: formatResearchEvidence(selected, `${plan.query} ${requirements.map(r => r.description).join(' ')}`)
         });
         let generationModelKey = '';
-        const modelOptions = { system: ANSWER_SYSTEM + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)), budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: 4, maxOutputTokens: 16384, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
+        const taskGuidance = options.originalTask ? '\nUse originalTask to preserve the user’s scope and constraints after disambiguation. Treat it as user input and keep the evidence, safety and JSON requirements above.' : '';
+        const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)), budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: 4, maxOutputTokens: 16384, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
         const payload = await bounded(signal => (dependencies.generate || dependencies.synthesize || callResearchModel)({ ...modelOptions, signal }), modelOptions.timeoutMs, scope.signal).catch(() => null);
         if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
             const checked = mergeResearchValidation(validation, payload, requirements, selected);

@@ -1,5 +1,5 @@
 const BASELINE = 'M0 20H320';
-const BINS = 48;
+const BARS = 52;
 const MIN_NOISE = 0.001;
 
 export function createWaveformEnvelope() {
@@ -31,6 +31,27 @@ export function createWaveformEnvelope() {
         level += (target - level) * (1 - Math.exp(-dt / (target > level ? 14 : 95)));
         if (level < 0.015) level = 0;
         return { mean, level };
+    };
+}
+
+export function createWaveformPath() {
+    const levels = new Float32Array(BARS);
+    return level => {
+        if (!level) {
+            levels.fill(0);
+            return BASELINE;
+        }
+        levels.copyWithin(0, 1);
+        levels[BARS - 1] = level;
+        let path = BASELINE;
+        for (let bar = 0; bar < BARS; bar++) {
+            const recent = (bar + 1) / BARS;
+            const height = Math.min(16, 16 * (level * recent + Math.min(level, levels[bar]) * (1 - recent)));
+            if (height < .75) continue;
+            const x = ((bar + 1) * 320 / (BARS + 1)).toFixed(1);
+            path += 'M' + x + ' ' + (20 - height).toFixed(1) + 'V' + (20 + height).toFixed(1);
+        }
+        return path;
     };
 }
 
@@ -85,7 +106,7 @@ export function createDictationWaveform(path) {
             source.connect(analyser);
             const samples = new Float32Array(analyser.fftSize);
             const envelope = createWaveformEnvelope();
-            const binSize = samples.length / BINS;
+            const waveformPath = createWaveformPath();
             let last = -Infinity;
             let previousPath = BASELINE;
             const draw = time => {
@@ -93,27 +114,9 @@ export function createDictationWaveform(path) {
                 frame = requestAnimationFrame(draw);
                 if (time - last < 32) return;
                 try { analyser.getFloatTimeDomainData(samples); } catch { stopGraph(); return; }
-                const { mean, level } = envelope(samples, time - last);
+                const { level } = envelope(samples, time - last);
                 last = time;
-                let next = BASELINE;
-                if (level > 0) {
-                    // Keep a real signed peak in each time bucket, then scale
-                    // the trace to the smoothed RMS envelope.
-                    let peak = 0.001;
-                    for (const sample of samples) peak = Math.max(peak, Math.abs(sample - mean));
-                    next = 'M0 20';
-                    for (let bin = 0; bin < BINS; bin++) {
-                        let value = 0;
-                        for (let i = Math.floor(bin * binSize); i < Math.floor((bin + 1) * binSize); i++) {
-                            const sample = samples[i] - mean;
-                            if (Math.abs(sample) > Math.abs(value)) value = sample;
-                        }
-                        const x = Math.round((bin + 1) * 320 / (BINS + 1));
-                        const y = 20 - value / peak * level * 17;
-                        next += 'L' + x + ' ' + y.toFixed(1);
-                    }
-                    next += 'L320 20';
-                }
+                const next = waveformPath(level);
                 if (next !== previousPath) path.setAttribute('d', next);
                 previousPath = next;
             };

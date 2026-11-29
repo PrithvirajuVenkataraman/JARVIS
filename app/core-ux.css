@@ -138,7 +138,9 @@ body #input-bar-inner.is-dictating > :is(.composer-leading,.composer-entry,.comp
 }
 .dictation-controls button:hover { background:var(--core-raised); }
 .dictation-controls button:focus-visible { outline-offset:-2px; }
-.dictation-controls #dictation-confirm { color:var(--ui-bg); background:var(--ui-text); }
+.dictation-controls #dictation-confirm { --confirm-ink:#171717; color:var(--confirm-ink); background:#f4f4f4; }
+.dictation-controls #dictation-confirm svg path { stroke:var(--confirm-ink) !important; }
+.dictation-controls #dictation-confirm:not(:disabled):hover { background:#fff; }
 .dictation-controls #dictation-confirm:disabled { opacity:.42; cursor:default; }
 .dictation-waveform {
     display:block;
@@ -146,6 +148,7 @@ body #input-bar-inner.is-dictating > :is(.composer-leading,.composer-entry,.comp
     height:40px;
     color:var(--ui-text-muted);
 }
+.dictation-waveform path { stroke:var(--ui-text-muted) !important; }
 @media(prefers-reduced-motion:no-preference) {
     .dictation-controls,
     .dictation-has-recorded:not(.is-dictating) > :is(.composer-leading,.composer-entry,.composer-trailing) { animation:dictation-enter 150ms ease-out; }
@@ -650,3 +653,10 @@ body #memory-manager-btn-clear:hover {
 .math-source-fallback { white-space: pre-wrap; overflow-wrap: anywhere; }
 .math-display-inner { color: inherit; }
 .math-inline { max-width: 100%; }
+
+.clarification-actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.clarification-actions button { min-height:44px; max-width:100%; padding:8px 12px; text-align:start; overflow-wrap:anywhere; color:var(--ui-text); background:var(--core-surface); border:1px solid var(--core-border); border-radius:9px; }
+.clarification-actions button:not(:disabled):hover { background:var(--core-raised); }
+.clarification-actions button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.clarification-actions button:disabled { opacity:.6; }
+.clarification-option-detail { display:block; margin-top:2px; color:var(--ui-text-muted); font-size:.85em; }

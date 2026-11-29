@@ -17,6 +17,8 @@
  *    - Supports Merge (LWW dedup) or Replace on restore.
  */
 
+import { clarificationMetadata } from './conversational-clarification.js';
+
 export const WORKSPACE_DB_NAME = 'jarvis_database_v1';
 export const WORKSPACE_DB_VERSION = 1;
 export const WORKSPACE_SESSIONS_STORE = 'sessions';
@@ -341,6 +343,7 @@ export function cloneDurableSession(session) {
             ...(item?.qualityId ? { qualityId: item.qualityId, quality: item.quality } : {}),
             answerStatus: item?.answerStatus || '',
             ...(item?.completionStatus ? { completionStatus: item.completionStatus } : {}),
+            ...clarificationMetadata(item),
             verified: item?.answerStatus === 'complete' && item?.verified === true,
             sources: (Array.isArray(item?.sources) ? item.sources : []).slice(0, 16).map(src => ({
                 id: src?.id,

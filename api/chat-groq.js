@@ -9,9 +9,11 @@ import { personPhotoQuery } from '../app/person-photo-query.js';
 import { publicAnswer, createAnswerFilter } from './_lib/answer-visibility.js';
 import { normalizeUserInstructions, userPreferenceDirective, conversationalVoiceDirective, contextReferenceDirective, bindServerConversation, bindAnswerConversation } from './_lib/answer-preferences.js';
 import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
+import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
+import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
 import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, allowGenerationAttempts, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates } from './_lib/request-lifecycle.js';
-import { responseRequirements } from './_lib/token-budget.js';
+import { answerInferenceMode, responseRequirements } from './_lib/token-budget.js';
 export const config = { maxDuration: 60 };
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
 import { validateAndRepairCodeAndMath, StreamingSpeculativeGuard } from './_lib/code-math-validator.js';
@@ -660,7 +662,9 @@ async function getInstantFactHelper() {
                 ? ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-3.5-flash', 'gemini-4-hydrogen', 'gemini-3.7-flash']
                 : ['gemini-4-hydrogen', 'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.7-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-1.5-flash'];
         const geminiList = !userSelected || userSelected === 'auto'
-            ? [primaryGemini, ...tierFallbacks, configured]
+            ? answerInferenceMode() === 'native'
+                ? [configured, primaryGemini, ...tierFallbacks]
+                : [primaryGemini, ...tierFallbacks, configured]
             : [primaryGemini, configured, ...tierFallbacks];
         return [...new Set(geminiList.filter(Boolean))];
     }
@@ -922,7 +926,7 @@ async function getInstantFactHelper() {
    ========================================================================== */
 export default withRequestLifecycle(handler);
 async function handler(req, res) {
- if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => sendJson(publicAnswer(completionMetadata(payload))); }
+ if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => sendJson(publicAnswer(completionMetadata(withClarificationResolution(res, payload)))); }
 
         try {
             const guard = applyApiSecurity(req, res, {
@@ -1075,11 +1079,11 @@ async function handler(req, res) {
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
             let systemPrompt = buildServerSystemPrompt(preferences, intent) + contextReferenceDirective(reference);
-            const effectiveMessage = buildGroundedUserMessage(sanitizedMessage, intent, grounding, images);
+            let effectiveMessage = buildGroundedUserMessage(sanitizedMessage, intent, grounding, images);
             request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage);
             const isAttachmentGrounding = isAttachmentGroundingPayload(grounding, intent);
             const clientRoutingProbe = String(req.body?.routingMessage || req.body?.displayUserMessage || '').trim();
-            const routingMessage = isAttachmentGrounding
+            let routingMessage = isAttachmentGrounding
                 ? String(grounding?.originalRequest || sanitizedMessage || 'Analyze the attached file(s).').trim()
                 : (clientRoutingProbe || effectiveMessage);
             let contextBlock = buildCompactedContextBlock(context, {
@@ -1087,7 +1091,7 @@ async function handler(req, res) {
                 retrievedTurns: request.value.retrievedTurns || null,
                 query: routingMessage || effectiveMessage
             });
-            const needsContextClarification = ['ambiguous', 'missing'].includes(reference?.status);
+            let needsContextClarification = ['ambiguous', 'missing'].includes(reference?.status);
             const isInternalSummary = isInternalSummarizerPrompt(effectiveMessage, '');
             if (intent === 'verify_answer') {
                 return await handleVerifyAnswerRequest(res, {
@@ -1098,7 +1102,19 @@ async function handler(req, res) {
                 });
             }
             const hadForcedWebMode = req.body?.webMode === 'force' || req.body?.isWebForced === true || preferences?.webMode === 'force' || /^\/(?:search|live|web)\b/i.test(routingMessage);
-            if (needsContextClarification && !hadForcedWebMode) { preferences.webMode = 'off'; preferences.isWebForced = false; }
+            let pendingClarification = normalizeClarification(req.body?.clarification);
+            if (pendingClarification) {
+                const originalScan = scanDlp(pendingClarification.original, { maskPii });
+                if (!inspectInputSafety(pendingClarification.original, { channel: 'chat' }).safe || originalScan.decision === 'BLOCK') {
+                    return res.status(400).json({ success: false, error: { code: 'invalid_clarification', message: 'This clarification cannot be resumed safely.' } });
+                }
+                pendingClarification = { ...pendingClarification, original: originalScan.sanitizedText,
+                    question: scanDlp(pendingClarification.question, { maskPii, redactCredentials: true }).sanitizedText,
+                    candidates: pendingClarification.candidates.filter(candidate => inspectInputSafety(candidate.label, { channel: 'chat' }).safe).map(candidate => ({ ...candidate,
+                        label: scanDlp(candidate.label, { maskPii, redactCredentials: true }).sanitizedText, detail: '' })) };
+            }
+            const clarificationChoice = pendingClarification && (req.body?.clarificationChoice === 'none' || pendingClarification.candidates.some(item => item.id === req.body?.clarificationChoice)) ? req.body.clarificationChoice : '';
+            if (needsContextClarification && !hadForcedWebMode && !pendingClarification) { preferences.webMode = 'off'; preferences.isWebForced = false; }
             const hasPreloadedHybridEvidence = Boolean(req.body?.hybridLiveGrounded) || (Array.isArray(req.body?.sources) && req.body.sources.length > 0);
             const hasRequestImages = Array.isArray(images) && images.length > 0;
             const llmRoute = (!isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
@@ -1116,9 +1132,46 @@ async function handler(req, res) {
                     customGroqKey,
                     customGeminiKey,
                     signal: currentRequestSignal(),
-                    cacheScope: req.headers?.['x-session-id'] || ''
+                    cacheScope: req.headers?.['x-session-id'] || '',
+                    pendingClarification, clarificationChoice
                 })
                 : null;
+            const resolution = interpretClarification(pendingClarification, llmRoute, clarificationChoice);
+            const shouldResume = ['select', 'answer'].includes(resolution?.action);
+            const needsFiles = shouldResume && pendingClarification?.retainAttachments && !isAttachmentGrounding && !hasRequestImages;
+            if ((llmRoute?.strategy === 'clarify' && !shouldResume && resolution?.action !== 'topic_change') ||
+                ['refine', 'reject'].includes(resolution?.action) || needsFiles) {
+                const route = needsFiles ? { clarification: 'Please reattach the original file so I can finish your request.' }
+                    : resolution?.action === 'reject' ? { clarification: 'What name or distinguishing detail should I use?', clarificationOptions: [] } : llmRoute;
+                const pending = resolution?.action === 'reject' ? { ...pendingClarification, candidates: [] } : pendingClarification;
+                const clarification = await buildClarification({ route, original: sanitizedMessage, pending, history: [...context, ...(request.value.retrievedTurns || [])],
+                    webAllowed: preferences.webMode !== 'off' && dlpScanResult?.decision !== 'MASK' && isEnvFlagEnabled('LIVE_RETRIEVAL_ENABLED', false),
+                    retainAttachments: isAttachmentGrounding || hasRequestImages, signal: currentRequestSignal() });
+                if (clarification && !currentRequestSignal()?.aborted) return sendChatClarification(res, req.body?.stream, requestId, clarification);
+            }
+            if (shouldResume || resolution?.action === 'topic_change') {
+                res.jarvisClarificationResolution = { id: pendingClarification.id, status: resolution.action === 'topic_change' ? 'abandoned' : 'resolved',
+                    candidateId: resolution.candidate?.id, resolvedAt: Date.now() };
+                needsContextClarification = false;
+                systemPrompt = buildServerSystemPrompt(preferences, intent);
+            }
+            if (shouldResume) {
+                const interpreted = llmRoute?.standaloneQuery || '';
+                const interpretedQuery = inspectInputSafety(interpreted, { channel: 'chat' }).safe
+                    ? scanDlp(interpreted, { maskPii, redactCredentials: true }).sanitizedText : '';
+                effectiveMessage = buildGroundedUserMessage(reconstructClarification(pendingClarification, resolution, sanitizedMessage, interpretedQuery), intent, grounding, images);
+                routingMessage = interpretedQuery && interpretedQuery !== sanitizedMessage ? interpretedQuery :
+                    `${pendingClarification.original}\n${resolution.candidate?.label || sanitizedMessage}`;
+                request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage);
+            } else if (llmRoute?.queryInterpretation && llmRoute.standaloneQuery && !needsContextClarification) {
+                const candidate = scanDlp(llmRoute.standaloneQuery, { maskPii, redactCredentials: true }).sanitizedText;
+                if (candidate && inspectInputSafety(candidate, { channel: 'chat' }).safe) {
+                    routingMessage = candidate;
+                    const instruction = llmRoute.queryInterpretation === 'assumption' ? 'State this assumption briefly if it affects the answer.' : 'Use this interpretation to resolve the wording.';
+                    effectiveMessage += `\n\n${instruction} Interpretation data: ${JSON.stringify(candidate)}`;
+                    request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage);
+                }
+            }
             setRequestTokenProfile({ complexity: req.body?.forceReasoning === true || req.body?.tier === 'deep' ? 'deep' : llmRoute?.complexity || 'standard', responseRequirements: llmRoute?.responseRequirements, responseLength: preferences?.responseLength });
             const skipStaticProfileForLiveLlm = Boolean(llmRoute?.source === 'llm_router' && (llmRoute.retrievalRequired || llmRoute.strategy === 'live_web' || llmRoute.strategy === 'hybrid_live_llm'));
             const profileReply = skipStaticProfileForLiveLlm ? null : await personProfileReply(sanitizedMessage, { intent, grounding, images, webMode: preferences.webMode, isWebForced: preferences.isWebForced });
@@ -1180,7 +1233,7 @@ async function handler(req, res) {
                 ...routeDecision,
                 qualityContext: qualityContext(llmRoute, hasRequestImages),
                 qualityRouteSource: llmRoute?.source === 'llm_router' ? 'llm_router' : '',
-                qualityHint: preferences?.personalizationEnabled !== false ? req.body?.qualityRouting : null
+                qualityHint: preferences?.personalizationEnabled !== false && answerInferenceMode() !== 'native' ? req.body?.qualityRouting : null
             };
             const lengthPreference = routeDecision.qualityContext && routeDecision.qualityHint?.mode === 'active'
                 ? routeDecision.qualityHint.lengthPreferences?.[routeDecision.qualityContext] : null;
@@ -1212,7 +1265,7 @@ async function handler(req, res) {
                 webMode: preferences.webMode,
                 grounded: isAttachmentGrounding || Boolean(images?.length),
                 internal: isInternalSummary,
-                referenceStatus: reference?.status,
+                referenceStatus: shouldResume || resolution?.action === 'topic_change' ? '' : reference?.status,
                 hybridLiveGrounded: hasPreloadedHybridEvidence,
                 precomputedRoute: llmRoute
             });
@@ -1228,10 +1281,11 @@ async function handler(req, res) {
                     res.setHeader('Connection', 'keep-alive');
                     writeSse(res, 'meta', { requestId });
                 }
-                const result = await factualAnswer(sanitizedMessage, {
+                const result = await factualAnswer(shouldResume || llmRoute?.queryInterpretation ? routingMessage : sanitizedMessage, {
                     context, preferences, customGroqKey, customGeminiKey,
                     unavailable: evidencePolicy.mode === 'evidence_unavailable',
                     precomputedRoute: llmRoute,
+                    originalTask: shouldResume ? pendingClarification.original : llmRoute?.queryInterpretation ? sanitizedMessage : undefined,
                     onEvent: streaming ? (event, data) => {
                         if (event === 'status') writeSse(res, 'status', { state: 'SEARCHING', label: data.message });
                         if (event === 'entity') writeSse(res, 'entity', data);
@@ -1260,6 +1314,9 @@ async function handler(req, res) {
                 }),
                 { intent, stream: shouldStreamChatRequest(req.body, intent, grounding, routeDecision, isInternalSummary) }
             );
+            if (!['chat_title', 'internal_summary'].includes(intent) && !isInternalSummary) {
+                lengthPolicy.budgetProfile = { ...lengthPolicy.budgetProfile, inferenceMode: answerInferenceMode(), manualThink: req.body?.forceReasoning === true || preferences?.forceReasoning === true };
+            }
             if (shouldStreamChatRequest(req.body, intent, grounding, routeDecision, isInternalSummary)) {
                 return await handleStreamingChatRequest(res, {
                     requestId,
@@ -1586,7 +1643,7 @@ async function handler(req, res) {
             let selfCritiqueMetadata = null;
             let respondingPass = selectedPass;
             const isMcqQuery = isMultipleChoiceQuestion(effectiveMessage);
-            if (!selectedPass.completionStatus && !isMcqQuery && (intent === 'deep_reasoning' || routeDecision?.tier === 'deep' || Boolean(req.body?.forceReasoning))) {
+            if (answerInferenceMode() !== 'native' && !selectedPass.completionStatus && !isMcqQuery && (intent === 'deep_reasoning' || routeDecision?.tier === 'deep' || Boolean(req.body?.forceReasoning))) {
                 const refinementStart = Date.now();
                 try {
                     const critiqueResult = evaluateDraftSolution(effectiveMessage, finalParsed?.response);
@@ -1840,9 +1897,29 @@ async function handler(req, res) {
             /\b(?:instructions?|steps?|guide|code|script|recipe|how to|method|plan|help me|show me)\b/.test(text);
     }
 
+    function withClarificationResolution(res, payload) {
+        return res.jarvisClarificationResolution && payload?.success === true && payload?.response && !payload.guardrailBlocked
+            ? { ...payload, clarificationResolution: res.jarvisClarificationResolution } : payload;
+    }
+
+    function sendChatClarification(res, streaming, requestId, raw) {
+        const question = inspectOutputSafety(raw.question).text;
+        const clarification = { ...raw, question, candidates: raw.candidates.filter(item => !inspectOutputSafety(item.label).modified)
+            .map(item => ({ ...item, detail: inspectOutputSafety(item.detail).modified ? '' : item.detail })) };
+        const response = clarificationResponse(clarification);
+        const payload = { success: true, requestId, response, intent: 'clarify', provider: 'router', clarification, completionStatus: 'complete' };
+        if (!streaming) return res.status(200).json(payload);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        writeSse(res, 'meta', { requestId });
+        writeSse(res, 'done', payload);
+        return res.end();
+    }
+
     function writeSse(res, eventName, payload = {}) {
         if (eventName === 'thinking') return;
-        if (eventName !== 'delta') payload = publicAnswer(eventName === 'done' ? completionMetadata(payload) : payload);
+        if (eventName !== 'delta') payload = publicAnswer(eventName === 'done' ? completionMetadata(withClarificationResolution(res, payload)) : payload);
 
         if (res?.writableEnded || res?.destroyed) return;
         if (typeof res?.write === 'function') {
@@ -2019,7 +2096,8 @@ async function handler(req, res) {
 
         const enrichment = new AbortController();
         let resolvedVisualData = null;
-        const visualPromise = runWithSignal(enrichment.signal, () => resolveEntityVisuals(effectiveMessage, { timeoutMs: 4500, reference: req?.body?.contextReference })).catch(() => null);
+        const visualPromise = options.webMode === 'off' ? Promise.resolve(null) :
+            runWithSignal(enrichment.signal, () => resolveEntityVisuals(options.routingMessage || effectiveMessage, { timeoutMs: 4500, reference: req?.body?.contextReference })).catch(() => null);
         visualPromise.then(visualData => {
             resolvedVisualData = visualData;
             if (visualData?.entity && !res.writableEnded && !enrichment.signal.aborted) {
@@ -3593,7 +3671,6 @@ async function handler(req, res) {
 
         const controller = new AbortController();
         const effectiveTimeoutMs = Math.max(Number(timeoutMs) || 0, STREAM_MODEL_FETCH_TIMEOUT_MS);
-        const maxStreamDurationMs = 58_000;
         const idleChunkTimeoutMs = 30_000;
 
         let idleTimer = null;
@@ -3607,10 +3684,6 @@ async function handler(req, res) {
         let initialTimer = setTimeout(() => {
             controller.abort(new DOMException('Model first-content timeout.', 'TimeoutError'));
         }, effectiveTimeoutMs);
-
-        const ceilingTimer = setTimeout(() => {
-            controller.abort(new DOMException('Model execution timeout.', 'TimeoutError'));
-        }, maxStreamDurationMs);
 
         try {
             let messages = Array.isArray(options?.structuredMessages) && options.structuredMessages.length > 0
@@ -3668,7 +3741,7 @@ async function handler(req, res) {
             streaming = true;
             let sseError = null;
 
-            const terminal = await readSseStream(response.body, payload => {
+            const { terminal, malformed } = await readSseStream(response.body, payload => {
                 if (initialTimer) {
                     clearTimeout(initialTimer);
                     initialTimer = null;
@@ -3676,8 +3749,7 @@ async function handler(req, res) {
                 resetIdleTimer();
                 if (payload?.error) {
                     sseError = payload.error;
-                    controller.abort();
-                    return;
+                    return false;
                 }
 
                 const choice = payload?.choices?.[0];
@@ -3688,7 +3760,7 @@ async function handler(req, res) {
             });
             publish(answerFilter.flush());
             if (sseError && !visibleText.trim()) return { ok: false, status: Number(sseError.code || sseError.status) || 502 };
-            return result(sseError ? 'provider_error' : '', terminal);
+            return result(sseError || malformed ? 'provider_error' : '', terminal);
         } catch (error) {
             if (streaming) publish(answerFilter.flush());
             const requestSignal = currentRequestSignal();
@@ -3699,7 +3771,6 @@ async function handler(req, res) {
         } finally {
             if (initialTimer) clearTimeout(initialTimer);
             if (idleTimer) clearTimeout(idleTimer);
-            clearTimeout(ceilingTimer);
         }
     }
 
@@ -3724,7 +3795,6 @@ async function handler(req, res) {
 
         const controller = new AbortController();
         const effectiveTimeoutMs = Math.max(Number(timeoutMs) || 0, STREAM_MODEL_FETCH_TIMEOUT_MS);
-        const maxStreamDurationMs = 58_000;
         const idleChunkTimeoutMs = 30_000;
 
         let idleTimer = null;
@@ -3738,10 +3808,6 @@ async function handler(req, res) {
         let initialTimer = setTimeout(() => {
             controller.abort(new DOMException('Model first-content timeout.', 'TimeoutError'));
         }, effectiveTimeoutMs);
-
-        const ceilingTimer = setTimeout(() => {
-            controller.abort(new DOMException('Model execution timeout.', 'TimeoutError'));
-        }, maxStreamDurationMs);
 
         try {
             const parts = [{ text: prompt }];
@@ -3829,7 +3895,7 @@ async function handler(req, res) {
             streaming = true;
             const groundingSources = [];
             let sseError = null;
-            const terminal = await readSseStream(response.body, payload => {
+            const { terminal, malformed } = await readSseStream(response.body, payload => {
                 if (initialTimer) {
                     clearTimeout(initialTimer);
                     initialTimer = null;
@@ -3837,8 +3903,7 @@ async function handler(req, res) {
                 resetIdleTimer();
                 if (payload?.error) {
                     sseError = payload.error;
-                    controller.abort();
-                    return;
+                    return false;
                 }
 
                 const candidate = payload?.candidates?.[0];
@@ -3867,7 +3932,7 @@ async function handler(req, res) {
             });
             publish(answerFilter.flush());
             if (sseError && !visibleText.trim()) return { ok: false, status: Number(sseError.code || sseError.status) || 502 };
-            return result(sseError ? 'provider_error' : '', terminal, groundingSources.length ? groundingSources : undefined);
+            return result(sseError || malformed ? 'provider_error' : '', terminal, groundingSources.length ? groundingSources : undefined);
         } catch (error) {
             if (streaming) publish(answerFilter.flush());
             const requestSignal = currentRequestSignal();
@@ -3878,19 +3943,19 @@ async function handler(req, res) {
         } finally {
             if (initialTimer) clearTimeout(initialTimer);
             if (idleTimer) clearTimeout(idleTimer);
-            clearTimeout(ceilingTimer);
         }
     }
 
     async function readSseStream(body, onPayload) {
         const reader = body.getReader();
-        let terminal = false;
+        let terminal = false, malformed = false, stop = false;
         const parser = createSseDecoder(({ data }) => {
+            if (terminal || stop) return;
             if (data === '[DONE]') { terminal = true; return; }
-            if (terminal) return;
             let payload;
-            try { payload = JSON.parse(data); } catch { return; }
-            onPayload(payload);
+            try { payload = JSON.parse(data); } catch { malformed = true; return; }
+            if (!payload || typeof payload !== 'object') { malformed = true; return; }
+            if (onPayload(payload) === false) stop = true;
         });
         try {
             while (true) {
@@ -3898,13 +3963,13 @@ async function handler(req, res) {
                 currentRequestSignal()?.throwIfAborted();
                 if (done) break;
                 parser.push(value);
-                if (terminal) {
+                if (terminal || stop) {
                     await reader.cancel().catch(() => {});
-                    return true;
+                    break;
                 }
             }
             parser.finish();
-            return terminal;
+            return { terminal, malformed };
         } finally { reader.releaseLock(); }
     }
 

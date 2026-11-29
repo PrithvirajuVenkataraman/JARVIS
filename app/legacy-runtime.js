@@ -4510,6 +4510,7 @@ function logLatencyTrace(eventName, details = {}) {
 }
 
 async function streamChatCompletion(payload, options = {}) {
+    const requestSessionId = activeChatSessionId;
     const signal = options?.signal;
     const latencyTrace = options?.latencyTrace || {};
     let userMessage = typeof options?.userMessage === 'string' && options.userMessage !== '[object Object]'
@@ -4771,6 +4772,9 @@ async function streamChatCompletion(payload, options = {}) {
         }
         if (event.event === 'done') {
             donePayload = event.data || {};
+            if (requestSessionId === activeChatSessionId && donePayload.clarification?.retainAttachments && (payload.grounding || payload.images?.length)) {
+                rememberClarificationFiles(requestSessionId, donePayload.clarification.id, payload);
+            }
             const completionStatus = window.JarvisResponseProtocol.publicCompletion(donePayload);
             const doneResponse = typeof donePayload.response === 'string' ? donePayload.response : accumulated;
             const id = ensureStreamMessage();
@@ -4805,6 +4809,8 @@ async function streamChatCompletion(payload, options = {}) {
                 streaming: false,
                 canonical: true,
                 completionStatus,
+                clarification: donePayload.clarification,
+                clarificationResolution: donePayload.clarificationResolution,
                 failureCode: completionStatus === 'complete' ? '' : completionStatus,
                 sources: finalSources,
                 entity: resolvedDoneEntity,
@@ -5222,6 +5228,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             rollingSummary: multiTierContext?.summaryText || '',
             structuredMessages: structuredMessagesToSend,
             contextReference: requestOptions?.contextReference || multiTierContext?.reference,
+            clarification: requestOptions?.clarification,
+            clarificationChoice: requestOptions?.clarificationChoice,
             preferences: {
                 userName,
                 responseLength: responseMode,
@@ -11296,6 +11304,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 }
                 recordActiveChatMessage('assistant', cleanText, turnId, {
                     answerStatus: meta?.answerStatus, verified: meta?.verified, sources: presentation.sources, completionStatus: meta.completionStatus,
+                    clarification: meta.clarification, clarificationResolution: meta.clarificationResolution,
                     qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality
                 });
                 const userPromptForHistory = String(priorUserPrompt || meta?.userMessage || activeResponseRenderContext?.userPrompt || '').trim();
@@ -11309,6 +11318,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (meta.streaming === false) {
                 window.JarvisAnswerChecks?.render(row, meta.verification);
                 renderAssistantCompletionNotice(row, meta.completionStatus);
+                if (meta.clarification) renderChatClarification(row, meta.clarification);
+                updateChatClarificationActions();
             }
 }
 
@@ -14437,6 +14448,7 @@ async function sendTextInput(submission = {}) {
                             skipSessionImages: !hasMediaPayloads,
                             routingMessage: attachmentRequest,
                             displayUserMessage: displayOutgoingText,
+                            clarification: getPendingChatClarification(),
                             timeoutMs: hasMediaPayloads ? 60000 : 35000,
                             stream: true
                         });
@@ -14477,7 +14489,8 @@ async function sendTextInput(submission = {}) {
                                     images: hasImageAttachments ? attachmentContext.grounding.images : undefined,
                                     routingMessage: attachmentRequest,
                                     displayUserMessage: displayOutgoingText,
-                                    timeoutMs: 15000,
+                                    clarification: getPendingChatClarification(),
+                                timeoutMs: 15000,
                                 stream: true
                                 });
                                 if (result?.aborted) return;
@@ -14590,6 +14603,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                         const effectiveWebForced = !completionCheck?.completed && isWebForced;
                         const activeHistoryTurns = getActiveResearchContext(queryForRoute);
                         const reference = window.JarvisConversation?.resolveReference?.(queryForRoute);
+                        if (await handlePendingChatClarification(queryForRoute, submission)) return;
                         if (['ambiguous', 'missing'].includes(reference?.status)) {
                             await processCommand(queryForRoute);
                             sendTrace.routeEndedAt = performance.now();
@@ -22162,6 +22176,7 @@ function promptClearAllDataConfirmation() {
 }
 
         async function deleteAllLocalDataNow() {
+            clarificationFiles.clear();
             try {
  await window.JarvisRecall?.clearAll();
  await window.JarvisQuality?.load().then(module => module.reset());
@@ -27003,6 +27018,7 @@ function normalizeChatSession(raw) {
                 role: item?.role === 'assistant' ? 'assistant' : 'user',
                 text: String(item?.text ?? ''),
                 ...(item?.completionStatus ? { completionStatus: window.JarvisResponseProtocol.publicCompletion(item) } : {}),
+                ...window.JarvisClarification?.clarificationMetadata(item),
                 timestamp: String(item?.timestamp || raw.updatedAt || new Date().toISOString()),
                 turnId: String(item?.turnId || '').trim(),
                 ...(item.qualityId ? { qualityId: item.qualityId, quality: window.JarvisQuality?.metadata?.(item.quality) } : {}),
@@ -27417,6 +27433,7 @@ function compactChatSessionForStorage(session, options = {}) {
                 turnId: String(item?.turnId || ''),
                 answerStatus: item?.answerStatus || '',
                 ...(item?.completionStatus ? { completionStatus: item.completionStatus } : {}),
+                ...window.JarvisClarification?.clarificationMetadata(item),
                 verified: item?.answerStatus === 'complete' && item?.verified === true,
                 sources: (Array.isArray(item?.sources) ? item.sources : []).slice(0, 8).map(source => ({
                     id: source.id, title: source.title, url: source.url, domain: source.domain
@@ -28251,7 +28268,8 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
     const effectiveTurnId = String(turnId || '').trim();
     const qualityMeta = {
         ...(extra.qualityId ? { qualityId: extra.qualityId, quality: extra.quality } : {}),
-        ...(extra.completionStatus ? { completionStatus: window.JarvisResponseProtocol.publicCompletion(extra) } : {})
+        ...(extra.completionStatus ? { completionStatus: window.JarvisResponseProtocol.publicCompletion(extra) } : {}),
+        ...window.JarvisClarification?.clarificationMetadata(extra)
     };
     const researchMeta = ['complete', 'partial', 'unavailable', 'clarification'].includes(extra?.answerStatus) ? {
         answerStatus: extra.answerStatus,
@@ -28267,6 +28285,10 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
         if (effectiveTurnId && lastMsg.turnId === effectiveTurnId) {
             lastMsg.text = cleanText;
             lastMsg.timestamp = now;
+            if (normalizedRole === 'assistant') {
+                delete lastMsg.clarification;
+                delete lastMsg.clarificationResolution;
+            }
             Object.assign(lastMsg, researchMeta, qualityMeta);
             saveChatSessions();
             persistActiveSessionSnapshot(effectiveTurnId);
@@ -28341,6 +28363,51 @@ function restoreConversationEngineForSession(session) {
     }
 }
 
+const clarificationFiles = new Map();
+
+function getPendingChatClarification() {
+    const session = chatSessions.find(item => item.id === activeChatSessionId && !item.deleted);
+    return window.JarvisClarification?.clarificationFromHistory(session?.messages);
+}
+
+function rememberClarificationFiles(sessionId, id, request) {
+    if (!sessionId) return;
+    if (clarificationFiles.size >= 8 && !clarificationFiles.has(sessionId)) clarificationFiles.delete(clarificationFiles.keys().next().value);
+    clarificationFiles.set(sessionId, { id, grounding: request.grounding, images: request.images });
+}
+
+function updateChatClarificationActions() {
+    const pending = getPendingChatClarification();
+    const files = clarificationFiles.get(activeChatSessionId);
+    if (files && files.id !== pending?.id) clarificationFiles.delete(activeChatSessionId);
+    for (const group of document.querySelectorAll('.clarification-actions')) {
+        const disabled = group.dataset.clarificationId !== pending?.id;
+        group.querySelectorAll('button').forEach(button => { button.disabled = disabled; });
+    }
+}
+
+function renderChatClarification(row, clarification) {
+    window.JarvisClarification?.renderClarificationActions(row, clarification, (id, choice) => {
+        if (getPendingChatClarification()?.id !== id || activeRequestController || isAssistantProcessing()) return;
+        void window.sendTextInput({ text: choice.label, clarificationId: id, clarificationChoice: choice.id });
+    });
+}
+
+async function handlePendingChatClarification(text, submission) {
+    const pending = getPendingChatClarification();
+    if (!pending) return false;
+    const files = clarificationFiles.get(activeChatSessionId);
+    const matchingFiles = files?.id === pending.id ? files : null;
+    const response = await askGeminiAI(text, { stream: true, clarification: pending,
+        clarificationChoice: submission?.clarificationId === pending.id ? submission.clarificationChoice : undefined,
+        contextReference: { status: 'resolved' },
+        grounding: matchingFiles?.grounding, images: matchingFiles?.images, skipSessionImages: true });
+    if (!response?.aborted && !response?.streamedToChat && response?.response) {
+        await publishResolvedModelMessage(text, response.response, { messageMeta: response, skipPythonAutoExec: true });
+    }
+    return true;
+}
+
 function restoreChatSession(sessionId) {
     const session = chatSessions.find(item => item.id === sessionId && !item.deleted);
     if (!session) return;
@@ -28380,12 +28447,14 @@ function restoreChatSession(sessionId) {
                 attachments: Array.isArray(item.attachments) ? item.attachments : []
             });
             if (item.completionStatus) renderAssistantCompletionNotice(findAssistantMessageRow(restoredMessageId), item.completionStatus);
+            if (item.clarification) renderChatClarification(findAssistantMessageRow(restoredMessageId), item.clarification);
             if (item.answerStatus) renderLiveResearchAnswerStatus(findAssistantMessageRow(restoredMessageId), item.answerStatus);
         });
     } finally {
         isRestoringChatSession = false;
     }
     if (chatContainer) window.JarvisChatMotion?.animateChatRestore(chatContainer);
+    if (window.JarvisClarification) updateChatClarificationActions();
     updateChatEmptyStateVisibility();
     if (window.innerWidth < 1024) {
         closeChatSidebar();
@@ -29228,6 +29297,7 @@ function closeChatSessionMenu() {
 }
 
 function deleteChatSessionById(sessionId) {
+    clarificationFiles.delete(sessionId);
     const session = chatSessions.find(item => item.id === sessionId && !item.deleted);
     if (!session) return;
     deleteChatSession(session);

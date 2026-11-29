@@ -10,7 +10,7 @@ const groqModel = 'openai/gpt-oss-120b';
 const geminiModel = 'gemini-2.5-flash';
 const samples = [
     ['What did Emden do?', ['World', ' War I', '\n\n', 'A com', 'merce raider.']],
-    ['Explain the story of Emden ship', ['## Early', ' War\n\nMaximilian', ' von Spee\n\n', 'There, it sank the Russian cruiser Zhemchug and a', ' destroyer.']],
+    ['Explain what is Emden ship and what was its role in the World War?', ['## Early', ' War\n\nSMS Emden shelled Madras on ', '22 September 1914.\n\n', '| Encounter | Date |\n| --- | --- |\n| HMAS Sydney, Cocos Islands | ', '9 November 1914 |']],
     ['Prove the identity', ['### Proof\n\n', '$\\int_0^1 x^2\\,dx', '=\\frac{1}{3}$\n\n', '- Substitute\n  - Evaluate']],
     ['Write and test an algorithm', ['## Code\n\n```js\n', 'const value = [', '1, 2];\n```\n\n', '| Key | Value |\n| --- | --- |\n| A | 2 |']],
     ['Translate the explanation', [' Français ', 'தமிழ்', ' 😀 ', '日本語\n\nالعربية ']]
@@ -110,6 +110,31 @@ test('automatic standard turns rotate actual providers and partial streams never
         assert.equal(calls.length, before + 1);
     }
     assert.equal(publicCompletion({ finishReason: 'MAX_TOKENS' }), 'output_limit');
+});
+
+test('malformed provider SSE cannot turn a missing answer fragment into a complete response', async t => {
+    resetTokenBudgetState();
+    const previous = process.env.GROQ_API_KEY;
+    process.env.GROQ_API_KEY = 'integrity-fixture-malformed-event';
+    t.after(() => {
+        resetTokenBudgetState();
+        if (previous === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = previous;
+    });
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        calls++;
+        const body = 'data: {"choices":[{"delta":{"content":"First fragment "}}]}\n\ndata: {invalid}\n\n' +
+            'data: {"choices":[{"delta":{"content":"last fragment."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+        return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const prompt = 'Explain orbital motion in a complete paragraph.';
+    const deltas = [];
+    const result = await chat.streamModelWithFallback(prompt, policy, delta => deltas.push(delta), groqModel, undefined, standard(prompt));
+    assert.equal(result.completionStatus, 'interrupted');
+    assert.equal(result.truncated, true);
+    assert.equal(result.text, 'First fragment last fragment.');
+    assert.equal(deltas.join(''), result.text);
+    assert.equal(calls, 1);
 });
 
 test('the chat HTTP endpoint preserves provider deltas and reports final attribution and completion', async t => {

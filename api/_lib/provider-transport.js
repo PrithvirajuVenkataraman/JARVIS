@@ -41,13 +41,26 @@ function configureBody(request, plan) {
     const body = request.body;
     if (request.provider === 'groq') {
         delete body.max_tokens;
-        body.max_completion_tokens = plan.completionTokens;
+        if (plan.completionTokens) body.max_completion_tokens = plan.completionTokens;
+        else delete body.max_completion_tokens;
         if (body.stream) body.stream_options = { ...body.stream_options, include_usage: true };
-        if (plan.reasoningMode === 'effort') body.reasoning_effort = plan.reasoningEffort === 'none' && !plan.canDisableReasoning ? 'low' : plan.reasoningEffort;
+        if (plan.reasoningMode === 'effort' && plan.reasoningEffort) body.reasoning_effort = plan.reasoningEffort === 'none' && !plan.canDisableReasoning ? 'low' : plan.reasoningEffort;
         else delete body.reasoning_effort;
         return;
     }
     const config = body.generationConfig ||= {};
+    if (plan.native) {
+        if (plan.completionTokens) config.maxOutputTokens = plan.completionTokens;
+        else delete config.maxOutputTokens;
+        delete config.thinkingConfig;
+        if (plan.reasoningMode === 'level') {
+            delete config.topK;
+            if (plan.reasoningEffort) config.thinkingConfig = { thinkingLevel: 'HIGH' };
+        } else if (plan.reasoningMode === 'budget' && plan.reasoningEffort) {
+            config.thinkingConfig = { thinkingBudget: -1 };
+        }
+        return;
+    }
     config.maxOutputTokens = plan.completionTokens;
     if (plan.reasoningMode === 'level') {
         delete config.topK;
@@ -116,7 +129,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
             signal.throwIfAborted();
             context.beforeDispatch?.();
             sent = true;
-            attempt({ status: 'dispatched', inputTokens: receipt.plan.inputTokens, completionTokens: receipt.plan.completionTokens,
+            attempt({ status: 'dispatched', inferenceMode: receipt.plan.native ? 'native' : 'managed', inputTokens: receipt.plan.inputTokens, completionTokens: receipt.plan.completionTokens,
                 reasoningTokens: receipt.plan.reasoningTokens, availableQuota: receipt.plan.availableQuota });
             const response = await abortable(rawFetch(input, { ...wireInit, signal, body: JSON.stringify(request.body) }), signal);
             const headers = new Headers(response.headers);
@@ -127,7 +140,15 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 await safeUpdate(() => manager.settle(receipt, { failure }));
                 attempt({ status: 'failed', reason: failure.category, retryAt: failure.retryAt });
                 context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', failure: failure.category });
-                if (failure.category === 'request_too_large' && failure.limit && correction === 0 && request.provider === 'groq') { correction++; continue; }
+                if (failure.category === 'request_too_large' && failure.limit && correction === 0 && request.provider === 'groq') {
+                    if (receipt.plan.native) {
+                        const capacity = (failure.remaining ?? failure.limit) - receipt.plan.inputTokens;
+                        if (capacity <= 0 || capacity >= (receipt.plan.completionTokens ?? Infinity)) return safeError(failure.category, response.status, failure);
+                        profile.observedCompletionLimit = capacity;
+                    }
+                    correction++;
+                    continue;
+                }
                 return safeError(failure.category, response.status, failure);
             }
             const structured = Boolean(request.body.response_format || request.body.generationConfig?.responseMimeType === 'application/json');
@@ -149,7 +170,8 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 return Response.json(data, { status: response.status, headers: decodedHeaders(response) });
             }
             const reader = response.body.getReader();
-            let usage = null, reason = '', done = false, completed = false, streamFailure;
+            let usage = null, reason = '', done = false, completed = false, released = false, cancelled = false, streamFailure;
+            const release = () => { if (!released) { reader.releaseLock(); released = true; } };
             const parser = createSseDecoder(({ data }) => {
                 if (data === '[DONE]') { done = true; return; }
                 try {
@@ -157,7 +179,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                     usage = normalizeUsage(request.provider, payload) || usage;
                     reason = finishReason(payload) || reason;
                     if (payload.error) streamFailure = classifyProviderFailure({ status: Number(payload.error.code) || 0, body: payload });
-                } catch { /* Ignore a malformed provider event. */ }
+                } catch { streamFailure ||= { category: 'incomplete_response' }; }
             });
             const complete = async failure => {
                 if (completed) return; completed = true;
@@ -176,21 +198,23 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 async pull(controller) {
                     try {
                         const chunk = await reader.read();
+                        if (cancelled) return;
                         signal.throwIfAborted();
-                        if (chunk.done) { parser.finish(); await complete(); reader.releaseLock(); controller.close(); return; }
+                        if (chunk.done) { parser.finish(); await complete(); release(); controller.close(); return; }
                         parser.push(chunk.value);
                         controller.enqueue(chunk.value);
                     } catch (error) {
                         await reader.cancel(error).catch(() => {});
-                        reader.releaseLock();
+                        release();
                         await complete(classifyProviderFailure({ error: signal.aborted ? signal.reason : error }));
-                        controller.error(error);
+                        if (!cancelled) controller.error(error);
                     }
                 },
                 async cancel() {
+                    cancelled = true;
                     await reader.cancel().catch(() => {});
-                    reader.releaseLock();
-                    await complete(done ? undefined : { category: 'cancelled' });
+                    release();
+                    await complete(done || reason ? undefined : { category: 'cancelled' });
                 }
             });
             return new Response(body, { status: response.status, headers: decodedHeaders(response) });

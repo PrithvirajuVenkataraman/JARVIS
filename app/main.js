@@ -6,6 +6,7 @@ import settingsUrl from './features/settings-runtime.js?url&no-inline';
 import visionUrl from './features/vision-runtime.js?url&no-inline';
 import * as JarvisStreamRenderer from './stream-renderer.js';
 import * as JarvisChatMotion from './chat-motion.js';
+import * as JarvisClarification from './conversational-clarification.js';
 import { createResponseStream } from './response-stream.js';
 import { createSseDecoder } from './sse-decoder.js';
 import { COMPLETION_NOTICES, publicCompletion } from './response-completion.js';
@@ -33,6 +34,7 @@ import './core-ux.css';
 Object.assign(window, { JarvisStreamRenderer, JarvisPersistence, JarvisPerformance, JarvisCodeRunner, JarvisCapabilities, JarvisPermissions, JarvisLocation, JarvisPaste, JarvisSettings, JarvisRecall, JarvisLocalVision, JarvisAnswerChecks, JarvisSlashCommands, JarvisComposerTools });
 window.JarvisResponseProtocol = { createSseDecoder, publicCompletion, notices: COMPLETION_NOTICES };
 window.JarvisChatMotion = JarvisChatMotion;
+window.JarvisClarification = JarvisClarification;
 const responseStreams = new WeakMap();
 let checkedMathFont = false;
 function inspectRenderedMath(element) {
