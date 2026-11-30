@@ -19,15 +19,17 @@ export class TokenBudgetError extends Error {
 }
 
 export function answerInferenceMode() {
-    return process.env.JARVIS_ANSWER_INFERENCE_MODE === 'native' ? 'native' : 'managed';
+    const mode = process.env.JARVIS_ANSWER_INFERENCE_MODE;
+    return mode === 'native' || mode === 'managed' ? mode : 'maximum';
 }
 
 function generationPlan(spec, settings, { estimatedInput, remaining, profile, deadlineAt, time, config, requirements, requestedMaxTokens, providerCapacity }) {
-    if (estimatedInput >= spec.contextWindow) return { error: 'context_exceeded' };
+    const maximum = profile.inferenceMode === 'maximum' && (spec.known || Boolean(settings.capabilities?.maxCompletionTokens));
+    const contextRoom = spec.contextWindow - estimatedInput;
+    if (contextRoom < 0 || (contextRoom === 0 && !(maximum && spec.separateInputLimit))) return { error: 'context_exceeded' };
     if (deadlineAt <= time) return { error: 'deadline_exceeded' };
     if (profile.inferenceMode === 'native') {
         if (remaining.tpm <= 0) return { error: 'token_quota_exhausted' };
-        const contextRoom = spec.contextWindow - estimatedInput;
         const nativeCap = Math.min(positive(profile.observedCompletionLimit) || Infinity, providerCapacity - estimatedInput);
         const cap = Math.floor(Math.min(contextRoom, spec.maxCompletionTokens, nativeCap));
         // Groq's omitted cap can fall back to a short default. Use the model's
@@ -44,15 +46,22 @@ function generationPlan(spec, settings, { estimatedInput, remaining, profile, de
     const applicationCap = positive(requestedMaxTokens) || spec.maxCompletionTokens;
     const minimumReasoning = spec.reasoning === 'none' ? 0 : (spec.minimumReasoningTokens || (requirements.reasoningEffort === 'none' ? 0 : 128));
     const desiredReasoning = spec.reasoning === 'none' ? 0 : Math.max(minimumReasoning, Math.ceil(requirements.targetOutputTokens * requirements.reasoningFraction));
-    const total = Math.floor(Math.min(requirements.targetOutputTokens + desiredReasoning, applicationCap, spec.maxCompletionTokens,
-        spec.contextWindow - estimatedInput - Math.max(64, Math.ceil(estimatedInput * 0.02)), seconds * spec.tokensPerSecond,
+    const quotaCap = Math.min(
         settings.tpmAccounting === 'total' ? remaining.tpm - estimatedInput : Infinity,
-        settings.tpdAccounting === 'total' ? remaining.tpd - estimatedInput : Infinity));
+        settings.tpdAccounting === 'total' ? remaining.tpd - estimatedInput : Infinity
+    );
+    const total = Math.floor(Math.min(requirements.targetOutputTokens + desiredReasoning, applicationCap, spec.maxCompletionTokens,
+        contextRoom - Math.max(64, Math.ceil(estimatedInput * 0.02)), seconds * spec.tokensPerSecond, quotaCap));
     const minimumVisible = Math.min(requirements.minOutputTokens, Math.max(1, applicationCap - minimumReasoning));
-    if (total < minimumVisible + minimumReasoning) return { error: seconds * spec.tokensPerSecond < minimumVisible + minimumReasoning ? 'deadline_exceeded' : 'insufficient_completion_capacity' };
-    const reasoningTokens = Math.min(desiredReasoning, Math.max(minimumReasoning, Math.floor(total * requirements.reasoningFraction)), total - minimumVisible);
+    const completionTokens = maximum ? Math.floor(Math.min(spec.maxCompletionTokens, spec.separateInputLimit ? Infinity : contextRoom,
+        quotaCap, positive(profile.observedCompletionLimit) || Infinity)) : total;
+    if (maximum && completionTokens < 1) return { error: 'token_quota_exhausted' };
+    if (!maximum && total < minimumVisible + minimumReasoning) return { error: seconds * spec.tokensPerSecond < minimumVisible + minimumReasoning ? 'deadline_exceeded' : 'insufficient_completion_capacity' };
+    // Keep the reasoning calculation tied to the existing target even when the wire ceiling is larger.
+    const reasoningRoom = maximum ? Math.min(completionTokens, Math.max(total, minimumVisible + minimumReasoning)) : total;
+    const reasoningTokens = Math.min(desiredReasoning, Math.max(minimumReasoning, Math.floor(reasoningRoom * requirements.reasoningFraction)), Math.max(0, reasoningRoom - minimumVisible));
     const reasoningEffort = requirements.reasoningEffort === 'high' && reasoningTokens < desiredReasoning * 0.5 ? (reasoningTokens < 256 ? 'low' : 'medium') : requirements.reasoningEffort;
-    return { completionTokens: total, visibleTokens: total - reasoningTokens, reasoningTokens, reasoningEffort };
+    return { ...(maximum ? { maximum } : {}), completionTokens, visibleTokens: completionTokens - reasoningTokens, reasoningTokens, reasoningEffort };
 }
 
 export function getTokenBudgetConfig() {
@@ -176,7 +185,7 @@ function allowance(state, settings, now) {
 
 function settingsFor(provider, model, config) {
     const base = config.providers?.[provider] || {}, specific = config.models?.[canonicalModel(model)] || {};
-    return { ...base, ...specific, provider, limits: { ...base.limits, ...specific.limits }, tpmAccounting: specific.tpmAccounting || base.tpmAccounting || (provider === 'gemini' ? 'input' : 'total'), tpdAccounting: specific.tpdAccounting || base.tpdAccounting || 'total' };
+    return { ...base, ...specific, provider, limits: { ...base.limits, ...specific.limits }, capabilities: { ...base.capabilities, ...specific.capabilities }, tpmAccounting: specific.tpmAccounting || base.tpmAccounting || (provider === 'gemini' ? 'input' : 'total'), tpdAccounting: specific.tpdAccounting || base.tpdAccounting || 'total' };
 }
 
 function scopeFor(provider, model, credential, settings) {
@@ -223,8 +232,9 @@ export function createTokenBudgetManager({ now = () => Date.now(), store, log = 
             if (allocation.error) return denied(allocation.error);
             const plan = { id, provider, model: canonicalModel(model), inputTokens: estimatedInput, inputEstimated: true, ...allocation,
                 reasoningMode: spec.reasoning, reasoningIncludedInCompletion: spec.reasoningIncludedInCompletion, canDisableReasoning: Boolean(spec.canDisableReasoning), limits: capacity.limits, coordination: storage().mode };
-            const minuteTokens = plan.native ? 0 : estimatedInput + (settings.tpmAccounting === 'input' ? 0 : plan.completionTokens);
-            const dayTokens = plan.native ? 0 : estimatedInput + (settings.tpdAccounting === 'input' ? 0 : plan.completionTokens);
+            // A maximum is an allowance, so reserve the input and reconcile completed usage.
+            const minuteTokens = plan.native ? 0 : estimatedInput + (plan.maximum || settings.tpmAccounting === 'input' ? 0 : plan.completionTokens);
+            const dayTokens = plan.native ? 0 : estimatedInput + (plan.maximum || settings.tpdAccounting === 'input' ? 0 : plan.completionTokens);
             plan.availableQuota = availableQuota;
             const reservation = { minuteTokens, dayTokens, dayId: state.day.id, inputEstimate: inputTokens, inputClass, plan, leaseUntil: deadlineAt + 5000 };
             state.active[id] = reservation;

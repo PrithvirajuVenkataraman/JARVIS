@@ -46,3 +46,29 @@ export async function describeUpstreamFailure(response, provider, model) {
 export function upstreamAttemptSummary(failures) {
     return failures.slice(0, 2).map(failure => failure.upstream || { status: Number(failure.status) || 0, reasonCode: failure.code === 'attempt_budget_exhausted' ? 'attempt_budget_exhausted' : ['AbortError', 'TimeoutError'].includes(failure.name) ? 'timeout' : 'network_error' });
 }
+
+export function chatFailurePayload(configured, failures) {
+    const upstreamAttempts = upstreamAttemptSummary(failures);
+    const causes = failures.map(failure => failure.upstream || failure)
+        .filter(failure => !['model_unavailable', 'attempt_budget_exhausted'].includes(failure.reasonCode || failure.code));
+    let code = 'service_unavailable', httpStatus = 503;
+    let response = 'The AI service is temporarily unavailable. Please try again shortly.';
+    if (!configured) {
+        code = 'missing_credentials';
+        response = 'AI chat is not configured for this deployment. The app owner can set GROQ_API_KEY or GEMINI_API_KEY in Vercel or in a local .env file.';
+    } else if (causes.length && causes.every(failure => failure.status === 429)) {
+        code = causes.every(failure => failure.reasonCode === 'quota_exhausted') ? 'quota_exhausted' : 'rate_limited';
+        httpStatus = 429;
+        response = code === 'quota_exhausted' ? 'The available provider quota is exhausted. Please try again after it resets.'
+            : 'The available providers are at their request or token limit. Please try again shortly.';
+    } else if (causes.length && causes.every(failure => failure.status === 504 || failure.name === 'TimeoutError')) {
+        code = 'timeout';
+        httpStatus = 504;
+        response = 'The AI service timed out before an answer was available. Please retry your message.';
+    } else if (causes.length && causes.every(failure => failure.reasonCode === 'context_exceeded')) {
+        code = 'context_exceeded';
+        httpStatus = 422;
+        response = 'This conversation exceeds the available models’ context windows. Start a new chat or shorten the input.';
+    }
+    return { httpStatus, payload: { code, intent: code, response, action: null, provider: 'none', upstreamAttempts } };
+}

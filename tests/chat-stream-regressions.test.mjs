@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import handler, { __test as chat } from '../api/chat-groq.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
+import { getModelCapabilities } from '../app/model-capabilities.js';
 import { publicCompletion } from '../app/response-completion.js';
 import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
 
@@ -137,9 +138,10 @@ test('malformed provider SSE cannot turn a missing answer fragment into a comple
     assert.equal(calls, 1);
 });
 
-test('Automatic continues a provider token cutoff in the same response without replaying the answer', async t => {
+test('streaming and JSON recover two token cutoffs on the original model without replaying the answer', async t => {
     const saved = { ...process.env };
-    for (const provider of ['groq', 'gemini']) {
+    delete process.env.JARVIS_ANSWER_INFERENCE_MODE;
+    for (const [provider, stream] of [['groq', true], ['gemini', true], ['groq', false], ['gemini', false]]) {
         resetTokenBudgetState();
         if (provider === 'groq') {
             process.env.GROQ_API_KEY = 'completion-recovery-groq';
@@ -151,37 +153,45 @@ test('Automatic continues a provider token cutoff in the same response without r
             delete process.env.GROQ_KEY;
         }
         const prior = 'Using conservation of momentum, the speed is ';
-        const suffix = '$0.5c$.\n\nThe calculation is complete.';
+        const middle = '$0.5c$. The final result follows from ';
+        const suffix = 'the conservation equations.';
         let calls = 0;
         t.mock.method(globalThis, 'fetch', async (url, init) => {
             const body = JSON.parse(init.body);
             if (String(body.model || '').includes('safety')) return Response.json({ choices: [{ message: { content: 'SAFE' } }] });
+            const model = body.model || /\/models\/([^:]+):/.exec(String(url))?.[1];
+            const cap = body.max_completion_tokens ?? body.generationConfig?.maxOutputTokens;
+            assert.equal(cap, getModelCapabilities(model, provider).maxCompletionTokens);
             calls++;
-            if (calls === 1) return providerResponse(provider, ['Using conservation of ', 'momentum, the speed is '], { stream: true, reason: 'length' });
+            if (calls === 1) return providerResponse(provider, ['Using conservation of ', 'momentum, the speed is '], { stream, reason: 'length' });
             const wire = JSON.stringify(body);
             assert.ok(wire.includes(prior));
             assert.ok(wire.includes('Resume the answer exactly'));
-            return providerResponse(provider, [prior, suffix], { stream: true });
+            if (calls === 2) return providerResponse(provider, [prior, middle], { stream: true, reason: 'length' });
+            assert.ok(wire.includes(prior + middle));
+            return providerResponse(provider, [prior, middle, suffix], { stream: true });
         });
         const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' },
             socket: { remoteAddress: '127.0.0.1' }, body: { message: 'Derive the speed of a relativistic composite in a collision.',
-                intent: 'chat', stream: true, webMode: 'off', useLlmRouter: false, preferences: { selectedModel: 'auto' } } });
+                intent: 'chat', stream, webMode: 'off', useLlmRouter: false, preferences: { selectedModel: 'auto' } } });
         const events = [];
         const decoder = createSseDecoder(({ event, data }) => events.push([event, JSON.parse(data)]));
         const res = Object.assign(new EventEmitter(), { statusCode: 200, setHeader() {}, write(value) { decoder.push(new TextEncoder().encode(value)); },
             status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; this.end(); }, end() { decoder.finish(); this.writableEnded = true; } });
         await handler(req, res);
-        assert.equal(calls, 2);
-        const final = events.find(([event]) => event === 'done')?.[1];
+        assert.equal(calls, 3);
+        const final = stream ? events.find(([event]) => event === 'done')?.[1] : res.body;
         assert.equal(final.completionStatus, 'complete');
         assert.equal(final.continuation.provider, provider);
-        assert.equal(final.response, prior + suffix);
-        assert.equal(events.filter(([event]) => event === 'delta').map(([, data]) => data.text).join(''), final.response);
-        assert.ok(events.some(([event, data]) => event === 'status' && data.label.includes('Continuing')));
+        assert.equal(final.response, prior + middle + suffix);
+        if (stream) {
+            assert.equal(events.filter(([event]) => event === 'delta').map(([, data]) => data.text).join(''), final.response);
+            assert.equal(events.filter(([event, data]) => event === 'status' && data.label.includes('Continuing')).length, 2);
+        }
         t.mock.restoreAll();
     }
     t.after(() => {
-        for (const name of ['GROQ_API_KEY', 'GROQ_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']) {
+        for (const name of ['GROQ_API_KEY', 'GROQ_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'JARVIS_ANSWER_INFERENCE_MODE']) {
             if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
         }
         resetTokenBudgetState();
@@ -195,6 +205,38 @@ test('an undersized router hint cannot quietly assign a tiny budget to an analyt
     assert.ok(standardPlan.budgetProfile.responseRequirements.minOutputTokens >= 900);
     const greeting = chat.buildLengthPolicy('Hello', '', { complexity: 'instant', responseRequirements: shortRouterPlan });
     assert.equal(greeting.budgetProfile.responseRequirements.targetOutputTokens, 512);
+});
+
+test('chat reports quota exhaustion separately from a provider outage in JSON and SSE', async t => {
+    const names = ['GROQ_API_KEY', 'GROQ_API_KEYS', 'GROQ_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'];
+    const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+    t.after(() => {
+        for (const name of names) {
+            if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+        }
+        resetTokenBudgetState();
+    });
+    for (const name of names) delete process.env[name];
+    process.env.GROQ_API_KEY = 'failure-contract-fixture';
+    for (const [status, stream, code] of [[429, false, 'quota_exhausted'], [429, true, 'quota_exhausted'],
+        [503, false, 'service_unavailable'], [503, true, 'service_unavailable']]) {
+        resetTokenBudgetState();
+        t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { message: status === 429
+            ? 'TokensPerDay quota exceeded; private provider detail' : 'private provider detail' } }, { status }));
+        const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '127.0.0.1' }, body: { message: 'Explain the role of merchant convoys in the First World War.',
+                intent: 'chat', stream, webMode: 'off', useLlmRouter: false } });
+        const events = [];
+        const decoder = createSseDecoder(({ event, data }) => events.push([event, JSON.parse(data)]));
+        const res = Object.assign(new EventEmitter(), { statusCode: 200, setHeader() {}, write(value) { decoder.push(new TextEncoder().encode(value)); },
+            status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; this.end(); }, end() { decoder.finish(); this.writableEnded = true; } });
+        await handler(req, res);
+        const error = stream ? events.find(([event]) => event === 'error')?.[1] : res.body?.error;
+        assert.equal(error?.code, code);
+        assert.equal(stream ? error.status : res.statusCode, status);
+        assert.doesNotMatch(error.message, /private provider detail/);
+        t.mock.restoreAll();
+    }
 });
 
 test('the chat HTTP endpoint preserves provider deltas and reports final attribution and completion', async t => {

@@ -660,3 +660,8 @@ body #memory-manager-btn-clear:hover {
 .clarification-actions button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
 .clarification-actions button:disabled { opacity:.6; }
 .clarification-option-detail { display:block; margin-top:2px; color:var(--ui-text-muted); font-size:.85em; }
+
+@media (hover: hover) {
+    .message-edit-button { opacity: 0; pointer-events: none; }
+    .chat-bubble-user:hover .message-edit-button, .message-edit-button:focus { opacity: 1; pointer-events: auto; }
+}

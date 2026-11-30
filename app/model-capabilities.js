@@ -1,6 +1,6 @@
 // Model capacities are architectural limits, not account quotas. Account quotas live on the server.
 const groq = (maxCompletionTokens, reasoning = 'effort') => ({ provider: 'groq', contextWindow: 131072, maxCompletionTokens, reasoning, reasoningIncludedInCompletion: true, tokensPerSecond: 350 });
-const gemini = (reasoning = 'budget') => ({ provider: 'gemini', contextWindow: 1048576, maxCompletionTokens: 65536, reasoning, reasoningIncludedInCompletion: true, tokensPerSecond: 200 });
+const gemini = (reasoning = 'budget') => ({ provider: 'gemini', contextWindow: 1048576, maxCompletionTokens: 65536, separateInputLimit: true, reasoning, reasoningIncludedInCompletion: true, tokensPerSecond: 200 });
 export const MODEL_CAPABILITIES = Object.freeze({
     'openai/gpt-oss-120b': { ...groq(65536), tokensPerSecond: 500, minimumReasoningTokens: 128 },
     'openai/gpt-oss-20b': { ...groq(65536), tokensPerSecond: 1000, minimumReasoningTokens: 128 },
@@ -14,12 +14,14 @@ export const MODEL_CAPABILITIES = Object.freeze({
     'gemini-2.5-pro': { ...gemini(), minimumReasoningTokens: 128 },
     'gemini-2.0-flash': { ...gemini('none'), maxCompletionTokens: 8192 },
     'gemini-1.5-flash': { ...gemini('none'), maxCompletionTokens: 8192 },
-    ...Object.fromEntries(['gemini-3.5-flash', 'gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-4-hydrogen'].map(model => [model, gemini('level')]))
+    ...Object.fromEntries(['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-flash-latest'].map(model => [model, gemini('level')])),
+    'gemini-4-hydrogen': { ...gemini('level'), separateInputLimit: false }
 });
 
 export function canonicalModel(model = '') {
     const name = String(model).trim().toLowerCase().replace(/^models\//, '');
     if (/^gpt-oss-(?:120|20)b$/.test(name)) return `openai/${name}`;
+    if (name === 'openai/safety-gpt-oss-20b' || name === 'safety-gpt-oss-20b') return 'openai/gpt-oss-safeguard-20b';
     if (/^(?:qwen\/)?qwen-?3\.8-27b$/.test(name)) return 'qwen/qwen3.8-27b';
     return name;
 }

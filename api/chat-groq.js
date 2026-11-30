@@ -3,7 +3,7 @@ import { normalizeUsage } from './_lib/provider-transport.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
 import { classifyCompletion } from '../app/response-completion.js';
 import { orderQualityCandidates, ORGANIZATION_GUIDANCE, qualityContext } from '../app/quality-policy.js';
-import { visionFailurePayload, normalizeGeminiGenerationConfig, describeUpstreamFailure, upstreamAttemptSummary } from './_lib/model-failure.js';
+import { chatFailurePayload, visionFailurePayload, normalizeGeminiGenerationConfig, describeUpstreamFailure, upstreamAttemptSummary } from './_lib/model-failure.js';
 import { personProfileReply } from './_lib/person-profile.js';
 import { personPhotoQuery } from '../app/person-photo-query.js';
 import { publicAnswer, createAnswerFilter } from './_lib/answer-visibility.js';
@@ -1441,7 +1441,7 @@ async function handler(req, res) {
             const imagesToPass = Array.isArray(images)
                 ? images
                 : (Array.isArray(grounding?.images) ? grounding.images : undefined);
-            const firstPass = await runModelWithFallback(firstPrompt, lengthPolicy, preferences?.selectedModel || null, imagesToPass, {
+            const firstModelOptions = {
                 systemPrompt,
                 userMessage: routingMessage || effectiveMessage,
                 routingMessage,
@@ -1478,7 +1478,8 @@ async function handler(req, res) {
                     customGroqKey,
                     customGeminiKey
                 })
-            });
+            };
+            const firstPass = await runModelWithFallback(firstPrompt, lengthPolicy, preferences?.selectedModel || null, imagesToPass, firstModelOptions);
             timing.modelMs += Date.now() - modelStartedAt;
 
             if (safetyPromise) {
@@ -1500,8 +1501,9 @@ async function handler(req, res) {
                 }
             }
             if (!firstPass.ok) {
-                return res.status(503).json({
+                return res.status(firstPass.httpStatus || 503).json({
                     success: false,
+                    requestId,
                     error: {
                         code: firstPass.payload?.code || firstPass.payload?.intent || 'service_unavailable',
                         message: firstPass.payload?.response || 'The AI service is unavailable.'
@@ -1511,6 +1513,7 @@ async function handler(req, res) {
             }
 
             let selectedPass = firstPass;
+            let continuationInput = { prompt: firstPrompt, images: imagesToPass, options: firstModelOptions };
             let liveRag = preloadedLiveRag;
             const escalation = isAttachmentGrounding
                 ? { escalate: false, reason: 'attachment_grounded_direct' }
@@ -1571,7 +1574,7 @@ async function handler(req, res) {
                         });
                     const secondStartedAt = Date.now();
                     allowGenerationAttempts(6);
-                    const secondPass = await runModelWithFallback(secondPrompt, lengthPolicy, preferences?.selectedModel || null, undefined, {
+                    const secondModelOptions = {
                         systemPrompt,
                         userMessage: effectiveMessage,
                         effectiveMessage,
@@ -1581,14 +1584,24 @@ async function handler(req, res) {
                         structuredMessages: secondStructured,
                         customGroqKey,
                         customGeminiKey
-                    });
+                    };
+                    const secondPass = await runModelWithFallback(secondPrompt, lengthPolicy, preferences?.selectedModel || null, undefined, secondModelOptions);
                     timing.modelMs += Date.now() - secondStartedAt;
                     if (secondPass.ok) {
                         selectedPass = secondPass;
+                        continuationInput = { prompt: secondPrompt, options: secondModelOptions };
                     }
                 }
             }
 
+            if (selectedPass.completionStatus === 'output_limit' && !selectedPass.parsedResponse.action &&
+                !isInternalSummary && !['chat_title', 'internal_summary'].includes(intent)) {
+                const continuationStartedAt = Date.now();
+                const { prompt, images, options } = continuationInput;
+                const resumed = await continueLimitedAnswer(selectedPass, selectedPass.parsedResponse.response, prompt, lengthPolicy, images, options);
+                if (resumed.continuation) selectedPass = { ...resumed, parsedResponse: { ...selectedPass.parsedResponse, response: resumed.text } };
+                timing.modelMs += Date.now() - continuationStartedAt;
+            }
             let finalParsed = isAttachmentGrounding || selectedPass.completionStatus
                 ? selectedPass.parsedResponse
                 : enforceLiveAnswerStyle(selectedPass.parsedResponse, routingMessage, liveRag.sources, {
@@ -1710,6 +1723,7 @@ async function handler(req, res) {
                 upstreamAttempts: selectedPass.upstreamAttempts,
                 completionStatus: respondingPass.completionStatus || 'complete',
                 finishReason: respondingPass.finishReason,
+                continuation: respondingPass.continuation,
                 usage: respondingPass.usage,
                 routing: {
                     mode: CHAT_ROUTER_MODE,
@@ -2070,6 +2084,32 @@ async function handler(req, res) {
         return next;
     }
 
+    async function continueLimitedAnswer(answer, initialText, prompt, lengthPolicy, images, options, onStatus = () => {}, onDelta = () => {}) {
+        let result = { ...answer, text: initialText };
+        const owner = { provider: answer.provider, model: answer.modelUsed };
+        while (result.completionStatus === 'output_limit' && result.text?.trim() && allowAnswerContinuation()) {
+            onStatus();
+            const original = options.structuredMessages?.length ? options.structuredMessages : [{ role: 'user', content: prompt }];
+            const messages = [...original,
+                { role: 'assistant', content: result.text.slice(-12000) },
+                { role: 'user', content: 'Resume the answer exactly where its last fragment ends. Output only the missing continuation, preserving any needed whitespace and completing open math, code or table syntax. Do not repeat the previous text or restart the answer.' }];
+            const resumed = await streamModelWithFallback(prompt, lengthPolicy, () => {}, owner.model, images, {
+                ...options, continuationOf: owner, structuredMessages: messages, prepareGroqContext: undefined,
+                onModelContent: undefined, onReset: undefined
+            }).catch(() => null);
+            if (currentRequestSignal()?.aborted || !resumed?.ok || resumed.completionStatus === 'safety') break;
+            const tail = continuationSuffix(result.text, resumed.text);
+            if (!tail.trim()) break;
+            onDelta(tail);
+            const nextUsage = currentRequestCompletion()?.usage;
+            const usage = result.usage && nextUsage ? Object.fromEntries(['inputTokens', 'outputTokens', 'reasoningTokens', 'totalTokens']
+                .map(name => [name, result.usage[name] + nextUsage[name]])) : undefined;
+            result = { ...result, text: result.text + tail, finishReason: resumed.finishReason, completionStatus: resumed.completionStatus,
+                truncated: resumed.truncated, usage, continuation: owner };
+        }
+        return result;
+    }
+
     async function handleStreamingChatRequest(res, options = {}) {
         const {
             requestId,
@@ -2257,36 +2297,20 @@ async function handler(req, res) {
                 }
             };
             let streamResult = await streamModelWithFallback(effectivePrompt, lengthPolicy, publishDelta, selectedModel, streamImages, streamOptions);
-            let continuation;
-            if (streamResult.completionStatus === 'output_limit' && streamedText.trim() && allowAnswerContinuation()) {
-                writeSse(res, 'status', { state: 'GENERATING', label: 'Continuing the answer…' });
-                const firstUsage = currentRequestCompletion()?.usage;
-                streamResult.usage = firstUsage;
-                const guidance = 'Resume the answer exactly where its last fragment ends. Output only the missing continuation, preserving any needed whitespace and completing open math, code or table syntax. Do not repeat the previous text or restart the answer.';
-                const messages = [...(streamOptions.structuredMessages || [{ role: 'user', content: effectivePrompt }]),
-                    { role: 'assistant', content: streamedText.slice(-12000) }, { role: 'user', content: guidance }];
-                const resumed = await streamModelWithFallback(effectivePrompt, lengthPolicy, () => {}, streamResult.modelUsed, streamImages, {
-                    ...streamOptions, structuredMessages: messages, prepareGroqContext: undefined,
-                    onModelContent: undefined, onReset: undefined
-                }).catch(() => null);
-                const tail = resumed?.ok && resumed.completionStatus !== 'safety' ? continuationSuffix(streamedText, resumed.text) : '';
-                if (tail.trim()) {
-                    publishDelta(tail);
-                    const nextUsage = currentRequestCompletion()?.usage;
-                    const usage = firstUsage && nextUsage ? Object.fromEntries(
-                        ['inputTokens', 'outputTokens', 'reasoningTokens', 'totalTokens'].map(name => [name, firstUsage[name] + nextUsage[name]])
-                    ) : undefined;
-                    continuation = { provider: resumed.provider, model: resumed.modelUsed };
-                    streamResult = { ...streamResult, text: streamedText, finishReason: resumed.finishReason,
-                        completionStatus: resumed.completionStatus, truncated: resumed.truncated, usage };
-                }
+            if (streamResult.completionStatus === 'output_limit') {
+                streamResult = await continueLimitedAnswer({ ...streamResult, usage: currentRequestCompletion()?.usage }, streamedText,
+                    effectivePrompt, lengthPolicy, streamImages, streamOptions,
+                    () => writeSse(res, 'status', { state: 'GENERATING', label: 'Continuing the answer…' }), publishDelta);
             }
+            const continuation = streamResult.continuation;
             timing.modelMs += Date.now() - modelStartedAt;
 
             if (!streamResult.ok) {
                 writeSse(res, 'error', {
                     code: streamResult.payload?.code || streamResult.payload?.intent || 'service_unavailable',
-                    message: streamResult.payload?.response || 'The AI service is unavailable.'
+                    message: streamResult.payload?.response || 'The AI service is unavailable.',
+                    status: streamResult.httpStatus || 503,
+                    requestId
                 });
                 return res.end();
             }
@@ -3348,30 +3372,7 @@ async function handler(req, res) {
         const effectiveGroq = String(options?.customGroqKey || '').trim();
         const effectiveGemini = String(options?.customGeminiKey || '').trim();
         const hasKeys = hasAnyConfiguredKeys({ customGroqKey: effectiveGroq, customGeminiKey: effectiveGemini });
-        if (!hasKeys) {
-            return {
-                ok: false,
-                payload: {
-                    code: 'missing_credentials',
-                    intent: 'missing_credentials',
-                    response: 'AI chat requires a Groq or Gemini API key. Add GROQ_API_KEY or GEMINI_API_KEY to your .env file to enable AI responses.',
-                    action: null,
-                    provider: 'none'
-                }
-            };
-        }
-
-        return {
-            ok: false,
-            payload: {
-                code: 'service_unavailable',
-                intent: 'service_unavailable',
-                response: 'The AI service is temporarily unavailable right now. Please try again shortly.',
-                action: null,
-                upstreamAttempts: upstreamAttemptSummary(failures),
-                provider: 'none'
-            }
-        };
+        return { ok: false, ...chatFailurePayload(hasKeys, failures) };
     }
 
     function providerJsonAnswer(provider, modelUsed, data, visionModel) {
@@ -3491,9 +3492,10 @@ async function handler(req, res) {
                 ? getPreferredGroqVisionCandidates(groqConfiguredModel, userSelectedModel)
                 : [];
             const groqTextCandidates = getPreferredGroqCandidates(groqConfiguredModel, { preferSpeed: speedPreferred, tier: routingTier, userSelectedModel, isReasoningQuery });
-            const groqCandidates = hasImages
+            const groqCandidates = (hasImages
                 ? (hasExtractedImageText ? [...new Set([...groqVisionCandidates, ...groqTextCandidates])] : groqVisionCandidates)
-                : orderQualityCandidates(groqTextCandidates, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel);
+                : orderQualityCandidates(groqTextCandidates, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel))
+                .filter(model => !options.continuationOf || model === options.continuationOf.model);
             if (hasImages && hasExtractedImageText) {
                 attemptsRemaining = Math.max(attemptsRemaining, 2);
             }
@@ -3551,7 +3553,8 @@ async function handler(req, res) {
                 ? getPreferredGeminiVisionCandidates(geminiConfiguredModel, userSelectedModel, { visionLane })
                 : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { preferSpeed: speedPreferred, tier: routingTier });
             const availableGemini = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
-            const geminiCandidates = hasImages ? availableGemini : orderQualityCandidates(availableGemini, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel);
+            const geminiCandidates = (hasImages ? availableGemini : orderQualityCandidates(availableGemini, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel))
+                .filter(model => !options.continuationOf || model === options.continuationOf.model);
 
             let geminiAttempts = 0;
             let geminiModelMisses = 0;
@@ -3613,7 +3616,8 @@ async function handler(req, res) {
             return null;
         };
 
-        const streamFns = providerOrder.order.map(provider => provider === 'gemini' ? tryStreamGemini : tryStreamGroq);
+        const streamFns = providerOrder.order.filter(provider => !options.continuationOf || provider === options.continuationOf.provider)
+            .map(provider => provider === 'gemini' ? tryStreamGemini : tryStreamGroq);
 
         let streamAttemptIndex = 0;
         for (const fn of streamFns) {
@@ -3626,7 +3630,7 @@ async function handler(req, res) {
             streamAttemptIndex++;
         }
 
-        if (hasImages && hasGemini && !isExplicitGroqStream && !failures.some(f => [429, 401, 403].includes(f?.status || f?.upstream?.status))) {
+        if (!options.continuationOf && hasImages && hasGemini && !isExplicitGroqStream && !failures.some(f => [429, 401, 403].includes(f?.status || f?.upstream?.status))) {
             streamProviderLimits.gemini += 1;
             attemptsRemaining += 1;
             allowGenerationAttempts(triedGeminiStreamModels.size + 2);
@@ -3643,28 +3647,7 @@ async function handler(req, res) {
         const effectiveGroq = String(options?.customGroqKey || '').trim();
         const effectiveGemini = String(options?.customGeminiKey || '').trim();
         const hasKeys = hasAnyConfiguredKeys({ customGroqKey: effectiveGroq, customGeminiKey: effectiveGemini });
-        if (!hasKeys) {
-            return {
-                ok: false,
-                payload: {
-                    code: 'missing_credentials',
-                    intent: 'missing_credentials',
-                    response: 'AI chat requires a Groq or Gemini API key. Add GROQ_API_KEY or GEMINI_API_KEY to your .env file to enable AI responses.',
-                    action: null
-                }
-            };
-        }
-
-        return {
-            ok: false,
-            payload: {
-                code: 'service_unavailable',
-                intent: 'service_unavailable',
-                response: 'The AI service is temporarily unavailable right now. Please try again shortly.',
-                action: null,
-                upstreamAttempts: upstreamAttemptSummary(failures)
-            }
-        };
+        return { ok: false, ...chatFailurePayload(hasKeys, failures) };
     }
 
     async function streamGroqModel({ apiKey, model, prompt, images = [], temperature, maxTokens, timeoutMs, onDelta, options = {} }) {

@@ -41,6 +41,31 @@ graph TD
 
 ## 2. Model Inventory & Capabilities
 
+### Synchronous answer output ceilings
+
+Chat, vision answers, and research synthesis request the chosen model's completion ceiling by default. Configured or observed quotas and shared context can lower it. The existing Vercel request deadline still applies. Router, OCR transcription, moderation, and review calls use their task budgets.
+
+| Provider | Model IDs | Maximum output tokens |
+| --- | --- | ---: |
+| GroqCloud | `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `openai/gpt-oss-safeguard-20b` | 65,536 |
+| GroqCloud | `qwen/qwen3.8-27b` | 16,384 |
+| Gemini | `gemini-4-hydrogen` | 65,536 |
+| Gemini | `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash` | 65,536 |
+| Gemini | `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` | 65,536 |
+
+Legacy IDs still configured in the app carry the following registry values. The provider determines whether they can still serve requests.
+
+| Provider | Model IDs | Registry ceiling |
+| --- | --- | ---: |
+| GroqCloud | `qwen-2.5-coder-32b`, `deepseek-r1-distill-qwen-32b` | 16,384 |
+| GroqCloud | `gemma2-9b-it` | 8,192 |
+| Gemini | `gemini-3.7-flash`, `gemini-flash-latest` | 65,536 |
+| Gemini | `gemini-2.0-flash`, `gemini-1.5-flash` | 8,192 |
+
+Source references are the [GroqCloud model catalog](https://console.groq.com/docs/models) and the [Gemini model catalog](https://aistudio.google.com/docs/models). Availability and alias targets can change at the provider. Gemini 4 Hydrogen supports up to 1,048,576 shared tokens in Google's separate long-decode workflow. JARVIS uses the synchronous API. [Gemini 4 Hydrogen](https://aistudio.google.com/docs/models/gemini-4-hydrogen) · [Long decode](https://aistudio.google.com/docs/long-decode)
+
+For a model outside the registry, specify `models.<model-id>.capabilities.maxCompletionTokens` and `contextWindow` in `JARVIS_TOKEN_BUDGET_CONFIG`. Set `JARVIS_ANSWER_INFERENCE_MODE=managed` to use the previous forecast budgets.
+
 ### ⚡ Text, Reasoning & Tool Use Models (Groq LPU)
 
 | Model Name | Parameter Size | Provider | Primary Use Case | Output Speed |

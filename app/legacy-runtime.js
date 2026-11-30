@@ -4842,6 +4842,7 @@ async function streamChatCompletion(payload, options = {}) {
             const errCode = String(event.data?.code || 'service_unavailable');
             const err = new Error(errMsg);
             err.code = errCode;
+            err.status = Number(event.data?.status) || 0;
             err.assistantMessageId = assistantMessageId;
             try { reader.cancel().catch(() => {}); } catch (_) {}
             throw err;
@@ -5493,12 +5494,11 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         };
         if (window.JarvisApi.isPayloadTooLarge(error)) return payloadFailure();
 
-        const isPermanentProviderFailure = (err) =>
+        const isServerHandledFailure = (err) =>
             err?.code === 'missing_credentials' ||
             err?.code === 'service_unavailable' ||
-            err?.status === 503 ||
-            err?.status === 502 ||
-            err?.status === 504 ||
+            ['rate_limited', 'quota_exhausted', 'context_exceeded'].includes(err?.code) ||
+            [429, 502, 503, 504].includes(err?.status) ||
             /temporarily unavailable|missing credentials|service_unavailable|configure your api key/i.test(String(err?.message || ''));
 
         if (error?.code === 'dlp_violation' || error?.data?.code === 'dlp_violation' || error?.data?.error?.code === 'dlp_violation') {
@@ -5516,12 +5516,12 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             };
         }
 
-        if (isPermanentProviderFailure(error)) {
+        if (isServerHandledFailure(error)) {
             window.__jarvisServiceUnavailable = true;
         }
 
         // Direct API Fallback: Only for eligible transient errors (never for missing credentials or service unavailable)
-        if (requestOptions?.stream === true && requestPayload && !isAbortError(error) && !isPermanentProviderFailure(error)) {
+        if (requestOptions?.stream === true && requestPayload && !isAbortError(error) && !isServerHandledFailure(error)) {
             try {
                 console.warn('[askGeminiAI] Stream failed, attempting direct non-streaming API fetch fallback for transient error:', error?.message || error);
                 const safePostJson = window.JarvisApi?.postJson || (async (url, body, opts) => {
@@ -5597,7 +5597,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 assistantMessageId: targetMessageId
             };
         }
-        if (requestOptions?.fastExplainer !== true) {
+        if (requestOptions?.fastExplainer !== true && requestPayload?.webMode !== 'off') {
             const searchFallback = await buildSearchFallbackAnswer(normalizedUserMessage || userMessage); 
             if (searchFallback) { 
                 if (targetMessageId) {
@@ -5737,7 +5737,16 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             };
         }
 
-        const softFallback = await buildUniversalSoftFallback(normalizedUserMessage || userMessage);
+        const serviceMessages = {
+            rate_limited: 'The available AI providers are at their request limit. Please try again shortly.',
+            quota_exhausted: 'The available AI provider quota is exhausted. Please try again after it resets.',
+            context_exceeded: 'This conversation exceeds the available models’ context windows. Start a new chat or shorten the input.',
+            timeout: 'The AI service timed out before an answer was available. Please retry your message.',
+            service_unavailable: 'The AI service is temporarily unavailable. Please retry your message shortly.'
+        };
+        const serviceCode = Object.hasOwn(serviceMessages, error?.code) ? error.code
+            : ({ 429: 'rate_limited', 502: 'service_unavailable', 503: 'service_unavailable', 504: 'timeout' })[error?.status];
+        const softFallback = serviceCode ? serviceMessages[serviceCode] : await buildUniversalSoftFallback(normalizedUserMessage || userMessage);
         if (!isStudyCommand(normalizedUserMessage || userMessage) && !/\bstudy\s+plan\b/i.test(String(normalizedUserMessage || userMessage || '')) && isLikelyLocationOrTravelQuery(normalizedUserMessage || userMessage)) { 
             showFailureFallbackCard(normalizedUserMessage || userMessage, { reason: fallbackReason }); 
         } 
@@ -5753,7 +5762,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         return { 
             response: softFallback,
             fallbackReason,
-            intent: 'soft_fallback',
+            intent: serviceCode || 'soft_fallback',
             assistantMessageId: targetMessageId
         }; 
     } finally {
@@ -10716,7 +10725,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     <div class="chat-bubble-user text-white relative group">
                         ${displayText.trim() ? `<p class="text-sm font-medium">${formattedText}</p>` : ''}
                         ${attachmentHtml}
-                        <button ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { editMessage(this) })} data-message="${encodeURIComponent(displayText)}" class="hidden group-hover:flex absolute -top-2 -right-2 bg-blue-500 text-white rounded-full w-6 h-6 text-xs hover:bg-blue-600 transition-all shadow-lg items-center justify-center" title="Edit message">&#9998;</button>
+                        <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { editMessage(this) })} data-message="${encodeURIComponent(displayText)}" class="message-edit-button flex absolute -top-2 -right-2 bg-blue-500 text-white rounded-full w-6 h-6 text-xs hover:bg-blue-600 transition-all shadow-lg items-center justify-center" aria-label="Edit message" title="Edit message">&#9998;</button>
                     </div>
                 `;
             } else {
@@ -26943,6 +26952,24 @@ async function editMessage(button) {
     if (nextText === currentText.trim()) return;
 
     const userRow = button.closest('[data-role=\"user\"]');
+    const session = getActiveChatSession();
+    if (!userRow || !session) return;
+    const originalTurnId = userRow.dataset.turnId;
+    const userRows = [...userRow.parentElement.querySelectorAll('.chat-row[data-role="user"]')];
+    const storedUser = session.messages.filter(item => item.role === 'user')[userRows.indexOf(userRow)];
+    const originalIndex = originalTurnId
+        ? session.messages.findIndex(item => item.role === 'user' && item.turnId === originalTurnId)
+        : session.messages.indexOf(storedUser);
+    if (originalIndex < 0) return;
+
+    stopActiveGeneration('edit_message');
+    const attachments = session.messages[originalIndex].attachments;
+    const removed = session.messages.splice(originalIndex);
+    for (const item of removed) if (item.turnId) conversationTurns.delete(item.turnId);
+    conversationHistory = buildHistoryFromChatSession(session);
+    conversationContext = session.messages.map(item => ({ role: item.role, text: item.text, turnId: item.turnId || '' }));
+    restoreConversationEngineForSession(session);
+    chatHistory = session.messages.map(item => ({ text: item.text, isUser: item.role === 'user' }));
     const textNode = userRow?.querySelector('.chat-bubble-user p');
     if (textNode) {
         textNode.innerHTML = escapeHtml(nextText).replace(/\n/g, '<br>');
@@ -26951,7 +26978,10 @@ async function editMessage(button) {
     setLastVisibleUserMessage(nextText);
     const turn = createConversationTurn(nextText, nextText, 'edited');
     const previousRenderContext = beginResponseRenderContext(turn);
-    if (userRow) userRow.dataset.turnId = turn.id;
+    userRow.dataset.turnId = turn.id;
+    recordActiveChatMessage('user', nextText, turn.id, { attachments });
+    chatHistory.push({ text: nextText, isUser: true });
+    saveConversationHistory();
 
     // ChatGPT-like behavior: regenerate from this edited turn by removing following turns.
     if (userRow) {
@@ -27112,7 +27142,7 @@ function hydrateSessionMessagesFromHistory(session, legacyHistory = []) {
                 const turnId = String(msg.turnId || '').trim();
                 const match = allHistory.find(h => {
                     if (!h?.ai || !String(h.ai).trim()) return false;
-                    if (turnId && h.turnId === turnId) return true;
+                    if (turnId) return h.turnId === turnId;
                     const hUser = String(h.user || '').trim().toLowerCase().replace(/\s+/g, ' ');
                     if (userText && hUser && (hUser === userText || hUser.includes(userText) || userText.includes(hUser))) return true;
                     return false;

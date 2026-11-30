@@ -272,3 +272,63 @@ for (const [name, status] of [['clean EOF', 'interrupted'], ['output limit', 'ou
         expect(sends).toBe(2);
     });
 }
+
+test('Edit message moves focus before hiding the dialog and persists the revised branch', async ({ page }) => {
+    const warnings = [];
+    page.on('console', message => { if (/Blocked aria-hidden/.test(message.text())) warnings.push(message.text()); });
+    await page.route('**/api/chat-groq', route => {
+        const request = route.request().postDataJSON();
+        const response = request?.message.includes('revised') ? 'Revised answer.' : 'Original fixture answer.';
+        return route.fulfill({ json: { response, provider: 'groq', modelUsed: 'openai/gpt-oss-120b', completionStatus: 'complete' } });
+    });
+    const composer = page.locator('#text-input');
+    await composer.fill('Explain the original historical question.');
+    await composer.press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toHaveText('Original fixture answer.');
+    const edit = page.getByRole('button', { name: 'Edit message', exact: true });
+    await edit.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Edit message' });
+    await expect(dialog.getByRole('textbox')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(edit).toBeFocused();
+    await page.keyboard.press('Enter');
+    await dialog.getByRole('textbox').fill('Explain the revised historical question.');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('.assistant-message-text').last()).toHaveText('Revised answer.');
+    const messages = [['user', 'Explain the revised historical question.'], ['assistant', 'Revised answer.']];
+    await expect.poll(() => page.evaluate(() => window.getActiveChatSession().messages.map(item => [item.role, item.text]))).toEqual(messages);
+    const id = await page.evaluate(() => { window.JarvisPersistence.flush(); return window.getActiveChatSession().id; });
+    await expect.poll(() => page.evaluate(async id => (await window.JarvisWorkspaceDurability.workspaceDb.loadAllSessions())
+        .find(item => item.id === id)?.messages.map(item => [item.role, item.text]), id)).toEqual(messages);
+    await page.reload();
+    await page.waitForFunction(() => window.__jarvisModernReady);
+    await page.evaluate(async id => { await window.hydrateDurableSessionsFromIndexedDb(); await window.restoreChatSession(id); }, id);
+    await expect(page.locator('.chat-row[data-role="user"]')).toHaveText(/Explain the revised historical question/);
+    await expect(page.locator('.assistant-message-text').last()).toHaveText('Revised answer.');
+    expect(warnings).toEqual([]);
+});
+
+test('a chat 503 displays an honest failure, skips web fallback when off, and allows retry', async ({ page }) => {
+    let attempts = 0, searches = 0;
+    await page.route('**/api/search', route => { searches++; return route.fulfill({ status: 503 }); });
+    await page.route('**/api/chat-groq', route => {
+        if (route.request().postDataJSON()?.intent === 'chat_title') return route.fulfill({ json: { response: 'History' } });
+        if (++attempts === 1) return route.fulfill({ status: 503, json: { success: false, error: { code: 'service_unavailable' } } });
+        return route.fulfill({ json: { response: 'Recovered answer.', provider: 'groq', completionStatus: 'complete' } });
+    });
+    const composer = page.locator('#text-input');
+    await composer.fill('Explain the role of merchant convoys in World War I.');
+    await composer.press('Enter');
+    const answer = page.locator('.assistant-message-text').last();
+    await expect(answer).toContainText('The AI service is temporarily unavailable.');
+    await expect(page.locator('#send-message-btn')).not.toHaveClass(/composer-send-stop/);
+    expect(attempts).toBe(1);
+    expect(searches).toBe(0);
+    await page.getByRole('button', { name: 'More actions', exact: true }).last().click();
+    await page.getByRole('menuitem', { name: 'Regenerate' }).click();
+    await expect(answer).toHaveText('Recovered answer.');
+    expect(attempts).toBe(2);
+    expect(searches).toBe(0);
+});

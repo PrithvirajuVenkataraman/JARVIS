@@ -12,7 +12,7 @@ import { validateRoutingDecision, minimalDeterministicFallbackRoute } from '../a
 import { __test as chat } from '../api/chat-groq.js';
 
 let saved;
-const envNames = ['JARVIS_TOKEN_BUDGET_CONFIG', 'JARVIS_BUDGET_LOGS', 'GROQ_API_KEYS', 'GROQ_API_KEY', 'GEMINI_API_KEY', 'JARVIS_QUOTA_COORDINATION'];
+const envNames = ['JARVIS_TOKEN_BUDGET_CONFIG', 'JARVIS_ANSWER_INFERENCE_MODE', 'JARVIS_BUDGET_LOGS', 'GROQ_API_KEYS', 'GROQ_API_KEY', 'GEMINI_API_KEY', 'JARVIS_QUOTA_COORDINATION'];
 beforeEach(() => { saved = Object.fromEntries(envNames.map(name => [name, process.env[name]])); for (const name of envNames) delete process.env[name]; process.env.JARVIS_BUDGET_LOGS = 'false'; resetTokenBudgetState(); });
 afterEach(() => { for (const name of envNames) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; } resetTokenBudgetState(); });
 const configure = value => { process.env.JARVIS_TOKEN_BUDGET_CONFIG = JSON.stringify(value); };
@@ -221,13 +221,65 @@ test('transport replaces maximum requests with a dynamic cap and reconciles actu
     assert.equal(m.status().outputTokens, 150); assert.equal(m.status().reasoningTokens, 50);
 });
 
+test('answer requests send each model ceiling while auxiliary requests and managed mode retain their budgets', async () => {
+    const fixtures = [
+        ['groq', 'openai/gpt-oss-120b', 65536], ['groq', 'openai/gpt-oss-20b', 65536],
+        ['groq', 'qwen-3.8-27b', 16384], ['groq', 'openai/safety-gpt-oss-20b', 65536],
+        ['gemini', 'gemini-4-hydrogen', 65536], ['gemini', 'gemini-3.8-flash', 65536],
+        ['gemini', 'gemini-2.5-flash', 65536], ['gemini', 'gemini-flash-latest', 65536],
+        ['gemini', 'gemini-2.0-flash', 8192]
+    ];
+    const send = async (provider, model, purpose, scope = {}) => {
+        const groq = provider === 'groq';
+        const endpoint = groq ? url : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+        const body = groq ? payload({ model, max_tokens: 700 }) : { contents: [{ parts: [{ text: 'Geometry problem' }] }], generationConfig: { maxOutputTokens: 700 } };
+        let sent;
+        const response = await fetchWithTokenBudget(endpoint, { ...request(body), jarvisBudget: { purpose } }, { profile: { complexity: 'instant', ...scope } }, async (_url, init) => {
+            sent = JSON.parse(init.body);
+            return groq ? success() : Response.json({ candidates: [{ content: { parts: [{ text: 'Answer' }] }, finishReason: 'STOP' }] });
+        }, manager());
+        assert.equal(response.status, 200);
+        return sent;
+    };
+    for (const [provider, model, ceiling] of fixtures) {
+        const sent = await send(provider, model, 'answer');
+        assert.equal(sent.max_completion_tokens ?? sent.generationConfig.maxOutputTokens, ceiling, model);
+    }
+    const extraction = await send('gemini', 'gemini-2.5-flash', 'extraction', { inferenceMode: 'maximum' });
+    assert.equal(extraction.generationConfig.maxOutputTokens, 384);
+    process.env.JARVIS_ANSWER_INFERENCE_MODE = 'managed';
+    const managed = await send('gemini', 'gemini-2.5-flash', 'answer');
+    assert.deepEqual(managed.generationConfig, extraction.generationConfig);
+});
+
+test('maximum uses shared context and quota headroom, and accepts explicit custom model ceilings', async () => {
+    const profile = { inferenceMode: 'maximum' };
+    const m = manager();
+    assert.equal((await reserve(m, { profile, inputTokens: 130000 })).plan.completionTokens, 1072);
+    assert.equal((await reserve(m, { profile, provider: 'gemini', model: 'gemini-4-hydrogen', inputTokens: 1048000 })).plan.completionTokens, 576);
+    assert.equal((await reserve(m, { profile, provider: 'gemini', model: 'gemini-3.8-flash', inputTokens: 1048000 })).plan.completionTokens, 65536);
+    configure({ providers: { groq: { limits: { tpm: 6000 } } }, models: { 'custom-answer': { capabilities: { contextWindow: 32768, maxCompletionTokens: 12345 } } } });
+    const custom = { profile, model: 'custom-answer', inputTokens: 200 };
+    const first = await reserve(m, custom);
+    assert.equal(first.plan.completionTokens, 5800);
+    const second = await reserve(m, custom);
+    assert.equal(second.plan.completionTokens, 5600);
+    await m.settle(first, { usage: { inputTokens: 200, outputTokens: 1000, reasoningTokens: 0, totalTokens: 1200 } });
+    assert.equal((await reserve(m, custom)).plan.completionTokens, 4400);
+    configure({ models: { 'custom-answer': { capabilities: { contextWindow: 32768, maxCompletionTokens: 12345 } } } });
+    assert.equal((await reserve(manager(), custom)).plan.completionTokens, 12345);
+});
+
 test('an oversized Groq reservation is corrected once from provider quota evidence', async () => {
-    let calls = 0; const caps = [];
-    const response = await fetchWithTokenBudget(url, request(), {}, async (_url, init) => {
-        calls++; caps.push(JSON.parse(init.body).max_completion_tokens);
-        return calls === 1 ? Response.json({ error: { message: 'Request too large. TPM Limit 1200 Requested 2400' } }, { status: 413 }) : success();
-    }, manager());
-    assert.equal(response.status, 200); assert.equal(calls, 2); assert.ok(caps[1] < caps[0]);
+    for (const profile of [{}, { purpose: 'answer' }]) {
+        const caps = [];
+        const response = await fetchWithTokenBudget(url, request(), { profile }, async (_url, init) => {
+            caps.push(JSON.parse(init.body).max_completion_tokens);
+            return caps.length === 1 ? Response.json({ error: { message: 'Request too large. TPM Limit 1200 Requested 65536' } }, { status: 413 }) : success();
+        }, manager());
+        assert.equal(response.status, 200); assert.equal(caps.length, 2); assert.ok(caps[1] < caps[0]);
+        if (profile.purpose) assert.equal(caps[0], 65536);
+    }
 });
 
 test('unused minute/day tokens can fund a smaller completion without an unnecessary Gemini fallback', async () => {

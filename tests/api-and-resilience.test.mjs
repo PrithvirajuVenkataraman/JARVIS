@@ -3210,12 +3210,11 @@ assert.ok(indexHtml.includes('targetRow.__streamFailed = true'),
     'Assistant row must be tagged with __streamFailed on stream error');
 console.log('  [PASS] 4.1 Assistant message bubble preserved in DOM upon stream failure (no blank screen)');
 
-// Immediate bypass of 20s retry for permanent provider failures
-assert.ok(indexHtml.includes('isPermanentProviderFailure(error)'),
-    'askGeminiAI must identify permanent provider failures');
+// The browser 503 regression verifies that the client does not automatically
+// resend a turn after the server has exhausted its provider fallback.
 assert.ok(indexHtml.includes('timeoutMs: 4000'), 'Eligible transient error retry must be capped at 4000ms (down from 20000ms)');
 assert.ok(!indexHtml.includes('timeoutMs: 20000\n                    }'), 'askGeminiAI unstreamed retry must not use 20000ms timeout');
-console.log('  [PASS] 4.2 Zero 20s hangs: permanent failures bypass retry directly; transient retries capped at 4s');
+console.log('  [PASS] 4.2 Eligible transient retries have a 4s timeout');
 
 // Resilient Search Fallback with 3000ms synthesis timeout
 assert.ok(indexHtml.includes('const synthTimeout = setTimeout(() => synthController.abort(), 3000);'),

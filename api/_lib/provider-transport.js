@@ -1,4 +1,4 @@
-import { tokenBudgetManager, estimateGenerationInput, TokenBudgetError, getTokenBudgetConfig } from './token-budget.js';
+import { answerInferenceMode, tokenBudgetManager, estimateGenerationInput, TokenBudgetError, getTokenBudgetConfig } from './token-budget.js';
 import { classifyProviderFailure, failureMessage } from './provider-failure.js';
 import { classifyCompletion } from '../../app/response-completion.js';
 import { createSseDecoder } from '../../app/sse-decoder.js';
@@ -112,6 +112,8 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
     const request = generationRequest(input, init);
     if (!request) return rawFetch(input, init);
     const profile = { ...context.profile, ...init.jarvisBudget };
+    if (profile.purpose === 'answer') profile.inferenceMode ??= answerInferenceMode() === 'maximum' ? 'maximum' : 'managed';
+    else if (profile.purpose) profile.inferenceMode = 'managed';
     profile.responseRequirements = { ...context.profile?.responseRequirements, ...init.jarvisBudget?.responseRequirements };
     const deadlineAt = Math.min(context.deadlineAt || Date.now() + 52000, profile.deadlineAt || Infinity);
     const signal = AbortSignal.any([...(init.signal ? [init.signal] : []), AbortSignal.timeout(Math.max(1, deadlineAt - Date.now()))]);
@@ -129,7 +131,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
             signal.throwIfAborted();
             context.beforeDispatch?.();
             sent = true;
-            attempt({ status: 'dispatched', inferenceMode: receipt.plan.native ? 'native' : 'managed', inputTokens: receipt.plan.inputTokens, completionTokens: receipt.plan.completionTokens,
+            attempt({ status: 'dispatched', inferenceMode: receipt.plan.native ? 'native' : receipt.plan.maximum ? 'maximum' : 'managed', inputTokens: receipt.plan.inputTokens, completionTokens: receipt.plan.completionTokens,
                 reasoningTokens: receipt.plan.reasoningTokens, availableQuota: receipt.plan.availableQuota });
             const response = await abortable(rawFetch(input, { ...wireInit, signal, body: JSON.stringify(request.body) }), signal);
             const headers = new Headers(response.headers);
@@ -141,7 +143,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 attempt({ status: 'failed', reason: failure.category, retryAt: failure.retryAt });
                 context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', failure: failure.category });
                 if (failure.category === 'request_too_large' && failure.limit && correction === 0 && request.provider === 'groq') {
-                    if (receipt.plan.native) {
+                    if (receipt.plan.native || receipt.plan.maximum) {
                         const capacity = (failure.remaining ?? failure.limit) - receipt.plan.inputTokens;
                         if (capacity <= 0 || capacity >= (receipt.plan.completionTokens ?? Infinity)) return safeError(failure.category, response.status, failure);
                         profile.observedCompletionLimit = capacity;

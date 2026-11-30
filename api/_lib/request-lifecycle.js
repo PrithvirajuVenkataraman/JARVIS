@@ -101,9 +101,9 @@ export function allowGenerationAttempts(limit = 2) {
 
 export function allowAnswerContinuation() {
     const scope = requestScope.getStore();
-    if (!scope?.budget || scope.signal.aborted || scope.remainingMs() < 8000 || scope.budget.answerContinued ||
+    if (!scope?.budget || scope.signal.aborted || scope.remainingMs() < 8000 || (scope.budget.answerContinuations || 0) >= 2 ||
         scope.budget.generationAttempts >= 8) return false;
-    scope.budget.answerContinued = true;
+    scope.budget.answerContinuations = (scope.budget.answerContinuations || 0) + 1;
     scope.budget.answerContinuationLimit = scope.budget.generationAttempts + 1;
     scope.budget.maxGenerationAttempts = Math.max(scope.budget.maxGenerationAttempts, scope.budget.answerContinuationLimit);
     return true;

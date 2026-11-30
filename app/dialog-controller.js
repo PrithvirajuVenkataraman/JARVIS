@@ -31,20 +31,37 @@ export function installDialogController() {
         const next = stack.at(-1) || null;
         const changed = next !== current;
         restoreBackground();
-        for (const dialog of all) { dialog.setAttribute('aria-hidden', String(dialog !== next)); dialog.inert = dialog !== next; }
+        if (changed && !current) previousFocus = lastExternalFocus;
+        current = next;
+        // Expose the incoming dialog before moving focus. An enclosing dialog must
+        // stay exposed while it contains the active dialog.
+        for (const dialog of all) {
+            if (next && dialog.contains(next)) {
+                dialog.inert = false;
+                dialog.removeAttribute('aria-hidden');
+            }
+        }
+        if (next && (changed || !next.contains(document.activeElement))) {
+            const remembered = dialogFocus.get(next);
+            const target = remembered?.isConnected && next.contains(remembered) && visible(remembered) ? remembered : focusables(next)[0] || next;
+            if (target === next) next.tabIndex = -1;
+            target.focus({ preventScroll: true });
+        } else if (!next && changed) {
+            if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+            previousFocus = null;
+        }
+        for (const dialog of all) {
+            if (next && dialog.contains(next)) continue;
+            if (dialog.contains(document.activeElement)) document.activeElement.blur();
+            dialog.inert = true;
+            dialog.setAttribute('aria-hidden', 'true');
+        }
         for (const [index, dialog] of stack.entries()) {
             let root = dialog; while (root.parentElement && root.parentElement !== document.body) root = root.parentElement;
             const order = String(10000 + index * 10);
             if (root.style.zIndex !== order) root.style.zIndex = order;
         }
-        if (!next) {
-            current = null;
-            if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
-            previousFocus = null;
-            return;
-        }
-        if (!current) previousFocus = lastExternalFocus;
-        current = next;
+        if (!next) return;
         for (let node = next; node?.parentElement && node.parentElement !== document.documentElement; node = node.parentElement) {
             for (const sibling of node.parentElement.children) {
                 if (sibling !== node && !sibling.inert && !['SCRIPT', 'STYLE', 'LINK'].includes(sibling.tagName)) {
@@ -53,12 +70,6 @@ export function installDialogController() {
             }
         }
         next.setAttribute('aria-modal', 'true');
-        if (changed || !next.contains(document.activeElement)) {
-            const remembered = dialogFocus.get(next);
-            const target = remembered?.isConnected && next.contains(remembered) && visible(remembered) ? remembered : focusables(next)[0] || next;
-            if (target === next) next.tabIndex = -1;
-            target.focus({ preventScroll: true });
-        }
     };
     const observer = new MutationObserver(() => {
         if (!scheduled) { scheduled = true; requestAnimationFrame(sync); }
