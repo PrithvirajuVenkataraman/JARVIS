@@ -1056,7 +1056,7 @@ async function handler(req, res) {
                 sanitizedMessage = piiCheck.text;
             }
 
-            const requestedWebMode = String(preferences.webMode || req.body?.webMode || '').trim().toLowerCase();
+            const requestedWebMode = String(req.body?.webMode || preferences.webMode || '').trim().toLowerCase();
             const webSearchEnabled = requestedWebMode === 'on' || requestedWebMode === 'force' ||
                 (!requestedWebMode && Boolean(req.body?.isWebForced || preferences.isWebForced));
             // Fail closed: only an explicit ON/FORCE state from the Web Search control enables retrieval.
