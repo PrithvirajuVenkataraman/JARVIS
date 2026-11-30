@@ -75,6 +75,25 @@ test('Centralized LLM router validates strict JSON schema and rejects unregister
     assert.deepEqual(checked.decision.requiredTools, ['web_search', 'code_interpreter']);
     assert.equal(checked.decision.slots.make, 'BYD');
     assert.equal(checked.decision.slots.model, 'Seal');
+
+    // Missing Web Search mode is OFF. The model cannot enable retrieval by itself.
+    const defaultOff = validateRoutingDecision({
+        intent: 'current information lookup',
+        strategy: 'live_web',
+        answerScope: 'overview',
+        requiredTools: ['web_search', 'web_fetch', 'verify'],
+        retrievalRequired: true
+    }, 'latest information about OpenAI');
+    assert.equal(defaultOff.valid, true);
+    assert.equal(defaultOff.decision.strategy, 'direct_chat');
+    assert.equal(defaultOff.decision.retrievalRequired, false);
+    assert.equal(defaultOff.decision.webDisabled, true);
+    assert.deepEqual(defaultOff.decision.requiredTools, []);
+
+    const defaultFallback = minimalDeterministicFallbackRoute('latest information about OpenAI');
+    assert.equal(defaultFallback.strategy, 'direct_chat');
+    assert.equal(defaultFallback.retrievalRequired, false);
+    assert.deepEqual(defaultFallback.requiredTools, []);
 });
 
 test('routeWithLlm routes via mocked provider adapter, enforces webMode controls, and passes history + attachment metadata', async () => {
@@ -106,6 +125,7 @@ test('routeWithLlm routes via mocked provider adapter, enforces webMode controls
 
     const route = await routeWithLlm('what happened with them this week?', {
         adapter,
+        webMode: 'force',
         sessionId: 'sess-alpha',
         context: [
             { role: 'user', content: 'Tell me about OpenAI' },
@@ -119,6 +139,7 @@ test('routeWithLlm routes via mocked provider adapter, enforces webMode controls
     assert.equal(route.retrievalRequired, true);
     assert.equal(route.documentScope, 'pinpoint');
     assert.equal(route.apiCalls, 1);
+    assert.equal(seenPayloads[0].webMode, 'force');
     assert.equal(seenPayloads[0].history.length, 2);
     assert.equal(seenPayloads[0].attachments[0].name, 'q3-report.pdf');
 
@@ -133,6 +154,7 @@ test('routeWithLlm routes via mocked provider adapter, enforces webMode controls
     // Cache hit for same session + history
     const cached = await routeWithLlm('what happened with them this week?', {
         adapter,
+        webMode: 'force',
         sessionId: 'sess-alpha',
         context: [
             { role: 'user', content: 'Tell me about OpenAI' },
@@ -163,6 +185,14 @@ test('routeWithLlm routes via mocked provider adapter, enforces webMode controls
     assert.equal(offlineRoute.strategy, 'direct_chat');
     assert.equal(offlineRoute.webDisabled, true);
     assert.ok(!offlineRoute.requiredTools.includes('web_search'));
+
+    const implicitOff = await routeWithLlm('What happened today?', {
+        adapter,
+        bypassCache: true
+    });
+    assert.equal(seenPayloads.at(-1).webMode, 'off');
+    assert.equal(implicitOff.retrievalRequired, false);
+    assert.equal(implicitOff.strategy, 'direct_chat');
 });
 
 test('routeWithLlm handles slash command bypass, configurable timeouts, Groq->Gemini failover, invalid schema, and 429 exhaustion', async () => {
@@ -179,6 +209,7 @@ test('routeWithLlm handles slash command bypass, configurable timeouts, Groq->Ge
     // Timeout on slow primary provider fails over to fast secondary provider
     const callOrder = [];
     const recovered = await routeWithLlm('Current weather in Tokyo', {
+        webMode: 'force',
         bypassCache: true,
         timeoutMs: 250,
         providers: [
@@ -269,9 +300,16 @@ test('Downstream pipeline (search, research-engine, query-rewriter, factual-answ
     };
 
     // factual-answer honors precomputedRoute without running legacy regex
-    const ev = answerEvidencePolicy({ message: 'tell me about Stripe', webMode: 'auto', precomputedRoute });
+    const ev = answerEvidencePolicy({ message: 'tell me about Stripe', webMode: 'force', precomputedRoute });
     assert.equal(ev.required, true);
     assert.equal(ev.mode, 'retrieved_passages');
+
+    const evidenceOff = answerEvidencePolicy({
+        message: 'Who was the officer who led the operation?',
+        precomputedRoute: { source: 'llm_router', historicalAttribution: true }
+    });
+    assert.equal(evidenceOff.required, false);
+    assert.equal(evidenceOff.mode, 'model_knowledge');
 
     // query-rewriter reuses router searchQueries with 0 extra LLM calls
     const rw = await rewriteSearchPrompt('tell me about them', { precomputedRoute });
