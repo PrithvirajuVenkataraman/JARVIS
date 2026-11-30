@@ -1568,7 +1568,8 @@ export function installSpeechInputUI(options = {}) {
             }
             return res;
         } else {
-            // First press: user starts dictation
+            // Prepare Web Audio inside the trusted click event before microphone permission awaits.
+            visualizer.prepare();
             return controller.toggleDictation();
         }
     };
