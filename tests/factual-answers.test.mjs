@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import handler, { __test as chatApi } from '../api/chat-groq.js';
 import { answerEvidencePolicy, factualAnswer } from '../api/_lib/factual-answer.js';
+import { validateRoutingDecision } from '../api/_lib/llm-router.js';
 import { bindAnswerConversation } from '../api/_lib/answer-preferences.js';
 import { buildResearchRequirements, validateResearchAnswer } from '../api/_lib/research-evidence.js';
 import { runResearch } from '../api/_lib/research-engine.js';
@@ -69,6 +70,84 @@ test('web-off factual requests do not spend model quota or manufacture a verific
     let called = false;
     const result = await factualAnswer('Who is the current president?', { unavailable: true }, () => { called = true; });
     assert.equal(called, false); assert.equal(result.answerStatus, 'unavailable'); assert.equal(result.verified, false); assert.equal(result.sources.length, 0);
+});
+
+test('historical follow-ups keep an unknown participant out of the search plan and distinguish evidence from tool permission', async () => {
+    const question = 'Who was the Indian associated with the SMS Emden raid?';
+    const context = [{ role: 'assistant', text: 'The sailor was Invented Example.' }];
+    const raw = { intent: 'historical attribution', strategy: 'direct_chat', answerScope: 'narrow_fact', historicalAttribution: true,
+        standaloneQuery: 'Was Invented Example aboard the SMS Emden?', searchQueries: ['Invented Example Emden', 'SMS Emden Madras archival accounts'],
+        entities: [{ name: 'Invented Example', type: 'person' }, { name: 'SMS Emden', type: 'other' }] };
+    const off = validateRoutingDecision(raw, question, { webMode: 'off', context }).decision;
+    assert.equal(off.evidenceRequired, true);
+    assert.equal(off.retrievalRequired, false);
+    assert.equal(off.requiredTools.includes('web_search'), false);
+    assert.equal(off.standaloneQuery, question);
+    assert.deepEqual(off.entities.map(entity => entity.name), ['SMS Emden']);
+    assert.deepEqual(off.searchQueries, ['SMS Emden Madras archival accounts']);
+    assert.equal(answerEvidencePolicy({ message: question, webMode: 'off', precomputedRoute: off }).mode, 'evidence_unavailable');
+    const on = validateRoutingDecision(raw, question, { webMode: 'force', context }).decision;
+    assert.equal(on.retrievalRequired, true);
+    assert.equal(answerEvidencePolicy({ message: question, webMode: 'force', precomputedRoute: on }).mode, 'retrieved_passages');
+    const named = 'Did Chempakaraman Pillai take part in the SMS Emden raid?';
+    const namedRoute = validateRoutingDecision({ ...raw, standaloneQuery: named, entities: [{ name: 'Chempakaraman Pillai', type: 'person' }] }, named, { webMode: 'force' }).decision;
+    assert.equal(namedRoute.entities[0].name, 'Chempakaraman Pillai');
+});
+
+test('historical research preserves the attribution and independently sourced uncertainty', async () => {
+    const question = 'Which Indian activist was associated with the SMS Emden raid on Madras?';
+    const qs = [];
+    const archive = 'A later museum account linked Chempakaraman Pillai to the SMS Emden raid off Madras.';
+    const study = 'The naval records reviewed for the SMS Emden raid on Madras do not establish that Chempakaraman Pillai was aboard.';
+    const inputs = [
+        { title: 'Museum note on the SMS Emden raid in Madras', url: 'https://museum.example/emden', description: archive, fullArticleText: archive },
+        { title: 'Historical analysis of the SMS Emden raid in Madras', url: 'https://archive.example/emden', description: study, fullArticleText: study }
+    ].map(item => ({ ...item, pageFetched: true }));
+    const route = { source: 'llm_router', strategy: 'live_web', standaloneQuery: question, historicalAttribution: true,
+        searchQueries: ['SMS Emden Madras historical accounts', 'SMS Emden Madras archives'] };
+    const result = await runResearch(question, { finalOnly: true, precomputedRoute: route }, {
+        search: async query => { qs.push(query); return inputs; }, extract: async () => null,
+        generate: async ({ requirements, sources }) => {
+            assert.deepEqual(requirements.map(item => item.type), ['attribution', 'attribution']);
+            assert.ok(requirements.every(item => !item.countIsClaim));
+            return { facts: inputs.map(({ url, description }, i) => ({ id: `f${i + 1}`, requirementId: requirements[i].id,
+                sourceId: sources.find(item => item.url === url).id, value: description, quote: description })) };
+        }
+    });
+    assert.ok(qs.includes(question));
+    assert.equal(result.answerStatus, 'complete');
+    assert.match(result.content, /Reported association[\s\S]*Chempakaraman Pillai[\s\S]*What the records support[\s\S]*do not establish/);
+    const required = buildResearchRequirements(question, [], { historicalAttribution: true });
+    const source = { ...inputs[1], id: 1 };
+    const shortened = validateResearchAnswer({ facts: [{ requirementId: 'r2', sourceId: 1, quote: study, value: 'Chempakaraman Pillai was aboard.' }] }, required, [source]);
+    assert.equal(shortened.answerStatus, 'unavailable');
+    const duplicate = validateResearchAnswer({ facts: ['r1', 'r2'].map(requirementId => ({ requirementId, sourceId: 1, quote: study, value: study })) }, required, [source]);
+    assert.equal(duplicate.answerStatus, 'partial');
+});
+
+test('chat keeps an obscure historical follow-up unverified with Web search off', async t => {
+    const originalKey = process.env.GROQ_API_KEY;
+    process.env.GROQ_API_KEY = 'fixture-historical-router';
+    t.after(() => {
+        if (originalKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = originalKey;
+    });
+    const question = 'Who was the Indian who took part in the SMS Emden raid?';
+    const classification = { intent: 'historical attribution', strategy: 'direct_chat', answerScope: 'narrow_fact',
+        historicalAttribution: true, freshness: 'historical', standaloneQuery: question };
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        calls.push({ url: String(url), body: String(init?.body) });
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(classification) } }] });
+    });
+    const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' },
+        socket: { remoteAddress: '192.0.2.10' }, body: { intent: 'chat', stream: false, message: question, webMode: 'off', useLlmRouter: true,
+            context: [{ role: 'user', text: 'Tell me about the SMS Emden.' }, { role: 'assistant', text: 'The ship raided Madras in 1914.' }] } });
+    const res = response();
+    await handler(req, res);
+    assert.equal(res.data?.answerStatus, 'unavailable');
+    assert.match(res.data.response, /Web search turned off/);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].body, /centralized semantic router/);
 });
 
 test('uncompleted optional portraits cannot delay the supported answer', async () => {
@@ -211,7 +290,7 @@ test('streaming fallback from Gemini to Groq marks failover accurately', async (
     } finally { globalThis.fetch = original; for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 });
 
-test('429 rate limit or 503 error on fast-path gemini-2.5-flash retries gemini-2.5-pro before Groq failover, while 401/403 fails over immediately', async () => {
+test('fast Gemini uses Flash-Lite first, retries on Flash after 429 or 503 and fails over after 401/403', async () => {
     const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER };
     process.env.GROQ_API_KEY = 'test-groq'; process.env.GEMINI_API_KEY = 'test-gemini';
     process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
@@ -223,16 +302,16 @@ test('429 rate limit or 503 error on fast-path gemini-2.5-flash retries gemini-2
                 const url = String(input);
                 if (!/generativelanguage\.googleapis\.com|api\.groq\.com/.test(url)) return Response.json({});
                 calls.push(url);
-                if (url.includes('gemini-2.5-flash')) return Response.json({ error: { message: 'busy' } }, { status });
+                if (url.includes('gemini-3.5-flash-lite')) return Response.json({ error: { message: 'busy' } }, { status });
                 if (url.includes('generativelanguage.googleapis.com')) return new Response('data: {"candidates":[{"content":{"parts":[{"text":"Jordan Mercer is the CEO of Northbridge."}]},"finishReason":"STOP"}]}\n\n', { headers: { 'content-type': 'text/event-stream' } });
-                assert.fail('Should succeed on gemini-2.5-pro without dropping to Groq');
+                assert.fail('Should succeed on Gemini 3.6 Flash without dropping to Groq');
             };
             const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: false, message: 'Explain orbital resonance', stream: true, webMode: 'off', preferences: { selectedModel: 'auto' } } });
             const res = response(); await handler(req, res);
             assert.equal(res.statusCode, 200);
             assert.equal(calls.length, 2);
-            assert.match(calls[0], /gemini-2\.5-flash/);
-            assert.match(calls[1], /gemini-2\.5-pro/);
+            assert.match(calls[0], /gemini-3\.5-flash-lite/);
+            assert.match(calls[1], /gemini-3\.6-flash/);
         }
         const authCalls = [];
         chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
@@ -247,7 +326,7 @@ test('429 rate limit or 503 error on fast-path gemini-2.5-flash retries gemini-2
         const res = response(); await handler(req, res);
         assert.equal(res.statusCode, 200);
         assert.equal(authCalls.length, 2);
-        assert.match(authCalls[0], /gemini-2\.5-flash/);
+        assert.match(authCalls[0], /gemini-3\.5-flash-lite/);
         assert.match(authCalls[1], /api\.groq\.com/);
     } finally { globalThis.fetch = original; for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 });

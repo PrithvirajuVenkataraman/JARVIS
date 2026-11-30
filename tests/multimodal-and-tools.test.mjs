@@ -3034,7 +3034,7 @@ console.log('  [PASS] 1.1 Groq instant candidates prioritize openai/gpt-oss-20b 
 
 // 1.2 Automatic Gemini requests use Hydrogen, including the instant tier.
 const geminiInstant = chatTest.getPreferredGeminiCandidates('', null, { tier: 'instant', preferSpeed: true });
-assert.equal(geminiInstant[0], 'gemini-2.5-flash', 'Automatic instant tier must prioritize gemini-2.5-flash');
+assert.equal(geminiInstant[0], 'gemini-3.5-flash-lite', 'Automatic instant tier must prioritize Gemini 3.5 Flash-Lite');
 assert.equal(chatTest.getPreferredGeminiCandidates('', null, { tier: 'deep' })[0], 'gemini-4-hydrogen', 'Deep thinking tier must prioritize Gemini 4 Hydrogen');
 assert.ok(geminiInstant.includes('gemini-2.5-flash'), 'Gemini candidates must include gemini-2.5-flash fallback');
 assert.ok(geminiInstant.includes('gemini-3.7-flash'), 'Gemini candidates must include gemini-3.7-flash fallback');

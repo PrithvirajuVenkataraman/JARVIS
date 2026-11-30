@@ -28,12 +28,13 @@ export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}
     if (hybridLiveGrounded) return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
     if (internal || intent === 'chat_title') return { mode: 'conversation', required: false };
     const forced = webMode === 'force';
-    if (['ambiguous', 'missing'].includes(referenceStatus) && !forced) return { mode: 'conversation', required: false };
+    if (['ambiguous', 'missing'].includes(referenceStatus) && !forced && !precomputedRoute?.historicalAttribution) return { mode: 'conversation', required: false };
     if (precomputedRoute?.source === 'llm_router') {
-        if (webMode === 'off' && precomputedRoute.retrievalRequired && !precomputedRoute.webDisabled) {
+        if (webMode === 'off' && (precomputedRoute.evidenceRequired || precomputedRoute.retrievalRequired)) {
             return { mode: 'evidence_unavailable', required: true };
         }
         if (webMode === 'off') return { mode: 'model_knowledge', required: false };
+        if (precomputedRoute.historicalAttribution) return { mode: 'retrieved_passages', required: true };
         if (precomputedRoute.strategy === 'hybrid_live_llm') {
             return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
         }

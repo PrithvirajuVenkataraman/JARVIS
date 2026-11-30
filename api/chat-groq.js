@@ -653,13 +653,13 @@ async function getInstantFactHelper() {
         }
         const useFastGemini = preferSpeed || tier === 'instant';
         const primaryGemini = !userSelected || userSelected === 'auto'
-            ? (useFastGemini ? 'gemini-2.5-flash' : 'gemini-4-hydrogen')
+            ? (useFastGemini ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen')
             : mappedGemini;
 
         const tierFallbacks = tier === 'deep'
             ? ['gemini-4-hydrogen', 'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.7-flash']
             : useFastGemini
-                ? ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-3.5-flash', 'gemini-4-hydrogen', 'gemini-3.7-flash']
+                ? ['gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.7-flash']
                 : ['gemini-4-hydrogen', 'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.7-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-1.5-flash'];
         const geminiList = !userSelected || userSelected === 'auto'
             ? answerInferenceMode() === 'native'
@@ -1173,7 +1173,7 @@ async function handler(req, res) {
                 }
             }
             setRequestTokenProfile({ complexity: req.body?.forceReasoning === true || req.body?.tier === 'deep' ? 'deep' : llmRoute?.complexity || 'standard', responseRequirements: llmRoute?.responseRequirements, responseLength: preferences?.responseLength });
-            const skipStaticProfileForLiveLlm = Boolean(llmRoute?.source === 'llm_router' && (llmRoute.retrievalRequired || llmRoute.strategy === 'live_web' || llmRoute.strategy === 'hybrid_live_llm'));
+            const skipStaticProfileForLiveLlm = Boolean(llmRoute?.source === 'llm_router' && (llmRoute.evidenceRequired || llmRoute.retrievalRequired || llmRoute.strategy === 'live_web' || llmRoute.strategy === 'hybrid_live_llm'));
             const profileReply = skipStaticProfileForLiveLlm ? null : await personProfileReply(sanitizedMessage, { intent, grounding, images, webMode: preferences.webMode, isWebForced: preferences.isWebForced });
             if (profileReply) {
                 if (req.aborted || req.signal?.aborted || currentRequestSignal()?.aborted || res.destroyed || res.writableEnded) return;

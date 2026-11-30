@@ -297,7 +297,7 @@ test('Configured Gemini-first chat honors Hydrogen, reserves Groq fallback, and 
             assert.equal(calls.length, 2); assert.match(calls[0].url, /groq\.com/);
         }
         assert.equal(chat.getPreferredGeminiCandidates('', null, { tier: 'deep' })[0], 'gemini-4-hydrogen');
-        for (const tier of ['instant', 'standard']) assert.equal(chat.getPreferredGeminiCandidates('', null, { tier, preferSpeed: true })[0], 'gemini-2.5-flash');
+        for (const tier of ['instant', 'standard']) assert.equal(chat.getPreferredGeminiCandidates('', null, { tier, preferSpeed: true })[0], 'gemini-3.5-flash-lite');
         assert.equal(chat.getPreferredGeminiCandidates('', 'gemini-2.5-flash')[0], 'gemini-2.5-flash');
         const groqFallback = chat.getPreferredGroqCandidates('gemini-4-hydrogen', { userSelectedModel: 'gemini-4-hydrogen' });
         assert.equal(groqFallback[0], 'openai/gpt-oss-120b'); assert.ok(groqFallback.every(model => !model.startsWith('gemini-')));

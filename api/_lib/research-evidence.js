@@ -390,7 +390,7 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
                 ? `Identify the specific ${/person|people|individual/.test(entityKind) ? 'individuals' : entityKind} satisfying the stated role or condition; verify the official office holder`
                 : isEntityLookup
                     ? `Identify the specific ${entityKind} requested for ${q}`
-                    : `Identify the specific ${/person|people|individual/.test(entityKind) ? 'individuals' : entityKind} satisfying the stated condition; verify the alleged count`;
+                    : `Identify the specific ${/person|people|individual/.test(entityKind) ? 'individuals' : entityKind} satisfying the stated condition${count ? ' and verify the alleged count' : ''}`;
             add('names', description, { entityKind, expectedCount, countIsClaim: Boolean(count), exclusiveCount: Boolean(count && /\b(?:only|exactly|just)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/i.test(q)) });
         }
         if (date) add('date', `Establish the requested date or year for ${q}`, { expectedCount: names && /\bdates\b/i.test(q) ? expectedCount : undefined });
@@ -416,6 +416,14 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
 
 /** Requirements describe the user's requested facts, independently of retrieved headlines. */
 export function buildResearchRequirements(query, _context = [], options = {}) {
+    if (options.historicalAttribution) {
+        return [
+            { id: 'r1', type: 'attribution', attribute: 'Reported association', query, searchQuery: `${query} historical accounts`,
+                description: 'Identify the person linked to the event in published accounts and quote how the link is described' },
+            { id: 'r2', type: 'attribution', attribute: 'What the records support', query, searchQuery: `${query} archives contemporary records historians`,
+                description: 'Find an archival, firsthand, or scholarly account discussing what is known, disputed, or unsupported about the claimed role' }
+        ];
+    }
     const subQuestions = splitResearchQuestions(query);
     if (subQuestions.length >= 2) {
         const combined = [];
@@ -485,7 +493,10 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
     const fullSourceRelevant = assessSourceRelevance(relevanceTarget, source).relevant;
     if (!quoteRelevant && !(requirement.type === 'explanation' && fullSourceRelevant && researchTerms(relevanceTarget).some(t => researchTerms(`${source.title || ''} ${quote}`).includes(t)))) return false;
     if (requirement.entities?.some(entity => !normalizedText(normalizeResearchAliases(quote)).includes(normalizedText(normalizeResearchAliases(entity))))) return false;
-    if (requirement.type === 'names') {
+    if (requirement.type === 'attribution') {
+        // Keep the full cited statement so a qualification cannot be stripped from the value.
+        if (val.length < 45 || normalizedText(val) !== normalizedText(quote)) return false;
+    } else if (requirement.type === 'names') {
         // Entity values are explicitly extracted spans, never counts of capitalized phrases.
         if (val.length > 120 || val.split(SPACE).length > 16 || /[?!:;]/.test(val)) return false;
         if (/^(?:the\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:people|persons?|individuals?|countries|names)\b/i.test(val)) return false;
@@ -594,6 +605,7 @@ export function validateResearchAnswer(data, requirements, sources) {
         const quote = source && sourceQuote(source, input.quote);
         const value = cleanText(input?.value);
         if (!requirement || !source || !quote || !valueFitsRequirement(value, quote, requirement, source)) { rejectedFacts.push({ id: input?.id || `f${index + 1}`, reason: !requirement ? 'unknown_requirement' : !source ? 'unknown_source' : !quote ? 'unsupported_quote' : 'unsupported_value' }); continue; }
+        if (requirement.type === 'attribution' && facts.some(f => normalizedText(f.quote) === normalizedText(quote))) continue;
         if (facts.some(f => f.requirementId === requirement.id && (normalizedText(f.value) === normalizedText(value) || (requirement.type === 'names' && (normalizedText(f.value).includes(normalizedText(value)) || normalizedText(value).includes(normalizedText(f.value))))))) continue;
         facts.push({ id: cleanText(input.id) || `f${index + 1}`, requirementId: requirement.id, value, sourceId: source.id, sourceUrl: source.url, quote });
     }
@@ -617,7 +629,8 @@ export function validateResearchAnswer(data, requirements, sources) {
     const lines = [];
     for (const fact of facts) {
         const requirement = requested.find(r => r.id === fact.requirementId);
-        const label = requirement?.entities?.length && requirement.attribute ? `${requirement.entities.join(', ')} (${requirement.attribute}): ` : '';
+        const label = requirement?.type === 'attribution' ? `**${requirement.attribute}**\n\n` :
+            requirement?.entities?.length && requirement.attribute ? `${requirement.entities.join(', ')} (${requirement.attribute}): ` : '';
         const lineKey = `${label}${normalizedText(fact.value)}`;
         if (lines.some(line => line.key === lineKey)) continue;
         lines.push({ key: lineKey, value: normalizedText(fact.value), text: `${label}${literalEvidenceText(fact.value)} [${fact.sourceId}]` });
