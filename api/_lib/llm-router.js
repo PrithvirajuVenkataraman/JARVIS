@@ -105,6 +105,13 @@ export function shouldBypassRouter(message = '', options = {}) {
     return { bypass: false, reason: '' };
 }
 
+function normalizeWebMode(options = {}) {
+    const mode = String(options.webMode || '').trim().toLowerCase();
+    if (mode === 'off') return 'off';
+    if (mode === 'on' || mode === 'force' || (!mode && options.isWebForced === true)) return 'force';
+    return 'off';
+}
+
 function firstKey(value) {
     return String(value || '').split(/[,;\s]+/).find(Boolean) || '';
 }
@@ -195,7 +202,7 @@ function buildRouteCacheKey(message, contextInfo, options = {}) {
     const payload = JSON.stringify({
         scope: scope || 'anonymous_stateless',
         q: cleanText(message, 1200),
-        webMode: String(options.webMode || 'auto'),
+        webMode: normalizeWebMode(options),
         turns: contextInfo.turns.map(t => `${t.role}:${t.text.slice(0, 160)}`),
         attachments: contextInfo.attachmentMeta,
         imageCount: contextInfo.imageCount,
@@ -301,8 +308,8 @@ export function validateRoutingDecision(raw, message, options = {}) {
         ? (cleanText(raw.clarification, 280) || 'Could you clarify which subject or context you are referring to?')
         : '';
 
-    const webMode = String(options.webMode || '').trim().toLowerCase();
-    const isWebForced = Boolean(options.isWebForced || webMode === 'force');
+    const webMode = normalizeWebMode(options);
+    const isWebForced = webMode === 'force';
     const isWebOff = webMode === 'off';
     const hasImages = Array.isArray(options.images) && options.images.length > 0;
     const hasAttachments = Boolean(options.hasAttachments || (Array.isArray(options.attachments) && options.attachments.length > 0));
@@ -437,6 +444,8 @@ function buildRouterSystemPrompt(todayIso) {
         'Return strict JSON matching the schema below. Never answer the user question; only classify intent, resolve follow-up context, extract entities/slots, pick authorized tools, and produce focused search queries when web retrieval is needed.',
         `Authorized tool names: ${REGISTERED_TOOLS.join(', ')}. Never invent unregistered tool names.`,
         'Routing rules:',
+        '- Web Search is an explicit user-controlled permission gate. If webMode is "off", do not request web_search, web_fetch, or verify; set retrievalRequired=false and use direct_chat unless the task requires attached-document or image processing. Never turn Web Search on because a query mentions a person, company, product, event, place, law, topic, recent fact, or changing fact.',
+        '- Only use live web retrieval when webMode is "force". The user controls this mode with the Web Search button. A missing, blank, or unrecognized mode is OFF.',
         '- Treat conversation history and attachment metadata as context to resolve pronouns, ordinals ("first question", "that company"), and follow-ups into standaloneQuery.',
         '- Multi-intent, multi-question & multi-tool: if the user asks 2 or 3 distinct questions or combines live data + reasoning/writing/coding, choose strategy "live_web" or "hybrid_live_llm", set retrievalRequired true, list all intents/entities, and emit focused searchQueries covering EVERY question (up to 4 queries).',
         '- Person queries: whenever a query or sub-question mentions a specific named person — including questions about their role, job, position, involvement, or title (e.g., "What is [Person]\'s role in X?", "Is [Person] the CEO of X?", "[Person] founder/director") — extract that person in entities with type="person", use answerScope="person_bio" for single-person queries, and include queries covering their background/role, their current vital status (whether living or passed away/deceased), and "<person> latest news recent updates ongoing projects". Only omit person_bio when the user asks who holds an unnamed office (e.g., "Who is the CEO of X?").',
@@ -536,6 +545,8 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
 }
 
 export async function routeWithLlm(message, options = {}) {
+    options = { ...options, webMode: normalizeWebMode(options) };
+    options.isWebForced = options.webMode === 'force';
     const startedAt = Date.now();
     const raw = String(message || '').trim();
     const bypass = shouldBypassRouter(raw, options);
