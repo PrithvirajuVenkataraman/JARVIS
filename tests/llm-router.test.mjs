@@ -68,7 +68,7 @@ test('Centralized LLM router validates strict JSON schema and rejects unregister
         complexity: 'deep',
         standaloneQuery: 'Compare BYD Seal price in India and write a Python table script',
         searchQueries: ['BYD Seal price India 2026', 'BYD Seal specs review']
-    }, 'compare byd seal and write python script');
+    }, 'compare byd seal and write python script', { webMode: 'force' });
 
     assert.equal(checked.valid, true);
     assert.equal(checked.decision.strategy, 'hybrid_live_llm');
@@ -371,6 +371,7 @@ test('Downstream pipeline (search, research-engine, query-rewriter, factual-answ
 
     // search.js classifyRetrievalDecision uses centralized LLM router when adapter is passed
     const searchDecision = await classifyRetrievalDecision('why was it late?', {
+        webMode: 'force',
         context: [{ role: 'user', content: 'Caltrain schedule today' }],
         adapter: async () => ({
             intent: 'transit delay check',
