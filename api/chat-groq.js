@@ -1101,7 +1101,7 @@ async function handler(req, res) {
             }
             const clarificationChoice = pendingClarification && (req.body?.clarificationChoice === 'none' || pendingClarification.candidates.some(item => item.id === req.body?.clarificationChoice)) ? req.body.clarificationChoice : '';
             if (needsContextClarification && !hadForcedWebMode && !pendingClarification) { preferences.webMode = 'off'; preferences.isWebForced = false; }
-            const hasPreloadedHybridEvidence = Boolean(req.body?.hybridLiveGrounded) || (Array.isArray(req.body?.sources) && req.body.sources.length > 0);
+            const hasPreloadedHybridEvidence = hadForcedWebMode && (Boolean(req.body?.hybridLiveGrounded) || (Array.isArray(req.body?.sources) && req.body.sources.length > 0));
             const hasRequestImages = Array.isArray(images) && images.length > 0;
             const llmRoute = (!isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(routingMessage || sanitizedMessage, {
@@ -1329,10 +1329,10 @@ async function handler(req, res) {
                     tier: req.body?.tier || preferences?.tier,
                     forceReasoning: req.body?.forceReasoning === true || preferences?.forceReasoning === true,
                     selectedModel: preferences?.selectedModel || null,
-                    sources: Array.isArray(req.body?.sources) ? req.body.sources : (Array.isArray(grounding?.sources) ? grounding.sources : null),
-                    ragText: typeof req.body?.ragText === 'string' ? req.body.ragText : null,
-                    hybridLiveGrounded: Boolean(req.body?.hybridLiveGrounded || evidencePolicy?.hybrid),
-                    liveSourcesEmpty: Boolean(req.body?.liveSourcesEmpty),
+                    sources: hadForcedWebMode && Array.isArray(req.body?.sources) ? req.body.sources : (isAttachmentGrounding && Array.isArray(grounding?.sources) ? grounding.sources : null),
+                    ragText: hadForcedWebMode && typeof req.body?.ragText === 'string' ? req.body.ragText : null,
+                    hybridLiveGrounded: hadForcedWebMode && Boolean(req.body?.hybridLiveGrounded || evidencePolicy?.hybrid),
+                    liveSourcesEmpty: hadForcedWebMode && Boolean(req.body?.liveSourcesEmpty),
                     isContinuation: Boolean(request.value.isContinuation),
                     continuationPreviousText: request.value.continuationPreviousText || '',
                     customGroqKey,
@@ -1367,12 +1367,12 @@ async function handler(req, res) {
 
             // Route path: live_first can pre-load web context before the first model call.
             let preloadedLiveRag = { ragText: '', sources: [] };
-            if (Array.isArray(req.body?.sources) && req.body.sources.length > 0) {
+            if (hadForcedWebMode && Array.isArray(req.body?.sources) && req.body.sources.length > 0) {
                 preloadedLiveRag = {
                     sources: req.body.sources,
                     ragText: req.body.ragText || req.body.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n')
                 };
-            } else if (Array.isArray(grounding?.sources) && grounding.sources.length > 0) {
+            } else if ((hadForcedWebMode || isAttachmentGrounding) && Array.isArray(grounding?.sources) && grounding.sources.length > 0) {
                 preloadedLiveRag = {
                     sources: grounding.sources,
                     ragText: grounding.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n')
@@ -1503,9 +1503,11 @@ async function handler(req, res) {
             let liveRag = preloadedLiveRag;
             const escalation = isAttachmentGrounding
                 ? { escalate: false, reason: 'attachment_grounded_direct' }
-                : resolveRouteEscalation(routeDecision, routingMessage, firstPass.parsedResponse?.response || '', {
-                    strictMode: isStrictSinglePassRouter()
-                });
+                : !hadForcedWebMode
+                    ? { escalate: false, reason: 'web_search_disabled' }
+                    : resolveRouteEscalation(routeDecision, routingMessage, firstPass.parsedResponse?.response || '', {
+                        strictMode: isStrictSinglePassRouter()
+                    });
             let webEscalationReason = escalation.reason;
             let webEscalationExtractor = '';
             if (
@@ -2147,7 +2149,7 @@ async function handler(req, res) {
 
         let liveRag = { ragText: '', sources: [] };
         const hasStreamImagesInput = Array.isArray(images) && images.length > 0;
-        const requiresLiveRetrievalBeforeStream = !isAttachmentGroundingPayload(grounding, intent) && !(hasStreamImagesInput && options?.webMode !== 'force') && (
+        const requiresLiveRetrievalBeforeStream = options?.webMode === 'force' && !isAttachmentGroundingPayload(grounding, intent) && !(hasStreamImagesInput && options?.webMode !== 'force') && (
             routeDecision.strategy === 'search' ||
             routeDecision.strategy === 'live_first' ||
             Boolean(options?.forceLiveSearch) ||
