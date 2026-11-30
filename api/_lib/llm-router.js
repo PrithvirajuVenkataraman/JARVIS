@@ -361,7 +361,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
             entities: conjecturedNames.length ? entities.filter(entity => !conjecturedNames.includes(entity)) : entities,
             requiredTools,
             retrievalRequired,
-            evidenceRequired,
+            evidenceRequired: !isWebOff && evidenceRequired,
             historicalAttribution,
             freshness,
             temporalWindow,
@@ -387,8 +387,8 @@ export function validateRoutingDecision(raw, message, options = {}) {
 
 export function minimalDeterministicFallbackRoute(message = '', options = {}) {
     const raw = cleanText(message, 800);
-    const webMode = String(options.webMode || '').trim().toLowerCase();
-    const isWebForced = Boolean(options.isWebForced || webMode === 'force');
+    const webMode = normalizeWebMode(options);
+    const isWebForced = webMode === 'force';
     const isWebOff = webMode === 'off';
     const hasImages = Array.isArray(options.images) && options.images.length > 0;
     const hasAttachments = Boolean(options.hasAttachments || (Array.isArray(options.attachments) && options.attachments.length > 0));
