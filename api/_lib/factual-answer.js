@@ -28,6 +28,10 @@ export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}
     if (grounded) return { mode: 'supplied_material', required: false };
     if (hybridLiveGrounded) return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
     if (internal || intent === 'chat_title') return { mode: 'conversation', required: false };
+    // Web retrieval is opt-in. OFF (including a missing mode) always uses model knowledge.
+    if (!['on', 'force'].includes(String(webMode || '').trim().toLowerCase())) {
+        return { mode: 'model_knowledge', required: false };
+    }
     if (precomputedRoute?.historicalAttribution || (precomputedRoute?.answerScope !== 'creative' &&
         !/^(?:write|draft|imagine|invent|compose)\b/i.test(message) && hasPresupposedPastParticipant(message))) {
         return { mode: webMode === 'off' ? 'evidence_unavailable' : 'retrieved_passages', required: true };
