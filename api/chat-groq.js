@@ -1056,8 +1056,12 @@ async function handler(req, res) {
                 sanitizedMessage = piiCheck.text;
             }
 
-            preferences.webMode = preferences.webMode || String(req.body?.webMode || '').trim().toLowerCase();
-            preferences.isWebForced = Boolean(preferences.isWebForced || req.body?.isWebForced || req.body?.webMode === 'force' || preferences.webMode === 'force');
+            const requestedWebMode = String(preferences.webMode || req.body?.webMode || '').trim().toLowerCase();
+            const webSearchEnabled = requestedWebMode === 'on' || requestedWebMode === 'force' ||
+                (!requestedWebMode && Boolean(req.body?.isWebForced || preferences.isWebForced));
+            // Fail closed: only an explicit ON/FORCE state from the Web Search control enables retrieval.
+            preferences.webMode = webSearchEnabled ? 'force' : 'off';
+            preferences.isWebForced = webSearchEnabled;
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
             let systemPrompt = buildServerSystemPrompt(preferences, intent) + contextReferenceDirective(reference);
@@ -1083,7 +1087,7 @@ async function handler(req, res) {
                     preferences
                 });
             }
-            const hadForcedWebMode = req.body?.webMode === 'force' || req.body?.isWebForced === true || preferences?.webMode === 'force' || /^\/(?:search|live|web)\b/i.test(routingMessage);
+            const hadForcedWebMode = preferences.webMode === 'force';
             let pendingClarification = normalizeClarification(req.body?.clarification);
             if (pendingClarification) {
                 const originalScan = scanDlp(pendingClarification.original, { maskPii });
@@ -1235,7 +1239,7 @@ async function handler(req, res) {
                 routeDecision.webEligible = true;
                 routeDecision.strategy = 'search';
                 routeDecision.reason = 'forced_by_user';
-            } else if (req.body?.webMode === 'off') {
+            } else if (preferences.webMode !== 'force') {
                 routeDecision.webEligible = false;
                 routeDecision.strategy = 'direct';
                 routeDecision.reason = 'offline_forced_by_user';
@@ -1251,9 +1255,9 @@ async function handler(req, res) {
                 hybridLiveGrounded: hasPreloadedHybridEvidence,
                 precomputedRoute: llmRoute
             });
-            if (evidencePolicy.hybrid) {
+            if (evidencePolicy.hybrid && preferences.webMode === 'force') {
                 routeDecision.webEligible = true;
-                if (req.body?.webMode !== 'off') routeDecision.strategy = 'search';
+                routeDecision.strategy = 'search';
             }
             if (evidencePolicy.required) {
                 const streaming = req.body?.stream === true;
