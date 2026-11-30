@@ -1,4 +1,5 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
+import { GEMMA_CHAT_MODELS, isGoogleChatModel } from '../app/model-capabilities.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
 import { classifyCompletion } from '../app/response-completion.js';
@@ -345,7 +346,10 @@ async function getInstantFactHelper() {
         'gemma2-9b-it',
         'deepseek-r1-distill-qwen-32b',
         'gemini-4-hydrogen',
+        'gemini-3.5-flash-lite',
+        'gemini-3.6-flash',
         'gemini-3.8-flash',
+        ...GEMMA_CHAT_MODELS,
         'gemini-3.7-flash',
         'gemini-2.5-pro',
         'gemini-2.5-flash',
@@ -618,7 +622,7 @@ async function getInstantFactHelper() {
                 safeConfigured
             ];
         }
-        return [...new Set(orderedList.filter(Boolean).filter(m => !m.startsWith('gemini-') && !m.toLowerCase().includes('llama')))];
+        return [...new Set(orderedList.filter(Boolean).filter(m => !isGoogleChatModel(m) && !m.toLowerCase().includes('llama')))];
     }
 
     const KNOWN_GROQ_VISION_MODELS = new Set([
@@ -638,40 +642,35 @@ async function getInstantFactHelper() {
         return [...new Set([userSelected, configured, 'qwen/qwen3.8-27b'].filter(Boolean))];
     }
 
-    function getPreferredGeminiCandidates(configuredModel = '', userSelectedModel = null, { preferSpeed = false, tier = 'standard' } = {}) {
+    function getPreferredGeminiCandidates(configuredModel = '', userSelectedModel = null, { tier = 'standard' } = {}) {
         const configured = String(configuredModel || '').trim();
         const userSelected = String(userSelectedModel || '').trim();
         let mappedGemini = '';
-        if (userSelected.startsWith('gemini-')) {
+        if (isGoogleChatModel(userSelected)) {
             mappedGemini = userSelected;
         } else if (['openai/gpt-oss-120b', 'gpt-oss-120b', 'deepseek-r1-distill-qwen-32b', 'qwen-2.5-coder-32b'].includes(userSelected)) {
-            mappedGemini = 'gemini-2.5-pro';
+            mappedGemini = 'gemini-3.8-flash';
         } else if (['openai/gpt-oss-20b', 'gpt-oss-20b', 'gemma2-9b-it'].includes(userSelected)) {
-            mappedGemini = 'gemini-2.5-flash-lite';
+            mappedGemini = 'gemini-3.5-flash-lite';
         } else if (['qwen/qwen3.8-27b', 'qwen-3.8-27b'].includes(userSelected)) {
-            mappedGemini = 'gemini-2.5-flash';
+            mappedGemini = 'gemini-3.6-flash';
         }
-        const useFastGemini = preferSpeed || tier === 'instant';
-        const primaryGemini = !userSelected || userSelected === 'auto'
-            ? (useFastGemini ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen')
-            : mappedGemini;
-
         const tierFallbacks = tier === 'deep'
-            ? ['gemini-4-hydrogen', 'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.7-flash']
-            : useFastGemini
-                ? ['gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.7-flash']
-                : ['gemini-4-hydrogen', 'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-3.7-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+            ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', ...GEMMA_CHAT_MODELS]
+            : ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', ...GEMMA_CHAT_MODELS];
         const geminiList = !userSelected || userSelected === 'auto'
             ? answerInferenceMode() === 'native'
-                ? [configured, primaryGemini, ...tierFallbacks]
-                : [primaryGemini, ...tierFallbacks, configured]
-            : [primaryGemini, configured, ...tierFallbacks];
+                ? [configured, ...tierFallbacks]
+                : [...tierFallbacks, configured]
+            : [mappedGemini, configured, ...tierFallbacks];
         return [...new Set(geminiList.filter(Boolean))];
     }
 
     const KNOWN_GEMINI_VISION_MODELS = new Set([
         'gemini-4-hydrogen',
         'gemini-3.8-flash',
+        'gemini-3.6-flash',
+        'gemini-3.5-flash-lite',
         'gemini-3.7-flash',
         'gemini-3.5-flash',
         'gemini-2.5-pro',
@@ -689,26 +688,8 @@ async function getInstantFactHelper() {
             ? String(userSelectedModel || '').trim()
             : (String(userSelectedModel || '').startsWith('gemini-') ? String(userSelectedModel) : '');
         const visionModels = visionLane === 'math_diagram'
-            ? [
-                'gemini-4-hydrogen',
-                'gemini-2.5-pro',
-                'gemini-2.5-flash',
-                'gemini-3.5-flash',
-                'gemini-2.5-flash-lite',
-                'gemini-3.7-flash',
-                'gemini-2.0-flash',
-                'gemini-1.5-flash'
-            ]
-            : [
-                'gemini-2.5-flash',
-                'gemini-3.5-flash',
-                'gemini-2.5-flash-lite',
-                'gemini-2.5-pro',
-                'gemini-4-hydrogen',
-                'gemini-3.7-flash',
-                'gemini-2.0-flash',
-                'gemini-1.5-flash'
-            ];
+            ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']
+            : ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-4-hydrogen'];
         return [...new Set([userSelected, configured, ...visionModels].filter(Boolean))];
     }
 
@@ -933,6 +914,7 @@ async function handler(req, res) {
                 methods: ['POST', 'HEAD', 'OPTIONS'],
                 routeKey: 'chat-groq',
                 maxBodyBytes: 8 * 1024 * 1024,
+                contextFields: ['structuredMessages', 'rollingSummary', 'sources', 'ragText'],
                 rateLimit: { max: 25, windowMs: 60 * 1000 }
             });
             if (guard.handled) return;
@@ -1128,7 +1110,7 @@ async function handler(req, res) {
                     isWebForced: hadForcedWebMode,
                     isInternalSummary,
                     intent,
-                    preferGemini: String(preferences?.selectedModel || '').toLowerCase().startsWith('gemini'),
+                    preferGemini: isGoogleChatModel(preferences?.selectedModel),
                     customGroqKey,
                     customGeminiKey,
                     signal: currentRequestSignal(),
@@ -3052,8 +3034,8 @@ async function handler(req, res) {
         const maxTokens = clampInt(lengthPolicy?.maxTokens, 16384, 128, 65536);
         options = { ...options, tokenProfile: lengthPolicy?.budgetProfile || { complexity: options?.forceReasoning || options?.tier === 'deep' ? 'deep' : llmComplexityTier || 'standard', responseRequirements: options?.routeDecision?.llmRoute?.responseRequirements } };
         const failures = [];
-        const isExplicitGroq = Boolean(userSelectedModel && !String(userSelectedModel).toLowerCase().startsWith('gemini-') && userSelectedModel !== 'auto');
-        const isExplicitGemini = Boolean(userSelectedModel && String(userSelectedModel).toLowerCase().startsWith('gemini-'));
+        const isExplicitGemini = isGoogleChatModel(userSelectedModel);
+        const isExplicitGroq = Boolean(userSelectedModel && !isExplicitGemini && userSelectedModel !== 'auto');
         const isSimpleFastChat = !analytical && routingTier !== 'deep' && (llmComplexityTier ? routingTier === 'instant' :
             ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
             (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg)));
@@ -3235,7 +3217,7 @@ async function handler(req, res) {
             const visionLane = hasImages ? (options?.visionLane || queryComplexity.visionLane || classifyVisionLane(routingQuery, true)) : 'none';
             const rawGeminiCandidates = hasImages
                 ? getPreferredGeminiVisionCandidates(geminiConfiguredModel, userSelectedModel, { visionLane })
-                : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { preferSpeed: speedPreferred, tier: routingTier });
+                : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { tier: routingTier });
             const availableGemini = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
             const geminiCandidates = hasImages ? availableGemini : orderQualityCandidates(availableGemini, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel);
 
@@ -3413,8 +3395,8 @@ async function handler(req, res) {
 
 
         const failures = [];
-        const isExplicitGroqStream = Boolean(userSelectedModel && !String(userSelectedModel).toLowerCase().startsWith('gemini-') && userSelectedModel !== 'auto');
-        const isExplicitGeminiStream = Boolean(userSelectedModel && String(userSelectedModel).toLowerCase().startsWith('gemini-'));
+        const isExplicitGeminiStream = isGoogleChatModel(userSelectedModel);
+        const isExplicitGroqStream = Boolean(userSelectedModel && !isExplicitGeminiStream && userSelectedModel !== 'auto');
         const isSimpleFastChatStream = !analytical && routingTier !== 'deep' && (llmComplexityTier ? routingTier === 'instant' :
             ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
             (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg)));
@@ -3551,7 +3533,7 @@ async function handler(req, res) {
             const visionLane = hasImages ? (options?.visionLane || queryComplexity.visionLane || classifyVisionLane(routingQuery, true)) : 'none';
             const rawGeminiCandidates = hasImages
                 ? getPreferredGeminiVisionCandidates(geminiConfiguredModel, userSelectedModel, { visionLane })
-                : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { preferSpeed: speedPreferred, tier: routingTier });
+                : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { tier: routingTier });
             const availableGemini = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
             const geminiCandidates = (hasImages ? availableGemini : orderQualityCandidates(availableGemini, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel))
                 .filter(model => !options.continuationOf || model === options.continuationOf.model);
@@ -5704,7 +5686,7 @@ async function handler(req, res) {
 
         const geminiApiKey = String(options?.customGeminiKey || '').trim() || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
         if (!geminiApiKey) return '';
-        const model = String(process.env.GEMINI_QUALITY_MODEL || 'gemini-2.5-flash-lite').trim();
+        const model = String(process.env.GEMINI_QUALITY_MODEL || 'gemini-3.5-flash-lite').trim();
         const response = await fetchModelWithTimeout(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
             {

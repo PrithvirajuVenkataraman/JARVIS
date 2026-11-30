@@ -472,7 +472,8 @@ describe('JARVIS Unified Document Pipeline & Large File Architecture', () => {
             let modelCalls = 0;
             globalThis.fetch = async (url) => {
                 modelCalls += 1;
-                if (modelCalls === 1 && String(url).includes('gemini-2.5-flash')) {
+                if (modelCalls === 1) {
+                    assert.match(String(url), /models\/gemini-3\.5-flash-lite:/);
                     return Response.json({ error: { message: 'Quota exceeded for model 1' } }, { status: 429 });
                 }
                 return Response.json({

@@ -139,7 +139,7 @@ export function resolveRouterProviders(options = {}) {
         }
     }
     if (geminiKey && !isCoolingDown(`provider:gemini:${geminiKey.slice(0, 8)}`)) {
-        const geminiModel = String(process.env.JARVIS_ROUTER_GEMINI_MODEL || 'gemini-2.5-flash-lite').trim();
+        const geminiModel = String(process.env.JARVIS_ROUTER_GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
         if (!isCoolingDown(`model:gemini:${geminiModel}`)) {
             providers.push({ name: 'gemini', key: geminiKey, model: geminiModel });
         }
@@ -157,6 +157,12 @@ function cleanText(value, maxLen = 600) {
 function mentionsName(text, name) {
     const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
     return ` ${normalize(text)} `.includes(` ${normalize(name)} `);
+}
+
+// A definite description followed by a relative clause can presuppose a past
+// participant whose existence or role is exactly what needs to be checked.
+export function hasPresupposedPastParticipant(message) {
+    return /\bwho\s+(?:was|were)\s+the\s+(?:[\p{L}\p{M}'’-]+\s+){1,6}(?:who|that)\b/iu.test(String(message || ''));
 }
 
 function extractContextSummary(context = [], attachments = [], images = []) {
@@ -267,7 +273,8 @@ export function validateRoutingDecision(raw, message, options = {}) {
         : [];
 
     let requiredTools = sanitizeRequiredTools(raw.requiredTools);
-    const historicalAttribution = raw.historicalAttribution === true && !['vision_qa', 'document_rag', 'clarify'].includes(strategy);
+    const historicalAttribution = (raw.historicalAttribution === true || hasPresupposedPastParticipant(message)) &&
+        answerScope !== 'creative' && !['vision_qa', 'document_rag', 'clarify'].includes(strategy);
     const evidenceRequired = raw.retrievalRequired === true || historicalAttribution;
     let retrievalRequired = evidenceRequired;
     let finalStrategy = strategy;

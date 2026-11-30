@@ -73,8 +73,8 @@ test('chat reserves both model attempts for the answer instead of consuming them
             }
             assert.ok(routerCalls.length <= 1, `At most one centralized routing decision per request (${webMode}/${stream})`);
             assert.equal(generations.length, 3, `Two Gemini answer attempts plus one Groq failover remain reserved for ${webMode}/${stream}`);
-            assert.match(generations[0].path, /gemini-4-hydrogen/);
-            assert.match(generations[1].path, /gemini-2\.5-pro/);
+            assert.match(generations[0].path, /gemini-3\.5-flash-lite/);
+            assert.match(generations[1].path, /gemini-3\.6-flash/);
             assert.equal(generations[2].host, 'api.groq.com');
             assert.equal(generations[0].body.tools, undefined, 'Chat retrieval must not spend quota on Google Search grounding');
             if (webMode === 'off') {

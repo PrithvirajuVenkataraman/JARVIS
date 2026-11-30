@@ -332,3 +332,35 @@ test('a chat 503 displays an honest failure, skips web fallback when off, and al
     expect(attempts).toBe(2);
     expect(searches).toBe(0);
 });
+
+test('a rejected request is shown once without retry or a search fallback', async ({ page }) => {
+    let requests = 0, searches = 0;
+    await page.route('**/api/search', route => { searches++; return route.fulfill({ status: 503 }); });
+    await page.route('**/api/chat-groq', route => {
+        if (route.request().postDataJSON()?.intent === 'chat_title') return route.fulfill({ json: { response: 'Orbit' } });
+        requests++;
+        return route.fulfill({ status: 400, json: { success: false, error: { code: 'abusive_payload', message: 'Request payload was rejected.' } } });
+    });
+    const prompt = 'Explain how an object stays in orbit.';
+    const composer = page.locator('#text-input');
+    await composer.fill(prompt);
+    await composer.press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Edit it and send it again.');
+    await expect(page.locator('.chat-row[data-role="user"]').last()).toContainText(prompt);
+    expect(requests).toBe(1);
+    expect(searches).toBe(0);
+});
+
+test('Settings offers current Google and Groq models and migrates a legacy choice', async ({ page }) => {
+    await page.evaluate(async () => {
+        localStorage.setItem('jarvis_selected_model', 'gemini-2.5-flash');
+        await window.showHelpModal();
+    });
+    const selector = page.locator('#model-selector');
+    await expect(selector).toHaveValue('gemini-3.5-flash-lite');
+    for (const model of ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-4-hydrogen', 'gemma-4-31b-it',
+        'gemma-4-26b-a4b-it', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b']) {
+        await expect(selector.locator(`option[value="${model}"]`)).toHaveCount(1);
+    }
+    await expect(selector.locator('option[value="gemini-2.5-flash"]')).toHaveCount(0);
+});

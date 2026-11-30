@@ -73,7 +73,7 @@ function stripInlineImageMedia(img) {
     return copy;
 }
 
-function looksLikeAbusivePayload(body, base64Fields = []) {
+function looksLikeAbusivePayload(body, { base64Fields = [], contextFields = [] } = {}) {
     let sanitized = body;
     if (body && typeof body === 'object') {
         const copy = { ...body };
@@ -102,6 +102,9 @@ function looksLikeAbusivePayload(body, base64Fields = []) {
             delete copy.context;
             delete copy.retrievedTurns;
             delete copy.continuationPreviousText;
+            // These endpoint-specific fields contain retrieved passages or earlier turns.
+            // Size and shape validation still apply to the original request body.
+            for (const field of contextFields) delete copy[field];
             if (copy.grounding && typeof copy.grounding === 'object') {
                 copy.grounding = {
                     ...copy.grounding,
@@ -249,7 +252,7 @@ export function applyApiSecurity(req, res, options = {}) {
     }
 
     const skipAbusiveCheck = Boolean(options.skipAbusiveCheck) || isMultipart || Buffer.isBuffer(req?.rawBody);
-    if (!skipAbusiveCheck && looksLikeAbusivePayload(req?.body, options.base64Fields || [])) {
+    if (!skipAbusiveCheck && looksLikeAbusivePayload(req?.body, options)) {
         sendSecurityError(res, 400, 'abusive_payload', 'Request payload was rejected.');
         return { handled: true };
     }

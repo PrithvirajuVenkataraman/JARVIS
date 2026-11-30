@@ -277,7 +277,7 @@ test('provider fallback uses at most two total attempts and honors explicit prov
     } finally { globalThis.fetch = original; if (gemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = gemini; }
 });
 
-test('Configured Gemini-first chat honors Hydrogen, reserves Groq fallback, and honors manual Groq selection', async () => {
+test('Configured Gemini-first chat uses everyday Flash, reserves Groq fallback, and honors manual Groq selection', async () => {
     const original = globalThis.fetch; const oldModel = process.env.GEMINI_MODEL; const order = process.env.JARVIS_CHAT_PROVIDER_ORDER;
     process.env.GEMINI_MODEL = 'gemini-2.5-flash';
     process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
@@ -289,7 +289,7 @@ test('Configured Gemini-first chat honors Hydrogen, reserves Groq fallback, and 
             globalThis.fetch = async (input, init) => { calls.push({ url: String(input), body: JSON.parse(init.body) }); return Response.json({}, { status: 503 }); };
             const run = selected => streaming ? chat.streamModelWithFallback('Actor Example Person', {}, () => {}, selected, undefined, keys) : chat.runModelWithFallback('Actor Example Person', {}, selected, undefined, keys);
             const automatic = await run(null);
-            assert.equal(calls.length, 3); assert.match(calls[0].url, /models\/gemini-4-hydrogen:/); assert.match(calls[1].url, /models\/gemini-2\.5-pro:/); assert.match(calls[2].url, /groq\.com/);
+            assert.equal(calls.length, 3); assert.match(calls[0].url, /models\/gemini-3\.5-flash-lite:/); assert.match(calls[1].url, /models\/gemini-3\.6-flash:/); assert.match(calls[2].url, /groq\.com/);
             assert.equal(automatic.payload.upstreamAttempts[0].provider, 'gemini');
             assert.equal(automatic.payload.upstreamAttempts[0].status, 503);
             assert.equal(calls[0].body.tools, undefined, 'Automatic chat does not enable billed Google Search tools');

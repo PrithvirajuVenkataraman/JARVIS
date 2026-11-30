@@ -11,7 +11,7 @@
  *      - how_to
  *      - recency_sensitive
  *      - general_search
- *   2. Micro-LLM Rewriter (Groq `openai/gpt-oss-20b` or Gemini `gemini-2.5-flash-lite`, timeout <= 400ms):
+ *   2. Micro-LLM Rewriter (Groq `openai/gpt-oss-20b` or Gemini `gemini-3.5-flash-lite`, timeout <= 400ms):
  *      - Strictly enforced JSON contract
  *      - Claim verification generation without hallucinated entities
  *      - Strict prohibition of Llama under Groq
@@ -50,6 +50,7 @@ export const ALLOWED_REWRITER_MODELS = Object.freeze({
         'qwen/qwen3.8-27b'
     ]),
     gemini: Object.freeze([
+        'gemini-3.5-flash-lite',
         'gemini-2.5-flash-lite',
         'gemini-2.5-flash',
         'gemini-2.0-flash'
@@ -57,7 +58,7 @@ export const ALLOWED_REWRITER_MODELS = Object.freeze({
 });
 
 export const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-20b';
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 export const REWRITER_TIMEOUT_MS = 400;
 
 /**
@@ -427,7 +428,7 @@ async function callGroqRewriter(query, apiKey, options = {}) {
 }
 
 /**
- * Calls Gemini `gemini-2.5-flash-lite` with strict timeout.
+ * Calls the configured Gemini rewriter with a strict timeout.
  */
 async function callGeminiRewriter(query, apiKey, options = {}) {
     const model = options.model || DEFAULT_GEMINI_MODEL;
@@ -460,7 +461,7 @@ async function callGeminiRewriter(query, apiKey, options = {}) {
 
         if (!response.ok) return null;
         const data = await response.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        const text = data?.candidates?.[0]?.content?.parts?.filter(part => !part.thought).map(part => part.text || '').join('');
         return text ? JSON.parse(text) : null;
     } finally {
         clearTimeout(timer);

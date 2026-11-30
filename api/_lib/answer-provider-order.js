@@ -1,3 +1,5 @@
+import { isGoogleChatModel } from '../../app/model-capabilities.js';
+
 let rotation = Math.floor(Math.random() * 2);
 
 // Route constraints and explicit preferences take precedence over distribution.
@@ -10,7 +12,7 @@ export function answerProviderOrder({ hasGroq, hasGemini, selectedModel, hasImag
     const explicit = selectedModel && selectedModel !== 'auto';
     let primary, reason;
     if (hasImages) { primary = 'gemini'; reason = 'vision_preference'; }
-    else if (explicit) { primary = String(selectedModel).toLowerCase().startsWith('gemini-') ? 'gemini' : 'groq'; reason = 'explicit_model'; }
+    else if (explicit) { primary = isGoogleChatModel(selectedModel) ? 'gemini' : 'groq'; reason = 'explicit_model'; }
     else if (attachmentProvider) { primary = attachmentProvider; reason = 'document_route'; }
     else if (fastGroq) { primary = 'groq'; reason = 'low_latency_route'; }
     else if (['groq', 'gemini'].includes(configured)) { primary = configured; reason = 'deployment_preference'; }

@@ -125,29 +125,85 @@ test('historical research preserves the attribution and independently sourced un
     assert.equal(duplicate.answerStatus, 'partial');
 });
 
-test('chat keeps an obscure historical follow-up unverified with Web search off', async t => {
+test('chat keeps a past-participant follow-up unverified if the router misses it or is disabled', async t => {
     const originalKey = process.env.GROQ_API_KEY;
     process.env.GROQ_API_KEY = 'fixture-historical-router';
     t.after(() => {
         if (originalKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = originalKey;
     });
     const question = 'Who was the Indian who took part in the SMS Emden raid?';
-    const classification = { intent: 'historical attribution', strategy: 'direct_chat', answerScope: 'narrow_fact',
-        historicalAttribution: true, freshness: 'historical', standaloneQuery: question };
+    const classification = { intent: 'person lookup', strategy: 'direct_chat', answerScope: 'narrow_fact',
+        historicalAttribution: false, retrievalRequired: false, standaloneQuery: question };
     const calls = [];
     t.mock.method(globalThis, 'fetch', async (url, init) => {
         calls.push({ url: String(url), body: String(init?.body) });
         return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(classification) } }] });
     });
-    const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' },
-        socket: { remoteAddress: '192.0.2.10' }, body: { intent: 'chat', stream: false, message: question, webMode: 'off', useLlmRouter: true,
-            context: [{ role: 'user', text: 'Tell me about the SMS Emden.' }, { role: 'assistant', text: 'The ship raided Madras in 1914.' }] } });
-    const res = response();
-    await handler(req, res);
-    assert.equal(res.data?.answerStatus, 'unavailable');
-    assert.match(res.data.response, /Web search turned off/);
+    for (const useLlmRouter of [true, false]) {
+        const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '192.0.2.10' }, body: { intent: 'chat', stream: false, message: question, webMode: 'off', useLlmRouter,
+                context: [{ role: 'user', text: 'Tell me about the SMS Emden.' }, { role: 'assistant', text: 'The ship raided Madras in 1914.' }] } });
+        const res = response();
+        await handler(req, res);
+        assert.equal(res.data?.answerStatus, 'unavailable');
+        assert.match(res.data.response, /Web search turned off/);
+    }
     assert.equal(calls.length, 1);
     assert.match(calls[0].body, /centralized semantic router/);
+});
+
+test('Web-grounded chat can carry quoted source text and long prior turns', async t => {
+    const key = process.env.GROQ_API_KEY;
+    process.env.GROQ_API_KEY = 'fixture-web-context';
+    t.after(() => { if (key === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = key; });
+    let upstream;
+    t.mock.method(globalThis, 'fetch', async (_url, init) => {
+        upstream = String(init?.body);
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'The manual describes a configuration field.' } }] });
+    });
+    const base = { intent: 'chat', stream: false, webMode: 'force', hybridLiveGrounded: true, useLlmRouter: false,
+        message: 'Explain what the retrieved manual says.', preferences: { selectedModel: 'openai/gpt-oss-120b' },
+        sources: [{ id: 1, title: 'Archived manual', url: 'https://manual.example/settings', extract: 'The archived guide calls the setting onload=.' }],
+        structuredMessages: [{ role: 'assistant', content: 'The documentation mentions a system prompt. ' + 'Reference notes. '.repeat(800) }] };
+    const call = async body => {
+        const res = response();
+        await handler(Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '192.0.2.11' }, body }), res);
+        return res;
+    };
+    const accepted = await call(base);
+    assert.equal(accepted.statusCode, 200);
+    assert.match(accepted.data.response, /configuration field/);
+    assert.match(upstream, /archived guide calls the setting onload=/);
+    const rejected = await call({ ...base, message: 'onload= supplied as a new message' });
+    assert.equal(rejected.statusCode, 400);
+    assert.equal(rejected.data.error.code, 'abusive_payload');
+});
+
+test('both Gemma selections use Google’s text API with the hosted ceiling in JSON and SSE', async t => {
+    const key = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'fixture-hosted-gemma';
+    t.after(() => { if (key === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = key; });
+    let outbound;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        outbound = { url: String(url), body: JSON.parse(init.body) };
+        const candidate = { content: { parts: [{ text: 'The Gemma answer.' }] }, finishReason: 'STOP' };
+        return outbound.url.includes(':streamGenerateContent')
+            ? new Response(`data: ${JSON.stringify({ candidates: [candidate] })}\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+            : Response.json({ candidates: [candidate] });
+    });
+    for (const model of ['gemma-4-31b-it', 'gemma-4-26b-a4b-it']) for (const stream of [false, true]) {
+        const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '192.0.2.12' }, body: { intent: 'chat', stream, useLlmRouter: false, webMode: 'off',
+                message: 'Explain how a thermal conductor works.', preferences: { selectedModel: model } } });
+        const res = response(); await handler(req, res);
+        assert.equal(res.statusCode, 200);
+        assert.ok(outbound.url.includes(`/models/${model}:`));
+        assert.equal(outbound.body.generationConfig.maxOutputTokens, 32768);
+        assert.equal(outbound.body.generationConfig.thinkingConfig.thinkingLevel, 'minimal');
+        assert.equal(outbound.body.tools, undefined);
+        assert.match(stream ? res.chunks.join('') : res.data.response, /The Gemma answer/);
+    }
 });
 
 test('uncompleted optional portraits cannot delay the supported answer', async () => {
@@ -285,8 +341,8 @@ test('streaming fallback from Gemini to Groq marks failover accurately', async (
         const payload = res.chunks.flatMap(chunk => String(chunk).split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))).find(row => row.success === true);
         assert.equal(payload.provider, 'groq');
         assert.equal(payload.failover, true);
-        assert.equal(payload.upstreamAttempts[0].model, 'gemini-4-hydrogen');
-        assert.equal(payload.upstreamAttempts[1].model, 'gemini-2.5-pro');
+        assert.equal(payload.upstreamAttempts[0].model, 'gemini-3.5-flash-lite');
+        assert.equal(payload.upstreamAttempts[1].model, 'gemini-3.6-flash');
     } finally { globalThis.fetch = original; for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 });
 
@@ -365,7 +421,7 @@ test('bare entity lookups silently enrich Groq 120B (both on failover and explic
     } finally { globalThis.fetch = original; for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 });
 
-test('a 404 or 400 miss on gemini-4-hydrogen falls back within Gemini to gemini-2.5-pro instead of dropping to Groq, while deep thinking also prioritizes gemini-4-hydrogen', async () => {
+test('deep Gemini requests begin with Hydrogen and recover from 400 or 404 on 3.8 Flash', async () => {
     const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER };
     process.env.GROQ_API_KEY = 'test-groq'; process.env.GEMINI_API_KEY = 'test-gemini';
     process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
@@ -380,32 +436,32 @@ test('a 404 or 400 miss on gemini-4-hydrogen falls back within Gemini to gemini-
                 if (url.includes('generativelanguage.googleapis.com')) return stream ? new Response('data: {"candidates":[{"content":{"parts":[{"text":"Jordan Mercer is the CEO of Northbridge."}]},"finishReason":"STOP"}]}\n\n', { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ candidates: [{ content: { parts: [{ text: 'Jordan Mercer is the CEO of Northbridge.' }] } }] });
                 assert.fail('Should not drop to Groq when a fallback Gemini model is available');
             };
-            const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: false, message: 'Jordan mercer', stream, webMode: 'off', preferences: { selectedModel: 'auto' } } });
+            const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: false, message: 'Jordan mercer', stream, webMode: 'off', forceReasoning: true, preferences: { selectedModel: 'auto' } } });
             const res = response(); await handler(req, res);
             assert.equal(res.statusCode, 200);
             if (status === 400) assert.ok(calls[0].includes('gemini-4-hydrogen'));
-            assert.ok(calls.some(u => u.includes('gemini-2.5-pro')));
+            assert.ok(calls.some(u => u.includes('gemini-3.8-flash')));
             assert.ok(calls.every(u => u.includes('generativelanguage.googleapis.com')));
             const payload = stream ? res.chunks.flatMap(chunk => String(chunk).split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))).find(row => row.success === true) : res.data;
             assert.equal(payload.provider, 'gemini');
         }
-        // Verify non-streaming Automatic also survives 404 on preview IDs + 429 on 2.5-pro and succeeds on gemini-2.5-flash
+        // A missing Hydrogen and quota-limited 3.8 Flash leave 3.6 Flash eligible.
         chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
         const cascadeCalls = [];
         globalThis.fetch = async (input) => {
             const url = String(input);
             cascadeCalls.push(url);
             if (url.includes('gemini-4-hydrogen')) return Response.json({ error: { message: 'Not found' } }, { status: 404 });
-            if (url.includes('gemini-2.5-pro')) return Response.json({ error: { message: 'Quota exceeded' } }, { status: 429 });
-            if (url.includes('gemini-2.5-flash')) return Response.json({ candidates: [{ content: { parts: [{ text: 'Handled cleanly by Gemini 2.5 Flash.' }] } }] });
-            assert.fail(`Unexpected fallback past available Gemini 2.5 Flash: ${url}`);
+            if (url.includes('gemini-3.8-flash')) return Response.json({ error: { message: 'Quota exceeded' } }, { status: 429 });
+            if (url.includes('gemini-3.6-flash')) return Response.json({ candidates: [{ content: { parts: [{ text: 'Handled by Gemini 3.6 Flash.' }] } }] });
+            assert.fail('Unexpected fallback past available Gemini 3.6 Flash.');
         };
-        const cascadeReq = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: false, message: 'Compare electric cars and hybrid cars in efficiency', stream: false, webMode: 'off', preferences: { selectedModel: 'auto' } } });
+        const cascadeReq = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: false, message: 'Compare electric cars and hybrid cars in efficiency', stream: false, webMode: 'off', forceReasoning: true, preferences: { selectedModel: 'auto' } } });
         const cascadeRes = response(); await handler(cascadeReq, cascadeRes);
         assert.equal(cascadeRes.statusCode, 200);
-        assert.ok(cascadeCalls.some(u => u.includes('gemini-2.5-flash')), 'Automatic mode must reach gemini-2.5-flash after 404 + 429');
+        assert.ok(cascadeCalls.some(u => u.includes('gemini-3.6-flash')), 'Deep Automatic must reach Gemini 3.6 Flash after 404 and 429');
         assert.equal(cascadeRes.data.provider, 'gemini');
-        assert.equal(cascadeRes.data.modelUsed, 'gemini-2.5-flash');
+        assert.equal(cascadeRes.data.modelUsed, 'gemini-3.6-flash');
         chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
         const deepCalls = [];
         globalThis.fetch = async (input) => {
@@ -651,7 +707,7 @@ test('simple casual chat routes directly to Groq gpt-oss-20b and chat never expo
     }
 });
 
-test('repeated 503 or timeouts cool down degraded deep Gemini models and promote gemini-2.5-pro', async () => {
+test('repeated 503 or timeouts advance the deep Gemini fallback past degraded models', async () => {
     const { __test: chatApi } = await import('../api/chat-groq.js');
     chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
     const original = globalThis.fetch;
@@ -664,7 +720,7 @@ test('repeated 503 or timeouts cool down degraded deep Gemini models and promote
         for (let i = 0; i < 3; i++) {
             globalThis.fetch = async (input) => {
                 const url = String(input);
-                if (url.includes('gemini-4-hydrogen') || url.includes('gemini-2.5-pro')) {
+                if (url.includes('gemini-4-hydrogen') || url.includes('gemini-3.8-flash')) {
                     return Response.json({ error: { message: 'unavailable' } }, { status: 503 });
                 }
                 return new Response('data: {"choices":[{"delta":{"content":"Fallback ok."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
@@ -679,8 +735,8 @@ test('repeated 503 or timeouts cool down degraded deep Gemini models and promote
         };
         const res = await chatApi.streamModelWithFallback('Compare TCP and UDP', {}, () => {}, 'auto', undefined, { tier: 'deep', forceReasoning: true });
         assert.equal(res.ok, true);
-        assert.equal(res.modelUsed, 'gemini-2.5-flash');
-        assert.match(nextCalls[0], /models\/gemini-2\.5-flash:/);
+        assert.equal(res.modelUsed, 'gemini-3.6-flash');
+        assert.match(nextCalls[0], /models\/gemini-3\.6-flash:/);
     } finally {
         chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
         globalThis.fetch = original;
@@ -719,7 +775,7 @@ test('trivial greetings suppress Chain-of-Thought deltas while explanatory promp
         globalThis.fetch = async (url) => {
             const u = String(url);
             visionCalls.push(u);
-            if (u.includes('gemini-2.5-flash:')) return Response.json({ error: { message: 'busy' } }, { status: 503 });
+            if (u.includes('gemini-3.5-flash-lite:')) return Response.json({ error: { message: 'busy' } }, { status: 503 });
             if (u.includes('groq.com')) return Response.json({ error: { message: 'groq vision fail' } }, { status: 400 });
             return new Response('data: {"candidates":[{"content":{"parts":[{"text":"A black square image."}]},"finishReason":"STOP"}]}\n\n', { headers: { 'content-type': 'text/event-stream' } });
         };
@@ -729,7 +785,7 @@ test('trivial greetings suppress Chain-of-Thought deltas while explanatory promp
         const visionRes = await chatTest.streamModelWithFallback(longImageInstructionPrompt, {}, () => {}, 'auto', img, { effectiveMessage: longImageInstructionPrompt, routingMessage: 'What do you see in this image?' });
         assert.equal(visionRes.ok, true);
         assert.equal(visionRes.provider, 'gemini');
-        assert.match(visionCalls[0], /gemini-2\.5-flash:/, 'Non-math image with long wrapper must still route to fast_ocr_scene gemini-2.5-flash, not deep gemini-4-hydrogen');
+        assert.match(visionCalls[0], /gemini-3\.5-flash-lite:/, 'Non-math images still use the fast OCR scene lane');
         assert.equal(visionCalls.length, 3);
     } finally {
         globalThis.fetch = original;

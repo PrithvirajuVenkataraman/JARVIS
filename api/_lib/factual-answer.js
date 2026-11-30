@@ -1,4 +1,5 @@
 import { classifyQueryIntent } from './intent-separator.js';
+import { hasPresupposedPastParticipant } from './llm-router.js';
 import { currentRequestSignal } from './request-lifecycle.js';
 
 // Select the evidence contract before generation, rather than trusting the
@@ -27,14 +28,17 @@ export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}
     if (grounded) return { mode: 'supplied_material', required: false };
     if (hybridLiveGrounded) return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
     if (internal || intent === 'chat_title') return { mode: 'conversation', required: false };
+    if (precomputedRoute?.historicalAttribution || (precomputedRoute?.answerScope !== 'creative' &&
+        !/^(?:write|draft|imagine|invent|compose)\b/i.test(message) && hasPresupposedPastParticipant(message))) {
+        return { mode: webMode === 'off' ? 'evidence_unavailable' : 'retrieved_passages', required: true };
+    }
     const forced = webMode === 'force';
-    if (['ambiguous', 'missing'].includes(referenceStatus) && !forced && !precomputedRoute?.historicalAttribution) return { mode: 'conversation', required: false };
+    if (['ambiguous', 'missing'].includes(referenceStatus) && !forced) return { mode: 'conversation', required: false };
     if (precomputedRoute?.source === 'llm_router') {
         if (webMode === 'off' && (precomputedRoute.evidenceRequired || precomputedRoute.retrievalRequired)) {
             return { mode: 'evidence_unavailable', required: true };
         }
         if (webMode === 'off') return { mode: 'model_knowledge', required: false };
-        if (precomputedRoute.historicalAttribution) return { mode: 'retrieved_passages', required: true };
         if (precomputedRoute.strategy === 'hybrid_live_llm') {
             return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
         }

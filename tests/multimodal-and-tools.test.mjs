@@ -366,15 +366,14 @@ console.log('5. Verifying preferred vision model candidates selection...');
     const geminiVision = getPreferredGeminiVisionCandidates();
     assert.ok(Array.isArray(geminiVision) && geminiVision.length > 0);
     assert.ok(geminiVision.includes('gemini-4-hydrogen'));
-    assert.ok(geminiVision.includes('gemini-2.5-flash'));
-    assert.ok(geminiVision.includes('gemini-3.7-flash'));
-    assert.ok(geminiVision.includes('gemini-2.0-flash'));
-    assert.ok(geminiVision.includes('gemini-2.5-pro'));
+    assert.ok(geminiVision.includes('gemini-3.5-flash-lite'));
+    assert.ok(geminiVision.includes('gemini-3.6-flash'));
+    assert.ok(geminiVision.includes('gemini-3.8-flash'));
 
     // When configured model is text-only, must fallback to valid vision candidates
     const fromTextOnly = getPreferredGeminiVisionCandidates('text-only-model');
     assert.ok(fromTextOnly.length >= 3);
-    assert.equal(fromTextOnly[0], 'gemini-2.5-flash', 'Default vision candidate must prioritize gemini-2.5-flash');
+    assert.equal(fromTextOnly[0], 'gemini-3.5-flash-lite', 'Default vision candidate must prioritize Gemini 3.5 Flash-Lite');
     assert.equal(getPreferredGeminiVisionCandidates('text-only-model', null, { visionLane: 'math_diagram' })[0], 'gemini-4-hydrogen', 'Deep math_diagram vision lane must prioritize gemini-4-hydrogen');
 
     // Groq Vision Candidates (must have zero Llama models)
@@ -390,11 +389,11 @@ console.log('5. Verifying preferred vision model candidates selection...');
     assert.equal(classifyVisionLane('solve for radius x in this circle', true), 'math_diagram', 'Geometry problem must route to math_diagram');
     assert.equal(isMathematicalOrQuantitativeQuery('find what flag this is', { hasImages: true }), false, 'Flag query must not trigger math mode');
 
-    // Flash-first ordering for non-math vs Pro-first for math
+    // Everyday vision starts with Flash-Lite, while diagram solving starts with Hydrogen.
     const fastOcrModels = getPreferredGeminiVisionCandidates('', null, { visionLane: 'fast_ocr_scene' });
-    assert.ok(fastOcrModels.indexOf('gemini-2.5-flash') < fastOcrModels.indexOf('gemini-2.5-pro'), 'Flash must precede Pro for non-math OCR/scene');
+    assert.equal(fastOcrModels[0], 'gemini-3.5-flash-lite');
     const mathVisionModels = getPreferredGeminiVisionCandidates('', null, { visionLane: 'math_diagram' });
-    assert.ok(mathVisionModels.indexOf('gemini-2.5-pro') < mathVisionModels.indexOf('gemini-2.5-flash'), 'Pro must precede Flash for math_diagram');
+    assert.deepEqual(mathVisionModels.slice(0, 2), ['gemini-4-hydrogen', 'gemini-3.8-flash']);
 
     // 404/Unavailable Model Circuit Breaker (0ms skip after miss, safe bypass if all marked)
     markModelTemporarilyUnavailable('gemini', 'gemini-nonexistent-test', 404);
@@ -980,8 +979,8 @@ console.log('--- Testing Document OCR Pipeline & Live Camera Retirement ---');
 
 // 1. Verify Vision Extract Gemini Model Fallbacks & Config
 const visionExtractCode = fs.readFileSync(path.resolve('api/_lib/vision-extract.js'), 'utf8');
-assert.ok(visionExtractCode.includes('gemini-2.5-flash'), 'Should include gemini-2.5-flash in model fallbacks');
-assert.ok(visionExtractCode.includes('gemini-3.7-flash'), 'Should include gemini-3.7-flash in model fallbacks');
+assert.ok(visionExtractCode.includes('gemini-3.5-flash-lite'), 'OCR uses Gemini 3.5 Flash-Lite');
+assert.ok(visionExtractCode.includes('gemini-3.6-flash'), 'OCR can fall back to Gemini 3.6 Flash');
 assert.ok(visionExtractCode.includes('maxOutputTokens: 8192'), 'Should configure maxOutputTokens to 8192');
 assert.ok(visionExtractCode.includes('Markdown tables'), 'Should instruct vision extraction to output markdown tables');
 console.log('  [PASS] 1. Vision extract model fallbacks, 8192 token limit, and markdown table rules verified');
@@ -3032,13 +3031,13 @@ assert.ok(groqInstant.includes('openai/gpt-oss-120b'), 'Instant tier must includ
 assert.ok(!groqInstant.some(m => m.toLowerCase().includes('llama')), 'Groq candidates must not include any Llama models');
 console.log('  [PASS] 1.1 Groq instant candidates prioritize openai/gpt-oss-20b with openai/gpt-oss-120b fallback');
 
-// 1.2 Automatic Gemini requests use Hydrogen, including the instant tier.
+// 1.2 Automatic Gemini uses Flash-Lite for instant requests and Hydrogen for deep turns.
 const geminiInstant = chatTest.getPreferredGeminiCandidates('', null, { tier: 'instant', preferSpeed: true });
 assert.equal(geminiInstant[0], 'gemini-3.5-flash-lite', 'Automatic instant tier must prioritize Gemini 3.5 Flash-Lite');
 assert.equal(chatTest.getPreferredGeminiCandidates('', null, { tier: 'deep' })[0], 'gemini-4-hydrogen', 'Deep thinking tier must prioritize Gemini 4 Hydrogen');
-assert.ok(geminiInstant.includes('gemini-2.5-flash'), 'Gemini candidates must include gemini-2.5-flash fallback');
-assert.ok(geminiInstant.includes('gemini-3.7-flash'), 'Gemini candidates must include gemini-3.7-flash fallback');
-console.log('  [PASS] 1.2 Automatic Gemini instant candidates prioritize Hydrogen');
+assert.deepEqual(geminiInstant.slice(0, 3), ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']);
+assert.ok(geminiInstant.includes('gemma-4-26b-a4b-it'));
+console.log('  [PASS] 1.2 Automatic Gemini uses Flash-Lite before the larger models');
 
 // 1.3 Deep tier candidates preserved
 const groqDeep = chatTest.getPreferredGroqCandidates('', { tier: 'deep' });

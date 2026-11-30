@@ -53,7 +53,9 @@ function configureBody(request, plan) {
         if (plan.completionTokens) config.maxOutputTokens = plan.completionTokens;
         else delete config.maxOutputTokens;
         delete config.thinkingConfig;
-        if (plan.reasoningMode === 'level') {
+        if (plan.reasoningMode === 'gemma_level') {
+            config.thinkingConfig = { thinkingLevel: plan.reasoningEffort === 'high' ? 'high' : 'minimal' };
+        } else if (plan.reasoningMode === 'level') {
             delete config.topK;
             if (plan.reasoningEffort) config.thinkingConfig = { thinkingLevel: 'HIGH' };
         } else if (plan.reasoningMode === 'budget' && plan.reasoningEffort) {
@@ -62,9 +64,11 @@ function configureBody(request, plan) {
         return;
     }
     config.maxOutputTokens = plan.completionTokens;
-    if (plan.reasoningMode === 'level') {
+    if (plan.reasoningMode === 'gemma_level') {
+        config.thinkingConfig = { thinkingLevel: plan.reasoningEffort === 'high' ? 'high' : 'minimal' };
+    } else if (plan.reasoningMode === 'level') {
         delete config.topK;
-        config.thinkingConfig = { thinkingLevel: plan.reasoningEffort === 'high' && plan.reasoningTokens >= 512 ? 'HIGH' : 'LOW' };
+        config.thinkingConfig = { thinkingLevel: plan.reasoningEffort === 'high' && plan.reasoningTokens >= 512 ? 'HIGH' : plan.canDisableReasoning ? 'MINIMAL' : 'LOW' };
     } else if (plan.reasoningMode === 'budget') {
         config.thinkingConfig = { thinkingBudget: plan.reasoningTokens };
     } else delete config.thinkingConfig;

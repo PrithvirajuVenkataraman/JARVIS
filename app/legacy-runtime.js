@@ -81,12 +81,16 @@ const APP_CONFIG = Object.freeze({
         { id: 'openai/gpt-oss-120b', label: 'GPT OSS 120B (Reasoning & Multilingual)', displayName: 'GPT-OSS 120B', icon: '🧠', supportsMedia: false },
         { id: 'openai/gpt-oss-20b', label: 'GPT OSS 20B (Fast & Direct)', displayName: 'GPT-OSS 20B', icon: '⚡', supportsMedia: false },
         { id: 'qwen/qwen3.8-27b', label: 'Qwen 3.8 27B (Vision & Reasoning)', displayName: 'Qwen 3.8 27B', icon: '🔮', supportsMedia: true },
-        { id: 'openai/safety-gpt-oss-20b', label: 'Safety GPT OSS 20B (Content Moderation)', displayName: 'Safety GPT-OSS 20B', icon: '🛡️', supportsMedia: false },
-        { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Primary Flagship, Thinking & Vision)', displayName: 'Gemini 4 Hydrogen', icon: '✦', supportsMedia: true },
-        { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Fast Reasoning & Vision)', displayName: 'Gemini 3.8 Flash', icon: '✦', supportsMedia: true },
-        { id: 'gemini-3.7-flash', label: 'Gemini 3.7 Flash (Legacy Fallback & Vision)', displayName: 'Gemini 3.7 Flash', icon: '✦', supportsMedia: true },
-        { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Legacy Deep Reasoning)', displayName: 'Gemini 2.5 Pro', icon: '✦', supportsMedia: true },
-        { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Legacy Multimodal Fallback)', displayName: 'Gemini 2.5 Flash', icon: '✦', supportsMedia: true }
+        { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Everyday & Vision)', displayName: 'Gemini 3.5 Flash-Lite', icon: '✦', supportsMedia: true },
+        { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Reasoning & Vision)', displayName: 'Gemini 3.6 Flash', icon: '✦', supportsMedia: true },
+        { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Coding & Vision)', displayName: 'Gemini 3.8 Flash', icon: '✦', supportsMedia: true },
+        { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Complex Reasoning & Vision)', displayName: 'Gemini 4 Hydrogen', icon: '✦', supportsMedia: true },
+        { id: 'gemma-4-31b-it', label: 'Gemma 4 31B (Text & Reasoning)', displayName: 'Gemma 4 31B', icon: '✦', supportsMedia: false },
+        { id: 'gemma-4-26b-a4b-it', label: 'Gemma 4 26B A4B (Text Chat)', displayName: 'Gemma 4 26B A4B', icon: '✦', supportsMedia: false },
+        { id: 'openai/safety-gpt-oss-20b', displayName: 'Safety GPT-OSS 20B', selectable: false },
+        { id: 'gemini-3.7-flash', displayName: 'Gemini 3.7 Flash', selectable: false },
+        { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', selectable: false },
+        { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', selectable: false }
     ]),
     timeouts: Object.freeze({
         diagnosticsMs: 8000,
@@ -5514,6 +5518,17 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 intent: 'dlp_violation',
                 guardrailBlocked: true
             };
+        }
+
+        if ([400, 401, 403, 404, 405, 415, 422].includes(error?.status)) {
+            const notice = error.code === 'abusive_payload'
+                ? 'JARVIS could not accept this message. Edit it and send it again.'
+                : String(error.message || 'JARVIS could not accept this request.');
+            if (targetRow) updateStreamingAssistantMessage(targetMessageId, notice, {
+                userMessage: normalizedUserMessage, streaming: false, modelUsed: 'none', provider: 'system'
+            });
+            return { response: notice, intent: error.code || 'request_failed', code: error.code, status: error.status,
+                retryable: false, assistantMessageId: targetMessageId };
         }
 
         if (isServerHandledFailure(error)) {
@@ -29206,7 +29221,10 @@ const MODEL_STORAGE_KEY = 'jarvis_selected_model';
 function getSelectedModel() {
     try {
         const stored = localStorage.getItem(MODEL_STORAGE_KEY);
-        return stored || 'auto';
+        const replacements = { 'gemini-2.5-flash': 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite': 'gemini-3.5-flash-lite',
+            'gemini-2.5-pro': 'gemini-4-hydrogen', 'gemini-3.7-flash': 'gemini-3.8-flash' };
+        const model = Object.hasOwn(replacements, stored) ? replacements[stored] : stored;
+        return (window.APP_CONFIG || APP_CONFIG).models.some(entry => entry.id === model && entry.selectable !== false) ? model : 'auto';
     } catch {
         return 'auto';
     }

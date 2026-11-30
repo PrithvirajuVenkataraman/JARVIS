@@ -8,7 +8,7 @@ const configured = (provider, name) => {
     const key = String(process.env[name] || '').trim();
     const chatKeys = [process.env.GROQ_API_KEYS, process.env.GROQ_API_KEY, process.env.GROQ_KEY, process.env.GEMINI_API_KEY, process.env.GOOGLE_API_KEY]
         .flatMap(value => String(value || '').split(/[\s,;]+/));
-    return key && !chatKeys.includes(key) ? { provider, key, model: provider === 'groq' ? 'openai/gpt-oss-20b' : 'gemini-2.5-flash-lite' } : null;
+    return key && !chatKeys.includes(key) ? { provider, key, model: provider === 'groq' ? 'openai/gpt-oss-20b' : 'gemini-3.5-flash-lite' } : null;
 };
 export function qualityEvaluatorConfigured() {
     return Boolean(configured('gemini', 'JARVIS_JUDGE_GEMINI_API_KEY') || configured('groq', 'JARVIS_JUDGE_GROQ_API_KEY'));

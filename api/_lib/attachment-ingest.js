@@ -750,7 +750,7 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
     if (!apiKey) {
         return { ok: false, text: '', method: 'gemini_files_api', error: 'Gemini API key unavailable' };
     }
-    const model = String(process.env.GEMINI_VISION_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
+    const model = String(process.env.GEMINI_VISION_MODEL || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
     let uploadedName = '';
 
     try {

@@ -1,5 +1,6 @@
 import { fetchWithLifecycle as fetch } from './request-lifecycle.js';
 import { normalizeGeminiGenerationConfig } from './model-failure.js';
+import { isGoogleChatModel } from '../../app/model-capabilities.js';
 import { createHash } from 'node:crypto';
 import { researchTimeoutSignal, RESEARCH_LIMITS } from '../../app/search/research-contract.mjs';
 
@@ -40,10 +41,8 @@ export function researchModelProviders(options = {}) {
             allowedGemini.includes(selected) ? selected : '',
             'gemini-3.5-flash-lite',
             'gemini-3.6-flash',
-            'gemini-2.5-flash',
-            'gemini-2.5-flash-lite',
+            'gemini-3.8-flash',
             configuredGemini.startsWith('gemini-') && allowedGemini.includes(configuredGemini) ? configuredGemini : '',
-            'gemini-3.5-flash',
             'gemini-4-hydrogen'
         ].filter(Boolean))]
         : [];
@@ -67,7 +66,7 @@ export function researchModelProviders(options = {}) {
     }
     // Prefer Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b) by default for synthesis;
     // reverse to Gemini only when explicitly selected by the user.
-    if (selected.startsWith('gemini-')) providers.reverse();
+    if (isGoogleChatModel(selected)) providers.reverse();
     return providers;
 }
 

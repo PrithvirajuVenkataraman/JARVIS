@@ -6,87 +6,31 @@ This document details all AI models, inference providers, routing hierarchies, f
 
 ## 1. Primary Model Routing & Provider Hierarchy
 
-JARVIS uses an **autonomous, single-pass routing cascade** with multi-key load balancing and millisecond failover:
+Automatic keeps Groq and Google eligible. Simple text can use Groq GPT-OSS 20B. Standard Google turns start with Gemini 3.5 Flash-Lite. Deep Google turns start with Gemini 4 Hydrogen and can fall back to 3.8 Flash. Vision uses current multimodal Gemini models or Groq Qwen. Web research retrieves public passages before a structured answer is accepted.
 
-```mermaid
-graph TD
-    Query["User Prompt / Upload"] --> Classifier{"Single-Pass Intent Router"}
-    
-    Classifier -->|Text / Reasoning / Coding| GroqLPU["Groq LPU Engine"]
-    Classifier -->|Vision / Image / PDF OCR| GeminiPool["Google Gemini / Groq Vision Pool"]
-    Classifier -->|Voice Speech Input| WhisperSTT["Groq Whisper STT"]
-    Classifier -->|Live Fact / Web Search| WebRAG["Deep Web RAG Engine"]
+## 2. Model inventory and comparison
 
-    subgraph GroqLPU["Groq LPU Cascade"]
-        G1["openai/gpt-oss-120b (Flagship Reasoning & Text)"] --> G2["openai/gpt-oss-20b (Fast Speed Tier)"]
-        G2 --> G3["qwen/qwen3.8-27b (Vision & Tool Use)"]
-        G3 --> G4["openai/safety-gpt-oss-20b (Safety Moderation)"]
-        G4 --> GemFallback["Gemini 2.5 Flash (Cloud Fallback)"]
-    end
+| Model | API ID | Context or input limit | Max completion | JARVIS use |
+| --- | --- | ---: | ---: | --- |
+| Groq GPT-OSS 20B | `openai/gpt-oss-20b` | 131,072 | 65,536 | Fast text and routing |
+| Groq GPT-OSS 120B | `openai/gpt-oss-120b` | 131,072 | 65,536 | Complex text, coding and first research synthesis attempt |
+| Groq Qwen 3.8 27B | `qwen/qwen3.8-27b` | 131,072 | 16,384 | Vision and alternate reasoning |
+| Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | 1,048,576 | 65,536 | Everyday Google chat, fast OCR and research fallback |
+| Gemini 3.6 Flash | `gemini-3.6-flash` | 1,048,576 | 65,536 | Standard reasoning and multimodal fallback |
+| Gemini 3.8 Flash | `gemini-3.8-flash` | 1,048,576 | 65,536 | Coding, longer reasoning and vision fallback |
+| Gemini 4 Hydrogen | `gemini-4-hydrogen` | 1,048,576 shared | 65,536 | Deep reasoning and complex vision |
+| Gemma 4 31B | `gemma-4-31b-it` | 262,144 | 32,768 | Selectable Google text model |
+| Gemma 4 26B A4B | `gemma-4-26b-a4b-it` | 262,144 | 32,768 | Selectable Google text model |
 
-    subgraph GeminiPool["Multimodal Vision Cascade + Local Fallback"]
-        M1["gemini-4-hydrogen / gemini-2.5-flash"] --> M2["qwen/qwen3.8-27b (Groq Vision)"]
-        M2 --> M3["Tesseract.js WASM (Local OCR)"]
-        M3 --> M4["Browser ONNX Vision Worker (Transformers.js)"]
-    end
+The limits are architectural ceilings. Remaining quota, input size, reasoning tokens and the 52-second JARVIS deadline can reduce visible output. Router and OCR transcription have separate task budgets. Gemini 4 Hydrogen also has a separate long-decode service. JARVIS uses synchronous generation. [Groq catalog](https://console.groq.com/docs/models) · [Google model catalog](https://aistudio.google.com/docs/models) · [Hosted Gemma API](https://gemma.ai/deployment/gemini-api/) · [Gemma API model metadata](https://discuss.ai.google.dev/t/serving-specs-and-reproducibility-for-gemma-4-26b-a4b-it-and-gemma-4-31b-it-on-google-ai-studio/202523)
 
-    subgraph WebRAG["Deep Web Grounding Engine"]
-        W1["DuckDuckGo / SearXNG / Google News / Wiki"] --> W2["Chronological & Hybrid Reranker"]
-        W2 --> W3["openai/gpt-oss-120b -> qwen/qwen3.8-27b"]
-        W3 --> W4["Gemini 2.5 Flash Failover"]
-    end
-```
+Google lists free usage for these Google chat models. Project limits vary by model and account. The app uses its existing credentials, free retrieval providers and fallback budgets. Public benchmarks use different tasks and settings, so this comparison assigns roles by capabilities and quotas. Source validation applies independently of the generation provider. [Google pricing](https://aistudio.google.com/docs/pricing) · [Google quotas](https://aistudio.google.com/docs/rate-limits) · [Groq quotas](https://console.groq.com/docs/rate-limits)
 
----
+Gemma options currently serve text chat. Web search uses Gemini or Groq models with the structured evidence contract. The response badge shows the model that produced the answer. Saved legacy Gemini selections map to their current equivalents in Settings. Provider APIs still accept explicitly supported legacy model IDs for compatibility. [Gemini 2.5 Flash migration](https://aistudio.google.com/docs/models/gemini-2.5-flash) · [Compatibility limits](app/model-capabilities.js)
 
-## 2. Model Inventory & Capabilities
+Gemini Embedding 2 and Google Live, TTS and transcription have separate API roles. JARVIS currently uses the existing semantic recall, browser speech and Groq Whisper paths for those tasks.
 
-### Synchronous answer output ceilings
-
-Chat, vision answers, and research synthesis request the chosen model's completion ceiling by default. Configured or observed quotas and shared context can lower it. The existing Vercel request deadline still applies. Router, OCR transcription, moderation, and review calls use their task budgets.
-
-| Provider | Model IDs | Maximum output tokens |
-| --- | --- | ---: |
-| GroqCloud | `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `openai/gpt-oss-safeguard-20b` | 65,536 |
-| GroqCloud | `qwen/qwen3.8-27b` | 16,384 |
-| Gemini | `gemini-4-hydrogen` | 65,536 |
-| Gemini | `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash` | 65,536 |
-| Gemini | `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` | 65,536 |
-
-Legacy IDs still configured in the app carry the following registry values. The provider determines whether they can still serve requests.
-
-| Provider | Model IDs | Registry ceiling |
-| --- | --- | ---: |
-| GroqCloud | `qwen-2.5-coder-32b`, `deepseek-r1-distill-qwen-32b` | 16,384 |
-| GroqCloud | `gemma2-9b-it` | 8,192 |
-| Gemini | `gemini-3.7-flash`, `gemini-flash-latest` | 65,536 |
-| Gemini | `gemini-2.0-flash`, `gemini-1.5-flash` | 8,192 |
-
-Source references are the [GroqCloud model catalog](https://console.groq.com/docs/models) and the [Gemini model catalog](https://aistudio.google.com/docs/models). Availability and alias targets can change at the provider. Gemini 4 Hydrogen supports up to 1,048,576 shared tokens in Google's separate long-decode workflow. JARVIS uses the synchronous API. [Gemini 4 Hydrogen](https://aistudio.google.com/docs/models/gemini-4-hydrogen) · [Long decode](https://aistudio.google.com/docs/long-decode)
-
-For a model outside the registry, specify `models.<model-id>.capabilities.maxCompletionTokens` and `contextWindow` in `JARVIS_TOKEN_BUDGET_CONFIG`. Set `JARVIS_ANSWER_INFERENCE_MODE=managed` to use the previous forecast budgets.
-
-### ⚡ Text, Reasoning & Tool Use Models (Groq LPU)
-
-| Model Name | Parameter Size | Provider | Primary Use Case | Output Speed |
-| :--- | :--- | :--- | :--- | :--- |
-| **`openai/gpt-oss-120b`** | 120 Billion | Groq | **Primary Flagship**: Complex reasoning, function calling / tool use, multilingual synthesis. | ~130–180 tok/s |
-| **`openai/gpt-oss-20b`** | 20 Billion | Groq | **Fast Direct**: Low-latency turns, fast instant tier, function calling, multilingual. | ~250–350 tok/s |
-| **`qwen/qwen3.8-27b`** | 27 Billion | Groq | **Vision & Reasoning**: Visual analysis, function calling, deep reasoning. | ~200–260 tok/s |
-| **`openai/safety-gpt-oss-20b`** | 20 Billion | Groq | **Safety & Content Moderation**: Enterprise safety classification and policy guardrails. | ~300+ tok/s |
-
----
-
-### 👁️ Multimodal & Vision Models (Google Gemini & Groq Vision)
-
-| Model Name | Provider | Primary Use Case | Features |
-| :--- | :--- | :--- | :--- |
-| **`qwen/qwen3.8-27b`** | Groq | **Primary LPU Vision**: Rapid image analysis, visual document extraction, OCR. | Native vision on Groq LPUs. |
-| **`gemini-2.5-flash`** | Google Gemini | **Multimodal Vision & Document OCR**: Image description, chart analysis, diagram understanding. | Native multimodal, 1M+ token context window. |
-| **`gemini-2.0-flash`** | Google Gemini | **Vision Fallback**: Secondary high-speed visual processing. | Low latency, robust scene reasoning. |
-| **`gemini-3.7-flash`** | Google Gemini | **Coding & Deep Multimodal**: Advanced spatial visual reasoning. | High multimodal precision. |
-
----
+For a custom model, set the known context and completion limits in `JARVIS_TOKEN_BUDGET_CONFIG`. Set `JARVIS_ANSWER_INFERENCE_MODE=managed` to use forecast answer budgets.
 
 ### 🎙️ Speech & Audio Models
 
@@ -120,12 +64,12 @@ For a model outside the registry, specify `models.<model-id>.capabilities.maxCom
 ## 3. Real-Time Web RAG, Chronological Ranking & Research Synthesis
 
 1. **Research Synthesis Priority (`api/_lib/research-model.js`)**:
-   - Automatic live web search synthesis prioritizes Groq **`openai/gpt-oss-120b` → `qwen/qwen3.8-27b` → `openai/gpt-oss-20b`**, automatically failing over to **`gemini-2.5-flash`** / **`gemini-2.5-flash-lite`** if Groq limits are reached. Explicit `gemini-*` user selections honor Gemini first.
+   - Automatic research synthesis starts with GPT-OSS 120B. Eligible Groq fallbacks include Qwen 3.8 27B and GPT-OSS 20B. The Google pool starts with Flash-Lite, then tries 3.6 or 3.8 Flash as availability permits. Named Google choices put that provider first.
 2. **Chronological Date Inference & Decay (`api/_lib/hybrid-reranker.js`, `api/_lib/research-evidence.js`, `api/search.js`)**:
    - Partial dates (`Month DD`) infer explicit years present in URLs/titles/snippets instead of defaulting to the current year, preventing 2014/legacy pages from masquerading as fresh updates.
    - Exponential recency decay (`exp(-ageDays / 45)`) and staleness penalties (`>365d` / `>540d`) ensure current reporting outranks stale archives.
 3. **Deep Reasoning (`Think`) Allocation (`api/chat-groq.js`)**:
-   - When `#composer-think-btn` (`Think`) is enabled, requests preserve `forceReasoning: true` / `tier: 'deep'` through the centralized LLM router (`api/_lib/llm-router.js`) and allocate `thinkingBudget: 8192` on Gemini thinking calls.
+   - When `#composer-think-btn` (`Think`) is enabled, requests preserve `forceReasoning: true` / `tier: 'deep'` through the centralized LLM router (`api/_lib/llm-router.js`) and apply the chosen model’s supported reasoning controls.
 
 ---
 

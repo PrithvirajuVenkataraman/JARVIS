@@ -79,16 +79,8 @@ function showHelpModal() {
                                     </div>
                                     <div class="settings-row-right">
                                         <select id="model-selector" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { setSelectedModel(this.value) })} aria-labelledby="settings-model-label">
-                                            <option value="auto" ${currentSelectedModel === 'auto' ? 'selected' : ''}>Automatic</option>
-                                            <option value="openai/gpt-oss-120b" ${currentSelectedModel === 'openai/gpt-oss-120b' ? 'selected' : ''}>GPT OSS 120B (Reasoning &amp; Multilingual)</option>
-                                            <option value="openai/gpt-oss-20b" ${currentSelectedModel === 'openai/gpt-oss-20b' ? 'selected' : ''}>GPT OSS 20B (Fast &amp; Direct)</option>
-                                            <option value="qwen/qwen3.8-27b" ${currentSelectedModel === 'qwen/qwen3.8-27b' ? 'selected' : ''}>Qwen 3.8 27B (Vision &amp; Reasoning)</option>
-                                            <option value="openai/safety-gpt-oss-20b" ${currentSelectedModel === 'openai/safety-gpt-oss-20b' ? 'selected' : ''}>Safety GPT OSS 20B (Content Moderation)</option>
-                                            <option value="gemini-4-hydrogen" ${currentSelectedModel === 'gemini-4-hydrogen' ? 'selected' : ''}>Gemini 4 Hydrogen (Primary Flagship, Thinking &amp; Vision)</option>
-                                            <option value="gemini-3.8-flash" ${currentSelectedModel === 'gemini-3.8-flash' ? 'selected' : ''}>Gemini 3.8 Flash (Fast Reasoning &amp; Vision)</option>
-                                            <option value="gemini-3.7-flash" ${currentSelectedModel === 'gemini-3.7-flash' ? 'selected' : ''}>Gemini 3.7 Flash (Legacy Fallback &amp; Vision)</option>
-                                            <option value="gemini-2.5-pro" ${currentSelectedModel === 'gemini-2.5-pro' ? 'selected' : ''}>Gemini 2.5 Pro (Legacy Deep Reasoning)</option>
-                                            <option value="gemini-2.5-flash" ${currentSelectedModel === 'gemini-2.5-flash' ? 'selected' : ''}>Gemini 2.5 Flash (Legacy Multimodal Fallback)</option>
+                                            ${(window.APP_CONFIG || APP_CONFIG).models.filter(model => model.selectable !== false).map(model =>
+                                                `<option value="${escapeHtml(model.id)}" ${currentSelectedModel === model.id ? 'selected' : ''}>${escapeHtml(model.label)}</option>`).join('')}
                                         </select>
                                     </div>
                                 </div>
@@ -755,7 +747,7 @@ function showHelpModal() {
 
                             <section class="settings-group-card settings-routing-card" aria-labelledby="settings-routing-title">
                                 <h4 id="settings-routing-title">Model routing</h4>
-                                <p>Automatic mode selects the best available Gemini or Groq model based on task complexity, media, and provider health, failing over seamlessly when a model is unavailable.</p>
+                                <p>Automatic uses available Groq and Google models based on the task, attached media, and provider quotas. Search uses models that support structured evidence checks.</p>
                                 <dl class="settings-routing-details">
                                     <div><dt>Model preference</dt><dd>${escapeHtml(currentSelectedModel === 'auto' ? 'Automatic' : currentSelectedModel)}</dd></div>
                                     <div><dt>Availability</dt><dd>Depends on provider configuration and quotas</dd></div>

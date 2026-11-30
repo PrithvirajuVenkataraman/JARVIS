@@ -29,7 +29,9 @@ function isPublicFactSearchEnabled() {
 
 export function buildDiagnosticsStatus() {
   const costControls = getCostControls();
-  const chat = ['GROQ_API_KEY', 'GROQ_KEY', 'GROQ_API_KEYS', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'].some(hasEnv);
+  const groqConfigured = ['GROQ_API_KEY', 'GROQ_KEY', 'GROQ_API_KEYS', 'GROQ_API_KEY_SECONDARY', 'GROQ_API_KEY_FALLBACK'].some(hasEnv);
+  const geminiConfigured = ['GEMINI_API_KEY', 'GOOGLE_API_KEY'].some(hasEnv);
+  const chat = groqConfigured || geminiConfigured;
   const byok = isPersistentByokConfigured();
   const liveSearch = isEnabled('LIVE_RETRIEVAL_ENABLED');
   const capability = (available, reasonCode) => ({ available, configured: available, state: available ? 'unverified' : 'disabled', reasonCode: available ? 'available' : reasonCode });
@@ -43,8 +45,8 @@ export function buildDiagnosticsStatus() {
             byok: capability(byok, 'persistent_keypair_required')
         },
         model: {
-            groqConfigured: hasEnv('GROQ_API_KEY'),
-            geminiConfigured: hasEnv('GEMINI_API_KEY') || hasEnv('GOOGLE_API_KEY'),
+            groqConfigured,
+            geminiConfigured,
             byokSupported: byok,
             byokPublicKey: getSealedSecretsPublicKey()
         },

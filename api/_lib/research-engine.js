@@ -6,6 +6,7 @@ import { buildCacheKey, getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
 import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, mergeResearchValidation, splitResearchQuestions } from './research-evidence.js';
 import { callResearchModel } from './research-model.js';
+import { hasPresupposedPastParticipant } from './llm-router.js';
 import { classifySearchIntent } from './query-rewriter.js';
 import { resolveEntityVisuals } from './visual-answer-engine.js';
 import { UNIFIED_SAFETY_POLICY_DIRECTIVE, isBlockedSafetyDomain, sanitizeRetrievedSnippetSafety } from './safety-guard.js';
@@ -427,6 +428,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (plan.ambiguous) {
             const result = { success: true, content: plan.clarification || 'Which event or subject are you referring to?', results: [], sources: [], answerStatus: 'clarification', verified: false, provenance: 'clarification', clarification: true, research: { plan, rounds: 0, modelCalls: 0, modelGenerations: 0, modelAttempts: [], warnings: [], diagnostics, events, elapsedMs: Date.now() - start } };
             emit('sources', { sources: [] }); emit('done', result); return result;
+        }
+        if (plan.answerScope !== 'creative' && hasPresupposedPastParticipant(query) && !plan.historicalAttribution) {
+            const contextualQuery = deterministicResearchPlan(query, context).query;
+            plan = { ...plan, historicalAttribution: true, query: contextualQuery, queries: [contextualQuery], entities: [], facets: [] };
         }
         requirements = buildResearchRequirements(plan.query, context, { answerScope: plan.answerScope, entities: plan.entities,
             llmRouted: plan.llmRouted === true, historicalAttribution: plan.historicalAttribution });
