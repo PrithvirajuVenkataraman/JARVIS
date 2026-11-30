@@ -311,6 +311,15 @@ test('Downstream pipeline (search, research-engine, query-rewriter, factual-answ
     assert.equal(evidenceOff.required, false);
     assert.equal(evidenceOff.mode, 'model_knowledge');
 
+    const preloadedEvidenceOff = answerEvidencePolicy({
+        message: 'Explain this topic',
+        webMode: 'off',
+        hybridLiveGrounded: true
+    });
+    assert.equal(preloadedEvidenceOff.required, false);
+    assert.equal(preloadedEvidenceOff.hybrid, undefined);
+    assert.equal(preloadedEvidenceOff.mode, 'model_knowledge');
+
     // query-rewriter reuses router searchQueries with 0 extra LLM calls
     const rw = await rewriteSearchPrompt('tell me about them', { precomputedRoute });
     assert.equal(rw.rewrittenBy, 'centralized_llm_router');
