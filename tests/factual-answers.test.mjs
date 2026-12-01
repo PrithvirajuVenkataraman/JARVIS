@@ -85,7 +85,7 @@ test('historical follow-ups keep an unknown participant out of the search plan a
     assert.equal(off.standaloneQuery, question);
     assert.deepEqual(off.entities.map(entity => entity.name), ['SMS Emden']);
     assert.deepEqual(off.searchQueries, ['SMS Emden Madras archival accounts']);
-    assert.equal(answerEvidencePolicy({ message: question, webMode: 'off', precomputedRoute: off }).mode, 'evidence_unavailable');
+    assert.equal(answerEvidencePolicy({ message: question, webMode: 'off', precomputedRoute: off }).mode, 'model_knowledge');
     const on = validateRoutingDecision(raw, question, { webMode: 'force', context }).decision;
     assert.equal(on.retrievalRequired, true);
     assert.equal(answerEvidencePolicy({ message: question, webMode: 'force', precomputedRoute: on }).mode, 'retrieved_passages');
