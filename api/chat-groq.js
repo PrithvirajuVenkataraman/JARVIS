@@ -1125,7 +1125,7 @@ async function handler(req, res) {
             const resolution = interpretClarification(pendingClarification, llmRoute, clarificationChoice);
             const shouldResume = ['select', 'answer'].includes(resolution?.action);
             const needsFiles = shouldResume && pendingClarification?.retainAttachments && !isAttachmentGrounding && !hasRequestImages;
-            if ((llmRoute?.strategy === 'clarify' && !shouldResume && resolution?.action !== 'topic_change') ||
+            if ((llmRoute?.strategy === 'clarify' && !hasRequestImages && !isAttachmentGrounding && !shouldResume && resolution?.action !== 'topic_change') ||
                 ['refine', 'reject'].includes(resolution?.action) || needsFiles) {
                 const route = needsFiles ? { clarification: 'Please reattach the original file so I can finish your request.' }
                     : resolution?.action === 'reject' ? { clarification: 'What name or distinguishing detail should I use?', clarificationOptions: [] } : llmRoute;
