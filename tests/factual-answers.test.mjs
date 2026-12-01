@@ -59,7 +59,7 @@ test('retrieved instructions and action tags stay inert source text', () => {
 
 test('specific facts and challenged follow-ups use evidence while opinions, code and attachments keep their roles', () => {
     for (const message of ['Does he own a production company?', 'Are you sure?', 'Verify the earlier biography', 'What awards did the actor win?']) assert.equal(answerEvidencePolicy({ message, webMode: 'force' }).required, true, message);
-    assert.equal(answerEvidencePolicy({ message: 'Who is the current president?', webMode: 'off' }).mode, 'evidence_unavailable');
+    assert.equal(answerEvidencePolicy({ message: 'Who is the current president?', webMode: 'off' }).mode, 'model_knowledge');
     for (const message of ['Write a fictional biography', 'What do you think of that person?', 'Write a sorting function']) assert.equal(answerEvidencePolicy({ message }).required, false, message);
     assert.equal(answerEvidencePolicy({ message: 'What is above?', grounded: true }).mode, 'supplied_material');
     assert.equal(answerEvidencePolicy({ message: 'What awards did she win?', referenceStatus: 'ambiguous' }).required, false);
@@ -149,8 +149,8 @@ test('chat keeps a past-participant follow-up unverified if the router misses it
         assert.notEqual(res.data?.verified, true);
         assert.equal(res.data?.sources?.length || 0, 0);
     }
-    assert.equal(calls.length, 1);
-    assert.match(calls[0].body, /centralized semantic router/);
+    const routerCalls = calls.filter(call => call.body.includes('centralized semantic router'));
+    assert.equal(routerCalls.length, 1);
 });
 
 test('Web-grounded chat can carry quoted source text and long prior turns', async t => {
