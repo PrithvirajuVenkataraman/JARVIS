@@ -1,6 +1,7 @@
 const BASELINE = 'M0 20H320';
 const BARS = 52;
-const MIN_NOISE = 0.001;
+const MIN_NOISE = 0.0005;
+const MAX_NOISE = 0.008;
 
 export function createWaveformEnvelope() {
     let noise = MIN_NOISE;
@@ -10,6 +11,7 @@ export function createWaveformEnvelope() {
     let steadyMs = 0;
 
     return (samples, elapsedMs) => {
+        if (!samples?.length) return { mean: 0, level };
         let mean = 0;
         for (const sample of samples) mean += sample;
         mean /= samples.length;
@@ -17,17 +19,17 @@ export function createWaveformEnvelope() {
         for (let i = 0; i < samples.length; i++) energy += (samples[i] - mean) ** 2;
         const rms = Math.sqrt(energy / samples.length);
         const dt = Math.min(80, Math.max(1, elapsedMs));
-        const threshold = speaking ? Math.max(0.003, noise * 1.5) : Math.max(0.004, noise * 2.2);
+        const threshold = Math.min(0.009, speaking ? Math.max(0.002, noise * 1.35) : Math.max(0.0025, noise * 1.8));
         speaking = rms > threshold;
         const steadyLowNoise = rms < 0.007 && Math.abs(rms - previousRms) < 0.0005;
         steadyMs = steadyLowNoise ? steadyMs + dt : 0;
         previousRms = rms;
         if (!speaking || steadyMs >= 160) {
-            const targetNoise = Math.min(0.035, Math.max(MIN_NOISE, rms));
+            const targetNoise = Math.min(MAX_NOISE, Math.max(MIN_NOISE, rms));
             const calibration = steadyLowNoise && targetNoise > noise ? 130 : 330;
             noise += (targetNoise - noise) * (1 - Math.exp(-dt / calibration));
         }
-        const target = speaking ? Math.min(1, Math.sqrt(Math.max(0, rms - noise) / 0.16)) : 0;
+        const target = speaking ? Math.min(1, Math.sqrt(Math.max(0, rms - noise) / 0.08)) : 0;
         level += (target - level) * (1 - Math.exp(-dt / (target > level ? 14 : 95)));
         if (level < 0.015) level = 0;
         return { mean, level };
