@@ -3136,7 +3136,7 @@ async function handler(req, res) {
                 }
             }
             const groqConfiguredModel = (hasImages ? String(process.env.GROQ_VISION_MODEL || '').trim() : '') || userSelectedModel || String(process.env.GROQ_MODEL || '').trim();
-            const groqVisionCandidates = hasImages
+            const groqVisionCandidates = hasImages && images.length <= 3 && images.every(img => img?.base64 && normalizeGeminiMediaMimeType(img.mimeType, img.base64) !== 'application/pdf')
                 ? getPreferredGroqVisionCandidates(groqConfiguredModel, userSelectedModel)
                 : [];
             const groqTextCandidates = getPreferredGroqCandidates(groqConfiguredModel, { preferSpeed: speedPreferred, tier: routingTier, userSelectedModel, isReasoningQuery });
@@ -3476,7 +3476,7 @@ async function handler(req, res) {
                 }
             }
             const groqConfiguredModel = (hasImages ? String(process.env.GROQ_VISION_MODEL || '').trim() : '') || userSelectedModel || String(process.env.GROQ_MODEL || '').trim();
-            const groqVisionCandidates = hasImages
+            const groqVisionCandidates = hasImages && images.length <= 3 && images.every(img => img?.base64 && normalizeGeminiMediaMimeType(img.mimeType, img.base64) !== 'application/pdf')
                 ? getPreferredGroqVisionCandidates(groqConfiguredModel, userSelectedModel)
                 : [];
             const groqTextCandidates = getPreferredGroqCandidates(groqConfiguredModel, { preferSpeed: speedPreferred, tier: routingTier, userSelectedModel, isReasoningQuery });
