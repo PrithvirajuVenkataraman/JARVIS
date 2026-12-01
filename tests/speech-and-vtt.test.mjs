@@ -20,6 +20,7 @@ import {
     normalizeVoiceInputLanguage
 } from '../app/speech-input.js';
 import { createConversationEngine } from '../app/context-engine.js';
+import { createWaveformEnvelope } from '../app/dictation-waveform.js';
 import { __test } from '../api/chat-groq.js';
 import handler from '../api/stt.js';
 import rootApiHandler from '../api/_lib/api-router.js';
@@ -2074,3 +2075,13 @@ test('Full Entity Name Speech Readout & Query Understanding', async () => {
     console.log('  [PASS] Full entity name query understanding, biographical requirements, and sentence protection verified');
 });
 
+
+
+test('Dictation waveform detects quiet speech and tolerates empty audio frames', () => {
+    const envelope = createWaveformEnvelope();
+    const quietVoice = Float32Array.from({ length: 1024 }, (_, index) => Math.sin(index * 2 * Math.PI * 220 / 48000) * 0.012);
+    let result = { level: 0 };
+    for (let frame = 0; frame < 8; frame++) result = envelope(quietVoice, 32);
+    assert.ok(result.level > 0.1, 'quiet speech should produce a visible waveform');
+    assert.equal(envelope(new Float32Array(0), 32).level, result.level);
+});

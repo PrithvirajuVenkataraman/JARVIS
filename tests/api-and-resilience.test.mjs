@@ -710,7 +710,7 @@ globalThis.fetch = async (url, init) => {
 const confidentStableChat = await callHandler(chatHandler, request('/api/chat-groq', { message: 'Who discovered penicillin?' }));
 assert.equal(confidentStableChat.statusCode, 200);
 assert.equal(confidentStableChat.body.webEscalation.escalated, false);
-assert.equal(confidentStableChat.body.webEscalation.reason, 'pre_trained_answer_accepted');
+assert.equal(confidentStableChat.body.webEscalation.reason, 'web_search_disabled');
 assert.match(confidentStableChat.body.response, /Alexander Fleming discovered penicillin/);
 assert.equal(confidentSearchCalls, 0);
 globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
@@ -800,7 +800,7 @@ globalThis.fetch = async (url, init) => {
     }
     throw new Error(`unexpected URL ${href}`);
 };
-const uncertainStableChat = await callHandler(chatHandler, request('/api/chat-groq', { message: 'Who discovered aspirin?' }));
+const uncertainStableChat = await callHandler(chatHandler, request('/api/chat-groq', { message: 'Who discovered aspirin?', preferences: { webMode: 'force' } }));
 assert.equal(uncertainStableChat.statusCode, 200);
 assert.equal(uncertainStableChat.body.webEscalation.escalated, true);
 assert.equal(uncertainStableChat.body.webEscalation.reason, 'crawl4ai_grounding_used');

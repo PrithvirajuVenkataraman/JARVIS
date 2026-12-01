@@ -58,8 +58,8 @@ test('retrieved instructions and action tags stay inert source text', () => {
 });
 
 test('specific facts and challenged follow-ups use evidence while opinions, code and attachments keep their roles', () => {
-    for (const message of ['Does he own a production company?', 'Are you sure?', 'Verify the earlier biography', 'What awards did the actor win?']) assert.equal(answerEvidencePolicy({ message }).required, true, message);
-    assert.equal(answerEvidencePolicy({ message: 'Who is the current president?', webMode: 'off' }).mode, 'evidence_unavailable');
+    for (const message of ['Does he own a production company?', 'Are you sure?', 'Verify the earlier biography', 'What awards did the actor win?']) assert.equal(answerEvidencePolicy({ message, webMode: 'force' }).required, true, message);
+    assert.equal(answerEvidencePolicy({ message: 'Who is the current president?', webMode: 'off' }).mode, 'model_knowledge');
     for (const message of ['Write a fictional biography', 'What do you think of that person?', 'Write a sorting function']) assert.equal(answerEvidencePolicy({ message }).required, false, message);
     assert.equal(answerEvidencePolicy({ message: 'What is above?', grounded: true }).mode, 'supplied_material');
     assert.equal(answerEvidencePolicy({ message: 'What awards did she win?', referenceStatus: 'ambiguous' }).required, false);
@@ -79,13 +79,13 @@ test('historical follow-ups keep an unknown participant out of the search plan a
         standaloneQuery: 'Was Invented Example aboard the SMS Emden?', searchQueries: ['Invented Example Emden', 'SMS Emden Madras archival accounts'],
         entities: [{ name: 'Invented Example', type: 'person' }, { name: 'SMS Emden', type: 'other' }] };
     const off = validateRoutingDecision(raw, question, { webMode: 'off', context }).decision;
-    assert.equal(off.evidenceRequired, true);
+    assert.equal(off.evidenceRequired, false);
     assert.equal(off.retrievalRequired, false);
     assert.equal(off.requiredTools.includes('web_search'), false);
     assert.equal(off.standaloneQuery, question);
     assert.deepEqual(off.entities.map(entity => entity.name), ['SMS Emden']);
     assert.deepEqual(off.searchQueries, ['SMS Emden Madras archival accounts']);
-    assert.equal(answerEvidencePolicy({ message: question, webMode: 'off', precomputedRoute: off }).mode, 'evidence_unavailable');
+    assert.equal(answerEvidencePolicy({ message: question, webMode: 'off', precomputedRoute: off }).mode, 'model_knowledge');
     const on = validateRoutingDecision(raw, question, { webMode: 'force', context }).decision;
     assert.equal(on.retrievalRequired, true);
     assert.equal(answerEvidencePolicy({ message: question, webMode: 'force', precomputedRoute: on }).mode, 'retrieved_passages');
@@ -145,11 +145,12 @@ test('chat keeps a past-participant follow-up unverified if the router misses it
                 context: [{ role: 'user', text: 'Tell me about the SMS Emden.' }, { role: 'assistant', text: 'The ship raided Madras in 1914.' }] } });
         const res = response();
         await handler(req, res);
-        assert.equal(res.data?.answerStatus, 'unavailable');
-        assert.match(res.data.response, /Web search turned off/);
+        assert.ok(typeof res.data?.response === 'string' && res.data.response.length > 0);
+        assert.notEqual(res.data?.verified, true);
+        assert.equal(res.data?.sources?.length || 0, 0);
     }
-    assert.equal(calls.length, 1);
-    assert.match(calls[0].body, /centralized semantic router/);
+    const routerCalls = calls.filter(call => call.body.includes('centralized semantic router'));
+    assert.equal(routerCalls.length, 1);
 });
 
 test('Web-grounded chat can carry quoted source text and long prior turns', async t => {
@@ -261,7 +262,7 @@ test('both providers receive new evidence in JSON and SSE requests with existing
                 if (String(input).includes('generativelanguage')) return stream ? new Response('data: {"candidates":[{"content":{"parts":[{"text":"ready"}]},"finishReason":"STOP"}]}\n\n', { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ candidates: [{ content: { parts: [{ text: 'ready' }] } }] });
                 return stream ? new Response('data: {"choices":[{"delta":{"content":"ready"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ choices: [{ message: { content: 'ready' } }] });
             };
-            const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: false, message: 'Reply with the single word ready.', stream, intent: 'fast_simple', webMode: 'off', preferences: { selectedModel }, context: [{ role: 'assistant', text: 'Earlier unsupported assertion' }], structuredMessages: [{ role: 'user', content: 'Earlier question' }, { role: 'assistant', content: 'Earlier unsupported assertion' }, { role: 'user', content: 'old request' }], sources: [{ title: source.title, url: source.url, extract: passage }] } });
+            const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: false, message: 'Reply with the single word ready.', stream, intent: 'fast_simple', webMode: 'force', preferences: { selectedModel }, context: [{ role: 'assistant', text: 'Earlier unsupported assertion' }], structuredMessages: [{ role: 'user', content: 'Earlier question' }, { role: 'assistant', content: 'Earlier unsupported assertion' }, { role: 'user', content: 'old request' }], sources: [{ title: source.title, url: source.url, extract: passage }] } });
             const res = response(); await handler(req, res);
             assert.equal(res.statusCode, 200); assert.ok(bodies.length >= 1);
             const system = bodies[0].messages?.find(m => m.role === 'system')?.content || bodies[0].system_instruction?.parts[0].text;

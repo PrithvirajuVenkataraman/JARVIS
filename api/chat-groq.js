@@ -1056,8 +1056,12 @@ async function handler(req, res) {
                 sanitizedMessage = piiCheck.text;
             }
 
-            preferences.webMode = preferences.webMode || String(req.body?.webMode || '').trim().toLowerCase();
-            preferences.isWebForced = Boolean(preferences.isWebForced || req.body?.isWebForced || req.body?.webMode === 'force' || preferences.webMode === 'force');
+            const requestedWebMode = String(req.body?.webMode || preferences.webMode || '').trim().toLowerCase();
+            const webSearchEnabled = requestedWebMode === 'on' || requestedWebMode === 'force' ||
+                (!requestedWebMode && Boolean(req.body?.isWebForced || preferences.isWebForced));
+            // Fail closed: only an explicit ON/FORCE state from the Web Search control enables retrieval.
+            preferences.webMode = webSearchEnabled ? 'force' : 'off';
+            preferences.isWebForced = webSearchEnabled;
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
             let systemPrompt = buildServerSystemPrompt(preferences, intent) + contextReferenceDirective(reference);
@@ -1083,7 +1087,7 @@ async function handler(req, res) {
                     preferences
                 });
             }
-            const hadForcedWebMode = req.body?.webMode === 'force' || req.body?.isWebForced === true || preferences?.webMode === 'force' || /^\/(?:search|live|web)\b/i.test(routingMessage);
+            const hadForcedWebMode = preferences.webMode === 'force';
             let pendingClarification = normalizeClarification(req.body?.clarification);
             if (pendingClarification) {
                 const originalScan = scanDlp(pendingClarification.original, { maskPii });
@@ -1097,7 +1101,7 @@ async function handler(req, res) {
             }
             const clarificationChoice = pendingClarification && (req.body?.clarificationChoice === 'none' || pendingClarification.candidates.some(item => item.id === req.body?.clarificationChoice)) ? req.body.clarificationChoice : '';
             if (needsContextClarification && !hadForcedWebMode && !pendingClarification) { preferences.webMode = 'off'; preferences.isWebForced = false; }
-            const hasPreloadedHybridEvidence = Boolean(req.body?.hybridLiveGrounded) || (Array.isArray(req.body?.sources) && req.body.sources.length > 0);
+            const hasPreloadedHybridEvidence = hadForcedWebMode && (Boolean(req.body?.hybridLiveGrounded) || (Array.isArray(req.body?.sources) && req.body.sources.length > 0));
             const hasRequestImages = Array.isArray(images) && images.length > 0;
             const llmRoute = (!isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(routingMessage || sanitizedMessage, {
@@ -1121,7 +1125,7 @@ async function handler(req, res) {
             const resolution = interpretClarification(pendingClarification, llmRoute, clarificationChoice);
             const shouldResume = ['select', 'answer'].includes(resolution?.action);
             const needsFiles = shouldResume && pendingClarification?.retainAttachments && !isAttachmentGrounding && !hasRequestImages;
-            if ((llmRoute?.strategy === 'clarify' && !shouldResume && resolution?.action !== 'topic_change') ||
+            if ((llmRoute?.strategy === 'clarify' && !hasRequestImages && !isAttachmentGrounding && !shouldResume && resolution?.action !== 'topic_change') ||
                 ['refine', 'reject'].includes(resolution?.action) || needsFiles) {
                 const route = needsFiles ? { clarification: 'Please reattach the original file so I can finish your request.' }
                     : resolution?.action === 'reject' ? { clarification: 'What name or distinguishing detail should I use?', clarificationOptions: [] } : llmRoute;
@@ -1235,7 +1239,7 @@ async function handler(req, res) {
                 routeDecision.webEligible = true;
                 routeDecision.strategy = 'search';
                 routeDecision.reason = 'forced_by_user';
-            } else if (req.body?.webMode === 'off') {
+            } else if (preferences.webMode !== 'force') {
                 routeDecision.webEligible = false;
                 routeDecision.strategy = 'direct';
                 routeDecision.reason = 'offline_forced_by_user';
@@ -1251,9 +1255,9 @@ async function handler(req, res) {
                 hybridLiveGrounded: hasPreloadedHybridEvidence,
                 precomputedRoute: llmRoute
             });
-            if (evidencePolicy.hybrid) {
+            if (evidencePolicy.hybrid && preferences.webMode === 'force') {
                 routeDecision.webEligible = true;
-                if (req.body?.webMode !== 'off') routeDecision.strategy = 'search';
+                routeDecision.strategy = 'search';
             }
             if (evidencePolicy.required) {
                 const streaming = req.body?.stream === true;
@@ -1325,10 +1329,10 @@ async function handler(req, res) {
                     tier: req.body?.tier || preferences?.tier,
                     forceReasoning: req.body?.forceReasoning === true || preferences?.forceReasoning === true,
                     selectedModel: preferences?.selectedModel || null,
-                    sources: Array.isArray(req.body?.sources) ? req.body.sources : (Array.isArray(grounding?.sources) ? grounding.sources : null),
-                    ragText: typeof req.body?.ragText === 'string' ? req.body.ragText : null,
-                    hybridLiveGrounded: Boolean(req.body?.hybridLiveGrounded || evidencePolicy?.hybrid),
-                    liveSourcesEmpty: Boolean(req.body?.liveSourcesEmpty),
+                    sources: hadForcedWebMode && Array.isArray(req.body?.sources) ? req.body.sources : (isAttachmentGrounding && Array.isArray(grounding?.sources) ? grounding.sources : null),
+                    ragText: hadForcedWebMode && typeof req.body?.ragText === 'string' ? req.body.ragText : null,
+                    hybridLiveGrounded: hadForcedWebMode && Boolean(req.body?.hybridLiveGrounded || evidencePolicy?.hybrid),
+                    liveSourcesEmpty: hadForcedWebMode && Boolean(req.body?.liveSourcesEmpty),
                     isContinuation: Boolean(request.value.isContinuation),
                     continuationPreviousText: request.value.continuationPreviousText || '',
                     customGroqKey,
@@ -1363,12 +1367,12 @@ async function handler(req, res) {
 
             // Route path: live_first can pre-load web context before the first model call.
             let preloadedLiveRag = { ragText: '', sources: [] };
-            if (Array.isArray(req.body?.sources) && req.body.sources.length > 0) {
+            if (hadForcedWebMode && Array.isArray(req.body?.sources) && req.body.sources.length > 0) {
                 preloadedLiveRag = {
                     sources: req.body.sources,
                     ragText: req.body.ragText || req.body.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n')
                 };
-            } else if (Array.isArray(grounding?.sources) && grounding.sources.length > 0) {
+            } else if ((hadForcedWebMode || isAttachmentGrounding) && Array.isArray(grounding?.sources) && grounding.sources.length > 0) {
                 preloadedLiveRag = {
                     sources: grounding.sources,
                     ragText: grounding.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n')
@@ -1499,9 +1503,11 @@ async function handler(req, res) {
             let liveRag = preloadedLiveRag;
             const escalation = isAttachmentGrounding
                 ? { escalate: false, reason: 'attachment_grounded_direct' }
-                : resolveRouteEscalation(routeDecision, routingMessage, firstPass.parsedResponse?.response || '', {
-                    strictMode: isStrictSinglePassRouter()
-                });
+                : !hadForcedWebMode
+                    ? { escalate: false, reason: 'web_search_disabled' }
+                    : resolveRouteEscalation(routeDecision, routingMessage, firstPass.parsedResponse?.response || '', {
+                        strictMode: isStrictSinglePassRouter()
+                    });
             let webEscalationReason = escalation.reason;
             let webEscalationExtractor = '';
             if (
@@ -2143,7 +2149,7 @@ async function handler(req, res) {
 
         let liveRag = { ragText: '', sources: [] };
         const hasStreamImagesInput = Array.isArray(images) && images.length > 0;
-        const requiresLiveRetrievalBeforeStream = !isAttachmentGroundingPayload(grounding, intent) && !(hasStreamImagesInput && options?.webMode !== 'force') && (
+        const requiresLiveRetrievalBeforeStream = options?.webMode === 'force' && !isAttachmentGroundingPayload(grounding, intent) && !(hasStreamImagesInput && options?.webMode !== 'force') && (
             routeDecision.strategy === 'search' ||
             routeDecision.strategy === 'live_first' ||
             Boolean(options?.forceLiveSearch) ||
@@ -3130,7 +3136,7 @@ async function handler(req, res) {
                 }
             }
             const groqConfiguredModel = (hasImages ? String(process.env.GROQ_VISION_MODEL || '').trim() : '') || userSelectedModel || String(process.env.GROQ_MODEL || '').trim();
-            const groqVisionCandidates = hasImages
+            const groqVisionCandidates = hasImages && images.length <= 3 && images.every(img => img?.base64 && normalizeGeminiMediaMimeType(img.mimeType, img.base64) !== 'application/pdf')
                 ? getPreferredGroqVisionCandidates(groqConfiguredModel, userSelectedModel)
                 : [];
             const groqTextCandidates = getPreferredGroqCandidates(groqConfiguredModel, { preferSpeed: speedPreferred, tier: routingTier, userSelectedModel, isReasoningQuery });
@@ -3470,7 +3476,7 @@ async function handler(req, res) {
                 }
             }
             const groqConfiguredModel = (hasImages ? String(process.env.GROQ_VISION_MODEL || '').trim() : '') || userSelectedModel || String(process.env.GROQ_MODEL || '').trim();
-            const groqVisionCandidates = hasImages
+            const groqVisionCandidates = hasImages && images.length <= 3 && images.every(img => img?.base64 && normalizeGeminiMediaMimeType(img.mimeType, img.base64) !== 'application/pdf')
                 ? getPreferredGroqVisionCandidates(groqConfiguredModel, userSelectedModel)
                 : [];
             const groqTextCandidates = getPreferredGroqCandidates(groqConfiguredModel, { preferSpeed: speedPreferred, tier: routingTier, userSelectedModel, isReasoningQuery });
@@ -4483,7 +4489,7 @@ async function handler(req, res) {
     }
 
     async function buildImageOcrGroqContext(images = [], options = {}) {
-        const validImages = (Array.isArray(images) ? images : []).filter(img => img?.base64).slice(0, 2);
+        const validImages = (Array.isArray(images) ? images : []).filter(img => img?.base64);
         if (!validImages.length) return '';
         allowGenerationAttempts(5);
         const signal = AbortSignal.timeout(12000);
@@ -4527,7 +4533,7 @@ async function handler(req, res) {
                     : `[Image ${idx + 1} Extracted Text]`;
                 blocks.push(`${label}\n${summaryLine}${rawText.slice(0, 12000)}`);
             });
-            if (!blocks.length) return '';
+            if (!blocks.length || blocks.length !== validImages.length) return '';
             return { visionModels, text: [
                 '=== EXTRACTED ATTACHMENT CONTENT ===',
                 ...blocks,
