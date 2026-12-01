@@ -73,7 +73,7 @@ const MAX_FILE_BYTES = BLOB_MAX_FILE_BYTES;
 const UPLOAD_CONCURRENCY = 3; // Controlled concurrency queue (2-3 parallel attachments)
 const MAX_EXTRACT_CHARS = 2000000; // Downstream model-aware token budgeting handles window limits without premature slice
 const PDF_DIGITAL_PAGE_LIMIT = 500;
-const PDF_VISUAL_PAGE_LIMIT = 15;
+const PDF_VISUAL_PAGE_LIMIT = 100; // OCR capped at 100 pages per document
 const LOCAL_TEXT_DIRECT_MAX_BYTES = 10 * 1024 * 1024;
 const TEXT_EXTENSIONS = /\.(txt|md|markdown|json|jsonl|csv|tsv|xml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|java|cpp|c|h|hpp|cs|go|rs|rb|php|sh|bash|zsh|ps1|yaml|yml|toml|ini|cfg|conf|env|log|sql|tex|bib|rtf|eml|msg)$/i;
 let cachedBlobStatus = null;
@@ -2147,7 +2147,9 @@ async function extractPdfViaVision(attachment) {
             message: classified?.message || 'Could not open this PDF for visual OCR.'
         };
     }
-    const pageCount = Math.min(doc.numPages || 0, PDF_VISUAL_PAGE_LIMIT);
+    const totalPages = Number(doc.numPages || 0);
+    const pageCount = Math.min(totalPages, PDF_VISUAL_PAGE_LIMIT);
+    const ocrCapped = totalPages > PDF_VISUAL_PAGE_LIMIT;
 
     const parts = [];
     const ocrState = createPdfOcrState();
@@ -2171,7 +2173,11 @@ async function extractPdfViaVision(attachment) {
         }
     }
 
-    const text = clipText(parts.join('\n\n'));
+    const capNotice = ocrCapped
+        ? `\n\n[Note: Document has ${totalPages} pages; OCR is capped at the first ${PDF_VISUAL_PAGE_LIMIT} pages per document.]`
+        : '';
+    const joinedText = parts.join('\n\n').trim();
+    const text = clipText(joinedText ? `${joinedText}${capNotice}` : '');
     const ok = hasUsefulExtractedText(text);
     const message = ok
         ? ''
@@ -2180,8 +2186,10 @@ async function extractPdfViaVision(attachment) {
             : 'PDF vision OCR found little readable text.');
     return {
         ok,
+        partial: ocrCapped || (ok && ocrState.rateLimitHit),
+        pageCount: totalPages || pageCount,
         text,
-        method: ok && ocrState.rateLimitHit ? 'pdf_vision_partial_ocr' : 'pdf_vision_ocr',
+        method: ok && (ocrCapped || ocrState.rateLimitHit) ? 'pdf_vision_partial_ocr' : 'pdf_vision_ocr',
         provider: 'vision',
         message
     };
@@ -2259,6 +2267,9 @@ async function processPdfPageVision(attachment, pdfjs, doc, pageNumber, totalPag
                         }
                         console.warn(`Cloud vision OCR rate-limited for page ${pageNumber}, switching to local OCR fallback.`);
                     } else {
+                        if ([401, 403, 503].includes(Number(cloudErr?.status || 0)) || /vision_provider_unavailable|service_unavailable|missing_credentials/i.test(String(cloudErr?.code || ''))) {
+                            ocrState.cloudDisabled = true;
+                        }
                         console.warn(`Cloud vision OCR failed for page ${pageNumber}, trying Tesseract:`, cloudErr);
                     }
                     break;
@@ -2266,8 +2277,8 @@ async function processPdfPageVision(attachment, pdfjs, doc, pageNumber, totalPag
             }
         }
 
-        // Local Tesseract.js fallback for failed/rate-limited pages (bounded to keep browser responsive)
-        const MAX_LOCAL_OCR_PAGES = 10;
+        // Local Tesseract.js fallback up to the 100-page OCR cap
+        const MAX_LOCAL_OCR_PAGES = PDF_VISUAL_PAGE_LIMIT;
         if (typeof window !== 'undefined' && !ocrState.localOcrFailed && ocrState.localPagesAttempted < MAX_LOCAL_OCR_PAGES) {
             ocrState.localPagesAttempted += 1;
             notifyAttachmentProgress(attachment, `Running local OCR on page ${pageNumber} of ${totalPages}...`);

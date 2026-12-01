@@ -391,3 +391,24 @@ test('attachments declares PDF_VISUAL_PAGE_LIMIT and document-cache round-trips 
     const cached = await getCachedDocument(hash);
     assert.deepEqual(cached?.extractedImages, sampleImages);
 });
+
+test('OCR enforces a 100-page cap across client and server PDF pipelines and supports 100-page /api/vision bursts', async () => environment(async () => {
+    const fs = await import('node:fs');
+    const { __test: ingestTest } = await import('../api/_lib/attachment-ingest.js');
+    assert.equal(ingestTest.PDF_OCR_PAGE_LIMIT, 100);
+
+    const attSrc = fs.readFileSync(new URL('../app/attachments.js', import.meta.url), 'utf8');
+    assert.match(attSrc, /const\s+PDF_VISUAL_PAGE_LIMIT\s*=\s*100\b/);
+    assert.match(attSrc, /const\s+MAX_LOCAL_OCR_PAGES\s*=\s*PDF_VISUAL_PAGE_LIMIT\b/);
+
+    globalThis.fetch = async () => Response.json({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ fullText: 'Scanned page text.' }) }] } }]
+    });
+    for (let page = 1; page <= 100; page++) {
+        const res = response();
+        const req = request({ task: 'text_extract', prompt: `Page ${page}`, imageBase64: png, mimeType: 'image/png' });
+        req.socket.remoteAddress = '198.51.100.100';
+        await visionHandler(req, res);
+        assert.equal(res.statusCode, 200, `Expected 200 on 100-page OCR page ${page}, got ${res.statusCode}`);
+    }
+}));

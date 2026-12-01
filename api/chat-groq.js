@@ -1386,9 +1386,10 @@ async function handler(req, res) {
                     sources: grounding.sources,
                     ragText: grounding.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n')
                 };
-            } else if (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding) {
+            } else if (preferences?.webMode !== 'off' && (preferences?.isWebForced === true || (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding))) {
                 const searchStart = Date.now();
-                preloadedLiveRag = await buildLiveRagContext(effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries);
+                const mediaQuery = await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey });
+                preloadedLiveRag = await buildLiveRagContext(mediaQuery || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries);
                 timing.searchMs = Date.now() - searchStart;
             }
 
@@ -2156,15 +2157,18 @@ async function handler(req, res) {
 
         let liveRag = { ragText: '', sources: [] };
         const hasStreamImagesInput = Array.isArray(images) && images.length > 0;
-        const requiresLiveRetrievalBeforeStream = !isAttachmentGroundingPayload(grounding, intent) && !(hasStreamImagesInput && options?.webMode !== 'force') && (
-            routeDecision.strategy === 'search' ||
-            routeDecision.strategy === 'live_first' ||
-            Boolean(options?.forceLiveSearch) ||
-            options?.webMode === 'force' ||
-            (routeDecision.webEligible && (
-                isTimeSensitiveInfoRequest(effectiveMessage) ||
-                isMutableEntityFactQuery(effectiveMessage) ||
-                scoreChatIntent(effectiveMessage, 'asks_sources') >= 0.25
+        const isWebForcedForStream = options?.webMode === 'force' || Boolean(options?.isWebForced);
+        const requiresLiveRetrievalBeforeStream = options?.webMode !== 'off' && (
+            isWebForcedForStream ||
+            (!isAttachmentGroundingPayload(grounding, intent) && !hasStreamImagesInput && (
+                routeDecision.strategy === 'search' ||
+                routeDecision.strategy === 'live_first' ||
+                Boolean(options?.forceLiveSearch) ||
+                (routeDecision.webEligible && (
+                    isTimeSensitiveInfoRequest(effectiveMessage) ||
+                    isMutableEntityFactQuery(effectiveMessage) ||
+                    scoreChatIntent(effectiveMessage, 'asks_sources') >= 0.25
+                ))
             ))
         );
         if (Array.isArray(options?.sources) && options.sources.length > 0) {
@@ -2181,7 +2185,10 @@ async function handler(req, res) {
         } else if (requiresLiveRetrievalBeforeStream) {
             const searchStartedAt = Date.now();
             writeSse(res, 'status', { state: 'SEARCHING', label: 'Searching...' });
-            liveRag = await buildLiveRagContext(effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries);
+            const mediaQuery = (hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent))
+                ? await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey })
+                : effectiveMessage;
+            liveRag = await buildLiveRagContext(mediaQuery || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries);
             timing.searchMs = Date.now() - searchStartedAt;
             if (Array.isArray(liveRag.sources) && liveRag.sources.length > 0) {
                 writeSse(res, 'sources', { sources: liveRag.sources });
@@ -4620,6 +4627,33 @@ async function handler(req, res) {
             if (!silentRagText) return null;
             return buildPreparedPayload(silentRagText, { temperature: 0.2 });
         };
+    }
+
+    async function buildMediaAwareSearchQuery(baseMessage = '', groundingObj = null, mediaImages = [], keyOpts = {}) {
+        const cleanMsg = String(baseMessage || '').trim();
+        let mediaText = String(groundingObj?.selectedText || '')
+            .replace(/^\s*===[\s\S]*?===\s*/gm, ' ')
+            .replace(/\[Attached[^\]]+\]/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!mediaText && Array.isArray(mediaImages) && mediaImages.length > 0) {
+            const extracted = await buildImageOcrGroqContext(mediaImages.slice(0, 1), keyOpts).catch(() => null);
+            mediaText = String(extracted?.text || '')
+                .replace(/^=== EXTRACTED ATTACHMENT CONTENT ===\s*/i, '')
+                .replace(/\[(?:Image|PDF) \d+ Extracted [^\]]+\]/gi, ' ')
+                .replace(/Use this extracted content[\s\S]*$/i, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+        if (!mediaText) return cleanMsg;
+        const snippet = mediaText.slice(0, 180).trim();
+        if (!cleanMsg || /^(?:what is this|who is this|check this|analyze this|search this|verify this|read this|please analyze the attached file\(s\)\.)$/i.test(cleanMsg)) {
+            return snippet;
+        }
+        if (cleanMsg.toLowerCase().includes(snippet.slice(0, 24).toLowerCase())) {
+            return cleanMsg.slice(0, 260);
+        }
+        return `${cleanMsg} ${snippet}`.slice(0, 260).trim();
     }
 
     async function buildLiveRagContext(message, req, contextTurns = [], precomputedQueries = null) {

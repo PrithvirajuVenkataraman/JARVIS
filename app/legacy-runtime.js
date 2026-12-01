@@ -14351,26 +14351,55 @@ async function sendTextInput(submission = {}) {
                         let liveSearchSources = [];
                         const userOptedWebSearch = Boolean(
                             submission?.forceWebSearch === true ||
-                            (typeof getWebSearchMode === 'function' && getWebSearchMode() === 'force') ||
-                            document.getElementById('web-search-toggle-btn')?.dataset?.webMode === 'force' ||
-                            document.getElementById('web-search-toggle-btn')?.classList?.contains('is-web-forced')
+                            (typeof getWebSearchMode === 'function' ? getWebSearchMode() === 'force' : _composerWebMode === 'force')
                         );
-                        const needsLiveVerification = Boolean(
-                            userOptedWebSearch ||
-                            isExplicitWebSearchRequest(attachmentRequest) ||
-                            isStrictLatestQuery(attachmentRequest) ||
-                            /\b(verify|check|current|latest|online|price|market|news|now|search|find|lookup|who is|what is)\b/i.test(attachmentRequest)
-                        );
+                        // Keep Live Web Search strictly separate: only search when user has Web Search ON
+                        const needsLiveVerification = Boolean(userOptedWebSearch);
                         if (needsLiveVerification && typeof fetchLiveSearchJson === 'function') {
-                            let searchQuery = String(attachmentRequest || '').trim();
-                            if (!searchQuery || searchQuery.length < 4 || /^(what is this|who is this|check this|analyze this|search this|find this)$/i.test(searchQuery)) {
-                                const textSnippet = String(attachmentContext.combinedText || '').replace(/^\[Attached Image:[^\]]+\]/i, '').trim();
-                                if (textSnippet) {
-                                    searchQuery = `${searchQuery ? searchQuery + ' ' : ''}${textSnippet.slice(0, 120).trim()}`.trim();
+                            let mediaSnippet = String(attachmentContext?.combinedText || '')
+                                .replace(/^\[Attached [^\]]+\]\s*/gi, '')
+                                .replace(/\s+/g, ' ')
+                                .trim();
+                            // If attached media is an image without extracted OCR text yet, extract quick visual/OCR context for search
+                            if (!mediaSnippet && hasImageAttachments) {
+                                const firstImg = attachmentContext.grounding.images.find(img => img?.base64);
+                                if (firstImg) {
+                                    try {
+                                        showThinkingIndicator('Extracting media context for live search...');
+                                        const visionEndpoint = (window.APP_CONFIG || APP_CONFIG)?.endpoints?.vision || '/api/vision';
+                                        const ocrData = await (window.JarvisApi?.postJson
+                                            ? window.JarvisApi.postJson(visionEndpoint, {
+                                                task: 'text_extract',
+                                                mimeType: firstImg.mimeType || 'image/jpeg',
+                                                imageBase64: firstImg.base64,
+                                                prompt: 'Extract key visible text, entity names, titles, codes, or subject summary from this image.'
+                                            }, { timeoutMs: 5500 })
+                                            : Promise.resolve(null)).catch(() => null);
+                                        const extractedText = String(ocrData?.details?.summary || ocrData?.details?.fullText || ocrData?.response || '')
+                                            .replace(/\s+/g, ' ')
+                                            .trim();
+                                        if (extractedText) {
+                                            mediaSnippet = extractedText.slice(0, 220);
+                                            if (attachmentContext.grounding && !String(attachmentContext.grounding.selectedText || '').trim()) {
+                                                attachmentContext.grounding.selectedText = `[Extracted Media Text]: ${extractedText}`;
+                                            }
+                                            if (!String(attachmentContext.combinedText || '').trim()) {
+                                                attachmentContext.combinedText = extractedText;
+                                            }
+                                        }
+                                    } catch (_) {}
                                 }
                             }
+                            const baseQuery = String(attachmentRequest || '').trim();
+                            const isGenericMediaPrompt = !baseQuery || baseQuery.length < 4 || /^(please analyze the attached file\(s\)\.?|what is this\??|who is this\??|check this|analyze this|search this|find this|verify this|read this)$/i.test(baseQuery);
+                            let searchQuery = baseQuery;
+                            if (mediaSnippet) {
+                                searchQuery = isGenericMediaPrompt
+                                    ? mediaSnippet.slice(0, 180)
+                                    : `${baseQuery} ${mediaSnippet.slice(0, 140)}`.slice(0, 240).trim();
+                            }
                             if (searchQuery) {
-                                showThinkingIndicator('Checking live web sources...');
+                                showThinkingIndicator('Searching live web with media context...');
                                 window.JarvisInteractionState?.transition?.('SEARCHING', {
                                     requestId: sendTrace.requestId,
                                     turnId: turn.id,
@@ -14378,19 +14407,19 @@ async function sendTextInput(submission = {}) {
                                 });
                                 try {
                                     const webController = new AbortController();
-                                    const webTimer = setTimeout(() => webController.abort(), 6000);
+                                    const webTimer = setTimeout(() => webController.abort(), 9000);
                                     const searchRes = await fetchLiveSearchJson(searchQuery, {
                                         signal: webController.signal,
-                                        maxResults: 4,
+                                        maxResults: 6,
                                         answer: false,
                                         mode: 'rag',
-                                        timeoutMs: 6000
+                                        timeoutMs: 9000
                                     }).catch(() => null);
                                     clearTimeout(webTimer);
                                     if (Array.isArray(searchRes?.results) && searchRes.results.length) {
                                         liveSearchSources = searchRes.results;
-                                        const snippets = searchRes.results.slice(0, 4).map((r, idx) => `Source ${idx + 1}: ${r.title}: ${r.description || ''} (${r.url})`).join('\n');
-                                        webSearchContext = `\n\nVerified Live Web Sources (use for real-time verification):\n${snippets}\nSynthesize external facts cleanly in natural prose without bracket citations ([1], [2]) or citation phrases (e.g. 'found in [1]').`;
+                                        const snippets = searchRes.results.slice(0, 6).map((r, idx) => `[${idx + 1}] ${r.title || ''}: ${r.fullArticleText || r.snippet || r.description || ''} (${r.url || ''})`).join('\n\n');
+                                        webSearchContext = `Verified Live Web Sources (retrieved using attached media context):\n${snippets}\nSynthesize insights combining both the attached media/document and retrieved web sources cleanly without fabricated statistics or URLs.`;
                                     }
                                 } catch (_) {}
                             }
@@ -14480,6 +14509,12 @@ async function sendTextInput(submission = {}) {
                             grounding: deduplicatedGrounding,
                             images: hasMediaPayloads ? attachmentContext.grounding.images : undefined,
                             skipSessionImages: !hasMediaPayloads,
+                            sources: liveSearchSources.length ? liveSearchSources : undefined,
+                            ragText: webSearchContext || undefined,
+                            hybridLiveGrounded: Boolean(userOptedWebSearch && liveSearchSources.length > 0),
+                            liveSourcesEmpty: Boolean(userOptedWebSearch && liveSearchSources.length === 0),
+                            webMode: userOptedWebSearch ? 'force' : 'off',
+                            skipLiveSearch: !userOptedWebSearch,
                             routingMessage: attachmentRequest,
                             displayUserMessage: displayOutgoingText,
                             clarification: getPendingChatClarification(),
@@ -14509,7 +14544,7 @@ async function sendTextInput(submission = {}) {
                                     turnId: turn.id,
                                     metadata: { task: hasImageAttachments ? 'retry_image_analysis' : 'retry_document_analysis' }
                                 });
-                                result = await askGeminiAI(attachmentRequest, {
+                                result = await askGeminiAI(cleanAttachmentQuery, {
                                     intent: 'selection_custom',
                                     grounding: hasImageAttachments
                                         ? {
@@ -14521,6 +14556,12 @@ async function sendTextInput(submission = {}) {
                                             customInstruction: 'The document text is already present in this turn. Answer immediately and never ask the user to paste or upload the file again.'
                                         },
                                     images: hasImageAttachments ? attachmentContext.grounding.images : undefined,
+                                    sources: liveSearchSources.length ? liveSearchSources : undefined,
+                                    ragText: webSearchContext || undefined,
+                                    hybridLiveGrounded: Boolean(userOptedWebSearch && liveSearchSources.length > 0),
+                                    liveSourcesEmpty: Boolean(userOptedWebSearch && liveSearchSources.length === 0),
+                                    webMode: userOptedWebSearch ? 'force' : 'off',
+                                    skipLiveSearch: !userOptedWebSearch,
                                     routingMessage: attachmentRequest,
                                     displayUserMessage: displayOutgoingText,
                                     clarification: getPendingChatClarification(),

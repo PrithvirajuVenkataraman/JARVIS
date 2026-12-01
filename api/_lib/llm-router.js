@@ -336,6 +336,12 @@ export function validateRoutingDecision(raw, message, options = {}) {
         }
         if (!requiredTools.includes('web_search')) requiredTools.unshift('web_search');
         if (!searchQueries.length && standaloneQuery) searchQueries.push(standaloneQuery);
+    } else if (isWebForced && (hasImages || hasAttachments) && finalStrategy !== 'clarify') {
+        // When Live Web Search is ON alongside uploaded media/documents, keep media context
+        // AND authorize live web search using media + query context.
+        retrievalRequired = true;
+        if (!requiredTools.includes('web_search')) requiredTools.push('web_search');
+        if (!searchQueries.length && standaloneQuery) searchQueries.push(standaloneQuery);
     }
 
     const pending = normalizeClarification(options.pendingClarification);

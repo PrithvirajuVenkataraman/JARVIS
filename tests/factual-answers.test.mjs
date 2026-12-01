@@ -1064,3 +1064,105 @@ test('executeRemoteResearch preserves streamed partial tokens if the stream erro
     assert.equal(res.answerStatus, 'partial');
     assert.equal(res.content, 'Verified partial finding [1].');
 });
+
+test('OCR and attached media work both with Live Web Search ON (media-grounded search) and OFF (no live search)', async () => {
+    const mediaRouteOn = validateRoutingDecision({
+        intent: 'analyze attached diagram and check current release status',
+        strategy: 'vision_qa',
+        answerScope: 'overview',
+        retrievalRequired: false,
+        standaloneQuery: 'Helios Reactor diagram latest status',
+        searchQueries: []
+    }, 'Check latest updates on this attached diagram', {
+        webMode: 'force',
+        isWebForced: true,
+        images: [{ mimeType: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }]
+    }).decision;
+    assert.equal(mediaRouteOn.strategy, 'vision_qa');
+    assert.equal(mediaRouteOn.retrievalRequired, true);
+    assert.ok(mediaRouteOn.requiredTools.includes('web_search'));
+    assert.ok(mediaRouteOn.searchQueries.length > 0);
+
+    const mediaRouteOff = validateRoutingDecision({
+        intent: 'read attached image',
+        strategy: 'vision_qa',
+        answerScope: 'overview',
+        retrievalRequired: true,
+        standaloneQuery: 'Read attached invoice',
+        searchQueries: ['Read attached invoice']
+    }, 'Read this image', {
+        webMode: 'off',
+        images: [{ mimeType: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }]
+    }).decision;
+    assert.equal(mediaRouteOff.strategy, 'vision_qa');
+    assert.equal(mediaRouteOff.retrievalRequired, false);
+    assert.equal(mediaRouteOff.requiredTools.includes('web_search'), false);
+
+    // End-to-end /api/chat-groq verifies both media + live search when ON, and zero web lookups when OFF
+    const originalFetch = globalThis.fetch;
+    const savedGemini = process.env.GEMINI_API_KEY;
+    const savedGroq = process.env.GROQ_API_KEY;
+    process.env.GEMINI_API_KEY = 'test-gemini-media-live';
+    delete process.env.GROQ_API_KEY;
+    const webRequests = [];
+    const modelPayloads = [];
+    try {
+        globalThis.fetch = async (url, init = {}) => {
+            const u = String(url);
+            if (u.includes('generativelanguage.googleapis.com')) {
+                const body = JSON.parse(init.body || '{}');
+                modelPayloads.push(body);
+                return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'Verified media and live answer.' }] } }] });
+            }
+            webRequests.push(u);
+            if (u.includes('en.wikipedia.org/w/api.php')) {
+                return Response.json({
+                    query: {
+                        search: [{
+                            title: 'Helios Reactor',
+                            snippet: 'Helios Reactor reached commercial testing in 2026.',
+                            timestamp: '2026-10-01T00:00:00Z'
+                        }]
+                    }
+                });
+            }
+            return new Response('', { status: 404 });
+        };
+
+        for (const mode of ['off', 'force']) {
+            webRequests.length = 0;
+            const req = Object.assign(new EventEmitter(), {
+                method: 'POST',
+                headers: { host: 'localhost', 'content-type': 'application/json' },
+                socket: { remoteAddress: '198.51.100.77' },
+                body: {
+                    useLlmRouter: false,
+                    intent: 'selection_custom',
+                    stream: false,
+                    webMode: mode,
+                    isWebForced: mode === 'force',
+                    message: 'Check current updates on this',
+                    grounding: {
+                        kind: 'attachment',
+                        selectedText: 'Helios Reactor Architecture Blueprint'
+                    }
+                }
+            });
+            const res = response();
+            await handler(req, res);
+            assert.equal(res.statusCode, 200);
+            assert.match(res.data.response, /Verified media and live answer/);
+            if (mode === 'off') {
+                assert.equal(webRequests.length, 0, 'Web Search OFF must not trigger live web lookups on attachment queries');
+            } else {
+                assert.ok(webRequests.some(u => u.includes('Helios') && u.includes('Reactor')), 'Web Search ON must use attached media context in search query');
+            }
+        }
+    } finally {
+        globalThis.fetch = originalFetch;
+        if (savedGemini === undefined) delete process.env.GEMINI_API_KEY;
+        else process.env.GEMINI_API_KEY = savedGemini;
+        if (savedGroq === undefined) delete process.env.GROQ_API_KEY;
+        else process.env.GROQ_API_KEY = savedGroq;
+    }
+});

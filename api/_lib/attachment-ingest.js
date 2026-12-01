@@ -4,6 +4,7 @@ import { parseDocumentWithLlamaParse, isLlamaParseSupportedDocument, resolveLlam
 import { parseDocumentSections } from '../../app/document-rag.js';
 
 const MAX_EXTRACT_CHARS = 2000000;
+const PDF_OCR_PAGE_LIMIT = 100;
 const MAX_UNZIPPED_BYTES = 35 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 450;
 const GEMINI_INLINE_MAX_BYTES = 18 * 1024 * 1024;
@@ -322,10 +323,14 @@ export async function ingestAttachmentPayload(payload = {}) {
 
     // 4. Scanned / Mixed (Image + Text) PDF fallback via Gemini (inlineData <= 18 MB, Gemini Files API with delete cleanup > 18 MB)
     if (isPdf(mimeType, filename)) {
+        const docTotalPages = Number(localPdfExtract?.pageCount || 0);
+        const ocrCapped = docTotalPages > PDF_OCR_PAGE_LIMIT;
         const mixedPrompt = [
             `Extract ALL readable content from "${filename}" (which may contain both digital text pages AND scanned/embedded images, infographics, or photos).`,
             'Include every heading, paragraph, bullet point, table (formatted in Markdown), and OCR ALL text visible inside embedded images or scanned pages.',
-            'Preserve exact page order with "--- Page N ---" markers.'
+            ocrCapped
+                ? `This document has ${docTotalPages} pages. OCR and transcribe the first ${PDF_OCR_PAGE_LIMIT} pages only (Pages 1 through ${PDF_OCR_PAGE_LIMIT}) with "--- Page N ---" markers and stop at Page ${PDF_OCR_PAGE_LIMIT}.`
+                : `Preserve exact page order with "--- Page N ---" markers (up to ${PDF_OCR_PAGE_LIMIT} pages per document).`
         ].join(' ');
         const geminiBudgetMs = Math.max(12000, ingestDeadlineAt - Date.now());
         const geminiPdf = buffer.byteLength > GEMINI_INLINE_MAX_BYTES
@@ -347,10 +352,14 @@ export async function ingestAttachmentPayload(payload = {}) {
             error: geminiPdf?.error || ''
         });
         if (geminiUseful) {
+            const capNote = ocrCapped
+                ? `\n\n[Note: Document has ${docTotalPages} pages; OCR is capped at the first ${PDF_OCR_PAGE_LIMIT} pages per document.]`
+                : '';
             return buildResult({
                 ok: true,
-                text: clipText(geminiPdf.text),
-                pageCount: localPdfExtract?.pageCount || undefined,
+                partial: ocrCapped,
+                text: clipText(`${geminiPdf.text.trim()}${capNote}`),
+                pageCount: docTotalPages || undefined,
                 method: geminiPdf?.method === 'gemini_files_api' ? 'gemini_files_api' : 'gemini_pdf_api',
                 provider: 'gemini',
                 filename,
@@ -804,7 +813,7 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
                     contents: [{
                         role: 'user',
                         parts: [
-                            { text: `Extract ALL readable text, headings, tables (Markdown tables), equations, and page markers ("--- Page N ---") from "${filename}". Preserve page numbers faithfully without skipping any page.` },
+                            { text: `Extract ALL readable text, headings, tables (Markdown tables), equations, and page markers ("--- Page N ---") from "${filename}". Preserve page numbers faithfully up to ${PDF_OCR_PAGE_LIMIT} pages per document (stop cleanly at Page ${PDF_OCR_PAGE_LIMIT} if longer).` },
                             { fileData: { mimeType, fileUri } }
                         ]
                     }],
@@ -1337,6 +1346,7 @@ function describeBinaryFile(buffer, filename, mimeType) {
 }
 
 export const __test = {
+    PDF_OCR_PAGE_LIMIT,
     extractPdfTextBasic,
     extractPdfTextServer,
     validateBinarySignature,
