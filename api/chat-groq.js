@@ -13,6 +13,7 @@ import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
+import { isPublicWebUrl } from './_lib/public-web-url.js';
 import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, currentRequestCompletion, allowGenerationAttempts, allowAnswerContinuation, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates } from './_lib/request-lifecycle.js';
 import { answerInferenceMode, responseRequirements } from './_lib/token-budget.js';
 export const config = { maxDuration: 60 };
@@ -1257,23 +1258,35 @@ async function handler(req, res) {
             }
             if (evidencePolicy.required) {
                 const streaming = req.body?.stream === true;
+                let keepaliveTimer = null;
                 if (streaming) {
                     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
                     res.setHeader('Cache-Control', 'no-cache, no-transform');
                     res.setHeader('Connection', 'keep-alive');
                     writeSse(res, 'meta', { requestId });
+                    keepaliveTimer = setInterval(() => {
+                        if (!res.destroyed && !res.writableEnded) {
+                            writeSse(res, 'ping', { ts: Date.now() });
+                        }
+                    }, 10_000);
+                    keepaliveTimer.unref?.();
                 }
-                const result = await factualAnswer(shouldResume || llmRoute?.queryInterpretation ? routingMessage : sanitizedMessage, {
-                    context, preferences, customGroqKey, customGeminiKey,
-                    unavailable: evidencePolicy.mode === 'evidence_unavailable',
-                    precomputedRoute: llmRoute,
-                    originalTask: shouldResume ? pendingClarification.original : llmRoute?.queryInterpretation ? sanitizedMessage : undefined,
-                    onEvent: streaming ? (event, data) => {
-                        if (event === 'status') writeSse(res, 'status', { state: 'SEARCHING', label: data.message });
-                        if (event === 'entity') writeSse(res, 'entity', data);
-                        // Drafts and unvalidated source lists never become answer text.
-                    } : undefined
-                });
+                let result;
+                try {
+                    result = await factualAnswer(shouldResume || llmRoute?.queryInterpretation ? routingMessage : sanitizedMessage, {
+                        context, preferences, customGroqKey, customGeminiKey,
+                        unavailable: evidencePolicy.mode === 'evidence_unavailable',
+                        precomputedRoute: llmRoute,
+                        originalTask: shouldResume ? pendingClarification.original : llmRoute?.queryInterpretation ? sanitizedMessage : undefined,
+                        onEvent: streaming ? (event, data) => {
+                            if (event === 'status') writeSse(res, 'status', { state: 'SEARCHING', label: data.message });
+                            if (event === 'entity') writeSse(res, 'entity', data);
+                            // Drafts and unvalidated source lists never become answer text.
+                        } : undefined
+                    });
+                } finally {
+                    if (keepaliveTimer) clearInterval(keepaliveTimer);
+                }
                 if (req.aborted || req.signal?.aborted || currentRequestSignal()?.aborted || res.destroyed || res.writableEnded) return;
                 const payload = { ...result, requestId, routing: { strategy: 'evidence_first', reason: 'factual_evidence_required' } };
                 if (streaming) {
@@ -1375,7 +1388,7 @@ async function handler(req, res) {
                 };
             } else if (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding) {
                 const searchStart = Date.now();
-                preloadedLiveRag = await buildLiveRagContext(effectiveMessage, req, context);
+                preloadedLiveRag = await buildLiveRagContext(effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries);
                 timing.searchMs = Date.now() - searchStart;
             }
 
@@ -1518,7 +1531,7 @@ async function handler(req, res) {
             if (escalation.escalate) {
                 liveRag = escalation.reason === 'unknown_general_knowledge_answer'
                     ? await buildCrawl4AiFallbackContext(routingMessage, context)
-                    : await buildLiveRagContext(routingMessage, req, context);
+                    : await buildLiveRagContext(routingMessage, req, context, routeDecision?.llmRoute?.searchQueries);
                 if (liveRag.extractor) {
                     webEscalationExtractor = liveRag.extractor;
                     webEscalationReason = liveRag.ragText ? 'crawl4ai_grounding_used' : 'crawl4ai_unavailable';
@@ -2168,7 +2181,7 @@ async function handler(req, res) {
         } else if (requiresLiveRetrievalBeforeStream) {
             const searchStartedAt = Date.now();
             writeSse(res, 'status', { state: 'SEARCHING', label: 'Searching...' });
-            liveRag = await buildLiveRagContext(effectiveMessage, req, context);
+            liveRag = await buildLiveRagContext(effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries);
             timing.searchMs = Date.now() - searchStartedAt;
             if (Array.isArray(liveRag.sources) && liveRag.sources.length > 0) {
                 writeSse(res, 'sources', { sources: liveRag.sources });
@@ -4400,7 +4413,7 @@ async function handler(req, res) {
     }
 
     async function extractReadableArticleText(url, timeoutMs = 2200) {
-        if (!url || !url.startsWith('http')) return '';
+        if (!url || !url.startsWith('http') || !isPublicWebUrl(url)) return '';
         try {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(new DOMException('Model timeout.', 'TimeoutError')), timeoutMs);
@@ -4582,8 +4595,7 @@ async function handler(req, res) {
             if (cfg.isInternalSummary) {
                 return null;
             }
-            const hasPdfInMedia = Array.isArray(cfg.images) && cfg.images.some(img => normalizeGeminiMediaMimeType(img?.mimeType, img?.base64) === 'application/pdf');
-            if (cfg.isAttachmentGrounding && !hasPdfInMedia) {
+            if (cfg.isAttachmentGrounding && (!Array.isArray(cfg.images) || cfg.images.length === 0)) {
                 return null;
             }
             if (Array.isArray(cfg.images) && cfg.images.length > 0) {
@@ -4610,10 +4622,13 @@ async function handler(req, res) {
         };
     }
 
-    async function buildLiveRagContext(message, req, contextTurns = []) {
+    async function buildLiveRagContext(message, req, contextTurns = [], precomputedQueries = null) {
         const query = resolveContextualLiveQuery(message, contextTurns);
         if (!isFactSearchConfigured()) return { ragText: '', sources: [] };
-        const queries = buildChatLiveSearchQueries(query, contextTurns);
+        const routerQueries = Array.isArray(precomputedQueries)
+            ? precomputedQueries.map(q => String(q || '').trim()).filter(Boolean)
+            : [];
+        const queries = [...new Set([...routerQueries, ...buildChatLiveSearchQueries(query, contextTurns)])].slice(0, 4);
         const allResults = [];
         const seenUrls = new Set();
 

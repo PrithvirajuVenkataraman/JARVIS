@@ -73,6 +73,7 @@ const MAX_FILE_BYTES = BLOB_MAX_FILE_BYTES;
 const UPLOAD_CONCURRENCY = 3; // Controlled concurrency queue (2-3 parallel attachments)
 const MAX_EXTRACT_CHARS = 2000000; // Downstream model-aware token budgeting handles window limits without premature slice
 const PDF_DIGITAL_PAGE_LIMIT = 500;
+const PDF_VISUAL_PAGE_LIMIT = 15;
 const LOCAL_TEXT_DIRECT_MAX_BYTES = 10 * 1024 * 1024;
 const TEXT_EXTENSIONS = /\.(txt|md|markdown|json|jsonl|csv|tsv|xml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|java|cpp|c|h|hpp|cs|go|rs|rb|php|sh|bash|zsh|ps1|yaml|yml|toml|ini|cfg|conf|env|log|sql|tex|bib|rtf|eml|msg)$/i;
 let cachedBlobStatus = null;
@@ -385,11 +386,12 @@ async function prepareDocumentAttachment(attachment, options = {}) {
         const siblingHit = pendingAttachments.find(other =>
             other.id !== attachment.id &&
             other.sha256 === hash &&
-            other.extractedText &&
+            (other.extractedText || (Array.isArray(other.extractedImages) && other.extractedImages.length)) &&
             ['cached', 'ready'].includes(other.status)
         );
         if (siblingHit) {
-            attachment.extractedText = siblingHit.extractedText;
+            attachment.extractedText = siblingHit.extractedText || '';
+            attachment.extractedImages = Array.isArray(siblingHit.extractedImages) ? siblingHit.extractedImages : undefined;
             attachment.sections = siblingHit.sections;
             attachment.pageCount = siblingHit.pageCount;
             attachment.ocrMethod = siblingHit.ocrMethod || 'cached';
@@ -398,6 +400,7 @@ async function prepareDocumentAttachment(attachment, options = {}) {
                 ok: true,
                 cached: true,
                 text: attachment.extractedText,
+                images: attachment.extractedImages,
                 sections: attachment.sections,
                 pageCount: attachment.pageCount,
                 method: `cached:${attachment.ocrMethod}`,
@@ -406,9 +409,10 @@ async function prepareDocumentAttachment(attachment, options = {}) {
         }
 
         const cached = await getCachedDocument(hash).catch(() => null);
-        if (cached && cached.extractedText) {
-            attachment.extractedText = cached.extractedText;
-            attachment.sections = Array.isArray(cached.sections) ? cached.sections : parseDocumentSections(cached.extractedText, { name: attachment.name });
+        if (cached && (cached.extractedText || (Array.isArray(cached.extractedImages) && cached.extractedImages.length))) {
+            attachment.extractedText = cached.extractedText || '';
+            attachment.extractedImages = Array.isArray(cached.extractedImages) ? cached.extractedImages : undefined;
+            attachment.sections = Array.isArray(cached.sections) ? cached.sections : (cached.extractedText ? parseDocumentSections(cached.extractedText, { name: attachment.name }) : []);
             attachment.pageCount = cached.pageCount || attachment.sections.length || undefined;
             attachment.ocrMethod = cached.ocrMethod || 'cached';
             setAttachmentStatus(attachment, 'cached', { progress: 100 });
@@ -416,6 +420,7 @@ async function prepareDocumentAttachment(attachment, options = {}) {
                 ok: true,
                 cached: true,
                 text: attachment.extractedText,
+                images: attachment.extractedImages,
                 sections: attachment.sections,
                 pageCount: attachment.pageCount,
                 method: `cached:${attachment.ocrMethod}`,
@@ -449,7 +454,8 @@ async function prepareDocumentAttachment(attachment, options = {}) {
                 parser: res.provider || res.method,
                 ocrMethod: res.method,
                 extractedText: cleanText,
-                sections
+                sections,
+                extractedImages: hasExtractedImages ? res.images : undefined
             }).catch(() => {});
         }
         return { ...res, text: cleanText, sections };
@@ -821,10 +827,16 @@ export async function ingestAttachmentWithFallback(attachment, query = '') {
         }
     }
 
-    // Only invoke Tesseract when strictly offline on images with no server access
+    // Offline / local OCR & ONNX vision fallback when no server access is available
     if (isOffline && isImageAttachment(attachment) && attachment?.file && typeof window !== 'undefined') {
         const tess = await extractTextViaTesseract(attachment.file, pct => setAttachmentStatus(attachment, 'parsing', { progress: pct })).catch(() => ({ ok: false }));
         if (tess?.ok) return { ...tess, attempts };
+        if (isLocalVisionFallbackEnabled() && typeof Worker !== 'undefined') {
+            const onnx = await analyzeImageLocallyWithOnnx(attachment.file, { prompt: `Describe ${attachment.name || 'this image'}` }).catch(() => ({ ok: false }));
+            if (onnx?.ok && onnx?.response) {
+                return { ok: true, text: clipText(onnx.response), method: 'onnx_browser_vision', provider: 'onnx_browser', attempts };
+            }
+        }
     }
 
     return {

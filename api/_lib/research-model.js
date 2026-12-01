@@ -55,13 +55,15 @@ export function researchModelProviders(options = {}) {
         ].filter(Boolean))]
         : [];
 
+    const exclude = options.excludeModels instanceof Set ? options.excludeModels : null;
+    const isExcluded = (name, model, key) => Boolean(exclude && (exclude.has(`${name}:${model}:${key}`) || exclude.has(`${name}:${model}`)));
     const providers = [];
     if (groqModels.length && !isCoolingDown(providerHealthKey({ name: 'groq', key: groq }))) {
-        const activeGroq = groqModels.find(model => !isCoolingDown(modelHealthKey({ name: 'groq', key: groq, model })));
+        const activeGroq = groqModels.find(model => !isCoolingDown(modelHealthKey({ name: 'groq', key: groq, model })) && !isExcluded('groq', model, groq));
         if (activeGroq) providers.push({ name: 'groq', key: groq, model: activeGroq });
     }
     if (geminiModels.length && !isCoolingDown(providerHealthKey({ name: 'gemini', key: gemini }))) {
-        const activeGemini = geminiModels.find(model => !isCoolingDown(modelHealthKey({ name: 'gemini', key: gemini, model })));
+        const activeGemini = geminiModels.find(model => !isCoolingDown(modelHealthKey({ name: 'gemini', key: gemini, model })) && !isExcluded('gemini', model, gemini));
         if (activeGemini) providers.push({ name: 'gemini', key: gemini, model: activeGemini });
     }
     // Prefer Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b) by default for synthesis;
@@ -126,7 +128,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         const available = deadline - Date.now();
         if (available <= 0) break;
         const avoidSet = new Set(Array.isArray(options.avoidModels) ? options.avoidModels : []);
-        const rawCandidates = researchModelProviders(options).filter(p => !tried.has(`${p.name}:${p.model}:${p.key}`));
+        const rawCandidates = researchModelProviders({ ...options, excludeModels: tried }).filter(p => !tried.has(`${p.name}:${p.model}:${p.key}`));
         const preferredPool = avoidSet.size ? rawCandidates.filter(p => !avoidSet.has(`${p.name}:${p.model}`)) : rawCandidates;
         const candidates = preferredPool.length ? preferredPool : rawCandidates;
         if (!candidates.length) break;

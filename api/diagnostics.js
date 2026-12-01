@@ -34,13 +34,14 @@ export function buildDiagnosticsStatus() {
   const chat = groqConfigured || geminiConfigured;
   const byok = isPersistentByokConfigured();
   const liveSearch = isEnabled('LIVE_RETRIEVAL_ENABLED');
+  const publicFactSearchEnabled = isPublicFactSearchEnabled();
   const capability = (available, reasonCode) => ({ available, configured: available, state: available ? 'unverified' : 'disabled', reasonCode: available ? 'available' : reasonCode });
     return {
         tokenBudget: tokenBudgetManager.status(),
         qualityEvaluation: { available: qualityEvaluatorConfigured() },
         capabilities: {
             chat: capability(chat, 'provider_not_configured'),
-            search: capability(liveSearch, 'retrieval_disabled'),
+            search: capability(liveSearch || publicFactSearchEnabled, 'retrieval_disabled'),
             vision: capability(chat, 'provider_not_configured'),
             byok: capability(byok, 'persistent_keypair_required')
         },

@@ -233,7 +233,7 @@ export async function extractDocumentWithGemini({
 async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeType, imageBase64, failures }) {
     const candidates = filterAvailableExtractModels('groq', [String(configuredModel || '').trim(), ...GROQ_VISION_MODEL_FALLBACKS]);
     const dataUrl = `data:${mimeType || 'image/jpeg'};base64,${imageBase64}`;
-    for (const model of candidates.slice(0, 3)) {
+    for (const model of candidates) {
         try {
             const response = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
                 method: 'POST',
@@ -259,7 +259,8 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
                 markExtractModelUnavailable('groq', model, response.status);
                 continue;
             }
-            if (!response.ok) { failures.push({ status: response.status }); break; }
+            if (response.status === 401 || response.status === 403) { failures.push({ status: response.status }); break; }
+            if (!response.ok) { failures.push({ status: response.status }); continue; }
             const data = await response.json();
             const text = extractGroqText(data);
             if (text) return { text, model };
@@ -270,7 +271,7 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
 
 async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mimeType, imageBase64, allowCompatibilityRetry, retryOnNonAuthFailure = false, timeoutMs = PROVIDER_TIMEOUT_MS, failures }) {
     const modelFallbacks = filterAvailableExtractModels('gemini', [String(configuredModel || '').trim(), ...GEMINI_MODEL_FALLBACKS]);
-    const maxModels = retryOnNonAuthFailure ? 3 : 3;
+    const maxModels = modelFallbacks.length;
     const deadlineAt = Date.now() + Math.max(8000, Math.min(Number(timeoutMs) || PROVIDER_TIMEOUT_MS, 38_000));
     for (const apiVersion of GEMINI_API_VERSIONS.slice(0, 2)) {
         for (const model of modelFallbacks.slice(0, maxModels)) {

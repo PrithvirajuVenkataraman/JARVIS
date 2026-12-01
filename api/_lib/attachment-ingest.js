@@ -746,11 +746,18 @@ async function extractPdfTextServer(buffer) {
 }
 
 async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'application/pdf', filename = 'document.pdf', customKeys = null }) {
-    const apiKey = String(customKeys?.geminiApiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+    const apiKey = String(customKeys?.geminiKey || customKeys?.geminiApiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
     if (!apiKey) {
         return { ok: false, text: '', method: 'gemini_files_api', error: 'Gemini API key unavailable' };
     }
-    const model = String(process.env.GEMINI_VISION_MODEL || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
+    const candidateModels = [...new Set([
+        String(process.env.GEMINI_VISION_MODEL || '').trim(),
+        String(process.env.GEMINI_MODEL || '').trim(),
+        'gemini-3.5-flash-lite',
+        'gemini-3.6-flash',
+        'gemini-3.8-flash',
+        'gemini-4-hydrogen'
+    ].filter(Boolean))];
     let uploadedName = '';
 
     try {
@@ -787,27 +794,34 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
             return { ok: false, text: '', method: 'gemini_files_api', error: `Files API upload HTTP ${uploadRes.status}` };
         }
 
-        const genRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-            jarvisBudget: { purpose: 'extraction', responseRequirements: { targetOutputTokens: 8192, minOutputTokens: 256, reasoningEffort: 'none', reasoningFraction: 0 } },
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                contents: [{
-                    role: 'user',
-                    parts: [
-                        { text: `Extract ALL readable text, headings, tables (Markdown tables), equations, and page markers ("--- Page N ---") from "${filename}". Preserve page numbers faithfully without skipping any page.` },
-                        { fileData: { mimeType, fileUri } }
-                    ]
-                }],
-                generationConfig: { temperature: 0.1, maxOutputTokens: 8192 }
-            })
-        });
-        const genJson = await genRes.json().catch(() => null);
-        const text = genJson?.candidates?.[0]?.content?.parts?.map(p => p?.text || '').join('').trim() || '';
-        if (!genRes.ok || !text) {
-            return { ok: false, text: '', method: 'gemini_files_api', error: `Gemini generation HTTP ${genRes.status}` };
+        let lastGenStatus = 0;
+        for (const model of candidateModels) {
+            const genRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+                jarvisBudget: { purpose: 'extraction', responseRequirements: { targetOutputTokens: 8192, minOutputTokens: 256, reasoningEffort: 'none', reasoningFraction: 0 } },
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{
+                        role: 'user',
+                        parts: [
+                            { text: `Extract ALL readable text, headings, tables (Markdown tables), equations, and page markers ("--- Page N ---") from "${filename}". Preserve page numbers faithfully without skipping any page.` },
+                            { fileData: { mimeType, fileUri } }
+                        ]
+                    }],
+                    generationConfig: { temperature: 0.1, maxOutputTokens: 8192 }
+                })
+            });
+            lastGenStatus = genRes.status;
+            if (genRes.status === 401 || genRes.status === 403) {
+                return { ok: false, text: '', method: 'gemini_files_api', error: `Gemini authentication HTTP ${genRes.status}` };
+            }
+            const genJson = await genRes.json().catch(() => null);
+            const text = genJson?.candidates?.[0]?.content?.parts?.map(p => p?.text || '').join('').trim() || '';
+            if (genRes.ok && text) {
+                return { ok: true, text, method: 'gemini_files_api', model };
+            }
         }
-        return { ok: true, text, method: 'gemini_files_api' };
+        return { ok: false, text: '', method: 'gemini_files_api', error: `Gemini generation HTTP ${lastGenStatus || 502}` };
     } finally {
         if (uploadedName) {
             // Cleanup must finish even after the request signal was cancelled. This DELETE

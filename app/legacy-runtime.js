@@ -171,7 +171,7 @@ const LIVE_DISABLED_MESSAGE = APP_CONFIG.strings.liveDisabled;
 
 function isLiveRetrievalEnabled() {
     if (typeof getWebSearchMode === 'function' && getWebSearchMode() === 'off') return false;
-    return globalThis.JARVIS_LIVE_RETRIEVAL_ENABLED === true;
+    return globalThis.JARVIS_LIVE_RETRIEVAL_ENABLED === true || isPublicFactSearchEnabled();
 }
 
 function isPublicFactSearchEnabled() {
@@ -185,8 +185,9 @@ function isStructuredCurrentFactsEnabled() {
 }
 
 function isFactSearchEnabled(query) {
-    if (query && (isExplicitWebSearchRequest(query) || isStrictLatestQuery(query))) return true;
+    // Strictly separate Normal LLM from Live Web Search when Web Search is OFF
     if (typeof getWebSearchMode === 'function' && getWebSearchMode() === 'off') return false;
+    if (query && (isExplicitWebSearchRequest(query) || isStrictLatestQuery(query))) return true;
     return isLiveRetrievalEnabled() || isPublicFactSearchEnabled();
 }
 
@@ -4590,7 +4591,7 @@ async function streamChatCompletion(payload, options = {}) {
     ensureStreamMessage();
 
     const overallDeadlineMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : 120000;
-    const idleTimeoutMs = 35000;
+    const idleTimeoutMs = 50000;
     let streamTimedOut = false;
     let streamTimeoutReason = '';
     let idleTimer = null;
@@ -4623,6 +4624,7 @@ async function streamChatCompletion(payload, options = {}) {
             return;
         }
         if (event.event === 'meta') {
+            resetIdleTimer();
             streamMeta = event.data || {};
             const id = ensureStreamMessage();
             if (streamMeta.model || streamMeta.modelUsed) {
@@ -4639,6 +4641,7 @@ async function streamChatCompletion(payload, options = {}) {
             return;
         }
         if (event.event === 'entity') {
+            resetIdleTimer();
             const payloadEntity = event.data?.entity || null;
             const payloadWorks = event.data?.notableWorks || [];
             if (!accumulated || !accumulated.trim()) {
@@ -4656,6 +4659,7 @@ async function streamChatCompletion(payload, options = {}) {
             return;
         }
         if (event.event === 'status') {
+            resetIdleTimer();
             const nextState = event.data?.state || 'THINKING';
             let label = event.data?.label || (nextState === 'SEARCHING' ? 'SEARCHING' : 'Thinking...');
             if (/\banalyz/i.test(label)) label = 'Thinking...';
@@ -4670,6 +4674,7 @@ async function streamChatCompletion(payload, options = {}) {
             return;
         }
         if (event.event === 'sources') {
+            resetIdleTimer();
             const sourcesList = Array.isArray(event.data?.sources) ? event.data.sources : [];
             if (sourcesList.length > 0) {
                 options.sources = sourcesList;
@@ -5326,6 +5331,9 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 latencyTrace,
                 userMessage: requestOptions?.displayUserMessage || normalizedUserMessage,
                 routeDecision: requestOptions?.routeDecision || null,
+                assistantMessageId: requestOptions?.assistantMessageId || '',
+                preserveMessageOnAbort: requestOptions?.preserveMessageOnAbort === true,
+                onToken: typeof requestOptions?.onToken === 'function' ? requestOptions.onToken : undefined,
                 timeoutMs: Number(requestOptions?.timeoutMs) > 0 ? Number(requestOptions.timeoutMs) : undefined
             })
             : (window.JarvisApi?.postJson
@@ -5642,7 +5650,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                     const rawImages = Array.isArray(requestPayload?.images) && requestPayload.images.length > 0
                         ? requestPayload.images
                         : (Array.isArray(requestOptions?.grounding?.images) ? requestOptions.grounding.images : []);
-                    const primaryImg = rawImages.find(img => img && (img.base64 || img.data || img.url));
+                    const primaryImg = rawImages.find(img => img && !/^application\/pdf$/i.test(String(img.mimeType || '')) && (img.base64 || img.data || img.url));
                     if (primaryImg) {
                         const imgBase64 = primaryImg.base64 || primaryImg.data || '';
                         if (imgBase64) {
@@ -13762,8 +13770,10 @@ ${code}
         }
 
         function setWebSearchMode(mode = 'off', options = {}) {
-            // Normalize: 'auto' treated as 'off' — classifier no longer auto-triggers live search
-            const normalized = mode === 'force' && (!window.JarvisCapabilities?.hasLoaded() || window.JarvisCapabilities.isAvailable('search')) ? 'force' : 'off';
+            // Normalize: 'auto' treated as 'off' — allow force unless server explicitly disabled search
+            const searchCap = window.JarvisCapabilities?.getCapability?.('search');
+            const explicitlyDisabled = Boolean(window.JarvisCapabilities?.hasLoaded?.() && searchCap && !searchCap.available && searchCap.reasonCode === 'retrieval_disabled');
+            const normalized = mode === 'force' && !explicitlyDisabled ? 'force' : 'off';
             _composerWebMode = normalized;
             if (normalized === 'force') _activeCapabilityPill = 'live_search';
             else if (_activeCapabilityPill === 'live_search') _activeCapabilityPill = null;
@@ -21708,7 +21718,6 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     if (answerStatus === 'unavailable' && hasSources && !replacement?.requiresEvidenceValidation && typeof askGeminiAI === 'function') {
                         const isStrictClaim = /^\/(?:verify|fact-?check)\b|\b(?:is\s+(?:that|this|it)\s+true|fact[- ]?check)\b/i.test(effectiveCleanText);
                         if (!isStrictClaim) {
-                            row?.remove();
                             const ragText = typeof window !== 'undefined' && window.JarvisLiveResearch?.formatSourcesForPrompt
                                 ? window.JarvisLiveResearch.formatSourcesForPrompt(sources)
                                 : sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.snippet || s.description || ''} (${s.url || ''})`).join('\n\n');
@@ -21718,9 +21727,42 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                                 ragText,
                                 hybridLiveGrounded: true,
                                 webMode: 'force',
+                                assistantMessageId,
+                                preserveMessageOnAbort: true,
                                 displayUserMessage: effectiveRawUserText || effectiveCleanText,
                                 intent: 'hybrid_grounded'
-                            }).then(() => resolve(true)).catch(() => resolve(false));
+                            }).then((fallbackRes) => {
+                                const textOut = String(fallbackRes?.response || fallbackRes?.text || '').trim();
+                                if (!textOut) {
+                                    const preserved = window.JarvisLiveResearch?.generateSnippetFallback?.(query, sources) || content;
+                                    updateStreamingAssistantMessage(assistantMessageId, preserved, {
+                                        turnId: controller.turnId,
+                                        streaming: false,
+                                        sources: sources || [],
+                                        sourceType: 'retrieved',
+                                        answerStatus: 'partial',
+                                        verified: false,
+                                        provenance: 'web_grounded',
+                                        isFallback: true
+                                    });
+                                    recordActiveChatMessage('assistant', preserved, controller.turnId, { answerStatus: 'partial', verified: false, sources });
+                                }
+                                resolve(true);
+                            }).catch(() => {
+                                const preserved = window.JarvisLiveResearch?.generateSnippetFallback?.(query, sources) || content;
+                                updateStreamingAssistantMessage(assistantMessageId, preserved, {
+                                    turnId: controller.turnId,
+                                    streaming: false,
+                                    sources: sources || [],
+                                    sourceType: 'retrieved',
+                                    answerStatus: 'partial',
+                                    verified: false,
+                                    provenance: 'web_grounded',
+                                    isFallback: true
+                                });
+                                recordActiveChatMessage('assistant', preserved, controller.turnId, { answerStatus: 'partial', verified: false, sources });
+                                resolve(true);
+                            });
                             return;
                         }
                     }
@@ -21750,7 +21792,12 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
             }
         }).then(result => {
             if (result?.aborted && isCurrentResearch()) {
-                getRow()?.remove();
+                const currentRow = getRow();
+                if (!controller.streamedText?.trim() && !(controller.sources?.length)) {
+                    currentRow?.remove();
+                } else if (currentRow) {
+                    currentRow.style.display = '';
+                }
                 hideThinkingIndicator();
             }
             // If research concluded (even with partial/fallback synthesis) and was not aborted, it handled the turn

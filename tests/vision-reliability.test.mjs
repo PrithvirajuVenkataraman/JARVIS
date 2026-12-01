@@ -355,3 +355,39 @@ test('LlamaParse v2 upload/poll runs before Gemini/local OCR when configured and
     assert.equal(fallbackRes.method, 'gemini_pdf_api');
     assert.match(fallbackRes.text, /Fallback Gemini PDF content verified/);
 }));
+
+test('vision-worker allows data: and blob: image URLs while blocking untrusted https origins', async () => {
+    const fs = await import('node:fs');
+    const vm = await import('node:vm');
+    const src = fs.readFileSync(new URL('../app/vision-worker.js', import.meta.url), 'utf8')
+        .replace(/^import .*?\r?\n/gm, '')
+        .replace(/^export /gm, '');
+    const ctx = { URL, self: { addEventListener() {}, postMessage() {} } };
+    vm.createContext(ctx);
+    vm.runInContext(src, ctx);
+    assert.equal(ctx.isAllowedVisionAssetUrl('data:image/png;base64,iVBORw0KGgo='), true);
+    assert.equal(ctx.isAllowedVisionAssetUrl('blob:https://example.test/1234-5678'), true);
+    assert.equal(ctx.isAllowedVisionAssetUrl('https://huggingface.co/Xenova/vit-gpt2-image-captioning'), true);
+    assert.equal(ctx.isAllowedVisionAssetUrl('https://evil.example/payload.bin'), false);
+});
+
+test('attachments declares PDF_VISUAL_PAGE_LIMIT and document-cache round-trips extractedImages', async () => {
+    const fs = await import('node:fs');
+    const attSrc = fs.readFileSync(new URL('../app/attachments.js', import.meta.url), 'utf8');
+    assert.match(attSrc, /const\s+PDF_VISUAL_PAGE_LIMIT\s*=\s*\d+/);
+    const { putCachedDocument, getCachedDocument } = await import('../app/document-cache.js');
+    const hash = 'ocr-test-hash-images-001';
+    const sampleImages = [{ name: 'page-1.jpg', mimeType: 'image/jpeg', base64: 'AQID' }];
+    await putCachedDocument({
+        hash,
+        name: 'scanned.pdf',
+        mimeType: 'application/pdf',
+        size: 1024,
+        pageCount: 1,
+        ocrMethod: 'pdf_client_page_snapshots',
+        extractedText: '',
+        extractedImages: sampleImages
+    });
+    const cached = await getCachedDocument(hash);
+    assert.deepEqual(cached?.extractedImages, sampleImages);
+});

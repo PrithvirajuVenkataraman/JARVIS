@@ -451,7 +451,7 @@ export function buildResearchRequirements(query, _context = [], options = {}) {
 function sourceQuote(source, quote) {
     if (typeof quote !== 'string') return '';
     const value = cleanText(quote);
-    if (value.length < 18 || value.length > 4000) return '';
+    if (value.length < 8 || value.length > 4000) return '';
     const text = cleanText(evidenceText(source));
     if (!text) return '';
     const normValue = normalizedText(value);
@@ -517,12 +517,12 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
     } else if (requirement.type === 'comparison' && /\b(?:population|area|price|cost|speed|latency|GDP|life expectancy|literacy|tax|fees)\b/i.test(requirement.attribute || '')) {
         if (!/\d|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|million|billion|trillion)\b/i.test(val)) return false;
     } else {
-        if (val.length < 24 || !/[\p{L}]/u.test(val)) return false;
+        if (val.length < 12 || !/[\p{L}]/u.test(val)) return false;
         const terms = researchTerms(requirement.entities?.join(' ') || requirement.query);
         const words = new Set(researchTerms(`${source.title || ''} ${quote} ${val}`));
         if (terms.length && !terms.some(term => words.has(term))) return false;
         if (/^(?:what|who|which|how|why|when|where)\b/i.test(val)) return false;
-        if (requirement.type === 'explanation' && /^(?:what (?:is|are)|explain|how .+ works?\b)/i.test(requirement.query) && protectedEntities(requirement.query).length && !/\b(?:is|are|means|refers?|allows?|enables?|renders?|runs?|executes?|functions?|uses?|supports?|processes?|represents?|makes?|can|designed|built)\b/i.test(val)) return false;
+        if (requirement.type === 'explanation' && /^(?:what (?:is|are)|explain|how .+ works?\b)/i.test(requirement.query) && protectedEntities(requirement.query).length && !/\b(?:is|are|means|refers?|allows?|enables?|renders?|runs?|executes?|functions?|uses?|supports?|processes?|represents?|makes?|can|designed|built|has|have|contains?|provides?|helps?|involves?|operates?|requires?|consists?)\b/i.test(val)) return false;
     }
     return true;
 }

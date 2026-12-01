@@ -80,11 +80,15 @@ export async function executeRemoteResearch(controller, options, helpers) {
             controller.telemetry.t_completed = performance.now();
             controller.telemetry.totalDurationMs = Math.round(controller.telemetry.t_completed - start);
             controller.telemetry.sourcesCount = sources.length;
-            const content = typeof result.content === 'string' ? result.content.trim() : '';
+            const streamedFallback = typeof controller.streamedText === 'string' ? controller.streamedText.trim() : '';
+            const content = (typeof result.content === 'string' ? result.content.trim() : '') || streamedFallback;
             const validStatuses = ['complete', 'partial', 'unavailable', 'clarification'];
-            const answerStatus = content && validStatuses.includes(result.answerStatus)
-                ? result.answerStatus
-                : controller.provenance === 'clarification' ? 'clarification' : 'unavailable';
+            const resolvedStatus = validStatuses.includes(result.answerStatus) ? result.answerStatus : '';
+            const answerStatus = content && resolvedStatus
+                ? resolvedStatus
+                : content && streamedFallback
+                    ? 'partial'
+                    : controller.provenance === 'clarification' ? 'clarification' : 'unavailable';
             const final = {
                 ...result, answerStatus,
                 verified: answerStatus === 'complete' && result.verified === true && sources.length > 0,
@@ -133,7 +137,16 @@ export async function executeRemoteResearch(controller, options, helpers) {
         }))().then(finish).catch(error => {
             if (controller.isTerminal || settled) return;
             controller.telemetry.searchError = error.message;
-            finish({ success: false, answerStatus: 'unavailable', verified: false, failureReason: error.message, content: 'Live research could not finish. Please try again.', provenance: provenanceModes.NO_SOURCES });
+            const preservedText = typeof controller.streamedText === 'string' ? controller.streamedText.trim() : '';
+            const hasPreserved = Boolean(preservedText);
+            finish({
+                success: hasPreserved,
+                answerStatus: hasPreserved ? 'partial' : 'unavailable',
+                verified: false,
+                failureReason: error.message,
+                content: preservedText || 'Live research could not finish. Please try again.',
+                provenance: hasPreserved && controller.sources?.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES
+            });
         });
     });
 }

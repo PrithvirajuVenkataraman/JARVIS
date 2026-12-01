@@ -275,7 +275,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
     let requiredTools = sanitizeRequiredTools(raw.requiredTools);
     const historicalAttribution = (raw.historicalAttribution === true || hasPresupposedPastParticipant(message)) &&
         answerScope !== 'creative' && !['vision_qa', 'document_rag', 'clarify'].includes(strategy);
-    const evidenceRequired = raw.retrievalRequired === true || historicalAttribution;
+    let evidenceRequired = raw.retrievalRequired === true || historicalAttribution;
     let retrievalRequired = evidenceRequired;
     let finalStrategy = strategy;
     const userContext = historicalAttribution ? [message, ...(Array.isArray(options.context) ? options.context : [])
@@ -318,6 +318,11 @@ export function validateRoutingDecision(raw, message, options = {}) {
 
     if (isWebOff) {
         retrievalRequired = false;
+        // Keep Normal LLM access separate from live search: only keep strict evidence
+        // gating when historical attribution or explicit verification requires proof.
+        if (!historicalAttribution && raw.evidenceRequired !== true) {
+            evidenceRequired = false;
+        }
         requiredTools = requiredTools.filter(t => t !== 'web_search' && t !== 'web_fetch' && t !== 'verify');
         if (['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
             finalStrategy = 'direct_chat';

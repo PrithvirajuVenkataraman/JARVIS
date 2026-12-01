@@ -17,6 +17,7 @@ function publishStatus(status) {
 function isAllowedVisionAssetUrl(href) {
     try {
         const url = new URL(href);
+        if (url.protocol === 'data:' || url.protocol === 'blob:') return true;
         if (url.protocol !== 'https:') return false;
         return url.hostname === 'huggingface.co'
             || url.hostname.endsWith('.hf.co')
@@ -30,6 +31,9 @@ async function cachedVisionFetch(input, init) {
     const href = typeof input === 'string' ? input : input?.url || '';
     if (!isAllowedVisionAssetUrl(href)) {
         throw new Error(`Blocked unexpected vision model origin: ${href}`);
+    }
+    if (href.startsWith('data:') || href.startsWith('blob:')) {
+        return await fetch(href, init);
     }
     const method = String(init?.method || 'GET').toUpperCase();
     const storage = await globalThis.caches?.open(VISION_MODEL_CACHE).catch(() => null);

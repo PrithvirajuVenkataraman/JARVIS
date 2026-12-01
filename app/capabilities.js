@@ -25,13 +25,18 @@ export function applyCapabilities(value) {
         try { return Boolean(localStorage.getItem(key)); } catch { return false; }
     });
     for (const [name, selector] of Object.entries(selectors)) {
-        const available = isAvailable(name) || (name === 'vision' && sealedKeys && isAvailable('byok'));
+        const cap = capabilities?.[name];
+        const explicitSearchDisable = name === 'search' && cap && !cap.available && cap.reasonCode === 'retrieval_disabled';
+        const available = name === 'search'
+            ? !explicitSearchDisable
+            : (isAvailable(name) || (name === 'vision' && sealedKeys && isAvailable('byok')));
         for (const element of document.querySelectorAll(selector)) {
             element.hidden = !available;
             element.dataset.capabilityUnavailable = available ? 'false' : 'true';
         }
     }
-    if (!isAvailable('search') && (previous?.search?.available || document.getElementById('web-search-toggle-btn')?.dataset.webMode === 'force')) window.setWebSearchMode?.('off', { persist: false });
+    const searchExplicitlyDisabled = capabilities?.search && !capabilities.search.available && capabilities.search.reasonCode === 'retrieval_disabled';
+    if (searchExplicitlyDisabled && (previous?.search?.available || document.getElementById('web-search-toggle-btn')?.dataset.webMode === 'force')) window.setWebSearchMode?.('off', { persist: false });
     if (JSON.stringify(previous) !== JSON.stringify(value)) window.dispatchEvent(new Event('jarvis:capabilities'));
 }
 
@@ -43,7 +48,12 @@ export async function refreshCapabilities() {
         const data = await response.json();
         applyCapabilities(data.diagnostics?.capabilities);
     } catch {
-        if (!capabilities) applyCapabilities(Object.fromEntries(['chat', 'search', 'vision', 'byok'].map(name => [name, { available: false, state: 'unknown', reasonCode: 'status_unavailable' }])));
+        if (!capabilities) {
+            applyCapabilities(Object.fromEntries(['chat', 'search', 'vision', 'byok'].map(name => [
+                name,
+                { available: name === 'chat' || name === 'search', state: 'unknown', reasonCode: 'status_unavailable' }
+            ])));
+        }
         clearTimeout(retryTimer);
         if (navigator.onLine && !document.hidden) retryTimer = setTimeout(refreshCapabilities, 60000);
     }

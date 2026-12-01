@@ -102,7 +102,10 @@ function estimateRecordBytes(record) {
     const sectionBytes = Array.isArray(record?.sections)
         ? record.sections.reduce((sum, s) => sum + String(s?.text || '').length * 2, 0)
         : 0;
-    return textBytes + Math.min(textBytes, sectionBytes);
+    const imageBytes = Array.isArray(record?.extractedImages)
+        ? record.extractedImages.reduce((sum, img) => sum + String(img?.base64 || '').length, 0)
+        : 0;
+    return textBytes + Math.min(textBytes, sectionBytes) + imageBytes;
 }
 
 async function enforceCacheQuota(db) {
@@ -170,6 +173,7 @@ export async function putCachedDocument(record) {
         ocrMethod: String(record?.ocrMethod || record?.parser || 'cached'),
         extractedText: String(record?.extractedText || ''),
         sections: Array.isArray(record?.sections) ? record.sections : [],
+        extractedImages: Array.isArray(record?.extractedImages) ? record.extractedImages : undefined,
         createdAt: Number(record?.createdAt || now),
         lastAccessedAt: now
     };

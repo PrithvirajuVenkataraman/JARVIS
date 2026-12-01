@@ -962,3 +962,105 @@ test('Personalized Experience forwards savedMemoryContext & learnedDirectives on
         else process.env.GEMINI_API_KEY = savedGemini;
     }
 });
+
+test('webMode off separates Normal LLM access from live search without evidence_unavailable lockout for general knowledge', async () => {
+    const rawRoute = {
+        intent: 'framework explanation',
+        strategy: 'live_web',
+        answerScope: 'overview',
+        retrievalRequired: true,
+        standaloneQuery: 'Explain React Server Components',
+        searchQueries: ['React Server Components overview']
+    };
+    const offDecision = validateRoutingDecision(rawRoute, 'Explain React Server Components', { webMode: 'off' }).decision;
+    assert.equal(offDecision.retrievalRequired, false);
+    assert.equal(offDecision.evidenceRequired, false);
+    assert.equal(offDecision.strategy, 'direct_chat');
+    assert.deepEqual(answerEvidencePolicy({ message: 'Explain React Server Components', webMode: 'off', precomputedRoute: offDecision }), { mode: 'model_knowledge', required: false });
+    assert.deepEqual(answerEvidencePolicy({ message: 'Where was Albert Einstein born?', webMode: 'off' }), { mode: 'model_knowledge', required: false });
+});
+
+test('diagnostics reports search capability available for public fact search even when LIVE_RETRIEVAL_ENABLED is unset', async () => {
+    const { buildDiagnosticsStatus } = await import('../api/diagnostics.js');
+    const savedLive = process.env.LIVE_RETRIEVAL_ENABLED;
+    const savedPublic = process.env.JARVIS_PUBLIC_FACT_SEARCH;
+    delete process.env.LIVE_RETRIEVAL_ENABLED;
+    delete process.env.JARVIS_PUBLIC_FACT_SEARCH;
+    try {
+        const status = buildDiagnosticsStatus();
+        assert.equal(status.capabilities.search.available, true);
+    } finally {
+        if (savedLive === undefined) delete process.env.LIVE_RETRIEVAL_ENABLED;
+        else process.env.LIVE_RETRIEVAL_ENABLED = savedLive;
+        if (savedPublic === undefined) delete process.env.JARVIS_PUBLIC_FACT_SEARCH;
+        else process.env.JARVIS_PUBLIC_FACT_SEARCH = savedPublic;
+    }
+});
+
+test('callResearchModel excludes failed primary models so backup Groq/Gemini models still recover on invalid_json', async () => {
+    const { callResearchModel, clearResearchModelHealth } = await import('../api/_lib/research-model.js');
+    clearResearchModelHealth();
+    resetTokenBudgetState();
+    const original = globalThis.fetch;
+    const triedModels = [];
+    globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const model = u.includes('googleapis.com') ? (/\/models\/([^:]+):/.exec(u)?.[1] || '') : JSON.parse(init.body).model;
+        triedModels.push(model);
+        if (model === 'openai/gpt-oss-120b' || model === 'gemini-3.5-flash-lite') {
+            return u.includes('groq.com')
+                ? Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'not-valid-json' } }] })
+                : Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'not-valid-json' }] } }] });
+        }
+        return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ ok: true, model }) }] } }] });
+    };
+    try {
+        const result = await callResearchModel({
+            system: 'Return JSON.',
+            prompt: 'Status check',
+            json: true,
+            maxAttempts: 4,
+            budget: { calls: 0, maxCalls: 6 },
+            customGroqKey: 'test-groq-k',
+            customGeminiKey: 'test-gemini-k'
+        });
+        assert.equal(result?.ok, true);
+        assert.ok(triedModels.includes('openai/gpt-oss-120b'));
+        assert.ok(triedModels.includes('gemini-3.5-flash-lite'));
+        assert.ok(triedModels.some(m => m === 'gemini-3.6-flash' || m === 'qwen/qwen3.8-27b'));
+    } finally {
+        globalThis.fetch = original;
+        clearResearchModelHealth();
+        resetTokenBudgetState();
+    }
+});
+
+test('executeRemoteResearch preserves streamed partial tokens if the stream errors before done', async () => {
+    const { executeRemoteResearch } = await import('../app/search/research-stream.mjs');
+    const controller = {
+        turnId: 'turn-partial-preserve',
+        telemetry: {},
+        streamedText: '',
+        sources: [],
+        entity: null,
+        notableWorks: [],
+        isTerminal: false,
+        searchAbortController: new AbortController(),
+        transition() {},
+        _resolveExecution: null
+    };
+    const res = await executeRemoteResearch(controller, {
+        query: 'Partial preservation test',
+        assistantMessageId: 'msg-preserve',
+        researchStreamFn: async ({ onEvent }) => {
+            onEvent('token', { token: 'Verified partial finding [1].' });
+            throw new Error('network drop');
+        }
+    }, {
+        states: { SEARCHING: 'SEARCHING', SOURCE_GROUNDED_SYNTHESIS: 'SOURCE_GROUNDED_SYNTHESIS', COMPLETE: 'COMPLETE' },
+        provenanceModes: { WEB_GROUNDED: 'web_grounded', NO_SOURCES: 'no_sources' },
+        normalizeSources: s => s
+    });
+    assert.equal(res.answerStatus, 'partial');
+    assert.equal(res.content, 'Verified partial finding [1].');
+});

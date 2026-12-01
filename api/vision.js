@@ -437,7 +437,7 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
     ]);
     const dataUrl = `data:${mimeType || 'image/jpeg'};base64,${imageBase64}`;
 
-    for (const model of candidates.slice(0, 3)) {
+    for (const model of candidates) {
         try {
             const response = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
                 method: 'POST',
@@ -465,8 +465,8 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
                 markVisionModelUnavailable(`groq-vision:${model}`, response.status);
                 continue;
             }
-            if ([401, 403, 429].includes(response.status)) { failures.push({ status: response.status }); break; }
-            if (!response.ok) { failures.push({ status: response.status }); break; }
+            if (response.status === 401 || response.status === 403) { failures.push({ status: response.status }); break; }
+            if (!response.ok) { failures.push({ status: response.status }); continue; }
             const data = await response.json();
             const text = extractGroqText(data);
             if (text) return text;
@@ -483,7 +483,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
     ]);
 
     for (const apiVersion of GEMINI_API_VERSIONS.slice(0, 2)) {
-        for (const model of modelFallbacks.slice(0, 3)) {
+        for (const model of modelFallbacks) {
             if (apiVersion === 'v1' && /^gemini-(?:4|3\.|2\.5)/i.test(model)) continue;
             try {
                 const baseGenConfig = {
@@ -593,7 +593,7 @@ async function callGroqText({ apiKey, configuredModel, systemPrompt, userPrompt,
         ...GROQ_TEXT_MODEL_FALLBACKS
     ].filter(Boolean);
 
-    for (const model of candidates.slice(0, 3)) {
+    for (const model of candidates) {
         try {
             const response = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
                 method: 'POST',
@@ -611,8 +611,9 @@ async function callGroqText({ apiKey, configuredModel, systemPrompt, userPrompt,
                     ]
                 })
             });
+            if (response.status === 401 || response.status === 403) break;
             if (response.status === 404 || response.status === 410) { allowGenerationAttempts(4); continue; }
-            if (!response.ok) break;
+            if (!response.ok) continue;
             const payload = await response.json();
             const text = extractGroqText(payload);
             if (text) return text;
@@ -629,7 +630,7 @@ async function callGeminiText({ apiKey, configuredModel = '', systemPrompt, user
     ].filter(Boolean);
 
     for (const apiVersion of GEMINI_API_VERSIONS.slice(0, 2)) {
-        for (const model of modelFallbacks.slice(0, 3)) {
+        for (const model of modelFallbacks) {
             if (apiVersion === 'v1' && /^gemini-(?:4|3\.|2\.5)/i.test(model)) continue;
             try {
                 const response = await fetchWithTimeout(
@@ -659,11 +660,11 @@ async function callGeminiText({ apiKey, configuredModel = '', systemPrompt, user
                     const raw = await response.text().catch(() => '');
                     const detail = String(raw || '').trim();
                     lastError = Object.assign(new Error(`Model ${model} (${apiVersion}) failed with status ${response.status}${detail ? `: ${detail}` : ''}`), { status: response.status });
+                    if (response.status === 401 || response.status === 403) break;
                     if (response.status === 404 || response.status === 410) {
                         allowGenerationAttempts(4);
-                        continue;
                     }
-                    break;
+                    continue;
                 }
 
                 const payload = await response.json();
@@ -675,7 +676,7 @@ async function callGeminiText({ apiKey, configuredModel = '', systemPrompt, user
                 return text;
             } catch (error) {
                 lastError = error;
-                break;
+                continue;
             }
         }
         if (lastError && ![404, 410].includes(lastError.status)) break;
