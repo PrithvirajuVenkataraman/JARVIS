@@ -4489,7 +4489,7 @@ async function handler(req, res) {
     }
 
     async function buildImageOcrGroqContext(images = [], options = {}) {
-        const validImages = (Array.isArray(images) ? images : []).filter(img => img?.base64).slice(0, 2);
+        const validImages = (Array.isArray(images) ? images : []).filter(img => img?.base64);
         if (!validImages.length) return '';
         allowGenerationAttempts(5);
         const signal = AbortSignal.timeout(12000);
@@ -4533,7 +4533,7 @@ async function handler(req, res) {
                     : `[Image ${idx + 1} Extracted Text]`;
                 blocks.push(`${label}\n${summaryLine}${rawText.slice(0, 12000)}`);
             });
-            if (!blocks.length) return '';
+            if (!blocks.length || blocks.length !== validImages.length) return '';
             return { visionModels, text: [
                 '=== EXTRACTED ATTACHMENT CONTENT ===',
                 ...blocks,
