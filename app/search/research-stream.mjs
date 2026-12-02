@@ -108,6 +108,8 @@ export async function executeRemoteResearch(controller, options, helpers) {
         if (!String(query || '').trim()) { finish({ success: false, provenance: provenanceModes.NO_SOURCES, sources: [] }); return; }
         (async () => researchStreamFn({
             query, userText, context, signal: controller.searchAbortController.signal,
+            skipCache: Boolean(options?.skipCache || options?.forceLive),
+            forceLive: Boolean(options?.forceLive),
             timeoutMs: RESEARCH_LIMITS.TOTAL_MS + RESEARCH_LIMITS.CLIENT_GRACE_MS,
             onEvent: (event, data) => {
                 if (settled || controller.isTerminal) return;

@@ -278,3 +278,35 @@ export function planTemporalSearchQueries(rawQuery = '', options = {}) {
         temporalFrame: frame
     });
 }
+
+const TIMEZONE_REGION_MAP = Object.freeze({
+    'Asia/Kolkata': { country: 'India', gl: 'IN', hl: 'en-IN', ceid: 'IN:en' },
+    'Asia/Calcutta': { country: 'India', gl: 'IN', hl: 'en-IN', ceid: 'IN:en' },
+    'Europe/London': { country: 'United Kingdom', gl: 'GB', hl: 'en-GB', ceid: 'GB:en' },
+    'Australia/Sydney': { country: 'Australia', gl: 'AU', hl: 'en-AU', ceid: 'AU:en' },
+    'Australia/Melbourne': { country: 'Australia', gl: 'AU', hl: 'en-AU', ceid: 'AU:en' },
+    'Australia/Brisbane': { country: 'Australia', gl: 'AU', hl: 'en-AU', ceid: 'AU:en' },
+    'Australia/Perth': { country: 'Australia', gl: 'AU', hl: 'en-AU', ceid: 'AU:en' },
+    'Asia/Singapore': { country: 'Singapore', gl: 'SG', hl: 'en-SG', ceid: 'SG:en' },
+    'America/Toronto': { country: 'Canada', gl: 'CA', hl: 'en-CA', ceid: 'CA:en' },
+    'America/Vancouver': { country: 'Canada', gl: 'CA', hl: 'en-CA', ceid: 'CA:en' }
+});
+
+/**
+ * Resolves lightweight region/edition hints from an IANA timezone without requesting GPS.
+ * Defaults cleanly to US English when timezone is UTC or unrecognized.
+ * @param {string} [timeZone=''] - IANA timezone identifier (e.g., "Asia/Kolkata")
+ * @returns {{ country: string, gl: string, hl: string, ceid: string, timeZone: string }}
+ */
+export function resolveRegionFromTimeZone(timeZone = '') {
+    const tz = String(timeZone || '').trim();
+    if (!tz || tz.toUpperCase() === 'UTC' || tz.toUpperCase() === 'GMT') {
+        return { country: 'United States', gl: 'US', hl: 'en-US', ceid: 'US:en', timeZone: tz || 'UTC' };
+    }
+    if (TIMEZONE_REGION_MAP[tz]) {
+        return { ...TIMEZONE_REGION_MAP[tz], timeZone: tz };
+    }
+    if (tz.startsWith('Australia/')) return { country: 'Australia', gl: 'AU', hl: 'en-AU', ceid: 'AU:en', timeZone: tz };
+    if (tz.startsWith('Europe/')) return { country: 'Europe', gl: 'GB', hl: 'en-GB', ceid: 'GB:en', timeZone: tz };
+    return { country: 'United States', gl: 'US', hl: 'en-US', ceid: 'US:en', timeZone: tz };
+}

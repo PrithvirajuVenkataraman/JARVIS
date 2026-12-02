@@ -1,7 +1,7 @@
 import { FREE_LIVE_SOURCES } from './source-registry.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from '../query-target-cleanup.js';
 import { cleanSnippetText, decodeHtmlEntities } from '../snippet-sanitizer.js';
-import { classifyTemporalScope } from '../temporal-query-planner.js';
+import { classifyTemporalScope, resolveRegionFromTimeZone } from '../temporal-query-planner.js';
 import { parseDocumentDate, formatDocumentDate } from '../hybrid-reranker.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -913,8 +913,9 @@ export async function searchBingNewsRss(query, options = {}) {
     if (!rawQ) return [];
     const limit = clampInt(options.limit, 6, 1, 15);
     const timeoutMs = Math.min(Number(options.timeoutMs) || 2400, 3500);
+    const region = resolveRegionFromTimeZone(options.timeZone);
     try {
-        const url = `https://www.bing.com/news/search?q=${encodeURIComponent(rawQ)}&format=rss&mkt=en-US`;
+        const url = `https://www.bing.com/news/search?q=${encodeURIComponent(rawQ)}&format=rss&mkt=${encodeURIComponent(region.hl || 'en-US')}`;
         const response = await fetchWithTimeout(url, {
             headers: {
                 'Accept': 'application/rss+xml, application/xml, text/xml, */*',

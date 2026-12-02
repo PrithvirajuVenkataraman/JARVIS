@@ -1276,10 +1276,10 @@ async function handler(req, res) {
                     result = await factualAnswer(shouldResume || llmRoute?.queryInterpretation ? routingMessage : sanitizedMessage, {
                         context, preferences, customGroqKey, customGeminiKey,
                         unavailable: evidencePolicy.mode === 'evidence_unavailable',
-                        precomputedRoute: llmRoute,
+                        precomputedRoute: llmRoute, timeZone: req.body?.timeZone, skipCache: req.body?.skipCache === true || req.body?.forceLive === true, forceLive: req.body?.forceLive === true, strictNoFallback: preferences?.strictNoFallback === true,
                         originalTask: shouldResume ? pendingClarification.original : llmRoute?.queryInterpretation ? sanitizedMessage : undefined,
                         onEvent: streaming ? (event, data) => {
-                            if (event === 'status') writeSse(res, 'status', { state: 'SEARCHING', label: data.message });
+                            if (event === 'status') writeSse(res, 'status', { state: 'SEARCHING', label: data.message, stage: data.status, queries: Array.isArray(data.queries) ? data.queries : undefined, readingUrls: Array.isArray(data.readingUrls) ? data.readingUrls : undefined, round: data.round, tier: data.tier });
                             if (event === 'entity') writeSse(res, 'entity', data);
                             // Drafts and unvalidated source lists never become answer text.
                         } : undefined

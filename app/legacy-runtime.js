@@ -4663,7 +4663,7 @@ async function streamChatCompletion(payload, options = {}) {
             const nextState = event.data?.state || 'THINKING';
             let label = event.data?.label || (nextState === 'SEARCHING' ? 'SEARCHING' : 'Thinking...');
             if (/\banalyz/i.test(label)) label = 'Thinking...';
-            window.JarvisInteractionState?.transition?.(nextState === 'ANALYZING' ? 'THINKING' : nextState);
+            window.JarvisInteractionState?.transition?.(nextState === 'ANALYZING' ? 'THINKING' : nextState); if (event.data) updateThinkingSearchTrace(event.data);
             showThinkingIndicator(label);
             if (nextState === 'SEARCHING') {
                 const id = ensureStreamMessage();
@@ -5285,6 +5285,9 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             webMode: requestOptions?.skipLiveSearch ? 'off' : (typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode),
             isWebForced: !requestOptions?.skipLiveSearch && (typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode) === 'force',
             intent: requestOptions?.intent || (isDeepReasoningActive ? 'deep_reasoning' : (requestOptions?.fastExplainer === true ? 'fast_explainer' : (isFastSimpleRequest ? 'fast_simple' : 'chat'))),
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            skipCache: Boolean(requestOptions?.skipCache || requestOptions?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
+            forceLive: Boolean(requestOptions?.forceLive || requestOptions?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
             tier: effectiveTier,
             forceReasoning: shouldForceReasoning,
             grounding: (requestOptions?.grounding && Array.isArray(requestOptions.grounding.images) && (Array.isArray(requestOptions?.images) || Array.isArray(requestOptions?.grounding?.images)))
@@ -14707,7 +14710,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                                 sendTrace.routeEndedAt = performance.now();
                                 return;
                             } else {
-                                const webHandled = await handleBoundedLiveResearchQuery(queryForRoute, outgoingText, { submission, isWebForced: effectiveWebForced });
+                                const webHandled = await handleBoundedLiveResearchQuery(queryForRoute, outgoingText, { submission, isWebForced: effectiveWebForced, isRetry: submission?.isRetry === true, skipCache: submission?.isRetry === true });
                                 if (webHandled) {
                                     sendTrace.routeEndedAt = performance.now();
                                     return;
@@ -21605,6 +21608,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
     }
 
     const isWebForced = Boolean(options?.isWebForced ?? (typeof getWebSearchMode === 'function' ? getWebSearchMode() === 'force' : _composerWebMode === 'force'));
+    const shouldBypassSearchCache = Boolean(options?.skipCache || options?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress));
     return new Promise((resolve) => {
         controller.execute({
             query,
@@ -21612,6 +21616,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
             context: researchContext,
             assistantMessageId,
             isWebForced,
+            skipCache: shouldBypassSearchCache,
+            forceLive: shouldBypassSearchCache,
             researchStreamFn: ({ query: researchQuery, context: researchContext, signal, timeoutMs, onEvent }) => {
                 const model = typeof getSelectedModel === 'function' ? getSelectedModel() : 'auto';
                 return window.JarvisLiveResearch.streamResearchRequest((window.APP_CONFIG || APP_CONFIG).endpoints.search, {
@@ -21619,7 +21625,9 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     context: researchContext,
                     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                     maxResults: 8,
-                    selectedModel: model && model !== 'auto' ? model : undefined
+                    selectedModel: model && model !== 'auto' ? model : undefined,
+                    skipCache: shouldBypassSearchCache,
+                    forceLive: shouldBypassSearchCache
                 }, { signal, timeoutMs, onEvent });
             },
             fetchSearchFn: async ({ query: fetchQuery, context: searchContext, signal, timeoutMs, threadState }) => {
@@ -21634,7 +21642,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     deepResearch: isDeepSearch,
                     fastSearch: !isDeepSearch,
                     forceLive: true,
-                    skipCache: false,
+                    skipCache: shouldBypassSearchCache,
                     chronological: true,
                     allowDeepCrawl: isDeepSearch,
                     skipAutoDeepCrawl: !isDeepSearch,
@@ -21681,7 +21689,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         window.JarvisInteractionState?.transition?.('SEARCHING', { metadata: { query, turnId: controller.turnId } });
                         showThinkingIndicator('SEARCHING');
                         const label = document.querySelector('#chat-thinking-indicator .thinking-timer');
-                        if (label && meta?.message) label.textContent = meta.message;
+                        if (label && meta?.message) label.textContent = meta.message; updateThinkingSearchTrace(meta);
                     } else if (state === 'SOURCE_GROUNDED_SYNTHESIS') {
                         showThinkingIndicator('SEARCHING');
                         const label = document.querySelector('#chat-thinking-indicator .thinking-timer');
@@ -21756,7 +21764,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         }
                     }
 
-                    if (answerStatus === 'unavailable' && hasSources && !replacement?.requiresEvidenceValidation && typeof askGeminiAI === 'function') {
+                    if (answerStatus === 'unavailable' && hasSources && provenance !== 'labeled_model_fallback' && !replacement?.requiresEvidenceValidation && typeof askGeminiAI === 'function') {
                         const isStrictClaim = /^\/(?:verify|fact-?check)\b|\b(?:is\s+(?:that|this|it)\s+true|fact[- ]?check)\b/i.test(effectiveCleanText);
                         if (!isStrictClaim) {
                             const ragText = typeof window !== 'undefined' && window.JarvisLiveResearch?.formatSourcesForPrompt
@@ -30901,6 +30909,40 @@ function showThinkingIndicator(message = 'Thinking') {
         }
     }
     maybeAutoScroll(chatContainer);
+}
+
+function updateThinkingSearchTrace(meta = {}) {
+    const card = document.querySelector('#chat-thinking-indicator .thinking-process-card');
+    if (!card || (!Array.isArray(meta?.queries) && !Array.isArray(meta?.readingUrls))) return;
+    let traceEl = card.querySelector('.thinking-search-trace');
+    if (!traceEl) {
+        traceEl = document.createElement('div');
+        traceEl.className = 'thinking-search-trace';
+        traceEl._traceItems = [];
+        card.appendChild(traceEl);
+    }
+    const items = Array.isArray(traceEl._traceItems) ? traceEl._traceItems : [];
+    const addPill = (type, label) => {
+        const cleanLabel = String(label || '').replace(/\s+/g, ' ').trim();
+        if (!cleanLabel) return;
+        const key = `${type}:${cleanLabel.toLowerCase()}`;
+        if (!items.some(entry => entry.key === key)) {
+            items.push({ key, type, label: cleanLabel });
+        }
+    };
+    for (const q of Array.isArray(meta?.queries) ? meta.queries : []) {
+        addPill('query', q);
+    }
+    for (const src of Array.isArray(meta?.readingUrls) ? meta.readingUrls : []) {
+        const display = src?.domain || src?.title || src?.url || '';
+        addPill('reading', display.replace(/^www\./, ''));
+    }
+    traceEl._traceItems = items;
+    traceEl.innerHTML = items.slice(-6).map(entry => {
+        const prefix = entry.type === 'reading' ? 'Reading' : 'Searching';
+        const cls = entry.type === 'reading' ? 'thinking-trace-pill is-reading' : 'thinking-trace-pill';
+        return `<span class="${cls}" title="${escapeHtml(`${prefix}: ${entry.label}`)}">${escapeHtml(`${prefix}: ${entry.label}`)}</span>`;
+    }).join('');
 }
 
 function startThinkingPhaseTimeline(initialLabel = 'Thinking...') {

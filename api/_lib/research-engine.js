@@ -215,6 +215,84 @@ async function mapLimited(items, concurrency, worker) {
     }));
 }
 
+export function verifyFluentProseAgainstFacts(prose, facts = [], question = '') {
+    const text = clean(prose);
+    if (!text || text.length < 10) return false;
+    const validSourceIds = new Set((Array.isArray(facts) ? facts : []).map(f => Number(f?.sourceId)).filter(n => Number.isInteger(n) && n > 0));
+    if (!validSourceIds.size) return false;
+    const citedIds = [...String(prose || '').matchAll(/\[(\d+)\]/g)].map(m => Number(m[1]));
+    if (!citedIds.length) return false;
+    if (citedIds.some(id => !validSourceIds.has(id))) return false;
+    const allowedCorpus = `${question || ''} ${(facts || []).map(f => `${f?.value || ''} ${f?.quote || ''}`).join(' ')}`;
+    const withoutCitations = String(prose || '').replace(/\[(\d+)\]/g, ' ');
+    const proseNumbers = withoutCitations.match(/\b\d+(?:\.\d+)?\b/g) || [];
+    for (const num of proseNumbers) {
+        if (!allowedCorpus.includes(num)) return false;
+    }
+    const factChars = (facts || []).reduce((sum, f) => sum + String(f?.value || '').length, 0);
+    if (facts.length >= 2 && text.length < Math.min(80, Math.floor(factChars * 0.35))) return false;
+    return true;
+}
+
+export function formatVerifiedFactsMarkdown(validation = {}) {
+    const facts = Array.isArray(validation?.facts) ? validation.facts : [];
+    const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
+    if (!facts.length) return String(validation?.content || '').trim();
+    const lines = facts.map(f => `${String(f.value || '').trim()} [${f.sourceId}]`);
+    let body = lines.length === 1
+        ? lines[0]
+        : `${lines[0]}\n\n${lines.slice(1).map(l => `- ${l}`).join('\n')}`;
+    if (gaps.length) {
+        const details = gaps.map(g => String(g?.detail || '').replace(/\.+$/, '').trim()).filter(Boolean).join('; ');
+        if (details) body += `\n\n*Note: Live sources did not confirm ${details}.*`;
+    }
+    return body.trim();
+}
+
+export async function composeFluentGroundedResponse(question, validation, sources = [], options = {}) {
+    const facts = Array.isArray(validation?.facts) ? validation.facts : [];
+    const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
+    if (!facts.length) return null;
+    const synthesizeFn = options.synthesizeText;
+    const canCallModel = Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && options.ledger && options.ledger.calls < options.ledger.maxCalls && (options.timeLeftMs ?? 99999) > 2200 && !options.ledger.attempts?.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials'));
+    if (canCallModel && (facts.length >= 2 || String(facts[0]?.value || '').length > 100 || options.forceFluentModel === true)) {
+        const verifiedPayload = facts.map(f => ({ sourceId: f.sourceId, value: f.value, quote: f.quote }));
+        const system = [
+            'You are JARVIS. Rewrite ONLY the verified facts below into natural, clear, ChatGPT/Gemini-style Markdown prose using inline [sourceId] citations (e.g. "... [1]").',
+            UNIFIED_SAFETY_POLICY_DIRECTIVE,
+            'Strict zero-hallucination rules:',
+            '1) Every claim, name, number, percentage, date, and entity MUST come exclusively from verifiedFacts.',
+            '2) Include ALL key verified facts and preserve accurate inline [sourceId] citations on factual sentences.',
+            '3) Never introduce any citation number not in verifiedFacts.',
+            '4) Format clearly (concise opening takeaway + short Markdown paragraphs or bullet points where helpful; no redundant filler).',
+            '5) If gaps is non-empty, add one concise closing note stating what retrieved live sources did not verify.',
+            'Output raw Markdown directly (never wrap in JSON).'
+        ].join('\n');
+        const prompt = JSON.stringify({ question, verifiedFacts: verifiedPayload, gaps: gaps.map(g => g.detail).filter(Boolean) });
+        const modelText = await (synthesizeFn
+            ? synthesizeFn({ system, prompt })
+            : callResearchModel({
+                system,
+                prompt,
+                json: false,
+                budget: options.ledger,
+                stage: 'fluent_answer',
+                timeoutMs: Math.min(8000, Math.max(1500, (options.timeLeftMs ?? 8000) - 200)),
+                maxOutputTokens: 2048,
+                maxAttempts: 2,
+                customGroqKey: options.customGroqKey,
+                customGeminiKey: options.customGeminiKey,
+                selectedModel: options.selectedModel,
+                signal: options.signal
+            })
+        ).catch(() => null);
+        if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question)) {
+            return modelText.trim();
+        }
+    }
+    return formatVerifiedFactsMarkdown(validation);
+}
+
 export function researchFallback(query, sources, gaps = []) {
     const missing = gaps.map(gap => typeof gap === 'string' ? gap : gap.detail || gap.description).filter(Boolean);
     const target = missing.length ? missing.join('; ') : `the specific facts requested in “${query}”`;
@@ -299,14 +377,29 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (scope.signal.aborted || retrievalLeft() < 100 || searched.size >= RESEARCH_LIMITS.MAX_QUERIES || searched.has(candidate)) return;
         searched.add(candidate);
         try {
-            const config = { timeoutMs: Math.min(RESEARCH_LIMITS.PROVIDER_MS, retrievalLeft()), limit: 8, query: plan.query, requirements, precomputedRoute: options.precomputedRoute || null, onDiagnostic: diagnostic };
+            const config = {
+                timeoutMs: Math.min(RESEARCH_LIMITS.PROVIDER_MS, retrievalLeft()),
+                limit: 8,
+                query: plan.query,
+                requirements,
+                precomputedRoute: options.precomputedRoute || null,
+                timeZone: options.timeZone,
+                skipCache: options.skipCache === true,
+                forceLive: options.forceLive === true,
+                onDiagnostic: diagnostic
+            };
             const batch = await bounded(signal => dependencies.search(candidate, { ...config, signal }), Math.min(RESEARCH_LIMITS.PROVIDER_MS + 150, retrievalLeft()), scope.signal);
             if (!scope.signal.aborted) for (const item of batch || []) retain(item);
         } catch { warnings.add('provider_unavailable'); }
     };
     const readPages = async () => {
-        status('reading', 'Reading relevant source pages…', { round: rounds, sourceCount: sources.size });
         const candidates = rankResearchEvidence(plan, [...sources.values()], 16).filter(source => !source.pageFetched && !fetched.has(source.url)).slice(0, Math.min(5, RESEARCH_LIMITS.MAX_PAGES - fetched.size));
+        if (!candidates.length) return;
+        status('reading', 'Reading relevant source pages…', {
+            round: rounds,
+            sourceCount: sources.size,
+            readingUrls: candidates.map(c => ({ title: c.title, domain: c.domain || '', url: c.url }))
+        });
         await mapLimited(candidates, RESEARCH_LIMITS.MAX_CONCURRENCY, async source => {
             if (scope.signal.aborted || retrievalLeft() < 150) return;
             fetched.add(source.url);
@@ -443,24 +536,43 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const reqQueries = requirements.map(r => r.searchQuery).filter(Boolean);
         const hasNamedEntityPlan = plan.answerScope === 'person_bio'
             || (plan.answerScope !== 'comparison' && Array.isArray(plan.entities) && plan.entities.some(e => e?.name));
+        const isFastVertical = subQuestions.length < 2
+            && !['overview', 'person_bio', 'comparison'].includes(plan.answerScope)
+            && (['weather', 'sports', 'disasters'].includes(options.precomputedRoute?.verticalHint)
+                || /\b(?:weather|temperature|forecast|aqi|air\s+quality|bitcoin|btc|eth|crypto\s+price|stock\s+price|exchange\s+rate|live\s+score)\b/i.test(plan.query));
+        const needsCurrentYearBias = !plan.historicalAttribution
+            && !isFastVertical
+            && !/\b(19\d{2}|20\d{2})\b/.test(plan.query)
+            && /\b(?:ceo|founder|president|prime\s+minister|leader|version|pricing|cost|release|changelog|documentation|status|valuation|ipo|market)\b/i.test(plan.query);
+        const yearBiasQuery = needsCurrentYearBias ? clean(`${researchTerms(plan.query).slice(0, 5).join(' ')} ${new Date().getUTCFullYear()}`) : '';
         const seedQueries = plan.historicalAttribution
             ? unique([plan.query, ...(plan.queries || []).slice(0, 2), ...reqQueries])
             : subQuestions.length >= 2
             ? unique([...subQuestions, ...reqQueries, ...(plan.queries || [])])
-            : hasNamedEntityPlan && reqQueries.length
-                ? unique([...(plan.queries?.length ? plan.queries : [plan.query]).slice(0, 2), ...reqQueries, ...(plan.queries || [])])
-                : unique(plan.queries || [plan.query]);
-        const initialRoundLimit = plan.historicalAttribution || subQuestions.length >= 2
-            ? Math.min(4, RESEARCH_LIMITS.MAX_QUERIES)
-            : hasNamedEntityPlan && reqQueries.length
+            : isFastVertical
+                ? unique([plan.query])
+                : hasNamedEntityPlan && reqQueries.length
+                    ? unique([...(plan.queries?.length ? plan.queries : [plan.query]).slice(0, 2), ...reqQueries, ...(plan.queries || []), yearBiasQuery])
+                    : unique([...(plan.queries || [plan.query]), yearBiasQuery]);
+        const initialRoundLimit = isFastVertical
+            ? 1
+            : (plan.historicalAttribution || subQuestions.length >= 2
                 ? Math.min(4, RESEARCH_LIMITS.MAX_QUERIES)
-                : 2;
+                : hasNamedEntityPlan && reqQueries.length
+                    ? Math.min(4, RESEARCH_LIMITS.MAX_QUERIES)
+                    : Math.min(3, Math.max(2, seedQueries.length)));
         let pending = seedQueries.slice(0, initialRoundLimit);
         for (let round = 0; round < RESEARCH_LIMITS.MAX_ROUNDS && pending.length && retrievalLeft() > 200 && !scope.signal.aborted; round++) {
             rounds = round + 1;
-            status(round ? 'researching' : 'searching', round ? 'Searching for the missing names, values or details…' : 'Finding relevant sources…', { round: rounds });
+            status(round ? 'researching' : 'searching', round ? 'Searching for the missing names, values or details…' : 'Finding relevant sources…', {
+                round: rounds,
+                queries: [...pending],
+                tier: isFastVertical ? 'fast_vertical' : (pending.length > 2 || rounds > 1 ? 'deep_multi_query' : 'standard')
+            });
             await mapLimited(pending, Math.min(3, Math.max(1, pending.length)), gather);
-            if (options.deepResearch === true || options.answer !== false || sources.size < 2) {
+            const hasStructuredApiSource = [...sources.values()].some(source => source.evidenceLevel === 'structured_claim' || source.qualitySignals?.includes('free_public_api'));
+            const skipRedundantPageRead = isFastVertical && hasStructuredApiSource;
+            if (!skipRedundantPageRead && (options.deepResearch === true || options.answer !== false || sources.size < 2)) {
                 await readPages();
             }
             emit('sources', { sources: rankedSources(), coverage: validation.coverage });
@@ -493,6 +605,45 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const finalSources = rankedSources();
         const gaps = validation.gaps || [];
         let content = validation.content || researchFallback(plan.query, finalSources, gaps);
+        let fallbackProvenance = null;
+        const enableFluentPresentation = (isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && !plan.historicalAttribution;
+        if (enableFluentPresentation && validation.facts.length > 0) {
+            const fluent = await composeFluentGroundedResponse(plan.query, validation, finalSources, {
+                ledger,
+                timeLeftMs: timeLeft(),
+                customGroqKey: options.customGroqKey,
+                customGeminiKey: options.customGeminiKey,
+                selectedModel: options.selectedModel,
+                signal: scope.signal,
+                synthesizeText: dependencies.synthesizeText
+            }).catch(() => null);
+            if (fluent) content = fluent;
+        } else if (enableFluentPresentation && validation.facts.length === 0 && !options.strictNoFallback && timeLeft() > 2500 && ledger.calls < ledger.maxCalls && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
+            const labeledFallbackText = await (dependencies.synthesizeText
+                ? dependencies.synthesizeText({
+                    system: `Live web search returned insufficient verified passages. Provide brief, helpful general-knowledge context from pre-cutoff training without claiming live/current verification or citing URLs.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`,
+                    prompt: `Question: ${plan.query}`
+                })
+                : callResearchModel({
+                    system: `Live web search returned insufficient verified passages. Provide brief, helpful general-knowledge context from pre-cutoff training without claiming real-time verification or inventing URLs.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`,
+                    prompt: `Question: ${plan.query}`,
+                    json: false,
+                    budget: ledger,
+                    stage: 'labeled_fallback',
+                    timeoutMs: Math.min(6000, Math.max(1500, timeLeft() - 200)),
+                    maxOutputTokens: 1200,
+                    maxAttempts: 2,
+                    customGroqKey: options.customGroqKey,
+                    customGeminiKey: options.customGeminiKey,
+                    selectedModel: options.selectedModel,
+                    signal: scope.signal
+                })
+            ).catch(() => null);
+            if (typeof labeledFallbackText === 'string' && labeledFallbackText.trim().length >= 20) {
+                content = `I could not verify real-time facts from live web sources for this query.${finalSources.length ? ' Retrieved source links are shown for reference.' : ''}\n\n**General Context (Unverified Pre-Cutoff Knowledge):**\n${labeledFallbackText.trim()}`;
+                fallbackProvenance = 'labeled_model_fallback';
+            }
+        }
         const isMedical = /\b(?:heart\s+attacks?|cardiac|stroke|diabetes|hypertension|blood\s+pressure|cholesterol|symptoms?|diagnosis|disease|illness|treatment|medicine|drugs?|patient|doctor|physician|syndrome|infection|health\s+issue|medical)\b/i.test(plan.query);
         const MEDICAL_DISCLAIMER = "*Disclaimer: Please consult a doctor for confirmed diagnosis and personalized evaluation. This information is provided to give you a basic idea and educational overview.*";
         if (isMedical && content && !content.includes("Please consult a doctor")) {
@@ -502,7 +653,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         enrichment.abort();
         const answerStatus = validation.answerStatus || 'unavailable';
         const verified = answerStatus === 'complete' && validation.verified === true;
-        if (answerStatus === 'unavailable' && ledger.attempts.some(attempt => ['rate_limited', 'timeout', 'no_available_credentials'].includes(attempt.outcome))) {
+        if (!fallbackProvenance && answerStatus === 'unavailable' && ledger.attempts.some(attempt => ['rate_limited', 'timeout', 'no_available_credentials'].includes(attempt.outcome))) {
             content += '\n\nThe answer service is temporarily unavailable; the retrieved source links remain available.';
         }
         const coverage = validation.coverage || { sufficient: false, gaps };
@@ -518,7 +669,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             facts: validation.facts || [],
             entity: visualData?.entity || null,
             notableWorks: visualData?.notableWorks || [],
-            provenance: answerStatus === 'complete' || answerStatus === 'partial' ? 'web_grounded' : finalSources.length ? 'synthesis_fallback' : 'no_sources',
+            provenance: answerStatus === 'complete' || answerStatus === 'partial' ? 'web_grounded' : (fallbackProvenance || (finalSources.length ? 'synthesis_fallback' : 'no_sources')),
             fallback: !verified,
             research: { plan, requirements, coverage, rounds, searchedQueries: [...searched], fetchedPages: fetched.size, modelCalls: ledger.calls, modelGenerations: generations, modelAttempts: ledger.attempts, warnings: [...warnings], diagnostics, events, elapsedMs: Date.now() - start }
         };

@@ -262,6 +262,14 @@ function pickLongestContainerMatch(html, regex) {
     return bestInner;
 }
 
+function extractJsonLdEntityName(value) {
+    if (!value) return '';
+    if (typeof value === 'string') return value.trim();
+    if (Array.isArray(value)) return value.map(extractJsonLdEntityName).filter(Boolean).slice(0, 4).join(', ');
+    if (typeof value === 'object') return String(value.name || value.legalName || value.alternateName || '').trim();
+    return '';
+}
+
 function collectJsonLdStrings(node, out = { bodies: [], titles: [], dates: [] }) {
     if (!node || typeof node !== 'object') return out;
     if (Array.isArray(node)) {
@@ -270,8 +278,31 @@ function collectJsonLdStrings(node, out = { bodies: [], titles: [], dates: [] })
     }
     if (typeof node.articleBody === 'string' && node.articleBody.trim()) out.bodies.push(node.articleBody.trim());
     if (typeof node.description === 'string' && node.description.trim()) out.bodies.push(node.description.trim());
+    const entityName = extractJsonLdEntityName(node.name || node.legalName);
+    const schemaType = String(Array.isArray(node['@type']) ? node['@type'].join(' ') : (node['@type'] || '')).trim();
+    if (entityName && /\b(?:Organization|Corporation|Company|Person|Product|SoftwareApplication|GovernmentOrganization)\b/i.test(schemaType)) {
+        const parts = [];
+        const founders = extractJsonLdEntityName(node.founder || node.founders);
+        const leadership = extractJsonLdEntityName(node.ceo || node.chiefExecutiveOfficer || node.leader);
+        const jobTitle = String(node.jobTitle || '').trim();
+        const worksFor = extractJsonLdEntityName(node.worksFor || node.affiliation);
+        const version = String(node.softwareVersion || node.version || '').trim();
+        const offerPrice = node.offers && !Array.isArray(node.offers) && node.offers.price != null
+            ? `${node.offers.priceCurrency || ''} ${node.offers.price}`.trim()
+            : '';
+        if (leadership) parts.push(`CEO / leader: ${leadership}`);
+        if (founders) parts.push(`founder: ${founders}`);
+        if (jobTitle) parts.push(`role: ${jobTitle}${worksFor ? ` at ${worksFor}` : ''}`);
+        else if (worksFor) parts.push(`organization: ${worksFor}`);
+        if (version) parts.push(`version: ${version}`);
+        if (offerPrice) parts.push(`price: ${offerPrice}`);
+        if (parts.length) {
+            out.bodies.push(`${entityName} (${schemaType}): ${parts.join('; ')}.`);
+        }
+    }
     if (typeof node.headline === 'string' && node.headline.trim()) out.titles.push(node.headline.trim());
     if (typeof node.datePublished === 'string' && node.datePublished.trim()) out.dates.push(node.datePublished.trim());
+    if (typeof node.dateModified === 'string' && node.dateModified.trim()) out.dates.push(node.dateModified.trim());
     if (node['@graph']) collectJsonLdStrings(node['@graph'], out);
     return out;
 }
@@ -370,10 +401,12 @@ export function extractArticleFromHtml(html, url = '', query = '') {
             ({ candidateParagraphs, candidateTags } = fullCandidates);
         }
     }
-    if (candidateParagraphs.length < 2 && structured.bodies.length) {
+    if (structured.bodies.length && candidateParagraphs.length < 15) {
+        const allowGeneralJsonLd = candidateParagraphs.length < 2;
         for (const body of structured.bodies) {
             const cleanBody = stripHtmlTags(body);
-            if (cleanBody.length >= 40 && !candidateParagraphs.includes(cleanBody)) {
+            const isStructuredFact = cleanBody.includes('): ');
+            if ((allowGeneralJsonLd || isStructuredFact) && cleanBody.length >= 24 && !candidateParagraphs.includes(cleanBody)) {
                 candidateParagraphs.push(cleanBody);
                 candidateTags.push('p');
             }

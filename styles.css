@@ -7341,6 +7341,52 @@ body:not(.dark) .thinking-live-action {
 }
 
 /* ==========================================================================
+   Live Search Trace Pills (queries & reading pages inside thinking indicator)
+   ========================================================================== */
+.thinking-search-trace {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    padding: 0.35rem 0.75rem 0.55rem 0.75rem;
+}
+
+.thinking-trace-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    max-width: 240px;
+    padding: 0.18rem 0.55rem;
+    border-radius: 9999px;
+    font-size: 0.72rem;
+    line-height: 1.25;
+    font-weight: 500;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    color: #bae6fd;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.thinking-trace-pill.is-reading {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.28);
+    color: #a7f3d0;
+}
+
+body:not(.dark) .thinking-trace-pill {
+    background: rgba(2, 132, 199, 0.08);
+    border-color: rgba(2, 132, 199, 0.22);
+    color: #0369a1;
+}
+
+body:not(.dark) .thinking-trace-pill.is-reading {
+    background: rgba(5, 150, 105, 0.08);
+    border-color: rgba(5, 150, 105, 0.22);
+    color: #047857;
+}
+
+/* ==========================================================================
    Perplexity-Style Live Research & Sources Carousel
    ========================================================================== */
 .research-dossier-bar {

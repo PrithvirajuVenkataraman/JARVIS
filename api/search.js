@@ -16,7 +16,7 @@ import { hybridRerank, parseDocumentDate, computeTemporalScore, extractQueryDate
 import { buildParentChildChunks, expandChildMatchesToParentContext } from './_lib/parent-child-chunker.js';
 import { computeRagTriadEvaluation } from './_lib/rag-triad-evaluator.js';
 import { cleanSnippetText, decodeHtmlEntities } from './_lib/snippet-sanitizer.js';
-import { planTemporalSearchQueries, classifyTemporalScope } from './_lib/temporal-query-planner.js';
+import { planTemporalSearchQueries, classifyTemporalScope, resolveRegionFromTimeZone } from './_lib/temporal-query-planner.js';
 import { classifyDomainTrustTier, getDomainTrustDelta, isScraperOrContentFarm, normaliseDomain } from './_lib/domain-trust-registry.js';
 import { annotateCorroboration, shouldCorroborate, corroborationScoreDelta } from './_lib/multi-source-corroboration.js';
 import { validateAndSanitizeTemporalClaims, stripInlineCitationMarkers } from './_lib/entity-verifier.js';
@@ -491,7 +491,7 @@ export async function searchResearchSources(query, options = {}) {
                 const began = Date.now();
                 try {
                     const items = await search(candidateQuery, {
-                        limit, timeoutMs: budgetMs, signal: stageScope.signal,
+                        limit, timeoutMs: budgetMs, signal: stageScope.signal, ...(options.timeZone ? { timeZone: options.timeZone } : {}),
                         onDiagnostic: diagnostic => {
                             if (!stageScope.signal.aborted) options.onDiagnostic?.({ stage: stageName, provider, reason: String(diagnostic.reason || 'provider_error'), durationMs: Date.now() - began });
                         },
@@ -516,7 +516,7 @@ export async function searchResearchSources(query, options = {}) {
         // for answer-bearing general results, especially on conceptual software questions.
         const generalProviders = [];
         if (!options.retrievalOnly && process.env.SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE === 'true' && hasGeminiKey(options.customGeminiKey)) {
-            generalProviders.push(['gemini_grounding', async (q, cfg) => {
+        generalProviders.push(['gemini_grounding', async (q, cfg) => {
                 const res = await searchGeminiGrounding(q, { ...cfg, customGeminiKey: options.customGeminiKey });
                 return res?.results || [];
             }]);
@@ -524,12 +524,10 @@ export async function searchResearchSources(query, options = {}) {
         if (!hasNamedPersonRoute(options.precomputedRoute) && parseGovernmentRoleQuery(query)) {
             generalProviders.push(['government_role', searchGovernmentRole]);
         }
-        generalProviders.push(
-            ['duckduckgo', searchDuckDuckGoHtml], ['searxng', searchSearXNGRacer],
-            ['wikipedia', searchWikipedia, { limit: 2 }]
-        );
+        const hasSelfHostedSearx = Boolean(String(process.env.SEARXNG_URL || process.env.SEARX_URL || '').trim());
+        generalProviders.push(['duckduckgo', searchDuckDuckGoHtml], ...(hasSelfHostedSearx ? [['searxng', searchSearXNGRacer]] : []), ['wikipedia', searchWikipedia, { limit: 2 }]);
         for (const [index, candidate] of buildComparisonSearchQueries(query).entries()) {
-            generalProviders.push([`duckduckgo_subject_${index + 1}`, (_, config) => searchDuckDuckGoHtml(candidate, config)], [`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]);
+            generalProviders.push([`duckduckgo_subject_${index + 1}`, (_, config) => searchDuckDuckGoHtml(candidate, config)], ...(hasSelfHostedSearx ? [[`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]] : []));
         }
         const hint = options.precomputedRoute?.verticalHint || '';
         const hintMap = {
@@ -558,6 +556,11 @@ export async function searchResearchSources(query, options = {}) {
         } else if (verticalCategory === 'sports') generalProviders.push(['sports_vertical', searchSports]);
         else if (verticalCategory === 'disasters') generalProviders.push(['disasters_vertical', searchDisasters]);
         else if (verticalCategory === 'tourism_food_places') generalProviders.push(['places_vertical', searchTourismFoodPlaces]);
+        const docsQuery = isTechnicalDocumentationQuery(options.originalQuery || query);
+        const isCurrentOrExecutiveQuery = !docsQuery && /\b(?:ceo|cfo|cto|founder|cofounder|co-founder|president|prime\s+minister|chancellor|minister|director|chair(?:man|person)?|leader|incumbent|current|currently|today|latest|recent|recently|news|update|updates|breaking|happened|ipo|valuation|acquired|acquisition|launch|launched|released?|price|stock|market)\b/i.test(options.originalQuery || query);
+        if (isCurrentOrExecutiveQuery && !['weather', 'sports', 'disasters', 'history'].includes(verticalCategory)) {
+            generalProviders.push(['google_news', searchGoogleNewsRss, { decodeUrls: true }], ['bing_news', searchBingNewsRss]);
+        }
         await stage(generalProviders, query, Math.max(100, Math.floor(timeoutMs * 0.65)), 'general_search');
         const direct = relevant().filter(item => !isGoogleNewsWrapper(item.url) && !/wikipedia\.org|wikidata\.org/i.test(item.url));
         const docs = isTechnicalDocumentationQuery(options.originalQuery || query);
@@ -565,11 +568,11 @@ export async function searchResearchSources(query, options = {}) {
         const remaining = timeoutMs - (Date.now() - startedAt);
         if (direct.length < 2 || docs && !hasPrimary) {
             if (docs) {
-                await stage([['duckduckgo', searchDuckDuckGoHtml], ['searxng', searchSearXNGRacer]], buildOfficialDocumentationQuery(query), remaining, 'official_documentation');
+                await stage(hasSelfHostedSearx ? [['duckduckgo', searchDuckDuckGoHtml], ['searxng', searchSearXNGRacer]] : [['duckduckgo', searchDuckDuckGoHtml]], buildOfficialDocumentationQuery(query), remaining, 'official_documentation');
             } else {
                 await stage([
                     ['google_news', searchGoogleNewsRss, { decodeUrls: true }],
-                    ['yahoo_news', searchYahooNewsRss], ['bing_news', searchBingNewsRss], ['gdelt', searchGdeltNews]
+                    ['yahoo_news', searchYahooNewsRss], ['bing_news', searchBingNewsRss], ['gdelt', searchGdeltNews], ...(!hasSelfHostedSearx && direct.length === 0 && results.length === 0 ? [['searxng', searchSearXNGRacer]] : [])
                 ], query, remaining, 'supplementary_news');
             }
         }
@@ -636,6 +639,8 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             context: contextTurns,
             precomputedRoute,
             timeZone: req.body?.timeZone,
+            skipCache: req.body?.skipCache === true,
+            forceLive: req.body?.forceLive === true,
             selectedModel: req.body?.selectedModel,
             preferences: req.body?.preferences,
             timeoutMs: RESEARCH_LIMITS.TOTAL_MS,
@@ -948,6 +953,8 @@ async function handler(req, res) {
                     answer: req.body?.answer !== false,
                     context: contextTurns,
                     timeZone: req.body?.timeZone,
+            skipCache: req.body?.skipCache === true,
+            forceLive: req.body?.forceLive === true,
                     selectedModel: req.body?.selectedModel,
             preferences: req.body?.preferences,
                     timeoutMs: Math.min(Number(req.body?.timeoutMs) || RESEARCH_LIMITS.TOTAL_MS, RESEARCH_LIMITS.TOTAL_MS),
@@ -1860,7 +1867,7 @@ export async function searchGoogleNewsRss(query, options = {}) {
     if (!rawQ) return [];
     const encoded = encodeURIComponent(rawQ);
 
-    const url = `https://news.google.com/rss/search?q=${encoded}&hl=en&gl=US&ceid=US:en`;
+    const region = resolveRegionFromTimeZone(options.timeZone); const url = `https://news.google.com/rss/search?q=${encoded}&hl=${encodeURIComponent(options.timeZone ? region.hl : 'en')}&gl=${encodeURIComponent(region.gl)}&ceid=${encodeURIComponent(region.ceid)}`;
 
     const response = await fetchWithTimeout(url, {
         signal: options.signal,

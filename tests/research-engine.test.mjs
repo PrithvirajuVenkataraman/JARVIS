@@ -2096,5 +2096,79 @@ test('Structured public API verticals (Open-Meteo weather, CoinGecko crypto) ran
     assert.match(out.content, /16.4°C/);
 });
 
+test('resolveRegionFromTimeZone maps regional editions and extractArticleFromHtml extracts Schema.org Organization facts', async () => {
+    const { resolveRegionFromTimeZone } = await import('../api/_lib/temporal-query-planner.js');
+    assert.deepEqual(resolveRegionFromTimeZone('Asia/Kolkata').gl, 'IN');
+    assert.deepEqual(resolveRegionFromTimeZone('Europe/London').gl, 'GB');
+    assert.deepEqual(resolveRegionFromTimeZone('UTC').gl, 'US');
+
+    const orgHtml = `<html><head><title>Nova Labs</title><script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Nova Labs","ceo":{"@type":"Person","name":"Ada Lovelace"},"founder":"Alan Turing"}</script></head><body><main><p>Nova Labs builds open instrumentation software for laboratories.</p><p>Teams deploy sensors globally across research campuses.</p></main></body></html>`;
+    const extracted = extractArticleFromHtml(orgHtml, 'https://novalabs.example/', 'Who is CEO of Nova Labs');
+    assert.ok(extracted?.bodyText?.includes('Ada Lovelace'), 'Organization JSON-LD CEO must be extracted alongside page paragraphs');
+});
+
+test('Fluent grounded synthesis validates citations/numbers, emits live search trace events, forwards cache bypass, and supports labeled pre-cutoff fallback', async () => {
+    const { composeFluentGroundedResponse, verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
+    const facts = [
+        { sourceId: 1, value: 'Orion Framework released version 4.2 on May 12, 2026.', quote: 'Orion Framework released version 4.2 on May 12, 2026.' },
+        { sourceId: 2, value: 'Orion Framework reduces memory overhead by 18%.', quote: 'Orion Framework reduces memory overhead by 18%.' }
+    ];
+    assert.equal(verifyFluentProseAgainstFacts('Orion Framework launched **v4.2** on May 12, 2026 [1], cutting memory overhead by 18% [2].', facts, 'Orion Framework 4.2'), true);
+    assert.equal(verifyFluentProseAgainstFacts('Orion Framework launched version 4.2 [1] with 99% faster builds [2].', facts, 'Orion Framework 4.2'), false, 'Hallucinated statistic 99 must be rejected');
+    assert.equal(verifyFluentProseAgainstFacts('Orion Framework launched version 4.2 [9].', facts, 'Orion Framework 4.2'), false, 'Unknown citation [9] must be rejected');
+
+    const safeProse = await composeFluentGroundedResponse('Orion Framework 4.2', { facts, gaps: [] }, [], {
+        synthesizeText: async () => 'Orion Framework shipped version 4.2 with 99% gains [1].'
+    });
+    assert.ok(safeProse.includes('4.2') && safeProse.includes('[1]') && !safeProse.includes('99%'), 'Failed model prose must fall back cleanly to verified Markdown bullets');
+
+    const traceEvents = [];
+    const seenSearchConfigs = [];
+    const out = await runResearch('Tell me about Orion Framework 4.2', {
+        fluentSynthesis: true,
+        timeZone: 'Asia/Kolkata',
+        skipCache: true,
+        forceLive: true,
+        finalOnly: true,
+        onEvent: (event, data) => { if (event === 'status') traceEvents.push(data); }
+    }, {
+        plan: async () => ({ query: 'Tell me about Orion Framework 4.2', originalQuery: 'Tell me about Orion Framework 4.2', queries: ['Orion Framework 4.2'], facets: ['Orion Framework 4.2'], ambiguous: false }),
+        search: async (q, cfg) => {
+            seenSearchConfigs.push({ q, timeZone: cfg.timeZone, skipCache: cfg.skipCache, forceLive: cfg.forceLive });
+            return [{ title: 'Orion 4.2 Release', url: 'https://orion.example/release', domain: 'orion.example', snippet: facts[0].value, sourceType: 'live_web' }];
+        },
+        extract: async url => ({ url, bodyText: `${facts[0].value} ${facts[1].value}` }),
+        generate: async ({ requirements, sources }) => ({
+            facts: [
+                { id: 'f1', requirementId: requirements[0].id, sourceId: sources[0].id, value: facts[0].value, quote: facts[0].value },
+                { id: 'f2', requirementId: requirements[0].id, sourceId: sources[0].id, value: facts[1].value, quote: facts[1].value }
+            ],
+            gaps: []
+        }),
+        synthesizeText: async () => 'Orion Framework **4.2** released on May 12, 2026 [1], cutting memory overhead by 18% [1].'
+    });
+    assert.equal(seenSearchConfigs[0].timeZone, 'Asia/Kolkata');
+    assert.equal(seenSearchConfigs[0].skipCache, true);
+    assert.equal(seenSearchConfigs[0].forceLive, true);
+    assert.ok(traceEvents.some(e => Array.isArray(e.queries) && e.queries.length > 0), 'Status trace must emit searched queries');
+    assert.ok(traceEvents.some(e => Array.isArray(e.readingUrls) && e.readingUrls[0]?.domain === 'orion.example'), 'Status trace must emit reading domains');
+    assert.match(out.content, /Orion Framework \*\*4\.2\*\*/);
+
+    const fallbackOut = await runResearch('Explain rare topology theorem X', {
+        fluentSynthesis: true,
+        finalOnly: true
+    }, {
+        plan: async () => ({ query: 'Explain rare topology theorem X', originalQuery: 'Explain rare topology theorem X', queries: ['Explain rare topology theorem X'], facets: ['Explain rare topology theorem X'], ambiguous: false }),
+        search: async () => [],
+        extract: async () => null,
+        generate: async () => ({ facts: [], gaps: [] }),
+        synthesizeText: async () => 'In general topology, compact manifolds preserve continuous invariants.'
+    });
+    assert.equal(fallbackOut.answerStatus, 'unavailable');
+    assert.equal(fallbackOut.verified, false);
+    assert.equal(fallbackOut.provenance, 'labeled_model_fallback');
+    assert.match(fallbackOut.content, /General Context \(Unverified Pre-Cutoff Knowledge\)/);
+});
+
 });
 
