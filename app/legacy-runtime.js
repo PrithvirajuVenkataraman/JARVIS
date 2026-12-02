@@ -14695,7 +14695,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                                 hasHistory: activeHistoryTurns.length > 0
                             });
                             if (execMode === 'hybrid_live_and_llm') {
-                                const hybridHandled = await handleHybridWebAndLlmQuery(queryForRoute, completionCheck?.remainder || outgoingText, { submission, isWebForced: true });
+                                const hybridHandled = await handleHybridWebAndLlmQuery(queryForRoute, completionCheck?.remainder || outgoingText, { submission, isWebForced: true, isRetry: submission?.isRetry === true, skipCache: submission?.isRetry === true });
                                 if (hybridHandled) {
                                     sendTrace.routeEndedAt = performance.now();
                                     return;
@@ -21775,7 +21775,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                                 sources,
                                 ragText,
                                 hybridLiveGrounded: true,
-                                webMode: 'force',
+                                webMode: 'force', skipCache: Boolean(options?.skipCache || options?.isRetry), forceLive: Boolean(options?.skipCache || options?.isRetry), isRetry: Boolean(options?.isRetry),
                                 assistantMessageId,
                                 preserveMessageOnAbort: true,
                                 displayUserMessage: effectiveRawUserText || effectiveCleanText,
@@ -21899,7 +21899,7 @@ async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) 
 
     const searchAbort = typeof beginAbortableRequest === 'function' ? beginAbortableRequest() : new AbortController();
     window.JarvisInteractionState?.transition?.('SEARCHING', { metadata: { query } });
-    showThinkingIndicator('Searching live web & synthesizing...');
+    showThinkingIndicator('Searching live web & synthesizing...'); updateThinkingSearchTrace({ queries: [query] });
 
     let sources = [];
     const searchEndpoint = (typeof window !== 'undefined' && (window.APP_CONFIG || APP_CONFIG)?.endpoints?.search) || '/api/search';
@@ -21916,7 +21916,7 @@ async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) 
                 mode: 'rag',
                 answer: false,
                 limit: 8,
-                timeZone,
+                timeZone, skipCache: Boolean(options?.skipCache || options?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)), forceLive: true,
                 selectedModel: selectedModel && selectedModel !== 'auto' ? selectedModel : undefined
             })
         });
@@ -21948,7 +21948,7 @@ async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) 
         ragText,
         hybridLiveGrounded: true,
         liveSourcesEmpty: sources.length === 0,
-        webMode: 'force',
+        webMode: 'force', skipCache: Boolean(options?.skipCache || options?.isRetry), forceLive: Boolean(options?.skipCache || options?.isRetry), isRetry: Boolean(options?.isRetry),
         displayUserMessage: rawUserText || query,
         intent: 'hybrid_grounded'
     });

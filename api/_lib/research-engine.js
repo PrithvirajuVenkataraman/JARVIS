@@ -256,11 +256,22 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '') 
         .replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, ' ')
         .replace(/^\s*\d+\.\s+/gm, ' ');
     const proseNumbers = withoutCitationsAndLists.match(/\b\d+(?:\.\d+)?\b/g) || [];
+    const allowedNumericValues = [...allowedNumbers].map(n => Number(n)).filter(Number.isFinite);
     for (const num of proseNumbers) {
-        if (!allowedNumbers.has(num) && !allowedCorpus.includes(num)) return false;
+        const numericVal = Number(num);
+        const matchesEquivalentNum = Number.isFinite(numericVal) && allowedNumericValues.some(v => v === numericVal);
+        if (!allowedNumbers.has(num) && !allowedCorpus.includes(num) && !matchesEquivalentNum) return false;
     }
     const factChars = (facts || []).reduce((sum, f) => sum + String(f?.value || '').length, 0);
-    if (facts.length >= 2 && text.length < Math.min(80, Math.floor(factChars * 0.35))) return false;
+    if (facts.length >= 4) {
+        if (text.length < Math.min(Math.floor(factChars * 0.55), 550)) return false;
+        const factYears = [...new Set(((facts || []).map(f => String(f?.value || '')).join(' ').match(/\b(?:19\d{2}|20\d{2})\b/g) || []))];
+        for (const yr of factYears) {
+            if (!text.includes(yr)) return false;
+        }
+    } else if (facts.length >= 2 && text.length < Math.min(80, Math.floor(factChars * 0.35))) {
+        return false;
+    }
     return true;
 }
 
@@ -303,7 +314,7 @@ export async function composeFluentGroundedResponse(question, validation, source
             '1) Narrative structure: Begin with a smooth 2–3 sentence overview paragraph summarizing the core subject/answer and the most important current status or breaking update up front. Follow with 2–3 brief, thematic Markdown subsections or grouped bullets (e.g., Background, Key Work/Details, Recent Developments) rather than a flat line-by-line list.',
             '2) Consistent tense: Maintain uniform grammatical tense throughout (for example, if verifiedFacts state someone died, refer to their roles and life in consistent past tense rather than switching back to "is a..." after reporting their death).',
             '3) Grouped citations: Place inline [sourceId] citations cleanly at the end of sentences or grouped clauses; do not repeat the same [sourceId] redundantly inside one sentence.',
-            '4) Strict zero-hallucination: Every claim, name, number, percentage, date, and entity MUST come exclusively from verifiedFacts. Never introduce any [N] outside verifiedFacts or invent extra details.',
+            '4) Completeness & zero-hallucination: You MUST include EVERY SINGLE verified fact, birth/death date, age, milestone, role transition, organization, figure, and recent update from verifiedFacts—NEVER omit or drop facts to make the answer shorter. Every claim, name, number, percentage, date, and entity MUST come exclusively from verifiedFacts; never introduce any [N] outside verifiedFacts.',
             '5) If gaps is non-empty, end with one concise note explaining what retrieved live sources did not verify.',
             'Output clean Markdown directly (never wrap in JSON).'
         ].join('\n');
@@ -624,7 +635,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const shallowOverview = isProductionRetrieval
                 && round === 0
                 && isExplanatoryOverview
-                && ((validation?.facts?.length || 0) < 3 || String(validation?.content || '').length < 260)
+                && ((validation?.facts?.length || 0) < 6 || String(validation?.content || '').length < 450)
+                && retrievalLeft() > 1200
                 && sources.size > 0;
             if (initialDone && !shallowOverview) break;
             if (validation.answerStatus === 'complete' && !shallowOverview) break;

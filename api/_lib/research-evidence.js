@@ -170,14 +170,26 @@ export function canonicalResearchUrl(value) {
     } catch { return ''; }
 }
 
+function hasTokenOrStem(words, token) {
+    if (words.has(token)) return true;
+    if (token.length >= 4 && token.endsWith('s') && words.has(token.slice(0, -1))) return true;
+    if (token.length >= 5 && token.endsWith('es') && words.has(token.slice(0, -2))) return true;
+    if (token.length >= 3 && words.has(`${token}s`)) return true;
+    return false;
+}
+
 function assessSingleQueryRelevance(query, source = {}) {
     const text = `${source.title || ''} ${source.description || source.snippet || ''} ${source.fullArticleText || source.text || ''}`;
     const domain = source.domain || (() => { try { return new URL(source.url).hostname; } catch { return ''; } })();
     if (!matchesSingleProtectedEntities(query, text, domain)) return { relevant: false, score: 0 };
     const terms = researchTerms(query);
     const words = new Set(normalizeResearchAliases(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
-    const hits = terms.filter(t => words.has(t));
-    const threshold = Math.min(isComparison(query) ? 2 : 3, Math.max(1, Math.ceil(terms.length * (isComparison(query) ? 0.2 : 0.35))));
+    const hits = terms.filter(t => hasTokenOrStem(words, t));
+    const isStructuredApi = ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event', 'free_sports_reference'].includes(source.sourceType)
+        || (Array.isArray(source.qualitySignals) && source.qualitySignals.includes('free_public_api'));
+    const threshold = isStructuredApi
+        ? 1
+        : Math.min(isComparison(query) ? 2 : 3, Math.max(1, Math.ceil(terms.length * (isComparison(query) ? 0.2 : 0.35))));
     return { relevant: terms.length === 0 || hits.length >= threshold, score: hits.length / Math.max(1, terms.length) };
 }
 
@@ -398,7 +410,7 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
             && !(isExplanationIntent && !count && !isRole && !isEntityLookup && /\b(?:future|upcoming|plans?|activities|projects?|careers?|tell\s+me|what\s+(?:does|did|will))\b/i.test(focusQ));
         const date = /\bwhen\b|\b(?:what|which)\s+(?:is\s+the\s+)?(?:date|year)|\b(?:release|birth|publication|election|founding|launch|start|end)?\s*dates?\b/i.test(focusQ);
         const value = !isExplanationIntent && (/\bhow (?:many|much|old|long|far|fast|large|big|tall|deep|wide)\b/i.test(focusQ)
-            || /\b(?:what(?:'s| is)?|current|latest)?\s*(?:the\s+)?(?:price|cost|population|rate|score|temperature|weather|forecast|aqi|air\s+quality|humidity|wind|exchange\s+rate|gdp|net\s*worth|height|weight|depth|distance|revenue|market\s*cap|valuation|inflation)\b/i.test(focusQ)
+            || /\b(?:what(?:'s| is)?|current|latest)?\s*(?:the\s+)?(?:price|cost|population|rate|scores?|temperature|weather|forecast|aqi|air\s+quality|humidity|wind|exchange\s+rates?|currency|forex|gdp|net\s*worth|height|weight|depth|distance|revenue|market\s*cap|valuation|inflation)\b/i.test(focusQ)
             || /\b(?:what(?:'s| is)?|current|latest)\s+(?:the\s+)?value\b/i.test(focusQ));
         if (names) {
             const description = isRole
@@ -710,6 +722,13 @@ export function selectResearchExcerpt(text, query, limit = 1600) {
     const order = paragraphs.map((_, i) => i).sort((a, b) => scores[b] - scores[a]);
     const selected = new Set();
     let length = 0;
+    const leadCap = Math.min(750, Math.floor(limit * 0.45));
+    for (const leadIdx of [0, 1]) {
+        if (paragraphs[leadIdx] && length + paragraphs[leadIdx].length <= leadCap + 180) {
+            selected.add(leadIdx);
+            length += paragraphs[leadIdx].length;
+        }
+    }
     for (const i of order) {
         if (length >= limit) break;
         for (const index of [i, i + 1]) {

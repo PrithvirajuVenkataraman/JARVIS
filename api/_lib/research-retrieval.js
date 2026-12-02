@@ -30,13 +30,13 @@ export function matchesComparisonAttribute(query, source) {
 }
 
 const SOFTWARE_CONCEPT_SIGNAL = /\b(?:what|how|why|explain|understand|compare|comparison|vs|versus|difference|documentation|docs?|guide|api|sdk|cli|library|libraries|framework|package|module|runtime|compiler|components?|routing|router|hooks?|rendering|streams?|performance|deployment|syntax|types?|install|configure|tutorial|migration|upgrade|changelog|release\s+notes?)\b/i;
-const SOFTWARE_TECH_CONTEXT = /\b(?:server\s+components?|app\s+router|dependency\s+injection|middleware|endpoints?|api|sdk|cli|framework|library|package|module|runtime|compiler|router|routing|hooks?|streams?|deployment|memory\s+management|type\s+system|async|wasm|webassembly|components?|syntax|database|orm|sql|graphql)\b|[a-z0-9_-]+\.(?:js|ts|py|rs|go|io|dev|org)\b|\b[A-Z][a-z]+[A-Z][A-Za-z]+\b|c\+\+|\.net\b/i;
+const SOFTWARE_TECH_CONTEXT = /\b(?:server\s+components?|app\s+router|dependency\s+injection|middleware|endpoints?|api|sdk|cli|framework|library|package|module|runtime|compiler|router|routing|hooks?|streams?|deployment|memory\s+management|type\s+system|async|wasm|webassembly|components?|syntax|database|orm|sql|graphql)\b|[a-z0-9_-]+\.(?:js|ts|py|rs|go|io|dev|org)\b|c\+\+|\.net\b/i; const SOFTWARE_CAMELCASE_TECH = /\b[A-Z][a-z]{2,}[A-Z][A-Za-z]+\b/;
 
 export function isConceptualSoftwareQuery(query) {
     const text = String(query || '');
     if (/\b(?:news|headlines?|vulnerabilit(?:y|ies)|exploit|breach|attack|cve-\d+)\b/i.test(text)
         && !/\b(?:explain|how|why|documentation|docs?|guide)\b/i.test(text)) return false;
-    return SOFTWARE_CONCEPT_SIGNAL.test(text) && SOFTWARE_TECH_CONTEXT.test(text);
+    return SOFTWARE_CONCEPT_SIGNAL.test(text) && (SOFTWARE_TECH_CONTEXT.test(text) || SOFTWARE_CAMELCASE_TECH.test(text));
 }
 
 export function buildOfficialDocumentationQuery(query) {

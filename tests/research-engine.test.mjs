@@ -2218,6 +2218,83 @@ test('Domain diversity cap prevents single-site monopoly, fluent prose handles l
     const badgeHtml = renderSourceLogoBadge({ domain: 'indiatoday.in', title: 'Report', url: 'https://indiatoday.in/story' }, 1);
     assert.ok(badgeHtml.includes('alt=""'), 'Citation favicon img must use empty alt so copy-paste does not embed domain names after every sentence');
     assert.ok(badgeHtml.includes('aria-label="Source 1: Report (indiatoday.in)"'));
+
+    // Dropped year / truncated prose rejection & lead-paragraph excerpt anchoring
+    const multiFactSet = [
+        { sourceId: 1, value: 'Orion Alpha died on December 1, 2026 at age 96.', quote: 'Orion Alpha died on December 1, 2026 at age 96.' },
+        { sourceId: 2, value: 'Orion Alpha was born on August 30, 1930.', quote: 'Orion Alpha was born on August 30, 1930.' },
+        { sourceId: 2, value: 'In 1965, Orion Alpha took control of Nova Labs.', quote: 'In 1965, Orion Alpha took control of Nova Labs.' },
+        { sourceId: 1, value: 'Orion Alpha stepped down as chairman in September 2026.', quote: 'Orion Alpha stepped down as chairman in September 2026.' }
+    ];
+    assert.equal(
+        verifyFluentProseAgainstFacts('Orion Alpha was born on August 30, 1930 and stepped down in September 2026 [1, 2].', multiFactSet, 'Orion Alpha'),
+        false,
+        'Over-condensed rewrite dropping 1965 and December 1, 2026 / length completeness must be rejected'
+    );
+    const longArticle = [
+        'Header note',
+        'Orion Alpha (August 30, 1930 - December 1, 2026) led Nova Labs and died at age 96.',
+        'Section detail ' + 'instrumentation sensor '.repeat(30),
+        'Section detail ' + 'instrumentation sensor '.repeat(30)
+    ].join('\n\n');
+    const excerpt = selectResearchExcerpt(longArticle, 'sensor instrumentation', 600);
+    assert.ok(excerpt.includes('December 1, 2026'), 'Lead paragraph with birth/death facts must stay anchored in excerpt despite later BM25 matches');
+});
+
+test('Finance stocks/FX (searchExchangeRate, searchYahooFinanceQuotes company lookup), USGS Earthquakes, and inferCategory cover all live verticals', async () => {
+    const { inferCategory, searchExchangeRate, searchYahooFinanceQuotes, searchDisasters } = await import('../api/_lib/free-live/providers.js');
+    assert.equal(inferCategory('Apple stock price'), 'finance');
+    assert.equal(inferCategory('USD to INR exchange rate'), 'finance');
+    assert.equal(inferCategory('What is the weather in Tokyo?'), 'weather');
+    assert.equal(inferCategory('recent earthquakes'), 'disasters');
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async url => {
+        const u = String(url);
+        if (u.includes('open.er-api.com/v6/latest/USD')) {
+            return Response.json({ rates: { INR: 86.25 }, time_last_update_utc: 'Tue, 02 Dec 2026 09:00:00 +0000' });
+        }
+        if (u.includes('finance.yahoo.com/v1/finance/search')) {
+            return Response.json({ quotes: [{ symbol: 'AAPL', quoteType: 'EQUITY' }] });
+        }
+        if (u.includes('finance.yahoo.com/v8/finance/chart/AAPL')) {
+            return Response.json({ chart: { result: [{ meta: { regularMarketPrice: 234.5, chartPreviousClose: 230.0, currency: 'USD', shortName: 'Apple Inc.' } }] } });
+        }
+        if (u.includes('earthquake.usgs.gov')) {
+            return Response.json({ features: [{ properties: { mag: 5.8, place: '12 km E of Hualien, Taiwan', time: 1796190000000, url: 'https://earthquake.usgs.gov/earthquakes/eventpage/test1' }, geometry: { coordinates: [121.6, 23.9, 18.4] } }] });
+        }
+        if (u.includes('eonet.gsfc.nasa.gov')) {
+            return Response.json({ events: [] });
+        }
+        return new Response('not found', { status: 404 });
+    };
+    try {
+        const fx = await searchExchangeRate('10 USD to INR exchange rate');
+        assert.equal(fx.length, 1);
+        assert.equal(fx[0].sourceType, 'free_fx');
+        assert.match(fx[0].description, /10 USD = 862\.50 INR/);
+
+        const stock = await searchYahooFinanceQuotes('Apple stock price');
+        assert.equal(stock.length, 1);
+        assert.equal(stock[0].sourceType, 'financial_market');
+        assert.ok(stock[0].qualitySignals.includes('free_public_api'));
+        assert.match(stock[0].title, /Apple Inc\. \(AAPL\): 234\.5 USD/);
+
+        const quakes = await searchDisasters('recent earthquakes');
+        assert.equal(quakes.results.length, 1);
+        assert.equal(quakes.results[0].sourceType, 'free_disaster_event');
+        assert.match(quakes.results[0].title, /M5\.8 Earthquake/);
+
+        // Ensure technical doc detector does NOT steal natural weather/comparison queries,
+        // and structured APIs + plural/singular stems pass assessSourceRelevance cleanly.
+        assert.equal(isTechnicalDocumentationQuery('What is the weather in Tokyo?'), false);
+        assert.equal(isTechnicalDocumentationQuery('Compare iPhone 16 Pro and Samsung S24 Ultra'), false);
+        assert.equal(isTechnicalDocumentationQuery('Next.js App Router caching documentation'), true);
+        assert.equal(assessSourceRelevance('Apple stock price', stock[0]).relevant, true);
+        assert.equal(assessSourceRelevance('recent earthquakes', quakes.results[0]).relevant, true);
+    } finally {
+        globalThis.fetch = origFetch;
+    }
 });
 
 });

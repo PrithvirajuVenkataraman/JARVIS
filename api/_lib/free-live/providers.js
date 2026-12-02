@@ -307,25 +307,26 @@ export async function searchDuckDuckGoHtml(query, options = {}) {
         return results;
     };
 
+    const fetchDdgWithFallback = async (dfParam) => {
+        const lite = await tryDdgLite(dfParam).catch(() => []);
+        if (lite.length >= 2) return lite;
+        const html = await tryDdgHtml(dfParam).catch(() => []);
+        return html.length >= lite.length ? html : lite;
+    };
+
     try {
-        const results = await Promise.any([
-            tryDdgLite().then(r => r && r.length ? r : Promise.reject()),
-            tryDdgHtml().then(r => r && r.length ? r : Promise.reject())
-        ]);
-        return results;
-    } catch (_) {
+        const primary = await fetchDdgWithFallback(dateFilter?.ddg);
+        if (primary.length > 0) return primary;
         if (dateFilter?.ddg) {
-            try {
-                const unconstrainedResults = await Promise.any([
-                    tryDdgLite(null).then(r => r && r.length ? r : Promise.reject()),
-                    tryDdgHtml(null).then(r => r && r.length ? r : Promise.reject())
-                ]);
-                return unconstrainedResults;
-            } catch (_) {}
+            const unconstrainedResults = await fetchDdgWithFallback(null);
+            if (unconstrainedResults.length > 0) return unconstrainedResults;
         }
         const apiResults = await tryDdgApi().catch(() => []);
         if (apiResults.length > 0) return apiResults;
         return [];
+    } catch (_) {
+        const apiResults = await tryDdgApi().catch(() => []);
+        return apiResults.length > 0 ? apiResults : [];
     }
 }
 
@@ -1016,15 +1017,102 @@ export async function searchWorldWireRss(query, options = {}) {
     }
 }
 
+const EXCHANGE_CURRENCY_ALIASES = Object.freeze({
+    dollar: 'USD', dollars: 'USD', usd: 'USD',
+    rupee: 'INR', rupees: 'INR', inr: 'INR',
+    euro: 'EUR', euros: 'EUR', eur: 'EUR',
+    pound: 'GBP', pounds: 'GBP', gbp: 'GBP', sterling: 'GBP',
+    yen: 'JPY', jpy: 'JPY', cad: 'CAD', aud: 'AUD', chf: 'CHF', cny: 'CNY', yuan: 'CNY', sgd: 'SGD'
+});
+
+function parseFxPair(query = '') {
+    const cleanQ = String(query || '').trim();
+    const pairMatch = cleanQ.match(/\b(\d+(?:\.\d+)?)?\s*([A-Za-z]{3,8})\s*(?:to|in|\/|vs\.?)\s*([A-Za-z]{3,8})\b/i);
+    if (!pairMatch) return null;
+    const base = EXCHANGE_CURRENCY_ALIASES[pairMatch[2].toLowerCase()] || (/^[A-Z]{3}$/.test(pairMatch[2]) ? pairMatch[2] : '');
+    const quote = EXCHANGE_CURRENCY_ALIASES[pairMatch[3].toLowerCase()] || (/^[A-Z]{3}$/.test(pairMatch[3]) ? pairMatch[3] : '');
+    if (!base || !quote || base === quote) return null;
+    const amount = Number(pairMatch[1]);
+    return { base, quote, amount: Number.isFinite(amount) && amount > 0 ? amount : 1 };
+}
+
+export async function searchExchangeRate(query, options = {}) {
+    const pair = parseFxPair(query);
+    if (!pair) return [];
+    const timeoutMs = Math.min(options.timeoutMs || 2200, 2800);
+    try {
+        const res = await fetchWithTimeout(`https://open.er-api.com/v6/latest/${encodeURIComponent(pair.base)}`, {
+            headers: { Accept: 'application/json' },
+            signal: options.signal
+        }, timeoutMs);
+        if (!res.ok) return [];
+        const data = await res.json();
+        const rate = Number(data?.rates?.[pair.quote]);
+        if (!Number.isFinite(rate) || rate <= 0) return [];
+        const converted = (pair.amount * rate).toFixed(rate >= 10 ? 2 : 4);
+        const unitRate = rate.toFixed(rate >= 10 ? 2 : 4);
+        const updated = String(data?.time_last_update_utc || '').replace(/\s*\+0000$/, ' UTC').trim();
+        const text = pair.amount !== 1
+            ? `${pair.amount} ${pair.base} = ${converted} ${pair.quote} (1 ${pair.base} = ${unitRate} ${pair.quote}${updated ? ` | Updated: ${updated}` : ''})`
+            : `1 ${pair.base} = ${unitRate} ${pair.quote}${updated ? ` | Updated: ${updated}` : ''}`;
+        return [{
+            title: `${pair.base} to ${pair.quote} Exchange Rate: ${unitRate} ${pair.quote}`,
+            description: text,
+            snippet: text,
+            url: `https://www.exchangerate-api.com/`,
+            domain: 'exchangerate-api.com',
+            source: 'ExchangeRate API',
+            sourceType: 'free_fx',
+            trusted: true,
+            freshness: 'real_time_quote',
+            qualitySignals: ['free_public_api', 'fx_rate'],
+            query: String(query || '').trim()
+        }];
+    } catch (_) {
+        return [];
+    }
+}
+
+async function resolveYahooStockSymbol(rawQ, timeoutMs, signal) {
+    const fxPair = parseFxPair(rawQ);
+    if (fxPair) return `${fxPair.base}${fxPair.quote}=X`;
+    const dollarMatch = rawQ.match(/\$([A-Za-z]{1,6}(?:\.[A-Za-z]{1,3})?)\b/);
+    if (dollarMatch) return dollarMatch[1].toUpperCase();
+    const isStandaloneTicker = /^[A-Za-z]{1,5}(?:\.[A-Za-z]{1,3})?$/i.test(rawQ) && !/^(?:the|and|for|with|what|who|how|when|where|this|that|can|are|was|were|will|have|has|had|not|yes|all|any|our|you|she|his|her|its|one|two|six|ten|inr|usd|eur|gbp)$/i.test(rawQ);
+    if (isStandaloneTicker) return rawQ.trim().toUpperCase();
+
+    const explicitUpper = rawQ.match(/\b([A-Z]{2,5}(?:\.[A-Z]{1,3}|-[A-Z]{2,4})?)\b/);
+    if (explicitUpper && !/^(?:USD|INR|EUR|GBP|JPY|CAD|AUD|FX|ETF|NYSE|NASDAQ)$/i.test(explicitUpper[1])) {
+        return explicitUpper[1];
+    }
+
+    const cleanedTerm = rawQ
+        .replace(/\b(?:what(?:'s|\s+is)?|current|today(?:'s)?|live|latest|the|stock|stocks|share|shares|price|quote|quotes|ticker|market\s+cap|valuation|for|of|in|on|nyse|nasdaq)\b/gi, ' ')
+        .replace(/[?!.,]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleanedTerm || cleanedTerm.length < 2) return '';
+    try {
+        const searchUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(cleanedTerm)}&quotesCount=4&newsCount=0`;
+        const searchRes = await fetchWithTimeout(searchUrl, {
+            headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+            signal
+        }, Math.min(timeoutMs, 1400));
+        if (searchRes.ok) {
+            const payload = await searchRes.json();
+            const quotes = Array.isArray(payload?.quotes) ? payload.quotes : [];
+            const equity = quotes.find(q => q?.symbol && ['EQUITY', 'ETF', 'INDEX', 'CRYPTOCURRENCY', 'CURRENCY'].includes(String(q.quoteType || '').toUpperCase())) || quotes[0];
+            if (equity?.symbol) return String(equity.symbol).toUpperCase();
+        }
+    } catch (_) {}
+    return /^[A-Za-z]{1,5}$/.test(cleanedTerm) ? cleanedTerm.toUpperCase() : '';
+}
+
 export async function searchYahooFinanceQuotes(query, options = {}) {
     const rawQ = String(query || '').trim();
     if (!rawQ) return [];
 
-    // Financial intent guards: only query Yahoo Finance if the query explicitly mentions
-    // stocks, ticker, price, quote, shares, market cap, or contains an explicit $TICKER,
-    // or is strictly a standalone ticker symbol (1-5 chars).
-    // This prevents generic words like "can", "in", "to", "for" from querying Canaan Inc. or other stocks.
-    const hasFinancialContext = /\b(?:stock|stocks|ticker|quote|quotes|shares?|price|pricing|market\s+cap|nyse|nasdaq|crypto|dividend|earnings|etf|forex|valuation|trading)\b/i.test(rawQ);
+    const hasFinancialContext = /\b(?:stock|stocks|ticker|quote|quotes|shares?|price|pricing|market\s+cap|nyse|nasdaq|crypto|dividend|earnings|etf|forex|exchange\s+rate|currency|valuation|trading)\b/i.test(rawQ);
     const dollarMatch = rawQ.match(/\$([A-Za-z]{1,5})\b/);
     const isStandaloneTicker = /^[A-Za-z]{1,5}(?:\.[A-Za-z]{1,3})?$/i.test(rawQ) && !/^(?:the|and|for|with|what|who|how|when|where|this|that|can|are|was|were|will|have|has|had|not|yes|all|any|our|you|she|his|her|its|one|two|six|ten)$/i.test(rawQ);
 
@@ -1032,19 +1120,9 @@ export async function searchYahooFinanceQuotes(query, options = {}) {
         return [];
     }
 
-    let symbol = '';
-    if (dollarMatch) {
-        symbol = dollarMatch[1].toUpperCase();
-    } else if (isStandaloneTicker) {
-        symbol = rawQ.trim().toUpperCase();
-    } else {
-        const contextMatch = rawQ.match(/\b([A-Z]{1,5}|[A-Z]{1,5}-[A-Z]{2,4})\b/)
-            || rawQ.match(/(?:stock|shares?|quote|price\s+of)\s+([A-Za-z]{1,5})\b/i)
-            || rawQ.match(/\b([A-Za-z]{1,5})\s+(?:stock|shares?|quote|price)\b/i);
-        if (!contextMatch) return [];
-        symbol = (contextMatch[1] || contextMatch[0]).toUpperCase();
-    }
-    const timeoutMs = Math.min(options.timeoutMs || 1800, 2200);
+    const timeoutMs = Math.min(options.timeoutMs || 2200, 2800);
+    const symbol = await resolveYahooStockSymbol(rawQ, timeoutMs, options.signal);
+    if (!symbol) return [];
     try {
         const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`;
         const response = await fetchWithTimeout(url, {
@@ -1075,7 +1153,7 @@ export async function searchYahooFinanceQuotes(query, options = {}) {
             sourceType: 'financial_market',
             trusted: true,
             freshness: 'real_time_quote',
-            qualitySignals: ['live_market_quote', 'yahoo_finance'],
+            qualitySignals: ['live_market_quote', 'yahoo_finance', 'free_public_api'],
             query: rawQ
         }];
     } catch (_) {
@@ -1848,8 +1926,9 @@ export async function searchWeather(query, options = {}) {
         geocodeUrl.searchParams.set('language', 'en');
         geocodeUrl.searchParams.set('format', 'json');
         const geoResponse = await fetchWithTimeout(geocodeUrl.toString(), {
-            headers: { Accept: 'application/json' }
-        }, source.timeoutMs);
+            headers: { Accept: 'application/json' },
+            signal: options.signal
+        }, Math.min(Number(options.timeoutMs) || source.timeoutMs, 1600));
         if (!geoResponse.ok) return emptyProvider('open-meteo', 'Weather location lookup failed.');
         const geo = await geoResponse.json();
         const place = Array.isArray(geo?.results) ? geo.results[0] : null;
@@ -1864,9 +1943,9 @@ export async function searchWeather(query, options = {}) {
         const isUsPoint = Number(place.latitude) >= 24 && Number(place.latitude) <= 50 && Number(place.longitude) >= -125 && Number(place.longitude) <= -66;
         const aqiUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${encodeURIComponent(String(place.latitude))}&longitude=${encodeURIComponent(String(place.longitude))}&current=us_aqi,pm2_5`;
         const [forecastResponse, aqiRes, nwsRes] = await Promise.all([
-            fetchWithTimeout(forecastUrl.toString(), { headers: { Accept: 'application/json' } }, source.timeoutMs),
-            fetchWithTimeout(aqiUrl, { headers: { Accept: 'application/json' } }, Math.min(source.timeoutMs, 2200)).catch(() => null),
-            isUsPoint ? fetchWithTimeout(`https://api.weather.gov/alerts/active?point=${Number(place.latitude).toFixed(4)},${Number(place.longitude).toFixed(4)}`, { headers: { Accept: 'application/geo+json', 'User-Agent': 'UnifyAssistantFreeLive/1.0' } }, Math.min(source.timeoutMs, 2200)).catch(() => null) : Promise.resolve(null)
+            fetchWithTimeout(forecastUrl.toString(), { headers: { Accept: 'application/json' }, signal: options.signal }, Math.min(Number(options.timeoutMs) || source.timeoutMs, 1800)),
+            fetchWithTimeout(aqiUrl, { headers: { Accept: 'application/json' }, signal: options.signal }, 1100).catch(() => null),
+            isUsPoint ? fetchWithTimeout(`https://api.weather.gov/alerts/active?point=${Number(place.latitude).toFixed(4)},${Number(place.longitude).toFixed(4)}`, { headers: { Accept: 'application/geo+json', 'User-Agent': 'UnifyAssistantFreeLive/1.0' }, signal: options.signal }, 1100).catch(() => null) : Promise.resolve(null)
         ]);
         if (!forecastResponse.ok) return emptyProvider('open-meteo', 'Weather forecast lookup failed.');
         const forecast = await forecastResponse.json();
@@ -1962,35 +2041,87 @@ export async function searchCrypto(query, options = {}) {
     }, 'coingecko', 'crypto');
 }
 
+async function searchUsgsEarthquakes(query, options = {}) {
+    const limit = clampInt(options.limit, 6, 1, 15);
+    const timeoutMs = Math.min(Number(options.timeoutMs) || 2200, 2600);
+    try {
+        const url = `https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&limit=${limit}&minmagnitude=4.5&orderby=time`;
+        const response = await fetchWithTimeout(url, { headers: { Accept: 'application/json' }, signal: options.signal }, timeoutMs);
+        if (!response.ok) return [];
+        const data = await response.json();
+        const features = Array.isArray(data?.features) ? data.features : [];
+        const placeFilterTokens = tokenize(String(query || '').replace(/\b(?:recent|latest|today|earthquake|earthquakes|quake|quakes|seismic|tremor|tremors|magnitude)\b/gi, ' '));
+        const filtered = placeFilterTokens.length
+            ? features.filter(f => matchesTerms(String(f?.properties?.place || f?.properties?.title || ''), placeFilterTokens))
+            : features;
+        const rows = (filtered.length ? filtered : features).slice(0, limit);
+        return rows.map((feature, index) => {
+            const p = feature?.properties || {};
+            const mag = Number.isFinite(Number(p.mag)) ? `M${Number(p.mag).toFixed(1)}` : 'M?';
+            const place = String(p.place || p.title || 'Unknown location').trim();
+            const isoTime = Number.isFinite(Number(p.time)) ? new Date(Number(p.time)).toISOString().replace(/\.\d{3}Z$/, ' UTC') : '';
+            const depthKm = Array.isArray(feature?.geometry?.coordinates) && Number.isFinite(Number(feature.geometry.coordinates[2]))
+                ? `${Number(feature.geometry.coordinates[2]).toFixed(1)} km depth`
+                : '';
+            const desc = [mag, place, depthKm, isoTime ? `Observed: ${isoTime}` : ''].filter(Boolean).join(' | ');
+            return normalizeResult({
+                title: `${mag} Earthquake — ${place}`,
+                description: desc,
+                snippet: desc,
+                url: String(p.url || 'https://earthquake.usgs.gov/').trim(),
+                source: 'USGS Earthquake Hazards',
+                sourceType: 'free_disaster_event',
+                date: isoTime,
+                freshness: 'open_event',
+                trusted: true,
+                qualitySignals: ['free_public_api', 'natural_event_tracker'],
+                position: index + 1,
+                query
+            });
+        });
+    } catch (_) {
+        return [];
+    }
+}
+
 export async function searchDisasters(query, options = {}) {
     const source = FREE_LIVE_SOURCES.eonet;
-    const url = new URL(EONET_EVENTS_URL);
-    url.searchParams.set('status', 'open');
-    url.searchParams.set('limit', String(clampInt(options.limit, 8, 1, 20)));
-    const response = await fetchWithTimeout(url.toString(), {
-        headers: { Accept: 'application/json' }
-    }, source.timeoutMs);
-    if (!response.ok) return emptyProvider('nasa-eonet', 'NASA EONET lookup failed.');
-    const data = await response.json();
-    const terms = tokenize(query);
-    const events = Array.isArray(data?.events) ? data.events : [];
-    const results = events
-        .filter(event => matchesTerms(`${event?.title || ''} ${event?.categories?.map(c => c.title).join(' ') || ''}`, terms))
-        .slice(0, clampInt(options.limit, 8, 1, 20))
-        .map((event, index) => normalizeResult({
-            title: String(event?.title || 'Natural event').trim(),
-            description: buildEonetDescription(event),
-            url: String(event?.sources?.[0]?.url || 'https://eonet.gsfc.nasa.gov/').trim(),
-            source: source.name,
-            sourceType: 'free_disaster_event',
-            date: String(event?.geometry?.[0]?.date || '').trim(),
-            freshness: 'open_event',
-            trusted: true,
-            qualitySignals: ['free_public_api', 'natural_event_tracker'],
-            position: index + 1,
-            query
-        }));
-    return summary(results, 'nasa-eonet', 'disasters', results.length ? [] : ['No matching open NASA EONET event was found.']);
+    const isQuakeQuery = /\b(?:earthquake|earthquakes|quake|quakes|seismic|tremor|tremors)\b/i.test(String(query || ''));
+    const limit = clampInt(options.limit, 8, 1, 20);
+    const [eonetRes, usgsQuakes] = await Promise.all([
+        (async () => {
+            const url = new URL(EONET_EVENTS_URL);
+            url.searchParams.set('status', 'open');
+            url.searchParams.set('limit', String(limit));
+            const response = await fetchWithTimeout(url.toString(), {
+                headers: { Accept: 'application/json' },
+                signal: options.signal
+            }, Math.min(Number(options.timeoutMs) || source.timeoutMs, 2400)).catch(() => null);
+            if (!response || !response.ok) return [];
+            const data = await response.json().catch(() => null);
+            const terms = tokenize(String(query || '').replace(/\b(?:recent|latest|today|current)\b/gi, ' '));
+            const events = Array.isArray(data?.events) ? data.events : [];
+            const matched = terms.length
+                ? events.filter(event => matchesTerms(`${event?.title || ''} ${event?.categories?.map(c => c.title).join(' ') || ''}`, terms))
+                : events;
+            return matched.slice(0, limit).map((event, index) => normalizeResult({
+                title: String(event?.title || 'Natural event').trim(),
+                description: buildEonetDescription(event),
+                url: String(event?.sources?.[0]?.url || 'https://eonet.gsfc.nasa.gov/').trim(),
+                source: source.name,
+                sourceType: 'free_disaster_event',
+                date: String(event?.geometry?.[0]?.date || '').trim(),
+                freshness: 'open_event',
+                trusted: true,
+                qualitySignals: ['free_public_api', 'natural_event_tracker'],
+                position: index + 1,
+                query
+            }));
+        })(),
+        isQuakeQuery ? searchUsgsEarthquakes(query, { limit, timeoutMs: options.timeoutMs, signal: options.signal }) : Promise.resolve([])
+    ]);
+    const results = isQuakeQuery ? [...usgsQuakes, ...eonetRes].slice(0, limit) : eonetRes;
+    return summary(results, isQuakeQuery && usgsQuakes.length ? 'usgs+eonet' : 'nasa-eonet', 'disasters', results.length ? [] : ['No matching open natural disaster event was found.']);
 }
 
 export async function searchSports(query, options = {}) {
@@ -2254,6 +2385,7 @@ export function inferCategory(query) {
     const t = String(query || '').toLowerCase();
     if (/\bweather|forecast|temperature|aqi|air quality\b/.test(t)) return 'weather';
     if (/\bbitcoin|btc|ethereum|eth|crypto\b/.test(t)) return 'crypto';
+    if (/\b(?:stock|stocks|share\s+price|shares|ticker|nasdaq|nyse|sensex|nifty|exchange\s+rate|forex|currency|usd|inr|eur|gbp|jpy|cad|aud|chf|cny)\b/.test(t)) return 'finance';
     if (/\bsports?|score|fixture|standings|ipl|nba|nfl|epl\b/.test(t)) return 'sports';
     if (/\bearthquake|wildfire|flood|cyclone|hurricane|tsunami|volcano\b/.test(t)) return 'disasters';
     if (/\b(?:itinerary|itineraries|day trip|days in|plan a?\s*trip|route from|how to get (?:from|to)|public transit|metro|subway|train route|airport transfer|transportation)\b/i.test(t)) return 'transportation_itineraries';

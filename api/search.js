@@ -7,7 +7,7 @@ import { classifyFreeLiveIntent, routeMessage } from './_lib/latest/router.js';
 import { routeWithLlm, isLlmRouterEnabled } from './_lib/llm-router.js';
 import { searchItems } from './_lib/latest/latest-cache.js';
 import { ingestLatestSources } from './_lib/latest/latest-ingest.js';
-import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGJson, searchSearXNGRacer, searchYahooFinanceQuotes, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
+import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGJson, searchSearXNGRacer, searchYahooFinanceQuotes, searchExchangeRate, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
@@ -526,8 +526,8 @@ export async function searchResearchSources(query, options = {}) {
         }
         const hasSelfHostedSearx = Boolean(String(process.env.SEARXNG_URL || process.env.SEARX_URL || '').trim());
         generalProviders.push(['duckduckgo', searchDuckDuckGoHtml], ...(hasSelfHostedSearx ? [['searxng', searchSearXNGRacer]] : []), ['wikipedia', searchWikipedia, { limit: 2 }]);
-        for (const [index, candidate] of buildComparisonSearchQueries(query).entries()) {
-            generalProviders.push([`duckduckgo_subject_${index + 1}`, (_, config) => searchDuckDuckGoHtml(candidate, config)], ...(hasSelfHostedSearx ? [[`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]] : []));
+        const comparisonCandidates = buildComparisonSearchQueries(query); for (const [index, candidate] of comparisonCandidates.entries()) {
+            generalProviders.push([`wikipedia_subject_${index + 1}`, (_, config) => searchWikipedia(candidate.replace(/\s+overview\s+features\s+specs$/i, ''), { ...config, limit: 1 })], ...(hasSelfHostedSearx ? [[`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]] : []));
         }
         const hint = options.precomputedRoute?.verticalHint || '';
         const hintMap = {
@@ -535,7 +535,7 @@ export async function searchResearchSources(query, options = {}) {
             vehicles: 'vehicles',
             history: 'history',
             weather: 'weather',
-            finance: 'crypto',
+            finance: 'finance',
             sports: 'sports',
             disasters: 'disasters',
             places: 'tourism_food_places'
@@ -544,36 +544,45 @@ export async function searchResearchSources(query, options = {}) {
             ? 'general_live_web'
             : ((hint && hint !== 'general' && hintMap[hint]) ? hintMap[hint] : inferCategory(options.originalQuery || query));
         const slotOptions = options.precomputedRoute?.slots ? { slots: options.precomputedRoute.slots } : {};
-        if (verticalCategory === 'technology') generalProviders.push(['tech_vertical', searchTechSources]);
-        else if (verticalCategory === 'vehicles') generalProviders.push(['vehicles_vertical', (q, cfg) => searchVehicleSources(q, { ...cfg, ...slotOptions })]);
-        else if (verticalCategory === 'conflicts_geopolitics') generalProviders.push(['affairs_vertical', searchGeopoliticsAndAffairs]);
-        else if (verticalCategory === 'history') generalProviders.push(['history_vertical', searchHistoryAndReference]);
-        else if (verticalCategory === 'transportation_itineraries') generalProviders.push(['itinerary_vertical', searchTransportAndItineraries]);
+        const unwrapVertical = r => Array.isArray(r) ? r : (Array.isArray(r?.results) ? r.results : []); if (verticalCategory === 'technology') generalProviders.push(['tech_vertical', async (q, cfg) => unwrapVertical(await searchTechSources(q, cfg))]);
+        else if (verticalCategory === 'vehicles') generalProviders.push(['vehicles_vertical', async (q, cfg) => unwrapVertical(await searchVehicleSources(q, { ...cfg, ...slotOptions }))]);
+        else if (verticalCategory === 'conflicts_geopolitics') generalProviders.push(['affairs_vertical', async (q, cfg) => unwrapVertical(await searchGeopoliticsAndAffairs(q, cfg))]);
+        else if (verticalCategory === 'history') generalProviders.push(['history_vertical', async (q, cfg) => unwrapVertical(await searchHistoryAndReference(q, cfg))]);
+        else if (verticalCategory === 'transportation_itineraries') generalProviders.push(['itinerary_vertical', async (q, cfg) => unwrapVertical(await searchTransportAndItineraries(q, cfg))]);
         else if (verticalCategory === 'weather') generalProviders.push(['weather_vertical', async (q, cfg) => (await searchWeather(q, { ...cfg, ...slotOptions }))?.results || []]);
-        else if (verticalCategory === 'crypto') {
-            generalProviders.push(['crypto_vertical', async (q, cfg) => (await searchCrypto(q, { ...cfg, ...slotOptions }))?.results || []]);
-            generalProviders.push(['finance_vertical', async (q, cfg) => (await searchYahooFinanceQuotes(q, cfg))?.results || []]);
-        } else if (verticalCategory === 'sports') generalProviders.push(['sports_vertical', searchSports]);
-        else if (verticalCategory === 'disasters') generalProviders.push(['disasters_vertical', searchDisasters]);
-        else if (verticalCategory === 'tourism_food_places') generalProviders.push(['places_vertical', searchTourismFoodPlaces]);
+        else if (verticalCategory === 'crypto' || verticalCategory === 'finance') { if (verticalCategory === 'crypto') generalProviders.push(['crypto_vertical', async (q, cfg) => unwrapVertical(await searchCrypto(q, { ...cfg, ...slotOptions }))]);
+            generalProviders.push(['fx_vertical', async (q, cfg) => unwrapVertical(await searchExchangeRate(q, cfg))]);
+            generalProviders.push(['finance_vertical', async (q, cfg) => unwrapVertical(await searchYahooFinanceQuotes(q, cfg))]);
+        } else if (verticalCategory === 'sports') generalProviders.push(['sports_vertical', async (q, cfg) => unwrapVertical(await searchSports(q, { ...cfg, ...slotOptions }))]);
+        else if (verticalCategory === 'disasters') generalProviders.push(['disasters_vertical', async (q, cfg) => unwrapVertical(await searchDisasters(q, cfg))]);
+        else if (verticalCategory === 'tourism_food_places') generalProviders.push(['places_vertical', async (q, cfg) => unwrapVertical(await searchTourismFoodPlaces(q, cfg))]);
         const docsQuery = isTechnicalDocumentationQuery(options.originalQuery || query);
         const isCurrentOrExecutiveQuery = !docsQuery && /\b(?:ceo|cfo|cto|founder|cofounder|co-founder|president|prime\s+minister|chancellor|minister|director|chair(?:man|person)?|leader|incumbent|current|currently|today|latest|recent|recently|news|update|updates|breaking|happened|ipo|valuation|acquired|acquisition|launch|launched|released?|price|stock|market)\b/i.test(options.originalQuery || query);
         if (isCurrentOrExecutiveQuery && !['weather', 'sports', 'disasters', 'history'].includes(verticalCategory)) {
             generalProviders.push(['google_news', searchGoogleNewsRss, { decodeUrls: true }], ['bing_news', searchBingNewsRss]);
         }
-        await stage(generalProviders, query, Math.max(100, Math.floor(timeoutMs * 0.65)), 'general_search');
+        const isStructuredVertical = ['weather', 'crypto', 'finance', 'disasters'].includes(verticalCategory);
+        await stage(generalProviders, query, Math.max(100, Math.floor(timeoutMs * (isStructuredVertical ? 0.88 : 0.65))), 'general_search');
         const direct = relevant().filter(item => !isGoogleNewsWrapper(item.url) && !/wikipedia\.org|wikidata\.org/i.test(item.url));
         const docs = isTechnicalDocumentationQuery(options.originalQuery || query);
         const hasPrimary = direct.some(item => isDirectPrimarySource(options.originalQuery || query, item.domain || getDomainFromUrl(item.url), item.title));
         const remaining = timeoutMs - (Date.now() - startedAt);
-        if (direct.length < 2 || docs && !hasPrimary) {
+        const hasStructuredPublicApi = relevant().some(item => item.qualitySignals?.includes('free_public_api') || ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event'].includes(item.sourceType));
+        if (!hasStructuredPublicApi && (direct.length < 2 || (comparisonCandidates.length >= 2 && direct.length < 4) || (docs && !hasPrimary))) {
+            if (comparisonCandidates.length >= 2 && !docs) {
+                for (const [index, candidate] of comparisonCandidates.slice(0, 2).entries()) {
+                    const leftMs = timeoutMs - (Date.now() - startedAt);
+                    if (leftMs < 250 || scope.signal.aborted) break;
+                    await stage([[`duckduckgo_subject_${index + 1}`, (_, config) => searchDuckDuckGoHtml(candidate, config)]], candidate, Math.min(leftMs, Math.floor(remaining * 0.5)), `comparison_subject_${index + 1}`);
+                }
+            }
             if (docs) {
                 await stage(hasSelfHostedSearx ? [['duckduckgo', searchDuckDuckGoHtml], ['searxng', searchSearXNGRacer]] : [['duckduckgo', searchDuckDuckGoHtml]], buildOfficialDocumentationQuery(query), remaining, 'official_documentation');
             } else {
                 await stage([
                     ['google_news', searchGoogleNewsRss, { decodeUrls: true }],
                     ['yahoo_news', searchYahooNewsRss], ['bing_news', searchBingNewsRss], ['gdelt', searchGdeltNews], ...(!hasSelfHostedSearx && direct.length === 0 && results.length === 0 ? [['searxng', searchSearXNGRacer]] : [])
-                ], query, remaining, 'supplementary_news');
+                ], query, Math.max(0, timeoutMs - (Date.now() - startedAt)), 'supplementary_news');
             }
         }
         const ranked = rankSources(options.originalQuery || query, relevant());
