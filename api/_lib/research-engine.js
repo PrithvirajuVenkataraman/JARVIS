@@ -215,19 +215,49 @@ async function mapLimited(items, concurrency, worker) {
     }));
 }
 
+const PROSE_NUMBER_WORDS = Object.freeze({
+    zero: '0', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7',
+    eight: '8', nine: '9', ten: '10', eleven: '11', twelve: '12', fifteen: '15', twenty: '20',
+    thirty: '30', forty: '40', fifty: '50', sixty: '60', seventy: '70', eighty: '80', ninety: '90',
+    hundred: '100', thousand: '1000', million: '1000000', billion: '1000000000'
+});
+
+function buildAllowedNumberTokens(corpus = '') {
+    const allowed = new Set((String(corpus).match(/\b\d+(?:\.\d+)?\b/g) || []));
+    const lower = String(corpus).toLowerCase();
+    for (const [word, digit] of Object.entries(PROSE_NUMBER_WORDS)) {
+        if (new RegExp(`\\b${word}\\b`, 'i').test(lower)) {
+            allowed.add(digit);
+            if (new RegExp(`\\b${word}\\s+decades?\\b`, 'i').test(lower)) {
+                allowed.add(String(Number(digit) * 10));
+            }
+        }
+    }
+    return allowed;
+}
+
 export function verifyFluentProseAgainstFacts(prose, facts = [], question = '') {
     const text = clean(prose);
     if (!text || text.length < 10) return false;
     const validSourceIds = new Set((Array.isArray(facts) ? facts : []).map(f => Number(f?.sourceId)).filter(n => Number.isInteger(n) && n > 0));
     if (!validSourceIds.size) return false;
-    const citedIds = [...String(prose || '').matchAll(/\[(\d+)\]/g)].map(m => Number(m[1]));
+    const citedIds = [];
+    for (const match of String(prose || '').matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)) {
+        for (const part of match[1].split(',')) {
+            const id = Number(part.trim());
+            if (Number.isInteger(id)) citedIds.push(id);
+        }
+    }
     if (!citedIds.length) return false;
     if (citedIds.some(id => !validSourceIds.has(id))) return false;
     const allowedCorpus = `${question || ''} ${(facts || []).map(f => `${f?.value || ''} ${f?.quote || ''}`).join(' ')}`;
-    const withoutCitations = String(prose || '').replace(/\[(\d+)\]/g, ' ');
-    const proseNumbers = withoutCitations.match(/\b\d+(?:\.\d+)?\b/g) || [];
+    const allowedNumbers = buildAllowedNumberTokens(allowedCorpus);
+    const withoutCitationsAndLists = String(prose || '')
+        .replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, ' ')
+        .replace(/^\s*\d+\.\s+/gm, ' ');
+    const proseNumbers = withoutCitationsAndLists.match(/\b\d+(?:\.\d+)?\b/g) || [];
     for (const num of proseNumbers) {
-        if (!allowedCorpus.includes(num)) return false;
+        if (!allowedNumbers.has(num) && !allowedCorpus.includes(num)) return false;
     }
     const factChars = (facts || []).reduce((sum, f) => sum + String(f?.value || '').length, 0);
     if (facts.length >= 2 && text.length < Math.min(80, Math.floor(factChars * 0.35))) return false;
@@ -238,10 +268,16 @@ export function formatVerifiedFactsMarkdown(validation = {}) {
     const facts = Array.isArray(validation?.facts) ? validation.facts : [];
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
     if (!facts.length) return String(validation?.content || '').trim();
-    const lines = facts.map(f => `${String(f.value || '').trim()} [${f.sourceId}]`);
-    let body = lines.length === 1
-        ? lines[0]
-        : `${lines[0]}\n\n${lines.slice(1).map(l => `- ${l}`).join('\n')}`;
+    const formatted = facts.map(f => ({ sourceId: f.sourceId, text: String(f.value || '').trim() })).filter(f => f.text);
+    let body = '';
+    if (formatted.length <= 2) {
+        body = formatted.map(f => `${f.text} [${f.sourceId}]`).join(' ');
+    } else {
+        const leadCount = formatted.length >= 4 ? 2 : 1;
+        const leadParagraph = formatted.slice(0, leadCount).map(f => `${f.text} [${f.sourceId}]`).join(' ');
+        const detailBullets = formatted.slice(leadCount).map(f => `- ${f.text} [${f.sourceId}]`).join('\n');
+        body = `${leadParagraph}\n\n${detailBullets}`;
+    }
     if (gaps.length) {
         const details = gaps.map(g => String(g?.detail || '').replace(/\.+$/, '').trim()).filter(Boolean).join('; ');
         if (details) body += `\n\n*Note: Live sources did not confirm ${details}.*`;
@@ -254,19 +290,22 @@ export async function composeFluentGroundedResponse(question, validation, source
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
     if (!facts.length) return null;
     const synthesizeFn = options.synthesizeText;
-    const canCallModel = Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && options.ledger && options.ledger.calls < options.ledger.maxCalls && (options.timeLeftMs ?? 99999) > 2200 && !options.ledger.attempts?.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials'));
-    if (canCallModel && (facts.length >= 2 || String(facts[0]?.value || '').length > 100 || options.forceFluentModel === true)) {
+    const hasHardBlocker = Boolean(options.ledger?.attempts?.some(a => a.outcome === 'no_available_credentials'))
+        || (Boolean(options.ledger?.attempts?.length) && options.ledger.attempts.every(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials'));
+    const presentationLedger = options.presentationLedger || (options.ledger ? { calls: 0, maxCalls: 2, attempts: [] } : null);
+    const canCallModel = Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && !hasHardBlocker && presentationLedger && presentationLedger.calls < presentationLedger.maxCalls && (options.timeLeftMs ?? 99999) > 1800);
+    if (canCallModel && (facts.length >= 2 || String(facts[0]?.value || '').length > 90 || options.forceFluentModel === true)) {
         const verifiedPayload = facts.map(f => ({ sourceId: f.sourceId, value: f.value, quote: f.quote }));
         const system = [
-            'You are JARVIS. Rewrite ONLY the verified facts below into natural, clear, ChatGPT/Gemini-style Markdown prose using inline [sourceId] citations (e.g. "... [1]").',
+            'You are JARVIS. Synthesize ONLY the verified facts below into cohesive, ChatGPT/Gemini-style Markdown prose using inline [sourceId] citations (e.g. "... [1]").',
             UNIFIED_SAFETY_POLICY_DIRECTIVE,
-            'Strict zero-hallucination rules:',
-            '1) Every claim, name, number, percentage, date, and entity MUST come exclusively from verifiedFacts.',
-            '2) Include ALL key verified facts and preserve accurate inline [sourceId] citations on factual sentences.',
-            '3) Never introduce any citation number not in verifiedFacts.',
-            '4) Format clearly (concise opening takeaway + short Markdown paragraphs or bullet points where helpful; no redundant filler).',
-            '5) If gaps is non-empty, add one concise closing note stating what retrieved live sources did not verify.',
-            'Output raw Markdown directly (never wrap in JSON).'
+            'Presentation & grounding rules (applicable to every live search query):',
+            '1) Narrative structure: Begin with a smooth 2–3 sentence overview paragraph summarizing the core subject/answer and the most important current status or breaking update up front. Follow with 2–3 brief, thematic Markdown subsections or grouped bullets (e.g., Background, Key Work/Details, Recent Developments) rather than a flat line-by-line list.',
+            '2) Consistent tense: Maintain uniform grammatical tense throughout (for example, if verifiedFacts state someone died, refer to their roles and life in consistent past tense rather than switching back to "is a..." after reporting their death).',
+            '3) Grouped citations: Place inline [sourceId] citations cleanly at the end of sentences or grouped clauses; do not repeat the same [sourceId] redundantly inside one sentence.',
+            '4) Strict zero-hallucination: Every claim, name, number, percentage, date, and entity MUST come exclusively from verifiedFacts. Never introduce any [N] outside verifiedFacts or invent extra details.',
+            '5) If gaps is non-empty, end with one concise note explaining what retrieved live sources did not verify.',
+            'Output clean Markdown directly (never wrap in JSON).'
         ].join('\n');
         const prompt = JSON.stringify({ question, verifiedFacts: verifiedPayload, gaps: gaps.map(g => g.detail).filter(Boolean) });
         const modelText = await (synthesizeFn
@@ -275,7 +314,7 @@ export async function composeFluentGroundedResponse(question, validation, source
                 system,
                 prompt,
                 json: false,
-                budget: options.ledger,
+                budget: presentationLedger,
                 stage: 'fluent_answer',
                 timeoutMs: Math.min(8000, Math.max(1500, (options.timeLeftMs ?? 8000) - 200)),
                 maxOutputTokens: 2048,
@@ -286,6 +325,10 @@ export async function composeFluentGroundedResponse(question, validation, source
                 signal: options.signal
             })
         ).catch(() => null);
+        if (options.ledger && presentationLedger?.attempts?.length) {
+            options.ledger.attempts.push(...presentationLedger.attempts);
+            options.ledger.calls += presentationLedger.calls;
+        }
         if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question)) {
             return modelText.trim();
         }
@@ -618,7 +661,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 synthesizeText: dependencies.synthesizeText
             }).catch(() => null);
             if (fluent) content = fluent;
-        } else if (enableFluentPresentation && validation.facts.length === 0 && !options.strictNoFallback && timeLeft() > 2500 && ledger.calls < ledger.maxCalls && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
+        } else if (enableFluentPresentation && validation.facts.length === 0 && !options.strictNoFallback && timeLeft() > 2000 && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
+            const fallbackLedger = { calls: 0, maxCalls: 2, attempts: [] };
             const labeledFallbackText = await (dependencies.synthesizeText
                 ? dependencies.synthesizeText({
                     system: `Live web search returned insufficient verified passages. Provide brief, helpful general-knowledge context from pre-cutoff training without claiming live/current verification or citing URLs.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`,
@@ -628,7 +672,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     system: `Live web search returned insufficient verified passages. Provide brief, helpful general-knowledge context from pre-cutoff training without claiming real-time verification or inventing URLs.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`,
                     prompt: `Question: ${plan.query}`,
                     json: false,
-                    budget: ledger,
+                    budget: fallbackLedger,
                     stage: 'labeled_fallback',
                     timeoutMs: Math.min(6000, Math.max(1500, timeLeft() - 200)),
                     maxOutputTokens: 1200,
@@ -639,6 +683,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     signal: scope.signal
                 })
             ).catch(() => null);
+            if (fallbackLedger.attempts.length) {
+                ledger.attempts.push(...fallbackLedger.attempts);
+                ledger.calls += fallbackLedger.calls;
+            }
             if (typeof labeledFallbackText === 'string' && labeledFallbackText.trim().length >= 20) {
                 content = `I could not verify real-time facts from live web sources for this query.${finalSources.length ? ' Retrieved source links are shown for reference.' : ''}\n\n**General Context (Unverified Pre-Cutoff Knowledge):**\n${labeledFallbackText.trim()}`;
                 fallbackProvenance = 'labeled_model_fallback';

@@ -2170,5 +2170,55 @@ test('Fluent grounded synthesis validates citations/numbers, emits live search t
     assert.match(fallbackOut.content, /General Context \(Unverified Pre-Cutoff Knowledge\)/);
 });
 
+test('Domain diversity cap prevents single-site monopoly, fluent prose handles list numerals/word-numbers and exhausted extraction budgets, and favicon badges avoid clipboard text pollution', async () => {
+    const { composeFluentGroundedResponse, verifyFluentProseAgainstFacts, formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const { renderSourceLogoBadge } = await import('../app/markdown-renderer.js');
+
+    const repeatedDomainSources = [
+        normalizeEvidence({ title: 'Orion Alpha Biography', url: 'https://single.example/1', domain: 'single.example', snippet: 'Orion Alpha founded Nova Labs in 2020.', extract: 'Orion Alpha founded Nova Labs in 2020.', pageFetched: true }, 'Orion Alpha'),
+        normalizeEvidence({ title: 'Orion Alpha Philosophy', url: 'https://single.example/2', domain: 'single.example', snippet: 'Orion Alpha championed open telemetry.', extract: 'Orion Alpha championed open telemetry.', pageFetched: true }, 'Orion Alpha'),
+        normalizeEvidence({ title: 'Orion Alpha Philanthropy', url: 'https://single.example/3', domain: 'single.example', snippet: 'Orion Alpha pledged 50 percent to science.', extract: 'Orion Alpha pledged 50 percent to science.', pageFetched: true }, 'Orion Alpha'),
+        normalizeEvidence({ title: 'Orion Alpha Profile on Wire', url: 'https://wire.example/orion', domain: 'wire.example', snippet: 'Orion Alpha stepped down in 2025.', extract: 'Orion Alpha stepped down in 2025.', pageFetched: true }, 'Orion Alpha'),
+        normalizeEvidence({ title: 'Orion Alpha Britannica', url: 'https://ref.example/orion', domain: 'ref.example', snippet: 'Orion Alpha spent six decades in instrumentation.', extract: 'Orion Alpha spent six decades in instrumentation.', pageFetched: true }, 'Orion Alpha')
+    ].filter(Boolean);
+    const diversified = rankResearchEvidence({ query: 'Orion Alpha', facets: ['Orion Alpha'] }, repeatedDomainSources, 4);
+    const singleDomainCount = diversified.filter(s => s.publisherDomain === 'single.example').length;
+    assert.ok(singleDomainCount <= 2, `Expected at most 2 entries from single.example when >=3 domains exist, got ${singleDomainCount}`);
+    assert.ok(diversified.some(s => s.publisherDomain === 'wire.example') && diversified.some(s => s.publisherDomain === 'ref.example'));
+
+    const facts = [
+        { sourceId: 1, value: 'Orion Alpha spent six decades leading Nova Labs.', quote: 'Orion Alpha spent six decades leading Nova Labs.' },
+        { sourceId: 2, value: 'Orion Alpha pledged 50 percent to public research.', quote: 'Orion Alpha pledged 50 percent to public research.' },
+        { sourceId: 3, value: 'Orion Alpha stepped down in 2025.', quote: 'Orion Alpha stepped down in 2025.' },
+        { sourceId: 4, value: 'Orion Alpha focused on open science.', quote: 'Orion Alpha focused on open science.' }
+    ];
+    const structuredProse = 'Orion Alpha spent over 60 years shaping Nova Labs before stepping down in 2025 [1, 3].\n\n### Legacy\n1. Open science leadership and focus [4].\n2. Philanthropic pledge of at least 50% [2].';
+    assert.equal(verifyFluentProseAgainstFacts(structuredProse, facts, 'Orion Alpha'), true, 'Ordered lists and word-number equivalents like six decades->60 must verify cleanly');
+
+    const grouped = formatVerifiedFactsMarkdown({ facts, gaps: [] });
+    assert.match(grouped, /^Orion Alpha spent six decades leading Nova Labs\. \[1\] Orion Alpha pledged 50 percent to public research\. \[2\]\n\n- Orion Alpha stepped down in 2025\. \[3\]/);
+
+    clearResearchModelHealth(); resetTokenBudgetState();
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({
+        choices: [{ message: { content: structuredProse }, finish_reason: 'stop' }]
+    });
+    try {
+        const exhaustedExtractionLedger = { calls: 4, maxCalls: 4, attempts: [{ stage: 'final_answer', outcome: 'success' }] };
+        const rescued = await composeFluentGroundedResponse('Orion Alpha', { facts, gaps: [] }, [], {
+            ledger: exhaustedExtractionLedger,
+            customGroqKey: 'http-fixture-groq'
+        });
+        assert.match(rescued, /### Legacy/);
+    } finally {
+        globalThis.fetch = origFetch;
+        clearResearchModelHealth(); resetTokenBudgetState();
+    }
+
+    const badgeHtml = renderSourceLogoBadge({ domain: 'indiatoday.in', title: 'Report', url: 'https://indiatoday.in/story' }, 1);
+    assert.ok(badgeHtml.includes('alt=""'), 'Citation favicon img must use empty alt so copy-paste does not embed domain names after every sentence');
+    assert.ok(badgeHtml.includes('aria-label="Source 1: Report (indiatoday.in)"'));
+});
+
 });
 

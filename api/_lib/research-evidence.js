@@ -259,9 +259,14 @@ export function rankResearchEvidence(plan, sources, limit = 8, options = {}) {
     }).sort((a, b) => b.retrievalScore - a.retrievalScore);
     const selected = [];
     const domains = new Map();
-    const add = source => {
-        if (!source || selected.some(s => s.url === source.url) || selected.length >= limit) return;
-        selected.push(source); domains.set(source.publisherDomain, (domains.get(source.publisherDomain) || 0) + 1);
+    const distinctDomains = new Set(ranked.map(s => s.publisherDomain).filter(Boolean)).size;
+    const add = (source, respectDomainCap = false) => {
+        if (!source || selected.some(s => s.url === source.url) || selected.length >= limit) return false;
+        const dom = source.publisherDomain || '';
+        if (respectDomainCap && dom && distinctDomains >= 3 && (domains.get(dom) || 0) >= 2) return false;
+        selected.push(source);
+        if (dom) domains.set(dom, (domains.get(dom) || 0) + 1);
+        return true;
     };
     // For 2..N entity comparisons, guarantee balanced per-entity coverage before filling spare slots.
     if (comparisonEntities.length >= 2) {
@@ -270,8 +275,9 @@ export function rankResearchEvidence(plan, sources, limit = 8, options = {}) {
             for (const entity of comparisonEntities) {
                 const entityNorm = normalizedText(entity);
                 const match = ranked.find(s => !selected.some(sel => sel.url === s.url)
-                    && normalizedText(`${s.title} ${evidenceText(s)}`).includes(entityNorm));
-                if (match) add(match);
+                    && normalizedText(`${s.title} ${evidenceText(s)}`).includes(entityNorm)
+                    && (distinctDomains < 3 || (domains.get(s.publisherDomain || '') || 0) < 2));
+                if (match) add(match, true);
             }
         }
     }
@@ -282,22 +288,27 @@ export function rankResearchEvidence(plan, sources, limit = 8, options = {}) {
         for (let roundIdx = 0; roundIdx < perQQuota; roundIdx++) {
             for (const subQ of subQuestions) {
                 const match = ranked.find(s => !selected.some(sel => sel.url === s.url) && assessSingleQueryRelevance(subQ, s).relevant);
-                if (match) add(match);
+                if (match) add(match, true);
             }
         }
     }
     // Preserve coverage of separate subjects/facets before filling the remaining positions.
-    for (const facet of plan.facets || []) add(ranked.find(s => !selected.some(sel => sel.url === s.url) && assessSourceRelevance(facet, s).relevant));
+    for (const facet of plan.facets || []) {
+        const match = ranked.find(s => !selected.some(sel => sel.url === s.url)
+            && assessSourceRelevance(facet, s).relevant
+            && (distinctDomains < 3 || (domains.get(s.publisherDomain || '') || 0) < 2));
+        if (match) add(match, true);
+    }
     // Ensure non-historical queries retain recent dated developments alongside static overviews.
     if (!isPastQuery && selected.length < limit) {
         const recentCutoff = nowMs - 120 * 86400000;
         const recentPicks = ranked.filter(s => !selected.some(sel => sel.url === s.url) && (s.__publishedMs >= recentCutoff || s.sourceType === 'news' || s.sourceType === 'trusted_news'));
         for (const recentPick of recentPicks.slice(0, 2)) {
-            if (selected.length < limit) add(recentPick);
+            if (selected.length < limit) add(recentPick, true);
         }
     }
-    for (const source of ranked) if ((domains.get(source.publisherDomain) || 0) < 2) add(source);
-    for (const source of ranked) add(source);
+    for (const source of ranked) add(source, true);
+    for (const source of ranked) add(source, false);
     return selected.map(({ __publishedMs: _, ...s }, i) => ({ ...s, id: i + 1 }));
 }
 

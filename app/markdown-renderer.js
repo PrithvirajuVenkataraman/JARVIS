@@ -278,7 +278,7 @@ export function renderSourceLogoBadge(source, id) {
     const favicon = escapeHtml(source?.favicon || `/api/favicon?domain=${encodeURIComponent(domain)}`);
     const fallbackSvg = getDomainMonogramSvg(domain);
 
-    return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="citation-source-logo" data-source-id="${id}" title="${title} (${domain})"><img class="citation-logo-icon" src="${favicon}" alt="${domain}" loading="lazy" ${bindUiEvent("error", function(event) { this.onerror=null;this.src=(String(fallbackSvg)); })} /></a>`;
+    return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="citation-source-logo" data-source-id="${id}" aria-label="Source ${id}: ${title} (${domain})" title="${title} (${domain})"><img class="citation-logo-icon" src="${favicon}" alt="" aria-hidden="true" loading="lazy" ${bindUiEvent("error", function(event) { this.onerror=null;this.src=(String(fallbackSvg)); })} /></a>`;
 }
 
 export function balanceDelimitersForStreaming(text = '', { streaming = true } = {}) {
@@ -659,7 +659,7 @@ export function renderMarkdown(rawText = '', options = {}) {
         return renderSourceLogoBadge(source, id);
     });
     html = html.replace(/(?<![[\w`]|<sup>)(?:\[|【)((?:f?\d+)(?:\s*,\s*f?\d+)*)(?:\]|】)(?![\](]|<\/sup>)/g, (match, idsStr) => {
-        const ids = idsStr.split(',').map(s => s.trim()).filter(Boolean);
+        const ids = [...new Set(idsStr.split(',').map(s => s.trim()).filter(Boolean))];
         return ids.map(id => {
             const source = findSourceById(sources, id);
             return renderSourceLogoBadge(source, id);
