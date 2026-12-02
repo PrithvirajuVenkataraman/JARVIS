@@ -2044,5 +2044,57 @@ test('Multi-question prompts and named-person live searches preserve all questio
     }
 });
 
+
+test('Structured public API verticals (Open-Meteo weather, CoinGecko crypto) rank at the top and preserve live telemetry without homepage crawl overwrite', async () => {
+    const { scoreSearchResult, rankSources } = await import('../api/search.js');
+    const seoBlog = {
+        title: 'Tokyo Weather Forecast Today',
+        description: 'Today forecast and Doppler radar maps for Tokyo.',
+        snippet: 'Today forecast and Doppler radar maps for Tokyo.',
+        url: 'https://weatherin.example/tokyo',
+        domain: 'weatherin.example',
+        sourceType: 'live_web'
+    };
+    const openMeteo = {
+        title: 'Current weather for Tokyo, Japan',
+        description: 'Temperature: 16.4°C | Feels like: 15.6°C | Humidity: 64%',
+        url: 'https://open-meteo.com/',
+        domain: 'open-meteo.com',
+        sourceType: 'free_weather',
+        trusted: true,
+        qualitySignals: ['free_public_api', 'weather_model']
+    };
+    const meteoScore = scoreSearchResult(openMeteo, ['weather', 'tokyo'], 'weather in Tokyo');
+    const blogScore = scoreSearchResult(seoBlog, ['weather', 'tokyo'], 'weather in Tokyo');
+    assert.ok(meteoScore > blogScore, `Expected Open-Meteo (${meteoScore}) > SEO blog (${blogScore})`);
+    const ranked = rankSources('weather in Tokyo', [seoBlog, openMeteo]);
+    assert.equal(ranked[0].domain, 'open-meteo.com');
+
+    let crawledOpenMeteoHomepage = false;
+    const out = await runResearch('What is the weather in Tokyo?', { finalOnly: true }, {
+        search: async () => [seoBlog, openMeteo],
+        extract: async url => {
+            if (url.includes('open-meteo.com')) {
+                crawledOpenMeteoHomepage = true;
+                return { url, bodyText: 'Open-Meteo is an open-source weather API documentation page.' };
+            }
+            return { url, bodyText: seoBlog.description };
+        },
+        generate: async ({ requirements, sources }) => ({
+            facts: [{
+                id: 'f1',
+                requirementId: requirements[0].id,
+                sourceId: sources.find(s => s.domain === 'open-meteo.com').id,
+                quote: openMeteo.description,
+                value: openMeteo.description
+            }],
+            gaps: []
+        })
+    });
+    assert.equal(crawledOpenMeteoHomepage, false, 'Structured public API evidence must not be overwritten by crawling API homepage HTML');
+    assert.equal(out.sources[0].domain, 'open-meteo.com');
+    assert.match(out.content, /16.4°C/);
+});
+
 });
 

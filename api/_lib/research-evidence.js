@@ -202,12 +202,15 @@ export function normalizeEvidence(source, query) {
     const snip = String(source.snippet || '').trim();
     const snippet = snip && snip.length > desc.length && snip !== source.title ? snip : (desc || snip);
     const article = String(source.fullArticleText || source.extract || '').trim();
-    const pageRead = source.pageFetched === true || source.deepCrawled === true || source.isScraped === true;
-    const body = pageRead ? article : '';
+    const isStructuredApi = ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event', 'free_sports_reference'].includes(source.sourceType)
+        || (Array.isArray(source.qualitySignals) && source.qualitySignals.includes('free_public_api'));
+    const pageRead = source.pageFetched === true || source.deepCrawled === true || source.isScraped === true || isStructuredApi;
+    const body = pageRead ? (article || (isStructuredApi ? snippet : '')) : '';
     return {
         ...source, url, domain, publisherDomain: source.publisherDomain || extractRegistrableDomain(domain),
         snippet, description: snippet, fullArticleText: body, extract: body,
-        evidenceKind: body ? 'article' : source.evidenceLevel === 'structured_claim' ? 'structured' : 'snippet',
+        evidenceLevel: isStructuredApi ? (source.evidenceLevel || 'structured_claim') : source.evidenceLevel,
+        evidenceKind: body ? (isStructuredApi ? 'structured' : 'article') : source.evidenceLevel === 'structured_claim' ? 'structured' : 'snippet',
         extractionStatus: source.extractionStatus || (body ? 'extracted' : source.accessible === false ? 'blocked' : 'not_fetched'),
         pageFetched: Boolean(body), fetchedAt: source.fetchedAt || null,
         relevance: assessSourceRelevance(query, source).score
@@ -250,8 +253,9 @@ export function rankResearchEvidence(plan, sources, limit = 8, options = {}) {
             ? (dated ? -0.45 : -0.25)
             : 0;
         const primary = s.qualitySignals?.includes('direct_primary_source') ? 0.9 : 0;
+        const structuredBoost = (s.qualitySignals?.includes('free_public_api') || s.evidenceLevel === 'structured_claim') ? 2.5 : 0;
         const isRef = s.infobox || s.sourceType === 'encyclopedia' || /wikipedia\.org|britannica\.com|\.gov(?:\.|$)/i.test(s.url) ? 0.35 : 0;
-        return { ...s, __publishedMs: published || 0, retrievalScore: (lexical[i] || 0) / max + s.relevance + (s.pageFetched ? 0.4 : 0) + primary + isRef + trust.delta / 200 + freshness + stalenessPenalty };
+        return { ...s, __publishedMs: published || 0, retrievalScore: (lexical[i] || 0) / max + s.relevance + (s.pageFetched ? 0.4 : 0) + primary + structuredBoost + isRef + trust.delta / 200 + freshness + stalenessPenalty };
     }).sort((a, b) => b.retrievalScore - a.retrievalScore);
     const selected = [];
     const domains = new Map();
@@ -304,7 +308,7 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     const focusQ = q.includes('—') ? (q.split('—').pop()?.trim() || q) : q;
     const count = focusQ.match(/\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(people|persons?|individuals?|countries|nations|animals?|species|names|items|reasons|ways|steps|things)\b/i);
     const isExplanationIntent = /\b(?:how|why|explain|describe)\b|\b(?:history|evolution|timeline|overview|summary|mechanism|process|guide|tutorial|causes?|reasons?|future|upcoming|plans?|activities|projects?|careers?|background|achievements?|developments?|updates?)\b|\b(?:tell\s+me\s+about|will\s+\w+(?:\s+\w+)?\s+do|what\s+(?:happened|does|did|will|are\s+(?:the\s+)?(?:latest|recent|upcoming|future)))\b/i.test(focusQ)
-        || (/^what\s+(?:is|are)\s+(?:an?\s+)?(?:[a-z\s'-]+[?.,!]*)$/i.test(focusQ) && !/\b(?:price|cost|population|rate|score|temperature|height|weight|depth|distance|revenue|market\s*cap|valuation|number|amount|percentage|figure|date|year)\b/i.test(focusQ));
+        || (/^what\s+(?:is|are)\s+(?:an?\s+)?(?:[a-z\s'-]+[?.,!]*)$/i.test(focusQ) && !/\b(?:price|cost|population|rate|score|temperature|weather|forecast|climate|aqi|air\s+quality|humidity|wind|stock|exchange\s+rate|height|weight|depth|distance|revenue|market\s*cap|valuation|number|amount|percentage|figure|date|year)\b/i.test(focusQ));
     const routedEntities = Array.isArray(options.entities) ? options.entities : [];
     const matchingPersonEntity = routedEntities.find(e => e?.type === 'person' && e.name
         && researchTerms(e.name).some(t => researchTerms(q).includes(t)));
@@ -383,7 +387,7 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
             && !(isExplanationIntent && !count && !isRole && !isEntityLookup && /\b(?:future|upcoming|plans?|activities|projects?|careers?|tell\s+me|what\s+(?:does|did|will))\b/i.test(focusQ));
         const date = /\bwhen\b|\b(?:what|which)\s+(?:is\s+the\s+)?(?:date|year)|\b(?:release|birth|publication|election|founding|launch|start|end)?\s*dates?\b/i.test(focusQ);
         const value = !isExplanationIntent && (/\bhow (?:many|much|old|long|far|fast|large|big|tall|deep|wide)\b/i.test(focusQ)
-            || /\b(?:what(?:'s| is)?|current|latest)?\s*(?:the\s+)?(?:price|cost|population|rate|score|temperature|gdp|net\s*worth|height|weight|depth|distance|revenue|market\s*cap|valuation|inflation)\b/i.test(focusQ)
+            || /\b(?:what(?:'s| is)?|current|latest)?\s*(?:the\s+)?(?:price|cost|population|rate|score|temperature|weather|forecast|aqi|air\s+quality|humidity|wind|exchange\s+rate|gdp|net\s*worth|height|weight|depth|distance|revenue|market\s*cap|valuation|inflation)\b/i.test(focusQ)
             || /\b(?:what(?:'s| is)?|current|latest)\s+(?:the\s+)?value\b/i.test(focusQ));
         if (names) {
             const description = isRole

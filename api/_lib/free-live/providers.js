@@ -369,9 +369,11 @@ export async function searchSearXNGRacer(query, options = {}) {
     const rawQ = String(query || '').trim();
     if (!rawQ) return [];
     const limit = clampInt(options.limit, 8, 1, 20);
-    const timeoutMs = Math.min(options.timeoutMs || 2000, 2400);
     const dateFilter = resolveDateFilter(options, rawQ);
     const configuredUrl = String(process.env.SEARXNG_URL || process.env.SEARX_URL || '').trim().replace(/\/+$/, '');
+    const timeoutMs = configuredUrl
+        ? Math.min(options.timeoutMs || 2000, 2400)
+        : Math.min(options.timeoutMs || 1400, 1400);
     const endpoints = configuredUrl 
         ? [configuredUrl.endsWith('/search') ? configuredUrl : `${configuredUrl}/search`]
         : (Array.isArray(options.endpoints) && options.endpoints.length > 0 ? options.endpoints : VERIFIED_SEARXNG_POOL);

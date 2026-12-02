@@ -7,7 +7,7 @@ import { classifyFreeLiveIntent, routeMessage } from './_lib/latest/router.js';
 import { routeWithLlm, isLlmRouterEnabled } from './_lib/llm-router.js';
 import { searchItems } from './_lib/latest/latest-cache.js';
 import { ingestLatestSources } from './_lib/latest/latest-ingest.js';
-import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGJson, searchSearXNGRacer, searchYahooFinanceQuotes, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather } from './_lib/free-live/providers.js';
+import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGJson, searchSearXNGRacer, searchYahooFinanceQuotes, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
@@ -552,6 +552,12 @@ export async function searchResearchSources(query, options = {}) {
         else if (verticalCategory === 'history') generalProviders.push(['history_vertical', searchHistoryAndReference]);
         else if (verticalCategory === 'transportation_itineraries') generalProviders.push(['itinerary_vertical', searchTransportAndItineraries]);
         else if (verticalCategory === 'weather') generalProviders.push(['weather_vertical', async (q, cfg) => (await searchWeather(q, { ...cfg, ...slotOptions }))?.results || []]);
+        else if (verticalCategory === 'crypto') {
+            generalProviders.push(['crypto_vertical', async (q, cfg) => (await searchCrypto(q, { ...cfg, ...slotOptions }))?.results || []]);
+            generalProviders.push(['finance_vertical', async (q, cfg) => (await searchYahooFinanceQuotes(q, cfg))?.results || []]);
+        } else if (verticalCategory === 'sports') generalProviders.push(['sports_vertical', searchSports]);
+        else if (verticalCategory === 'disasters') generalProviders.push(['disasters_vertical', searchDisasters]);
+        else if (verticalCategory === 'tourism_food_places') generalProviders.push(['places_vertical', searchTourismFoodPlaces]);
         await stage(generalProviders, query, Math.max(100, Math.floor(timeoutMs * 0.65)), 'general_search');
         const direct = relevant().filter(item => !isGoogleNewsWrapper(item.url) && !/wikipedia\.org|wikidata\.org/i.test(item.url));
         const docs = isTechnicalDocumentationQuery(options.originalQuery || query);
@@ -5636,7 +5642,10 @@ export function scoreSearchResult(item, terms, query = '') {
     const description = String(item?.description || '').toLowerCase();
     const domain = String(item?.domain || '').toLowerCase();
     let score = 0;
-    if (item?.evidenceLevel === 'structured_claim') score += 45;
+    const isStructuredPublicApi = ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event', 'free_sports_reference'].includes(item?.sourceType)
+        || (Array.isArray(item?.qualitySignals) && item.qualitySignals.includes('free_public_api'));
+    if (isStructuredPublicApi) score += 95;
+    else if (item?.evidenceLevel === 'structured_claim') score += 45;
     if (item?.sourceType === 'official_source') score += 30;
     if (item?.sourceType === 'live_web') score += 20;
     if (item?.trusted) score += 12;
@@ -5646,7 +5655,8 @@ export function scoreSearchResult(item, terms, query = '') {
     if (item?.sourceType === 'community_discussion') score -= 6;
     if (item?.sourceType === 'reference_lookup') score -= 12;
     if (item?.sourceType === 'archive_lookup') score -= 16;
-    const hasSubstantiveSnippet = Boolean(item?.snippet && item.snippet !== item.title && item.snippet.length >= 60);
+    const effectiveSnippet = String(item?.snippet || item?.description || '').trim();
+    const hasSubstantiveSnippet = Boolean(effectiveSnippet && effectiveSnippet !== item.title && (effectiveSnippet.length >= 60 || isStructuredPublicApi));
     const hasSubstantiveFull = Boolean(item?.fullArticleText && item.fullArticleText.length >= 80);
     if (hasSubstantiveFull) score += 20;
     else if (hasSubstantiveSnippet) score += 10;
