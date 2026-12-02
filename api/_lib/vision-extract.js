@@ -1,4 +1,4 @@
-import { fetchWithLifecycle as fetch } from './request-lifecycle.js';
+import { fetchWithLifecycle as fetch, allowGenerationAttempts } from './request-lifecycle.js';
 import { normalizeGeminiGenerationConfig, visionFailurePayload } from './model-failure.js';
 const PROVIDER_TIMEOUT_MS = 28_000;
 const GEMINI_API_VERSIONS = ['v1beta', 'v1'];
@@ -270,6 +270,7 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
 }
 
 async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mimeType, imageBase64, allowCompatibilityRetry, retryOnNonAuthFailure = false, timeoutMs = PROVIDER_TIMEOUT_MS, failures }) {
+    try { allowGenerationAttempts(10); } catch (_) {}
     const modelFallbacks = filterAvailableExtractModels('gemini', [String(configuredModel || '').trim(), ...GEMINI_MODEL_FALLBACKS]);
     const maxModels = modelFallbacks.length;
     const deadlineAt = Date.now() + Math.max(8000, Math.min(Number(timeoutMs) || PROVIDER_TIMEOUT_MS, 38_000));
@@ -291,7 +292,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                     }
                 }
                 const remaining = Math.max(4000, deadlineAt - Date.now());
-                const makeReq = (gc) => fetchWithTimeout(
+                const makeReq = (gc, compatRetry = false) => fetchWithTimeout(
                     `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
                     {
                         method: 'POST',
@@ -304,7 +305,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                                     { inlineData: { mimeType, data: imageBase64 } }
                                 ]
                             }],
-                            generationConfig: normalizeGeminiGenerationConfig(model, { ...gc })
+                            generationConfig: compatRetry ? { ...gc } : normalizeGeminiGenerationConfig(model, { ...gc })
                         })
                     }
                 );
@@ -313,7 +314,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                     const fallbackGc = { ...genConfig };
                     delete fallbackGc.mediaResolution;
                     delete fallbackGc.thinkingConfig;
-                    response = await makeReq(fallbackGc);
+                    response = await makeReq(fallbackGc, true);
                 }
                 if (response.status === 404 || response.status === 410) {
                     failures.push({ status: response.status });

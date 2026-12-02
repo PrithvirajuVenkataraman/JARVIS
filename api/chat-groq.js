@@ -1082,7 +1082,9 @@ async function handler(req, res) {
                     requestId,
                     message: effectiveMessage,
                     grounding,
-                    preferences
+                    preferences,
+                    customGroqKey,
+                    customGeminiKey
                 });
             }
             const hadForcedWebMode = req.body?.webMode === 'force' || req.body?.isWebForced === true || preferences?.webMode === 'force' || /^\/(?:search|live|web)\b/i.test(routingMessage);
@@ -2460,7 +2462,7 @@ async function handler(req, res) {
             writeSse(res, 'done', {
                 success: true,
                 requestId,
-                intent: 'casual_chat',
+                intent: intent || 'chat',
                 response: finalText,
                 selfCritique: streamCritiqueMetadata || undefined,
                 entity: visualData?.entity || null,
@@ -2586,7 +2588,7 @@ async function handler(req, res) {
         ].filter(Boolean).join('\n');
 
         const lengthPolicy = { instruction: 'Keep the verification report concise and complete.', maxTokens: 4000, temperature: 0.2 };
-        const modelResult = await runModelWithFallback(verificationPrompt, lengthPolicy);
+        const modelResult = await runModelWithFallback(verificationPrompt, lengthPolicy, options?.preferences?.selectedModel || null, undefined, { customGroqKey: options?.customGroqKey, customGeminiKey: options?.customGeminiKey, effectiveMessage: originalRequest });
         let finalParsed = modelResult.ok
             ? normalizeAssistantResponseStyle(modelResult.parsedResponse)
             : {
@@ -2919,7 +2921,7 @@ async function handler(req, res) {
 
     async function classifySafetyWithGroq(message, options = {}) {
         if (options?.isInternalSummary) return { blocked: false };
-        const groqApiKey = process.env.GROQ_API_KEY || process.env.GROQ_KEY;
+        const groqApiKey = getAllGroqApiKeys(options?.customGroqKey)[0];
         if (!groqApiKey) return { blocked: false };
 
         const model = String(process.env.GROQ_SAFETY_MODEL || 'openai/safety-gpt-oss-20b').trim();
@@ -2936,7 +2938,7 @@ async function handler(req, res) {
 
         try {
             const response = await fetchModelWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
-                jarvisBudget: { purpose: 'critic', complexity: 'instant', responseRequirements: { targetOutputTokens: maxTokens, minOutputTokens: 64, reasoningEffort: 'low' } },
+                jarvisBudget: { purpose: 'critic', complexity: 'instant', responseRequirements: { targetOutputTokens: 300, minOutputTokens: 64, reasoningEffort: 'low' } },
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -3211,6 +3213,7 @@ async function handler(req, res) {
             if (hasImages && hasExtractedImageText) {
                 providerLimits.groq = Math.max(providerLimits.groq, 2);
                 attemptsRemaining = Math.max(attemptsRemaining, 2);
+                allowGenerationAttempts(providerCalls.groq + providerCalls.gemini + attemptsRemaining);
             }
 
             noteAnswerCandidates('groq', groqCandidates);
@@ -3550,7 +3553,11 @@ async function handler(req, res) {
                 : orderQualityCandidates(groqTextCandidates, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel))
                 .filter(model => !options.continuationOf || model === options.continuationOf.model);
             if (hasImages && hasExtractedImageText) {
+            const streamGroqExtraAttempts = (hasImages && hasExtractedImageText) ? 2 : 0;
+            if (streamGroqExtraAttempts) {
                 attemptsRemaining = Math.max(attemptsRemaining, 2);
+                allowGenerationAttempts(attemptsRemaining + 3);
+            }
             }
 
             let groqAttempts = 0;
@@ -5867,7 +5874,7 @@ async function handler(req, res) {
     }
 
     async function runSingleQualityModel(prompt, maxTokens, timeoutMs, options = {}) {
-        const groqApiKey = String(options?.customGroqKey || '').trim() || process.env.GROQ_API_KEY || process.env.GROQ_KEY;
+        const groqApiKey = getAllGroqApiKeys(options?.customGroqKey || customGroqKey)[0];
         if (groqApiKey) {
             const model = String(process.env.GROQ_QUALITY_MODEL || 'openai/gpt-oss-120b').trim();
             const response = await fetchModelWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
@@ -5889,7 +5896,7 @@ async function handler(req, res) {
             return String(data?.choices?.[0]?.message?.content || '').trim();
         }
 
-        const geminiApiKey = String(options?.customGeminiKey || '').trim() || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+        const geminiApiKey = String(options?.customGeminiKey || customGeminiKey || '').trim() || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
         if (!geminiApiKey) return '';
         const model = String(process.env.GEMINI_QUALITY_MODEL || 'gemini-3.5-flash-lite').trim();
         const response = await fetchModelWithTimeout(

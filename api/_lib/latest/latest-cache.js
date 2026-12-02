@@ -69,8 +69,8 @@ function scoreItem(item, terms) {
 }
 
 function trimCache() {
-    const sorted = getItems({ limit: MAX_ITEMS + 1 });
-    if (sorted.length <= MAX_ITEMS) return;
+    if (ITEMS.size <= MAX_ITEMS) return;
+    const sorted = [...ITEMS.values()].sort((a, b) => toTime(b.publishedAt) - toTime(a.publishedAt));
     ITEMS.clear();
     for (const item of sorted.slice(0, MAX_ITEMS)) {
         ITEMS.set(item.url, item);

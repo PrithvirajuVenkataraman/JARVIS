@@ -11388,7 +11388,13 @@ body:not(.dark) .jarvis-visual-step-detail {
 /* Shared interaction rules: preserve compact icons with generous touch hit areas. */
 [hidden] { display: none !important; }
 :where(button, a, input, textarea, select):focus-visible { outline: 2px solid #7dd3fc; outline-offset: 3px; }
-#send-message-btn { position: relative; width:44px; height:44px; min-width:44px; min-height:44px; background:transparent; border:0; }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.65; transform: scale(0.95); } }
+body #input-bar-inner #send-message-btn,
+body #input-bar-inner #send-message-btn:disabled,
+body #input-bar-inner #send-message-btn:not(:disabled),
+body #input-bar-inner #send-message-btn.is-send-ready,
+body #input-bar-inner #send-message-btn.composer-send-stop { position: relative; width:44px; height:44px; min-width:44px; min-height:44px; background:transparent; border:0; }
 #send-message-btn::before { content:''; position:absolute; inset:6px; border-radius:50%; background:#27272a; }
 #send-message-btn.is-send-ready::before, #send-message-btn.composer-send-stop::before { background:#fff; }
 #send-message-btn > * { position:relative; z-index:1; }

@@ -4,7 +4,10 @@ export function shouldAttachPaste(text) { return text.length >= 8000 || text.spl
 
 function recover(text) {
     const input = document.getElementById('text-input');
-    input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+    if (!input) return;
+    const start = Number.isFinite(input.selectionStart) ? input.selectionStart : input.value.length;
+    const end = Number.isFinite(input.selectionEnd) ? input.selectionEnd : start;
+    input.setRangeText(text, start, end, 'end');
     window.handleComposerInput?.(); input.focus();
 }
 

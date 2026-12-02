@@ -1,4 +1,4 @@
-import { fetchWithLifecycle as fetch } from './request-lifecycle.js';
+import { fetchWithLifecycle as fetch, allowGenerationAttempts } from './request-lifecycle.js';
 import { extractTextFromImage, extractDocumentWithGemini } from './vision-extract.js';
 import { parseDocumentWithLlamaParse, isLlamaParseSupportedDocument, resolveLlamaCloudApiKey } from './llama-parse.js';
 import { parseDocumentSections } from '../../app/document-rag.js';
@@ -684,6 +684,7 @@ async function extractPdfTextServer(buffer) {
         verbosity: 0
     });
     const pdf = await loadingTask.promise;
+    try {
     const totalPages = Number(pdf.numPages || 0);
     const pageBlocks = [];
     const rawPageTexts = [];
@@ -752,6 +753,10 @@ async function extractPdfTextServer(buffer) {
         imagePages,
         sparseImagePages
     };
+    } finally {
+        await pdf?.destroy?.().catch(() => {});
+        await loadingTask?.destroy?.().catch(() => {});
+    }
 }
 
 async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'application/pdf', filename = 'document.pdf', customKeys = null }) {
@@ -803,6 +808,7 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
             return { ok: false, text: '', method: 'gemini_files_api', error: `Files API upload HTTP ${uploadRes.status}` };
         }
 
+        try { allowGenerationAttempts(10); } catch (_) {}
         let lastGenStatus = 0;
         for (const model of candidateModels) {
             const genRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
@@ -1014,6 +1020,7 @@ function collectSupportedEmbeddedImages(entries = [], prefix = 'embedded') {
 
 async function ocrEmbeddedImages(images = [], parentName = 'document', customKeys = null) {
     if (!images.length) return [];
+    try { allowGenerationAttempts(10); } catch (_) {}
     const results = [];
     for (let i = 0; i < images.length && i < 4; i++) {
         const img = images[i];

@@ -1,4 +1,5 @@
 function showHelpModal() {
+            document.getElementById('help-modal')?.remove();
             window.__helpModalReturnFocus = document.activeElement;
             window.__currentSettingsView = 'main';
             currentSettingsView = 'main';
@@ -920,7 +921,7 @@ function showHelpModal() {
                 </div>
             `;
 
-            document.querySelector('.page-shell')?.setAttribute('aria-hidden', 'true');
+            (document.querySelector('#app-root') || document.querySelector('.page-shell'))?.setAttribute('aria-hidden', 'true');
             document.body.appendChild(modal); 
             window.JarvisSettings?.mount(modal);
             if (typeof refreshPrivacyDataSummary === 'function') refreshPrivacyDataSummary();

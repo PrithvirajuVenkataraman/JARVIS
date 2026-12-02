@@ -90,12 +90,13 @@ export async function exportTraceSpan({
             if (otelEndpoint) {
                 const url = otelEndpoint.endsWith('/') ? `${otelEndpoint}v1/traces` : `${otelEndpoint}/v1/traces`;
                 const headers = parseHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS);
-                await fetch(url, {
+                const otelRes = await fetch(url, {
                     method: 'POST',
                     headers,
                     body: JSON.stringify({ resourceSpans: [{ span: spanPayload }] }),
                     signal: AbortSignal.timeout(2500)
-                }).catch(() => {});
+                });
+                if (!otelRes?.ok) exportFailureCount++;
             }
 
             // 2. Langfuse endpoint
@@ -105,7 +106,7 @@ export async function exportTraceSpan({
                 const baseUrl = process.env.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com';
                 const url = `${baseUrl.replace(/\/+$/, '')}/api/public/ingestion`;
                 const authHeader = 'Basic ' + Buffer.from(`${langfuseKey}:${langfuseSecret}`).toString('base64');
-                await fetch(url, {
+                const langfuseRes = await fetch(url, {
                     method: 'POST',
                     headers: {
                         'Authorization': authHeader,
@@ -131,7 +132,8 @@ export async function exportTraceSpan({
                         ]
                     }),
                     signal: AbortSignal.timeout(2500)
-                }).catch(() => {});
+                });
+                if (!langfuseRes?.ok) exportFailureCount++;
             }
         } catch (_) {
             exportFailureCount++;
@@ -173,7 +175,7 @@ export async function exportFeedbackScore({
             const baseUrl = process.env.LANGFUSE_BASE_URL || 'https://cloud.langfuse.com';
             const url = `${baseUrl.replace(/\/+$/, '')}/api/public/scores`;
             const authHeader = 'Basic ' + Buffer.from(`${langfuseKey}:${langfuseSecret}`).toString('base64');
-            await fetch(url, {
+            const scoreRes = await fetch(url, {
                 method: 'POST',
                 headers: {
                     'Authorization': authHeader,
@@ -186,7 +188,8 @@ export async function exportFeedbackScore({
                     comment: feedbackPayload.tags.join(', ') + (feedbackPayload.comment ? ` - ${feedbackPayload.comment}` : '')
                 }),
                 signal: AbortSignal.timeout(2500)
-            }).catch(() => {});
+            });
+            if (!scoreRes?.ok) exportFailureCount++;
         }
     } catch (_) {
         exportFailureCount++;

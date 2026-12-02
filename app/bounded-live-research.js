@@ -268,13 +268,13 @@ export function getDomainFromUrl(url) {
 
 export function cleanTextSnippet(text) {
     return String(text || '')
-        .replace(/<[^>]+>/g, ' ')
         .replace(/&nbsp;/gi, ' ')
         .replace(/&amp;/gi, '&')
         .replace(/&quot;/gi, '"')
         .replace(/&#39;/g, "'")
         .replace(/&lt;/gi, '<')
         .replace(/&gt;/gi, '>')
+        .replace(/<[^>]+>/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -1065,15 +1065,20 @@ export function renderOrUpdateSourcesCarousel(rowElement, sources = []) {
         const domain = s.domain || 'web';
         const title = s.title || domain;
         const favicon = s.favicon || `/api/favicon?domain=${encodeURIComponent(domain)}`;
-        const url = s.url || '#';
+        const url = /^https?:\/\//i.test(String(s.url || '')) ? String(s.url) : '#';
+        const safeDomain = escapeHtmlText(domain);
+        const safeTitle = escapeHtmlText(title);
+        const safeFavicon = escapeHtmlText(favicon);
+        const safeUrl = escapeHtmlText(url);
+        const safeId = escapeHtmlText(String(s.id ?? ''));
         return `
-            <a href="${url}" target="_blank" rel="noopener noreferrer" class="source-card-pill" data-source-id="${s.id}" title="${title}">
-                <img class="source-card-favicon" src="${favicon}" alt="" loading="lazy" ${bindUiEvent("error", function(event) { this.style.display='none' })} />
+            <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="source-card-pill" data-source-id="${safeId}" title="${safeTitle}">
+                <img class="source-card-favicon" src="${safeFavicon}" alt="" loading="lazy" ${bindUiEvent("error", function(event) { this.style.display='none' })} />
                 <div class="source-card-info">
-                    <span class="source-card-domain">${domain}</span>
-                    <span class="source-card-title">${title}</span>
+                    <span class="source-card-domain">${safeDomain}</span>
+                    <span class="source-card-title">${safeTitle}</span>
                 </div>
-                <span class="source-card-badge">${s.id}</span>
+                <span class="source-card-badge">${safeId}</span>
             </a>
         `;
     }).join('');
@@ -1122,7 +1127,8 @@ export function renderOrUpdateSourcesCarousel(rowElement, sources = []) {
  */
 export function highlightSourceCard(sourceId, container = document) {
     if (!sourceId) return;
-    const cards = container.querySelectorAll(`.source-card-pill[data-source-id="${sourceId}"]`);
+    const escapedId = globalThis.CSS?.escape ? globalThis.CSS.escape(String(sourceId)) : String(sourceId).replace(/["\\]/g, '\\$&');
+    const cards = container.querySelectorAll(`.source-card-pill[data-source-id="${escapedId}"]`);
     cards.forEach(card => {
         card.classList.add('is-highlighted');
         try {
@@ -1289,7 +1295,7 @@ export function renderRelatedQuestionsTray(rowElement, questions = [], onSelect 
 
     const pillsHtml = questions.map((q, idx) => {
         const text = String(q || '').trim();
-        const escaped = cleanTextSnippet(text);
+        const escaped = escapeHtmlText(cleanTextSnippet(text));
         return `
             <button type="button" class="related-question-pill" data-question-idx="${idx}">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
@@ -1311,16 +1317,21 @@ export function renderRelatedQuestionsTray(rowElement, questions = [], onSelect 
     `;
 
     // Secure event delegation to completely eliminate inline onclick quote-escaping syntax errors
-    if (typeof slot.addEventListener === 'function') {
+    slot._latestQuestions = questions;
+    slot._latestOnSelect = onSelect;
+    if (typeof slot.addEventListener === 'function' && !slot.dataset?.relatedClickBound) {
+        if (slot.dataset) slot.dataset.relatedClickBound = '1';
         slot.addEventListener('click', (e) => {
             const btn = e.target?.closest?.('.related-question-pill');
             if (!btn) return;
             e.preventDefault();
             const idx = Number(btn.getAttribute('data-question-idx'));
-            const question = questions[idx] || btn.querySelector('span')?.textContent?.trim();
+            const activeQuestions = slot._latestQuestions || questions;
+            const activeOnSelect = slot._latestOnSelect || onSelect;
+            const question = activeQuestions[idx] || btn.querySelector('span')?.textContent?.trim();
             if (!question) return;
-            if (typeof onSelect === 'function') {
-                onSelect(question);
+            if (typeof activeOnSelect === 'function') {
+                activeOnSelect(question);
             } else {
                 window.JarvisLiveResearch?.askRelatedQuestion?.(question);
             }

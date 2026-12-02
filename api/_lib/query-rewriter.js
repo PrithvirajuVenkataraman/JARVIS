@@ -489,7 +489,8 @@ export async function rewriteSearchPrompt(rawQuery, options = {}) {
         };
     }
 
-    const groqKey = options.customGroqKey || process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || '';
+    const rawGroqKeys = String(options.customGroqKey || process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || '').trim();
+    const groqKey = rawGroqKeys.split(/[\s,]+/).find(Boolean) || '';
     const geminiKey = options.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
     const deterministicIntent = classifySearchIntent(query, options.contextTurns);
 

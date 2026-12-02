@@ -397,6 +397,20 @@ export function scanDlp(text, options = {}) {
 
     // Phase C: Masking and Transformation
     let sanitizedText = rawText;
+    const maskMatchInRaw = (text, normalizedMatch, placeholder) => {
+        if (!text || !normalizedMatch) return text;
+        if (text.includes(normalizedMatch)) return text.split(normalizedMatch).join(placeholder);
+        const zw = '[\\u200B-\\u200D\\uFEFF\\u202A-\\u202E\\u2066-\\u2069]*';
+        const pat = [...normalizedMatch].map(ch => {
+            const code = ch.charCodeAt(0);
+            const esc = ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            if (code >= 0x21 && code <= 0x7E) {
+                return `(?:${esc}|${String.fromCharCode(code + 0xFEE0)})`;
+            }
+            return esc;
+        }).join(zw);
+        try { return text.replace(new RegExp(pat, 'g'), placeholder); } catch { return text; }
+    };
     const context = options.context || {};
     const placeholderToRaw = context.placeholderToRaw || new Map();
     const rawToPlaceholder = context.rawToPlaceholder || new Map();
@@ -422,7 +436,7 @@ export function scanDlp(text, options = {}) {
                 placeholderToRaw.set(placeholder, rawVal);
             }
             // Idempotent replace: replace all exact matches of the raw value
-            sanitizedText = sanitizedText.split(rawVal).join(placeholder);
+            sanitizedText = maskMatchInRaw(sanitizedText, rawVal, placeholder);
         }
     }
 
@@ -439,7 +453,7 @@ export function scanDlp(text, options = {}) {
                 placeholderToRaw.set(placeholder, rawVal);
             }
             // Idempotent replace: replace all exact matches of the raw value
-            sanitizedText = sanitizedText.split(rawVal).join(placeholder);
+            sanitizedText = maskMatchInRaw(sanitizedText, rawVal, placeholder);
         }
     }
 

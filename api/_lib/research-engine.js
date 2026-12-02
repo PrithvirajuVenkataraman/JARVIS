@@ -769,20 +769,21 @@ function sanitizeKvSearchResults(results = []) {
 }
 
 // Only public retrieval is cached: no personal history, credentials, generated answer, or stale live claims.
-export async function cachedResearchSearch(query, options, search) {
+export async function cachedResearchSearch(query, options = {}, search) {
+    const safeOptions = options && typeof options === 'object' ? options : {};
     const cleanQuery = clean(query);
-    const key = createHash('sha256').update(cleanQuery.toLowerCase()).digest('hex');
+    const key = createHash('sha256').update(`${cleanQuery.toLowerCase()}|retrieval:${Boolean(safeOptions.retrievalOnly)}`).digest('hex');
     const ttl = /\b(today|latest|current|news|price|weather|score|now|yesterday)\b/i.test(cleanQuery) ? 60000 : 300000;
-    const bypassCache = options?.skipCache === true || options?.forceLive === true;
+    const bypassCache = safeOptions.skipCache === true || safeOptions.forceLive === true;
     if (!bypassCache) {
         const entry = cache.get(key);
         if (entry && Date.now() < entry.expiresAt) return structuredClone(entry.results);
     }
-    if (options.signal?.aborted) return [];
+    if (safeOptions.signal?.aborted) return [];
     let work = !bypassCache ? inFlight.get(key) : null;
     if (!work) {
-        const scope = researchTimeoutSignal(options.timeoutMs || RESEARCH_LIMITS.PROVIDER_MS);
-        const kvKey = buildCacheKey('research_search', cleanQuery, { retrievalOnly: Boolean(options?.retrievalOnly) });
+        const scope = researchTimeoutSignal(safeOptions.timeoutMs || RESEARCH_LIMITS.PROVIDER_MS);
+        const kvKey = buildCacheKey('research_search', cleanQuery, { retrievalOnly: Boolean(safeOptions.retrievalOnly) });
         const kvEnabled = !bypassCache && getKvConfig().enabled;
         work = { scope, users: 0, promise: null };
         work.promise = Promise.resolve().then(async () => {
@@ -795,7 +796,7 @@ export async function cachedResearchSearch(query, options, search) {
                     return cachedResults;
                 }
             }
-            const results = await search(query, { ...options, signal: scope.signal });
+            const results = await search(query, { ...safeOptions, signal: scope.signal });
             if (results?.length && !scope.signal.aborted && !bypassCache) {
                 if (cache.size >= 200) cache.delete(cache.keys().next().value);
                 cache.set(key, { results: structuredClone(results), expiresAt: Date.now() + ttl });
@@ -815,11 +816,11 @@ export async function cachedResearchSearch(query, options, search) {
     try {
         const cancelled = new Promise(resolve => {
             abort = () => resolve([]);
-            options.signal?.addEventListener('abort', abort, { once: true });
+            safeOptions.signal?.addEventListener('abort', abort, { once: true });
         });
         return structuredClone(await Promise.race([work.promise, cancelled]));
     } finally {
-        options.signal?.removeEventListener('abort', abort);
+        safeOptions.signal?.removeEventListener('abort', abort);
         if (--work.users === 0) work.scope.abort();
     }
 }

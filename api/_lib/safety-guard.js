@@ -249,10 +249,16 @@ export function filterSearchResultsSafety(results = []) {
         if (!titleCheck.safe) continue;
         const snippetCheck = sanitizeRetrievedSnippetSafety(item.snippet || item.description || item.content || '');
         if (!snippetCheck.safe) continue;
+        const descriptionCheck = item.description ? sanitizeRetrievedSnippetSafety(item.description) : { safe: true, text: '' };
+        if (!descriptionCheck.safe) continue;
+        const contentCheck = item.content ? sanitizeRetrievedSnippetSafety(item.content) : { safe: true, text: '' };
+        if (!contentCheck.safe) continue;
         safeList.push({
             ...item,
             ...(item.title ? { title: titleCheck.text } : {}),
-            ...(item.snippet ? { snippet: snippetCheck.text } : {})
+            ...(item.snippet ? { snippet: snippetCheck.text } : {}),
+            ...(item.description ? { description: descriptionCheck.text } : {}),
+            ...(item.content ? { content: contentCheck.text } : {})
         });
     }
     return safeList;

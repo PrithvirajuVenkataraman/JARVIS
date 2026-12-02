@@ -43,8 +43,10 @@ export function createDictationController(options) {
     function releaseMicrophone(s) {
         s.unwatch?.();
         s.unwatch = null;
+        const hadStream = Boolean(s.stream);
         s.stream?.getTracks().forEach(track => track.stop());
         s.stream = null;
+        if (hadStream && (active === s || !active)) options.onCaptureStream?.(null);
     }
     function detach(s, abort = false) {
         const rec = s.recognition;
@@ -143,7 +145,7 @@ export function createDictationController(options) {
             const rec = new Recognition();
             s.recognition = rec;
             rec.lang = s.language; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
-            rec.onstart = () => { if (live(s) && !s.stopped) { s.phase = 'listening'; emitState(); } };
+            rec.onstart = () => { if (live(s) && !s.stopped) { s.phase = 'listening'; s.nativeStartedAt = Date.now(); emitState(); } };
             rec.onresult = event => {
                 if (!live(s)) return;
                 clearTimeout(s.inactivityTimer);
@@ -161,16 +163,18 @@ export function createDictationController(options) {
                 if (!live(s)) return;
                 if (s.stopped) { settle(s); return; }
                 detach(s);
+                const shortFailure = !s.nativeText && (!s.nativeStartedAt || (Date.now() - s.nativeStartedAt) < 900);
                 if (s.nativeText) {
                     s.earlierText = [s.earlierText, s.nativeText].filter(Boolean).join(' ');
                     s.nativeText = '';
                     s.results = [];
                     s.nativeRestarts = 0;
                 }
-                if (++s.nativeRestarts > 2 && globalThis.MediaRecorder && acquireMicrophone) {
+                if (shortFailure && ++s.nativeRestarts > 2 && globalThis.MediaRecorder && acquireMicrophone) {
                     void startRecorder(s);
                 } else {
-                    const delay = Math.min(1600, 200 * 2 ** Math.min(3, s.nativeRestarts - 1));
+                    if (!shortFailure) s.nativeRestarts = 0;
+                    const delay = Math.min(1600, 200 * 2 ** Math.min(3, Math.max(0, s.nativeRestarts - 1)));
                     s.restartTimer = setTimeout(() => startNative(s), delay);
                 }
             };
@@ -189,8 +193,12 @@ export function createDictationController(options) {
                 }
             };
             const track = s.stream?.getAudioTracks().find(item => item.readyState === 'live');
-            if (track) rec.start(track);
-            else rec.start();
+            if (track) {
+                try { rec.start(track); }
+                catch { rec.start(); }
+            } else {
+                rec.start();
+            }
         } catch {
             if (globalThis.MediaRecorder) void startRecorder(s);
             else fail(s, 'Voice input is unavailable in this browser.');

@@ -21,6 +21,9 @@ export function installComposerAccessibility() {
         if (active !== null) completionStatus = event.detail?.status;
     });
     if (typeof send === 'function') window.sendTextInput = async (...args) => {
+        if (window.JarvisSpeechInput?.getState?.()?.submissionPending) {
+            return await send(...args);
+        }
         const id = ++sequence;
         active = id; sawAnswer = false; completionStatus = '';
         window.JarvisPerformance.startTurn(id);
@@ -46,5 +49,5 @@ export function installComposerAccessibility() {
             sawAnswer = true;
             window.JarvisPerformance.markTurn(active, 'first-visible-answer');
         }
-    }).observe(document.getElementById('chat-messages') || document.body, { subtree: true, childList: true });
+    }).observe(document.getElementById('chat-container') || document.getElementById('chat-messages') || document.body, { subtree: true, childList: true });
 }

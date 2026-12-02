@@ -389,3 +389,90 @@ test('a transcription timeout cancels queued Send and releases all capture resou
         assert.equal(env.tracks.every(item => item.track.readyState === 'ended'), true);
     } finally { controller.stop({ cancelled: true }); }
 }));
+
+
+test('VTT waveform animates smoothly with byte-sample fallback, silent sink, and native track retry', async () => {
+    const { createDictationWaveform, createWaveformPath } = await import('../app/dictation-waveform.js');
+
+    // Rolling waveform bars decay gracefully on brief pauses instead of instant wipe
+    const wavePath = createWaveformPath();
+    const activeSvg = wavePath(0.6);
+    assert.ok(activeSvg.includes('V'), 'Expected vertical bars when voice level > 0');
+    const pausedSvg = wavePath(0);
+    assert.ok(pausedSvg.includes('V'), 'Expected trailing bars to linger smoothly on brief syllable pause');
+
+    // createDictationWaveform works even with prefers-reduced-motion, suspended->running AudioContext, and getByteTimeDomainData fallback
+    const savedGlobals = {
+        matchMedia: globalThis.matchMedia,
+        AudioContext: globalThis.AudioContext,
+        requestAnimationFrame: globalThis.requestAnimationFrame,
+        cancelAnimationFrame: globalThis.cancelAnimationFrame
+    };
+    const pathAttrs = [];
+    const mockPath = { setAttribute: (k, v) => { if (k === 'd') pathAttrs.push(v); } };
+    let sinkConnected = false;
+    let stateChangeCb = null;
+    class MockAudioContext {
+        constructor() { this.state = 'suspended'; this.destination = {}; }
+        createMediaStreamSource() { return { connect: () => {}, disconnect: () => {} }; }
+        createAnalyser() {
+            return {
+                fftSize: 1024,
+                connect: () => {},
+                disconnect: () => {},
+                getByteTimeDomainData: (arr) => { for (let i = 0; i < arr.length; i++) arr[i] = (i % 2 === 0) ? 200 : 56; }
+            };
+        }
+        createGain() { return { gain: { value: 1 }, connect: () => { sinkConnected = true; }, disconnect: () => {} }; }
+        addEventListener(ev, cb) { if (ev === 'statechange') stateChangeCb = cb; }
+        removeEventListener() {}
+        async resume() { this.state = 'running'; stateChangeCb?.(); }
+        async close() { this.state = 'closed'; }
+    }
+    let rafTimer = null;
+    globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+    globalThis.AudioContext = MockAudioContext;
+    globalThis.requestAnimationFrame = (fn) => { rafTimer = setTimeout(() => fn(performance.now() + 100), 5); return 1; };
+    globalThis.cancelAnimationFrame = () => { if (rafTimer) clearTimeout(rafTimer); };
+
+    try {
+        const viz = createDictationWaveform(mockPath);
+        viz.start(stream());
+        await new Promise(resolve => setTimeout(resolve, 35));
+        assert.equal(sinkConnected, true, 'Analyser must connect through silent GainNode sink to destination');
+        assert.ok(pathAttrs.some(d => d !== 'M0 20H320' && d.includes('V')), 'Expected waveform SVG path bars to update when speaking');
+        viz.stop();
+        assert.equal(pathAttrs.at(-1), 'M0 20H320');
+    } finally {
+        for (const [k, v] of Object.entries(savedGlobals)) {
+            if (v === undefined) delete globalThis[k];
+            else globalThis[k] = v;
+        }
+    }
+
+    // Native SpeechRecognition retries rec.start() without track if start(track) throws
+    await recorderEnvironment(async env => {
+        class RejectTrackRecognition {
+            static instances = [];
+            constructor() { this.starts = []; RejectTrackRecognition.instances.push(this); }
+            start(track) {
+                this.starts.push(track);
+                if (track) throw new TypeError('Track argument unsupported');
+                this.onstart?.();
+            }
+            stop() { this.onend?.(); }
+            abort() { this.onend?.(); }
+        }
+        const controller = createSpeechInputController({ Recognition: RejectTrackRecognition, shareRecognitionTrack: true });
+        try {
+            await controller.start();
+            const rec = RejectTrackRecognition.instances.at(-1);
+            assert.equal(rec.starts.length, 2);
+            assert.equal(rec.starts[1], undefined);
+            assert.equal(controller.getState().listening, true);
+            assert.equal(env.recordings.length, 0);
+        } finally {
+            controller.stop({ cancelled: true });
+        }
+    });
+});

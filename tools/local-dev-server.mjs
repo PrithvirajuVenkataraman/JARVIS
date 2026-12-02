@@ -148,9 +148,16 @@ async function handleApiRequest(nodeReq, nodeRes, requestUrl) {
 
 async function handleStaticRequest(nodeRes, pathname, directory = rootDir) {
     const safePath = pathname === '/' ? '/index.html' : pathname;
-    const decodedPath = decodeURIComponent(safePath);
-    const filePath = normalize(join(directory, decodedPath));
-    if (!filePath.startsWith(directory + '/') && !filePath.startsWith(directory + '\\')) {
+    let decodedPath = '';
+    try {
+        decodedPath = decodeURIComponent(safePath);
+    } catch (_) {
+        sendText(nodeRes, 400, 'Bad request');
+        return;
+    }
+    const baseDir = resolve(directory);
+    const filePath = resolve(join(baseDir, decodedPath));
+    if (!filePath.startsWith(baseDir + '/') && !filePath.startsWith(baseDir + '\\') && filePath !== baseDir) {
         sendText(nodeRes, 403, 'Forbidden');
         return;
     }
@@ -229,6 +236,7 @@ function createApiResponseAdapter(nodeRes) {
 }
 
 function sendJson(res, status, payload) {
+    if (res.writableEnded) return;
     if (!res.headersSent) {
         res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     }
@@ -236,6 +244,9 @@ function sendJson(res, status, payload) {
 }
 
 function sendText(res, status, text) {
-    res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+    if (res.writableEnded) return;
+    if (!res.headersSent) {
+        res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+    }
     res.end(text);
 }

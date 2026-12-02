@@ -494,7 +494,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                 if (apiVersion === 'v1beta') {
                     baseGenConfig.mediaResolution = 'MEDIA_RESOLUTION_HIGH';
                 }
-                const makeReq = (genConfig) => fetchWithTimeout(
+                const makeReq = (genConfig, compatRetry = false) => fetchWithTimeout(
                     `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent?key=${apiKey}`,
                     {
                         method: 'POST',
@@ -513,7 +513,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                                     ]
                                 }
                             ],
-                            generationConfig: normalizeGeminiGenerationConfig(model, { ...genConfig })
+                            generationConfig: compatRetry ? { ...genConfig } : normalizeGeminiGenerationConfig(model, { ...genConfig })
                         })
                     }
                 );
@@ -522,7 +522,7 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                     const fallbackGenConfig = { ...baseGenConfig };
                     delete fallbackGenConfig.mediaResolution;
                     delete fallbackGenConfig.thinkingConfig;
-                    response = await makeReq(fallbackGenConfig);
+                    response = await makeReq(fallbackGenConfig, true);
                 }
 
                 if (!response.ok) {

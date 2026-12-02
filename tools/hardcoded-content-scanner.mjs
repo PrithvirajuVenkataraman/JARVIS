@@ -324,7 +324,8 @@ export async function scanFile(filePath, options = {}) {
     const relativePath = normalizeSlashes(path.relative(root, filePath));
     const content = await readFile(filePath, 'utf8');
     const hash = stableHash(content);
-    const cacheKey = stableHash(`${SCANNER_VERSION}:${relativePath}:${hash}`);
+    const allowlistHash = stableHash(allowlist.map(e => String(e.regex || '')).join('|'));
+    const cacheKey = stableHash(`${SCANNER_VERSION}:${allowlistHash}:${relativePath}:${hash}`);
     const cached = await readCache(cacheKey);
     if (cached) return { ...cached, cacheHit: true };
 

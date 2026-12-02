@@ -272,10 +272,11 @@ export function renderSourceLogoBadge(source, id) {
     if (!domain && source?.url) {
         try { domain = new URL(source.url).hostname.replace(/^www\./i, ''); } catch { domain = 'web'; }
     }
-    domain = escapeHtml(domain || (id ? `src-${id}` : 'web'));
+    const rawDomain = domain || (id ? `src-${id}` : 'web');
+    domain = escapeHtml(rawDomain);
     const title = escapeHtml(source?.title || domain);
     const url = escapeHtml(source?.url || '#');
-    const favicon = escapeHtml(source?.favicon || `/api/favicon?domain=${encodeURIComponent(domain)}`);
+    const favicon = escapeHtml(source?.favicon || `/api/favicon?domain=${encodeURIComponent(rawDomain)}`);
     const fallbackSvg = getDomainMonogramSvg(domain);
 
     return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="citation-source-logo" data-source-id="${id}" aria-label="Source ${id}: ${title} (${domain})" title="${title} (${domain})"><img class="citation-logo-icon" src="${favicon}" alt="" aria-hidden="true" loading="lazy" ${bindUiEvent("error", function(event) { this.onerror=null;this.src=(String(fallbackSvg)); })} /></a>`;
@@ -302,12 +303,12 @@ export function autoWrapBareLatexMath(rawText = '') {
         .replace(/\\\(([\s\S]+?)\\\)/g, (_, m) => `$${m.trim()}$`)
         .replace(/\\\[([\s\S]+?)\\\]/g, (_, m) => `$$\n${m.trim()}\n$$`);
 
-    const parts = normalized.split(/(@@JARVIS_AUTOWRAP_CODE_\d+@@|\$\$[\s\S]*?\$\$|\\begin\s*\{([a-zA-Z*]+)\}[\s\S]*?\\end\s*\{\2\})/g);
+    const parts = normalized.split(/(@@JARVIS_(?:AUTOWRAP_CODE|INLINE_MATH|MATH_BLOCK|CODE_BLOCK)_\d+@@|\$\$[\s\S]*?\$\$|\\begin\s*\{([a-zA-Z*]+)\}[\s\S]*?\\end\s*\{\2\})/g);
     for (let p = 0; p < parts.length; p++) {
         const segment = parts[p];
         if (!segment) continue;
         // Skip protected code, display math, and multi-line environments (and capture group entries)
-        if (segment.startsWith('@@JARVIS_AUTOWRAP_CODE_') || segment.startsWith('$$') || /^\\begin\s*\{/.test(segment)) {
+        if (/^@@JARVIS_(?:AUTOWRAP_CODE|INLINE_MATH|MATH_BLOCK|CODE_BLOCK)_/.test(segment) || segment.startsWith('$$') || /^\\begin\s*\{/.test(segment)) {
             continue;
         }
         // Check if this slot is actually the backreference capture group string from split()
@@ -318,13 +319,13 @@ export function autoWrapBareLatexMath(rawText = '') {
 
         const lines = segment.split('\n');
         for (let l = 0; l < lines.length; l++) {
-            let line = lines[l].trim();
+            const rawLine = lines[l];
+            let line = rawLine.trim();
             if (!line) continue;
             if (line.startsWith('#') || line.startsWith('>') || line.startsWith('|') || line.startsWith(':::')) continue;
 
-            // If line already contains $ or protected code delimiters, never wrap into $$
-            if (line.includes('$') || line.includes('`') || line.includes('@@JARVIS_AUTOWRAP_CODE_')) {
-                lines[l] = line;
+            // If line already contains $ or protected placeholders, keep original indentation
+            if (line.includes('$') || line.includes('`') || /@@JARVIS_(?:AUTOWRAP_CODE|INLINE_MATH|MATH_BLOCK|CODE_BLOCK)_/.test(line)) {
                 continue;
             }
 
@@ -358,7 +359,7 @@ export function autoWrapBareLatexMath(rawText = '') {
                     line = line.replace(/\\frac\{[^{}]+\}\{[^{}]+\}/g, m => `$${m}$`);
                     line = line.replace(/\\boxed\{[^{}]+\}/g, m => `$${m}$`);
                 }
-                lines[l] = line;
+                if (line !== rawLine.trim()) { const indent = rawLine.match(/^[ \t]*/)?.[0] || ''; lines[l] = indent + line; }
             }
         }
         parts[p] = lines.join('\n');
@@ -367,7 +368,7 @@ export function autoWrapBareLatexMath(rawText = '') {
     const rejoined = parts.filter((seg, idx) => {
         if (seg === undefined) return false;
         // Skip the capture-group emission from split() for \begin{env}...\end{env}
-        if (idx > 0 && /^\\begin\s*\{/.test(parts[idx - 1] || '') && /^[a-zA-Z*]+$/.test(seg) && parts[idx - 1].includes(`\\begin{${seg}}`)) {
+        if (idx > 0 && /^\\begin\s*\{/.test(parts[idx - 1] || '') && /^[a-zA-Z*]+$/.test(seg) && parts[idx - 1].replace(/\s+/g, '').includes(`\\begin{${seg}}`)) {
             return false;
         }
         return true;

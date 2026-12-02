@@ -124,7 +124,7 @@ function looksLikeAbusivePayload(body, { base64Fields = [], contextFields = [] }
     if (/(?:<script|javascript:|onerror=|onload=)/i.test(text)) return true;
     return false;
 }
-function applyCors(req, res) {
+function applyCors(req, res, options = {}) {
     const allowedOrigins = parseAllowedOrigins();
     const requestOrigin = String(req?.headers?.origin || '').trim();
     const production = String(process.env.NODE_ENV || '').toLowerCase() === 'production';
@@ -133,7 +133,10 @@ function applyCors(req, res) {
     const sameOrigin = isSameOriginRequest(requestOrigin, requestHost, protocol);
     res.setHeader('Vary', 'Origin');
 
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    const corsMethods = Array.isArray(options.methods) && options.methods.length
+        ? [...new Set([...options.methods.map(m => String(m).toUpperCase()), 'OPTIONS'])].join(', ')
+        : 'POST, OPTIONS';
+    res.setHeader('Access-Control-Allow-Methods', corsMethods);
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Groq-Api-Key, X-Gemini-Api-Key, X-Goog-Api-Key, X-BYOK-Groq, X-BYOK-Gemini');
 
     if (!allowedOrigins.length) {
@@ -211,7 +214,7 @@ function applyRateLimit(req, res, options = {}) {
 export function applyApiSecurity(req, res, options = {}) {
     setDefaultSecurityHeaders(res);
 
-    const cors = applyCors(req, res);
+    const cors = applyCors(req, res, options);
     if (!cors.ok) {
         sendSecurityError(res, 403, 'origin_not_allowed', 'Origin not allowed.');
         return { handled: true };

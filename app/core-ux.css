@@ -241,8 +241,9 @@ body #selection-helper-popover button:hover { background:#2c2c2c; transform:none
 body #selection-helper-popover button:focus-visible { outline:2px solid #bdbdbd; outline-offset:-2px; }
 body #input-bar-container { width:auto; bottom:var(--keyboard-offset,0px) !important; }
 body.is-keyboard-open #input-bar-container { top:var(--keyboard-composer-top, calc(var(--app-viewport-top,0px) + var(--app-viewport-height,100dvh))) !important; bottom:auto !important; transform:translate3d(0,-100%,0); padding-bottom:8px !important; transition:none !important; }
-body.is-keyboard-open #footer-disclaimer,
-body.is-keyboard-open .speech-input-meta { display:none !important; }
+/* Hide footer links when virtual keyboard opens; preserve visible dictation status. */
+body.is-keyboard-open #footer-disclaimer { display:none !important; }
+body.is-keyboard-open .speech-input-meta:not(:has(#speech-input-status:not(:empty))) { display:none !important; }
 @media(max-width:640px) {
     body.is-keyboard-open #input-bar-inner.composer-shell { padding:8px 10px 6px; gap:4px; }
     body.is-keyboard-open #input-bar-inner #text-input { padding:8px 10px 6px; min-height:40px; line-height:1.45; scroll-padding-bottom:6px; }

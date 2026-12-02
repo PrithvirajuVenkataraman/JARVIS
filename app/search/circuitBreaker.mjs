@@ -19,7 +19,7 @@
  *  - Client-aborted requests are NOT recorded as failures.
  */
 
-import { SCORER_CONSTANTS, recordInstanceOutcome, rankEligibleInstances } from './instanceScorer.mjs';
+import { SCORER_CONSTANTS, calculateHealthScore, recordInstanceOutcome, rankEligibleInstances } from './instanceScorer.mjs';
 
 export const BREAKER_STATES = Object.freeze({
     CLOSED: 'CLOSED',
@@ -316,7 +316,7 @@ class SearXNGCircuitBreakerRegistry {
      */
     getDebugState(now = Date.now()) {
         const snapshot = {};
-        for (const [url, state] of this.states.entries()) {
+        for (const url of new Set([...this.states.keys(), ...this.stats.keys()])) {
             const effectiveState = this.getState(url, now);
             const stats = this.stats.get(url) || {};
             const cd = this.cooldowns.get(url);

@@ -10,7 +10,7 @@ const MAX_CACHE = 500;
 
 function generateMonogramSvg(domain = '') {
     const cleanDomain = String(domain || '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0].split(':')[0];
-    const letter = (cleanDomain.charAt(0) || 'S').toUpperCase();
+    const letter = ((cleanDomain.match(/[a-z0-9]/i)?.[0]) || 'S').toUpperCase();
     let hash = 0;
     for (let i = 0; i < cleanDomain.length; i++) {
         hash = (hash << 5) - hash + cleanDomain.charCodeAt(i);
@@ -26,8 +26,9 @@ export default async function faviconHandler(req, res) {
         return res.status(405).json({ error: 'Method not allowed' });
     }
 
-    const url = new URL(req.url, 'http://localhost');
-    const domain = (url.searchParams.get('domain') || req.query?.domain || '').trim().toLowerCase().replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0];
+    let parsedUrl = null;
+    try { parsedUrl = new URL(req.url || '/', 'http://localhost'); } catch (_) {}
+    const domain = (parsedUrl?.searchParams?.get('domain') || req.query?.domain || '').trim().toLowerCase().replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0];
 
     if (!domain) {
         const svg = generateMonogramSvg('web');
@@ -51,7 +52,6 @@ export default async function faviconHandler(req, res) {
     try {
         const googleUrl = `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`;
         const upstream = await fetch(googleUrl, { signal: controller.signal });
-        clearTimeout(timeout);
 
         if (upstream.ok) {
             const buffer = Buffer.from(await upstream.arrayBuffer());
@@ -64,7 +64,10 @@ export default async function faviconHandler(req, res) {
             res.setHeader('Cache-Control', 'public, max-age=86400');
             return res.status(200).send(buffer);
         }
+        await upstream.body?.cancel?.().catch(() => {});
     } catch {
+        // Fallback monogram below
+    } finally {
         clearTimeout(timeout);
     }
 

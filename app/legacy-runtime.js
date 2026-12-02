@@ -6054,7 +6054,10 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             return true;
         }
 
-        window.onload = async () => { 
+        let _appStartupInitialized = false;
+        const runAppStartupOnLoad = async () => {
+            if (_appStartupInitialized) return;
+            _appStartupInitialized = true;
             void initStartupPermissions();
             loadMemoryPersistencePreference();  
             loadUserData();  
@@ -6085,6 +6088,8 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             updateComposerPlaceholder();
             document.addEventListener('click', handleContextClarificationClick);
         };
+        window.onload = runAppStartupOnLoad;
+        if (document.readyState === 'complete') void runAppStartupOnLoad();
 
         function handleContextClarificationClick(event) {
             const button = event?.target?.closest?.('[data-context-choice]');
@@ -6549,10 +6554,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
         }
 
-        function openImportantInfoModal() {
+        async function openImportantInfoModal() {
             if (!document.getElementById('help-modal')) {
                 if (typeof showHelpModal === 'function') {
-                    showHelpModal();
+                    await showHelpModal();
                 }
             }
             switchSettingsView('architecture_info');
@@ -8220,7 +8225,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             currentSettingsView = 'main';
             const modal = document.getElementById('help-modal');
             if (modal) modal.remove();
-            document.querySelector('.page-shell')?.removeAttribute('aria-hidden');
+            (document.querySelector('#app-root') || document.querySelector('.page-shell'))?.removeAttribute('aria-hidden');
             window.__helpModalReturnFocus?.focus?.();
             window.__helpModalReturnFocus = null;
         }
@@ -9918,10 +9923,19 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const candidate = renderContext?.replacementCandidate;
             if (!candidate) return;
             candidate.messageDiv.__typewriterRun && (candidate.messageDiv.__typewriterRun.cancelled = true);
+            if (candidate.oldElement && candidate.messageDiv?.isConnected) {
+                candidate.messageDiv.replaceWith(candidate.oldElement);
+            } else if (candidate.messageDiv?.isConnected) {
+                candidate.messageDiv.remove();
+            }
             assistantMessageMeta.delete(candidate.messageId);
-            const turn = getConversationTurn(candidate.turnId);
+            if (candidate.oldMeta && candidate.replaceMessageId) {
+                assistantMessageMeta.set(candidate.replaceMessageId, candidate.oldMeta);
+            }
+            const turn = candidate.oldTurn || getConversationTurn(candidate.turnId);
             if (turn) {
-                turn.assistantMessageIds = turn.assistantMessageIds.filter(id => id !== candidate.messageId);
+                const restoredIds = (turn.assistantMessageIds || []).map(id => id === candidate.messageId ? candidate.replaceMessageId : id).filter(Boolean);
+                turn.assistantMessageIds = Array.from(new Set(restoredIds));
             }
             renderContext.replacementCandidate = null;
             renderContext.pendingFeedback = null;
@@ -10039,15 +10053,17 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 conversationContext = Array.isArray(turn?.contextSnapshot)
                     ? turn.contextSnapshot.map(item => ({ ...item }))
                     : previousContext;
+                let regenCommitted = false;
                 await processCommand(processingPrompt);
-                commitRegenerationCandidate(activeResponseRenderContext);
+                regenCommitted = commitRegenerationCandidate(activeResponseRenderContext);
+                if (!regenCommitted) { conversationContext = previousContext; conversationHistory = previousHistory; }
             } catch (error) {
                 console.error('regenerate failed:', error);
                 discardRegenerationCandidate(activeResponseRenderContext);
-                showTemporaryMessage('I could not regenerate that answer.');
-            } finally {
                 conversationContext = previousContext;
                 conversationHistory = previousHistory;
+                showTemporaryMessage('I could not regenerate that answer.');
+            } finally {
                 if (previousEngineState) {
                     window.JarvisConversation?.restoreState?.(previousEngineState);
                 }
@@ -10934,6 +10950,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                         activeResponseRenderContext.replacementCandidate = {
                             replaceMessageId,
                             replaceTarget: messageDiv,
+                            oldElement: replaceTarget,
                             messageId,
                             messageDiv,
                             turnId: messageTurnId,
@@ -14037,10 +14054,12 @@ async function sendTextInput(submission = {}) {
                     ? window.JarvisChatMotion?.capturePrompt(input, text) : null;
                 dismissMobileKeyboardAfterSubmit(input);
                 if (hasText && handleLocalVoiceCommand(text, inputSource)) {
-                    input.value = '';
-                    delete input.dataset.inputSource;
-                    input.style.height = '';
-                    autoResizeComposerTextarea();
+                    if (input) {
+                        input.value = '';
+                        delete input.dataset.inputSource;
+                        input.style.height = '';
+                        autoResizeComposerTextarea();
+                    }
                     globalThis.resetSpeechInputCommittedText?.();
                     toggleSendButton();
                     return;
@@ -14715,6 +14734,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                                     sendTrace.routeEndedAt = performance.now();
                                     return;
                                 }
+                                _skipNextProcessCommandSearch = true;
                             }
                         }
                         if (submission?.forceWebSearch) {
@@ -21610,6 +21630,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
     const isWebForced = Boolean(options?.isWebForced ?? (typeof getWebSearchMode === 'function' ? getWebSearchMode() === 'force' : _composerWebMode === 'force'));
     const shouldBypassSearchCache = Boolean(options?.skipCache || options?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress));
     return new Promise((resolve) => {
+        let pendingFallbackPromise = null;
         controller.execute({
             query,
             userText: userDisplayQuery,
@@ -21770,7 +21791,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                             const ragText = typeof window !== 'undefined' && window.JarvisLiveResearch?.formatSourcesForPrompt
                                 ? window.JarvisLiveResearch.formatSourcesForPrompt(sources)
                                 : sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.snippet || s.description || ''} (${s.url || ''})`).join('\n\n');
-                            void askGeminiAI(effectiveRawUserText || effectiveCleanText, {
+                            pendingFallbackPromise = askGeminiAI(effectiveRawUserText || effectiveCleanText, {
                                 stream: true,
                                 sources,
                                 ragText,
@@ -21796,7 +21817,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                                     });
                                     recordActiveChatMessage('assistant', preserved, controller.turnId, { answerStatus: 'partial', verified: false, sources });
                                 }
-                                resolve(true);
+                                return true;
                             }).catch(() => {
                                 const preserved = window.JarvisLiveResearch?.generateSnippetFallback?.(query, sources) || content;
                                 updateStreamingAssistantMessage(assistantMessageId, preserved, {
@@ -21810,7 +21831,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                                     isFallback: true
                                 });
                                 recordActiveChatMessage('assistant', preserved, controller.turnId, { answerStatus: 'partial', verified: false, sources });
-                                resolve(true);
+                                return true;
                             });
                             return;
                         }
@@ -21839,7 +21860,11 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     resolve(true);
                 }
             }
-        }).then(result => {
+        }).then(async (result) => {
+            if (pendingFallbackPromise) {
+                resolve(await pendingFallbackPromise);
+                return;
+            }
             if (result?.aborted && isCurrentResearch()) {
                 const currentRow = getRow();
                 if (!controller.streamedText?.trim() && !(controller.sources?.length)) {
@@ -21902,6 +21927,7 @@ async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) 
     })();
 
     const searchAbort = typeof beginAbortableRequest === 'function' ? beginAbortableRequest() : new AbortController();
+    let searchCompleted = false;
     window.JarvisInteractionState?.transition?.('SEARCHING', { metadata: { query } });
     showThinkingIndicator('Searching live web & synthesizing...'); updateThinkingSearchTrace({ queries: [query] });
 
@@ -21938,6 +21964,8 @@ async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) 
         }
     } finally {
         clearTimeout(timer);
+        if (!searchCompleted && typeof clearActiveRequest === 'function') clearActiveRequest(searchAbort);
+        searchCompleted = true;
     }
 
     const ragText = sources.length > 0
@@ -22477,6 +22505,7 @@ function detectInputLanguageHint(text) {
             return window.JarvisContextCopilotUi?.buildContextClarificationHtml?.(contextResolution) || '';
         }
 
+        let _skipNextProcessCommandSearch = false;
         async function processCommand(text) {
             const rawCommandText = String(text || '').trim();
             if (isCurrentLocationIntentText(rawCommandText)) {
@@ -22791,7 +22820,9 @@ function detectInputLanguageHint(text) {
             }
 
             // Authoritative bounded live research / hybrid dispatch — only when live Web Search is not OFF
-            if (_activeWebMode !== 'off' && (_activeWebMode === 'force' || frontendRoute?.route === 'live_required' || frontendRoute?.requiresSources || frontendRoute?.explicitWeb) && isFactSearchEnabled(cleanText)) {
+            const skipDuplicateSearch = _skipNextProcessCommandSearch;
+            _skipNextProcessCommandSearch = false;
+            if (!skipDuplicateSearch && _activeWebMode !== 'off' && (_activeWebMode === 'force' || frontendRoute?.route === 'live_required' || frontendRoute?.requiresSources || frontendRoute?.explicitWeb) && isFactSearchEnabled(cleanText)) {
                 const execMode = classifyClientWebExecutionMode(cleanText, {
                     isWebForced: _activeWebMode === 'force' || Boolean(frontendRoute?.explicitWeb),
                     hasExplicitSearchCue: Boolean(frontendRoute?.explicitWeb)

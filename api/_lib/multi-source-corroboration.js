@@ -299,9 +299,9 @@ export function shouldCorroborate(query) {
  */
 export function corroborationScoreDelta(doc) {
     const cs = Number(doc?.corroborationScore ?? 0);
+    if (doc?.syndicatedContent === true && cs >= 0.25) return -10;
     if (cs >= 0.75) return 20;
     if (cs >= 0.50) return 12;
     if (cs >= 0.25) return 5;
-    if (doc?.syndicatedContent === true && cs >= 0.25) return -10;
     return 0;
 }

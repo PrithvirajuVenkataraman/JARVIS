@@ -396,7 +396,7 @@ export function createWhisperRecorder(options = {}) {
                 mediaStream.getAudioTracks().forEach(t => { t.enabled = true; });
             } else {
                 const acquired = await acquireMicrophone();
-                if (id !== captureId) { acquired.getTracks().forEach(track => track.stop()); return false; }
+                if (id !== captureId) { acquired.getTracks().forEach(track => track.stop()); mediaStream = null; return false; }
                 mediaStream = acquired;
             }
 
@@ -477,7 +477,7 @@ export function createWhisperRecorder(options = {}) {
                             } else if (data?.fallbackToBrowser) {
                                 onError({ code: 'fallback_to_browser', error: data.error });
                             } else {
-                                onError({ code: 'transcription_empty' });
+                                onError({ code: (res.status === 415 || data?.error?.code === 'unsupported_audio') ? 'unsupported_format' : 'transcription_empty', error: data?.error });
                             }
                         } catch (err) {
                             if (id !== captureId || requestController.signal.aborted) return;
@@ -530,7 +530,7 @@ export function createWhisperRecorder(options = {}) {
             silenceTimer = null;
         }
         if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-            try { mediaRecorder.stop(); } catch {}
+            try { mediaRecorder.stop(); } catch (err) { isRecording = false; releaseStreamTracks(); onState({ recording: false, processing: false }); onError({ code: 'stt_network_error', error: err }); return; }
         }
         if (mediaStream) {
             if (keepStream) {
@@ -1342,6 +1342,40 @@ export function installSpeechInputUI(options = {}) {
     if (!input || !vttButton) return null;
 
     const visualizer = createDictationWaveform(document.getElementById('dictation-waveform'));
+    let hasControllerStream = false;
+    let monitorStream = null;
+    let monitorRequested = false;
+    let wasDictationUiActive = false;
+    async function ensureWaveformMonitor() {
+        if (hasControllerStream || monitorStream || monitorRequested) return;
+        const gum = navigator?.mediaDevices?.getUserMedia;
+        if (typeof gum !== 'function') return;
+        monitorRequested = true;
+        try {
+            const stream = await gum.call(navigator.mediaDevices, {
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+            });
+            const stateNow = controller?.getState?.();
+            if (!stateNow || stateNow.mode !== 'dictation' || hasControllerStream) {
+                stream.getTracks?.().forEach(t => t.stop());
+                return;
+            }
+            monitorStream = stream;
+            visualizer.start(stream);
+        } catch (_) {
+            // Browser or OS blocked parallel mic stream; onInterim pulse fallback handles bar motion.
+        } finally {
+            monitorRequested = false;
+        }
+    }
+    function stopWaveformMonitor() {
+        if (monitorStream) {
+            try { monitorStream.getTracks?.().forEach(t => t.stop()); } catch (_) {}
+            monitorStream = null;
+        }
+        hasControllerStream = false;
+        visualizer.stop();
+    }
     const draftControls = composerShell?.querySelectorAll?.('.composer-leading, .composer-entry, .composer-trailing') || [];
     const Recognition = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
     const dictationDraft = createDictationDraft();
@@ -1399,7 +1433,7 @@ export function installSpeechInputUI(options = {}) {
         Recognition,
         language: 'en-US',
         onSessionStart({ sessionId }) { dictationDraft.begin(sessionId, input.value); },
-        onCaptureStream(stream) { if (stream) visualizer.start(stream); else visualizer.stop(); },
+        onCaptureStream(stream) { if (stream) { hasControllerStream = true; if (monitorStream && monitorStream !== stream) { try { monitorStream.getTracks?.().forEach(t => t.stop()); } catch (_) {} monitorStream = null; } visualizer.start(stream); } else { stopWaveformMonitor(); } },
         onCancel(ids) {
             const value = dictationDraft.discard(ids, input.value);
             if (value !== input.value) { input.value = value; notifyDraft(); }
@@ -1410,6 +1444,7 @@ export function installSpeechInputUI(options = {}) {
 
             if (!isConverse) {
                 // VTT Dictation: words stream directly into the chatbox (input textarea), NOT on the chat window
+                if (!hasControllerStream && !monitorStream) visualizer.pulse?.(0.6);
                 const fullText = dictationDraft.update(state.sessionId, cleaned, input.value);
                 if (fullText === null) return;
                 input.value = fullText;
@@ -1448,7 +1483,7 @@ export function installSpeechInputUI(options = {}) {
                 if (fullText === null) return;
                 input.value = fullText;
                 delete input.dataset.inputSource;
-                if (recordingUi) return;
+                if (recordingUi && !event?.settled) return;
 
                 try {
                     if (typeof input.dispatchEvent === 'function') {
@@ -1475,7 +1510,7 @@ export function installSpeechInputUI(options = {}) {
         },
         onState(state) {
             if (!state.listening) {
-                if (input && state.mode === 'idle') {
+                if (input && state.mode === 'idle' && wasDictationUiActive) {
                     try {
                         input.focus();
                         if (typeof input.setSelectionRange === 'function') {
@@ -1493,7 +1528,7 @@ export function installSpeechInputUI(options = {}) {
             const isDictation = state.mode === 'dictation' && (isListening || state.starting);
             const isConverse = Boolean(state.converseEnabled);
             showRecording(isDictation, isListening);
-            if (!isDictation) visualizer.stop();
+            if (isDictation) { wasDictationUiActive = true; if (!hasControllerStream && !monitorStream) void ensureWaveformMonitor(); } else { stopWaveformMonitor(); if (state.mode === 'idle' && !isCleaningUp) wasDictationUiActive = false; }
 
             vttButton.classList.toggle('is-listening', isDictation);
             vttButton.classList.toggle('is-processing', isCleaningUp);

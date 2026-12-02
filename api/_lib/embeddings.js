@@ -62,17 +62,24 @@ export async function rankTextsByEmbedding(query, items, options = {}) {
     if (!queryText || !list.length || !hasNvidiaEmbeddingKey()) {
         return { available: false, ranked: list, model: getNvidiaEmbeddingModel() };
     }
-    const texts = list.map(item => String(item?.text || item?.description || item?.title || '').replace(/\s+/g, ' ').trim());
-    const input = [queryText, ...texts];
+    const indexedTexts = list
+        .map((item, idx) => ({ idx, text: String(item?.text || item?.description || item?.title || '').replace(/\s+/g, ' ').trim() }))
+        .filter(entry => Boolean(entry.text))
+        .slice(0, 95);
+    if (!indexedTexts.length) {
+        return { available: false, ranked: list, model: getNvidiaEmbeddingModel() };
+    }
+    const input = [queryText, ...indexedTexts.map(e => e.text)];
     const result = await embedTexts(input, options);
     if (!result.available || result.embeddings.length < input.length) {
         return { available: false, ranked: list, model: result.model };
     }
     const [queryEmbedding, ...itemEmbeddings] = result.embeddings;
+    const scoreByIndex = new Map(indexedTexts.map((entry, pos) => [entry.idx, cosineSimilarity(queryEmbedding, itemEmbeddings[pos] || [])]));
     const ranked = list
         .map((item, index) => ({
             ...item,
-            embeddingScore: cosineSimilarity(queryEmbedding, itemEmbeddings[index] || [])
+            embeddingScore: scoreByIndex.get(index) || 0
         }))
         .sort((a, b) => Number(b.embeddingScore || 0) - Number(a.embeddingScore || 0));
     return {
@@ -214,7 +221,7 @@ export async function rankTextsByRelevance(query, items, options = {}) {
 }
 
 function itemRelevanceKey(item) {
-    return String(item?.id || item?.key || item?.url || item?.text || item?.title || '').trim();
+    return String(item?.id || item?.key || item?.url || item?.embeddingChunk || item?.text || item?.description || item?.title || '').trim();
 }
 
 export function chunkTextForEmbedding(text, options = {}) {

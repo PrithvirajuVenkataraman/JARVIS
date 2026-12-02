@@ -87,7 +87,7 @@ export function detectLogicalContradictions(text = '') {
     }
 
     // 4. Arithmetic identity checks: simple arithmetic equation
-    const mathEqRegex = /\b(\d+(?:\.\d+)?)\s*([\+\-\*\/])\s*(\d+(?:\.\d+)?)\s*=\s*(\d+(?:\.\d+)?)\b/g;
+    const mathEqRegex = /(?<![\+\-\*\/]\s*)\b(\d+(?:\.\d+)?)\s*([\+\-\*\/])\s*(\d+(?:\.\d+)?)\s*=\s*(\d+(?:\.\d+)?)\b(?!\s*[\+\-\*\/])/g;
     let eqMatch;
     while ((eqMatch = mathEqRegex.exec(text)) !== null) {
         const n1 = parseFloat(eqMatch[1]);

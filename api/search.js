@@ -5085,7 +5085,7 @@ export function parseGeminiGroundingResponse(data, query = '', limit = 8) {
             snippet = cleanSnippetText(candidateText.slice(0, 280));
         }
 
-        const docDateMs = parseDocumentDate(`${title} ${snippet}`, uri);
+        const docDateMs = parseDocumentDate({ title, snippet, text: snippet, url: uri });
         const dateStr = formatDocumentDate(docDateMs);
 
         results.push({

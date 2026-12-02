@@ -4,7 +4,7 @@ import { parseResetAt } from './token-budget.js';
 export function classifyProviderFailure({ status = 0, body = {}, headers, error, now = Date.now() }) {
     const details = typeof body === 'string' ? body.slice(0, 8192) : JSON.stringify(body).slice(0, 8192);
     const code = body && typeof body === 'object' ? String(body.error?.code || body.error?.status || body.error?.type || body.code || '') : '';
-    const retry = headers?.get('retry-after');
+    const retry = typeof headers?.get === 'function' ? headers.get('retry-after') : headers?.['retry-after'];
     const retryAt = retry ? parseResetAt(retry, now, 30000) : undefined;
     if (status === 401 || status === 403 || /API_KEY_INVALID|invalid_api_key/i.test(code + details)) return { category: 'authentication_failed', retryable: false, status };
     if (status === 404 || status === 410) return { category: 'model_unavailable', retryable: false, status };
