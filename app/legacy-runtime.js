@@ -14362,7 +14362,7 @@ async function sendTextInput(submission = {}) {
                                 .trim();
                             // If attached media is an image without extracted OCR text yet, extract quick visual/OCR context for search
                             if (!mediaSnippet && hasImageAttachments) {
-                                const firstImg = attachmentContext.grounding.images.find(img => img?.base64);
+                                const firstImg = attachmentContext.grounding.images.find(img => img?.base64 && !/^application\/pdf$/i.test(String(img.mimeType || '')));
                                 if (firstImg) {
                                     try {
                                         showThinkingIndicator('Extracting media context for live search...');

@@ -2065,6 +2065,16 @@ function classifyPdfError(err, filename = 'This PDF') {
     return null;
 }
 
+function getSafeLocalOcrPageLimit() {
+    if (typeof navigator === 'undefined') return 0;
+    const mem = Number(navigator.deviceMemory || 0);
+    const ua = String(navigator.userAgent || '');
+    const isMobileOrTablet = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+    // Mobile/tablet and <=4 GB devices risk WASM OOM past a few pages; desktops handle up to 15 local fallback pages.
+    if (isMobileOrTablet || (mem > 0 && mem <= 4)) return 4;
+    return 15;
+}
+
 function createPdfOcrState() {
     return {
         cloudDisabled: false,
@@ -2072,7 +2082,8 @@ function createPdfOcrState() {
         rateLimitHit: false,
         cooldownUntil: 0,
         localPagesAttempted: 0,
-        localOcrFailed: false
+        localOcrFailed: false,
+        tesseractWorkerPromise: null
     };
 }
 
@@ -2154,22 +2165,30 @@ async function extractPdfViaVision(attachment) {
     const parts = [];
     const ocrState = createPdfOcrState();
     const BATCH_SIZE = 2;
-    for (let i = 1; i <= pageCount; i += BATCH_SIZE) {
-        const batchEnd = Math.min(i + BATCH_SIZE - 1, pageCount);
-        notifyAttachmentProgress(attachment, `Scanning pages ${i}–${batchEnd} of ${pageCount}...`);
-        const batchPromises = [];
-        for (let pageNumber = i; pageNumber <= batchEnd; pageNumber++) {
-            batchPromises.push(processPdfPageVision(attachment, pdfjs, doc, pageNumber, pageCount, ocrState));
-        }
-        const results = await Promise.allSettled(batchPromises);
-        for (const res of results) {
-            if (res.status === 'fulfilled' && res.value) {
-                parts.push(res.value);
+    try {
+        for (let i = 1; i <= pageCount; i += BATCH_SIZE) {
+            const batchEnd = Math.min(i + BATCH_SIZE - 1, pageCount);
+            notifyAttachmentProgress(attachment, `Scanning pages ${i}–${batchEnd} of ${pageCount}...`);
+            const batchPromises = [];
+            for (let pageNumber = i; pageNumber <= batchEnd; pageNumber++) {
+                batchPromises.push(processPdfPageVision(attachment, pdfjs, doc, pageNumber, pageCount, ocrState));
+            }
+            const results = await Promise.allSettled(batchPromises);
+            for (const res of results) {
+                if (res.status === 'fulfilled' && res.value) {
+                    parts.push(res.value);
+                }
+            }
+            // Gentle inter-batch pacing for multi-page documents to stay within vision API RPM limits
+            if (batchEnd < pageCount && pageCount > 4 && !ocrState.cloudDisabled) {
+                await new Promise(r => setTimeout(r, 150));
             }
         }
-        // Gentle inter-batch pacing for multi-page documents to stay within vision API RPM limits
-        if (batchEnd < pageCount && pageCount > 4 && !ocrState.cloudDisabled) {
-            await new Promise(r => setTimeout(r, 150));
+    } finally {
+        if (ocrState.tesseractWorkerPromise) {
+            const w = await ocrState.tesseractWorkerPromise.catch(() => null);
+            await w?.terminate?.().catch(() => {});
+            ocrState.tesseractWorkerPromise = null;
         }
     }
 
@@ -2277,12 +2296,18 @@ async function processPdfPageVision(attachment, pdfjs, doc, pageNumber, totalPag
             }
         }
 
-        // Local Tesseract.js fallback up to the 100-page OCR cap
-        const MAX_LOCAL_OCR_PAGES = PDF_VISUAL_PAGE_LIMIT;
+        // Device-safe local Tesseract.js fallback (full 100-page OCR uses cloud/server pipeline)
+        const MAX_LOCAL_OCR_PAGES = Math.min(PDF_VISUAL_PAGE_LIMIT, getSafeLocalOcrPageLimit());
         if (typeof window !== 'undefined' && !ocrState.localOcrFailed && ocrState.localPagesAttempted < MAX_LOCAL_OCR_PAGES) {
             ocrState.localPagesAttempted += 1;
             notifyAttachmentProgress(attachment, `Running local OCR on page ${pageNumber} of ${totalPages}...`);
-            const tess = await extractTextViaTesseract(dataUrl);
+            if (!ocrState.tesseractWorkerPromise) {
+                ocrState.tesseractWorkerPromise = createTesseractOcrWorker().catch(err => {
+                    ocrState.tesseractWorkerPromise = null;
+                    throw err;
+                });
+            }
+            const tess = await extractTextViaTesseract(dataUrl, null, { workerPromise: ocrState.tesseractWorkerPromise });
             if (tess.ok) {
                 return `Page ${pageNumber} (Local OCR):\n${tess.text}`;
             }
@@ -2520,21 +2545,33 @@ async function loadTesseractJs() {
     return tesseractLoaderPromise;
 }
 
-async function extractTextViaTesseract(imageSource, onProgress) {
-    try {
-        const Tesseract = await loadTesseractJs();
-        const worker = await Tesseract.createWorker('eng', 1, { workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js', corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5', langPath: 'https://tessdata.projectnaptha.com/4.0.0', workerBlobURL: true,
-            logger: m => {
-                if (typeof onProgress === 'function' && m.status === 'recognizing text' && typeof m.progress === 'number') {
-                    onProgress(Math.round(m.progress * 100));
-                }
+async function createTesseractOcrWorker(onProgress) {
+    const Tesseract = await loadTesseractJs();
+    return await Tesseract.createWorker('eng', 1, {
+        workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js',
+        corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5',
+        langPath: 'https://tessdata.projectnaptha.com/4.0.0',
+        workerBlobURL: true,
+        logger: m => {
+            if (typeof onProgress === 'function' && m.status === 'recognizing text' && typeof m.progress === 'number') {
+                onProgress(Math.round(m.progress * 100));
             }
-        });
+        }
+    });
+}
+
+async function extractTextViaTesseract(imageSource, onProgress, options = {}) {
+    try {
+        const pooledWorker = options?.workerPromise ? await options.workerPromise : null;
+        const worker = pooledWorker || await createTesseractOcrWorker(onProgress);
+        const ownsWorker = !pooledWorker;
         let ret;
         try {
             ret = await worker.recognize(imageSource);
         } finally {
-            await worker.terminate().catch(() => {});
+            if (ownsWorker) {
+                await worker.terminate().catch(() => {});
+            }
         }
         const text = String(ret?.data?.text || '').trim();
         return {

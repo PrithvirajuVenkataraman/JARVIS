@@ -399,7 +399,7 @@ test('OCR enforces a 100-page cap across client and server PDF pipelines and sup
 
     const attSrc = fs.readFileSync(new URL('../app/attachments.js', import.meta.url), 'utf8');
     assert.match(attSrc, /const\s+PDF_VISUAL_PAGE_LIMIT\s*=\s*100\b/);
-    assert.match(attSrc, /const\s+MAX_LOCAL_OCR_PAGES\s*=\s*PDF_VISUAL_PAGE_LIMIT\b/);
+    assert.match(attSrc, /getSafeLocalOcrPageLimit\(/);
 
     globalThis.fetch = async () => Response.json({
         candidates: [{ content: { parts: [{ text: JSON.stringify({ fullText: 'Scanned page text.' }) }] } }]
