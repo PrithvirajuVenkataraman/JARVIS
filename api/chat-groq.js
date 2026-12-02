@@ -37,7 +37,8 @@ import {
 } from './_lib/entity-verifier.js';
 import {
     isStableGeographyOrGeneralFactQuery,
-    classifyQueryIntent
+    classifyQueryIntent,
+    classifySemanticWebRoute
 } from './_lib/intent-separator.js';
 import {
     BM25Index,
@@ -1254,7 +1255,19 @@ async function handler(req, res) {
             });
             if (evidencePolicy.hybrid) {
                 routeDecision.webEligible = true;
+                routeDecision.semanticBucket = 'PARALLEL_HYBRID';
                 if (req.body?.webMode !== 'off') routeDecision.strategy = 'search';
+            } else if (evidencePolicy.semanticBucket === 'LIVE_ONLY') {
+                routeDecision.webEligible = true;
+                routeDecision.semanticBucket = 'LIVE_ONLY';
+                if (req.body?.webMode !== 'off') routeDecision.strategy = 'live_first';
+            } else if (preferences?.webMode === 'auto' && evidencePolicy.mode === 'model_knowledge' && !hadForcedWebMode && !isInternalSummary) {
+                const semanticCheck = classifySemanticWebRoute(routingMessage, { webMode: 'auto' });
+                if (semanticCheck.bucket === 'NO_SEARCH' && !['temporal_fact_separator', 'lyrics_retrieval_grounding', 'user_requested_sources', 'time_sensitive_query'].includes(routeDecision.reason)) {
+                    routeDecision.semanticBucket = 'NO_SEARCH';
+                    routeDecision.strategy = 'direct';
+                    routeDecision.webEligible = false;
+                }
             }
             if (evidencePolicy.required) {
                 const streaming = req.body?.stream === true;
@@ -1389,7 +1402,23 @@ async function handler(req, res) {
             } else if (preferences?.webMode !== 'off' && (preferences?.isWebForced === true || (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding))) {
                 const searchStart = Date.now();
                 const mediaQuery = await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey });
-                preloadedLiveRag = await buildLiveRagContext(mediaQuery || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries);
+                const isParallelHybridPreload = Boolean(evidencePolicy?.hybrid || routeDecision?.semanticBucket === 'PARALLEL_HYBRID');
+                preloadedLiveRag = isParallelHybridPreload
+                    ? await prepareParallelHybridContext({
+                        effectiveMessage,
+                        routingMessage,
+                        contextBlock,
+                        grounding,
+                        images,
+                        req,
+                        context,
+                        precomputedQueries: routeDecision?.llmRoute?.searchQueries,
+                        selectedModel: preferences?.selectedModel || null,
+                        customGroqKey,
+                        customGeminiKey,
+                        mediaQuery
+                    })
+                    : await buildLiveRagContext(mediaQuery || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries);
                 timing.searchMs = Date.now() - searchStart;
             }
 
@@ -1870,7 +1899,7 @@ async function handler(req, res) {
             return true;
         }
 
-        if (!['chat', 'pop_culture_reference', 'fast_simple', 'fast_explainer', 'casual_chat', 'deep_reasoning'].includes(String(intent || 'chat'))) return false;
+        if (!['chat', 'pop_culture_reference', 'fast_simple', 'fast_explainer', 'casual_chat', 'deep_reasoning', 'hybrid_grounded'].includes(String(intent || 'chat'))) return false;
         if (isAttachmentGroundingPayload(grounding, intent)) return false;
 
         // Pre-grounded live RAG request with verified sources already supplied by caller
@@ -1888,7 +1917,10 @@ async function handler(req, res) {
             return true;
         }
         // Direct-answer, fast-path, and factual queries (including direct_then_live_if_needed) are eligible to stream
-        const allowedStrategies = new Set(['direct', 'direct_then_live_if_needed']);
+        const isParallelHybridStream = Boolean(body?.hybridLiveGrounded || routeDecision?.semanticBucket === 'PARALLEL_HYBRID' || routeDecision?.strategy === 'hybrid_live_llm');
+        const allowedStrategies = new Set(isParallelHybridStream
+            ? ['direct', 'direct_then_live_if_needed', 'search', 'hybrid_live_llm', 'live_first']
+            : ['direct', 'direct_then_live_if_needed']);
         if (routeDecision?.strategy && !allowedStrategies.has(routeDecision.strategy)) return false;
 
         return true;
@@ -2172,9 +2204,12 @@ async function handler(req, res) {
             ))
         );
         if (Array.isArray(options?.sources) && options.sources.length > 0) {
+            const rawRag = options.ragText || options.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n');
             liveRag = {
                 sources: options.sources,
-                ragText: options.ragText || options.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n')
+                ragText: options?.hybridLiveGrounded
+                    ? composeHybridMergeBlock('', { sources: options.sources, ragText: rawRag }, effectiveMessage)
+                    : rawRag
             };
             writeSse(res, 'sources', { sources: liveRag.sources });
         } else if (options?.liveSourcesEmpty) {
@@ -2188,7 +2223,23 @@ async function handler(req, res) {
             const mediaQuery = (hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent))
                 ? await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey })
                 : effectiveMessage;
-            liveRag = await buildLiveRagContext(mediaQuery || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries);
+            const useParallelHybrid = Boolean(options?.hybridLiveGrounded || options?.routeDecision?.semanticBucket === 'PARALLEL_HYBRID');
+            liveRag = useParallelHybrid
+                ? await prepareParallelHybridContext({
+                    effectiveMessage,
+                    routingMessage: options?.routingMessage || effectiveMessage,
+                    contextBlock,
+                    grounding,
+                    images,
+                    req,
+                    context,
+                    precomputedQueries: options?.routeDecision?.llmRoute?.searchQueries,
+                    selectedModel,
+                    customGroqKey,
+                    customGeminiKey,
+                    mediaQuery
+                })
+                : await buildLiveRagContext(mediaQuery || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries);
             timing.searchMs = Date.now() - searchStartedAt;
             if (Array.isArray(liveRag.sources) && liveRag.sources.length > 0) {
                 writeSse(res, 'sources', { sources: liveRag.sources });
@@ -4757,6 +4808,111 @@ async function handler(req, res) {
         return { ragText, sources };
     }
 
+    function composeHybridMergeBlock(llmDraft = '', liveRag = {}, message = '') {
+        const cleanDraft = String(llmDraft || '').trim().slice(0, 3500);
+        const liveText = String(liveRag?.ragText || '').trim();
+        const hasSources = Array.isArray(liveRag?.sources) && liveRag.sources.length > 0;
+        const sections = [
+            hasSources || liveText
+                ? `=== LIVE WEB EVIDENCE (HIGHEST AUTHORITY — STRICTLY OVERRIDES MODEL MEMORY ON ANY CONFLICT) ===\n${liveText || '[Live sources retrieved]'}`
+                : '=== LIVE WEB EVIDENCE ===\nLive web retrieval returned 0 verified external sources for this query. Never invent unverified dates, statuses, stats, prices, or URLs; disclose limits clearly where current verification is missing.'
+        ];
+        if (cleanDraft) {
+            sections.push(
+                `=== EXISTING LLM BACKGROUND KNOWLEDGE DRAFT (UNCONTESTED CONTEXT & DEPTH ONLY) ===\n${cleanDraft}`
+            );
+        }
+        sections.push([
+            '=== HYBRID SYNTHESIS RULES (LIVE-OVERRIDES-LLM) ===',
+            `User query: ${String(message || '').trim().slice(0, 500)}`,
+            '1. Synthesize ONE cohesive, natural, directly structured answer integrating verified live web evidence with useful conceptual/background depth.',
+            '2. STRICT CONFLICT RESOLUTION: If any detail in the LLM background draft (dates, vital status, leadership/officeholders, versions, statistics, pricing, or recent events) conflicts with or looks older than LIVE WEB EVIDENCE, LIVE WEB EVIDENCE strictly wins — never repeat the outdated claim.',
+            '3. Use uncontested conceptual or historical background from the draft only where live evidence is silent; never emit meta-commentary about drafts vs. search or emit bracket citations like [1] unless explicitly requested.'
+        ].join('\n'));
+        return sections.join('\n\n');
+    }
+
+    async function prepareParallelHybridContext({
+        effectiveMessage = '',
+        routingMessage = '',
+        contextBlock = '',
+        grounding = null,
+        images = undefined,
+        req = null,
+        context = [],
+        precomputedQueries = null,
+        selectedModel = null,
+        customGroqKey = '',
+        customGeminiKey = '',
+        mediaQuery = '',
+        skipLlmDraft = false,
+        liveSearchFn = null,
+        draftModelFn = null
+    } = {}) {
+        const searchQuery = mediaQuery || effectiveMessage || routingMessage;
+        const livePromise = typeof liveSearchFn === 'function'
+            ? Promise.resolve().then(() => liveSearchFn(searchQuery, req, context, precomputedQueries))
+            : buildLiveRagContext(searchQuery, req, context, precomputedQueries);
+
+        const canRunDraft = !skipLlmDraft
+            && !isAttachmentGroundingPayload(grounding, '')
+            && !(Array.isArray(images) && images.length > 0)
+            && (typeof draftModelFn === 'function'
+                || getAllGroqApiKeys(customGroqKey).length > 0
+                || Boolean(customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY));
+
+        const draftPrompt = [
+            'Provide a concise, high-signal background knowledge brief using your existing training knowledge to help answer the user query below alongside live web sources.',
+            'Include settled background, core concepts, structure, and comparison criteria. Avoid guessing unverified breaking numbers or 2025/2026 changes.',
+            contextBlock ? `Conversation context:\n${String(contextBlock).slice(-1500)}` : '',
+            `Query: ${effectiveMessage}`
+        ].filter(Boolean).join('\n\n');
+
+        const draftPromise = canRunDraft
+            ? Promise.resolve().then(async () => {
+                if (typeof draftModelFn === 'function') {
+                    return await draftModelFn(draftPrompt, { effectiveMessage, selectedModel });
+                }
+                try { allowGenerationAttempts(4); } catch (_) {}
+                const draftPass = await runModelWithFallback(
+                    draftPrompt,
+                    {
+                        instruction: 'Concise background brief in clean bullet points.',
+                        maxTokens: 650,
+                        temperature: 0.25,
+                        timeoutMs: 6500
+                    },
+                    selectedModel,
+                    undefined,
+                    {
+                        customGroqKey,
+                        customGeminiKey,
+                        effectiveMessage,
+                        intent: 'fast_explainer',
+                        preferSpeed: true,
+                        forceReasoning: false
+                    }
+                );
+                return draftPass?.ok ? String(draftPass?.parsedResponse?.response || '').trim() : '';
+            }).catch(() => '')
+            : Promise.resolve('');
+
+        const [liveSettled, draftSettled] = await Promise.allSettled([livePromise, draftPromise]);
+        const liveRag = liveSettled.status === 'fulfilled' && liveSettled.value && typeof liveSettled.value === 'object'
+            ? liveSettled.value
+            : { ragText: '', sources: [] };
+        const llmDraft = draftSettled.status === 'fulfilled' && typeof draftSettled.value === 'string'
+            ? draftSettled.value
+            : '';
+
+        return {
+            sources: Array.isArray(liveRag.sources) ? liveRag.sources : [],
+            ragText: composeHybridMergeBlock(llmDraft, liveRag, effectiveMessage),
+            llmDraft,
+            hybridMerged: true
+        };
+    }
+
     async function buildCrawl4AiFallbackContext(message, contextTurns = []) {
         if (!isLiveRetrievalConfigured() || !hasCrawl4AiConfigForChat()) {
             return { ragText: '', sources: [], extractor: 'crawl4ai' };
@@ -6362,6 +6518,8 @@ export const __test = {
         isCreativeAnswerRequest,
         isFactualAnswerRequest,
         buildIntentPromptHint,
+        composeHybridMergeBlock,
+        prepareParallelHybridContext,
         inferDetailLevel,
         asksUserToProvideSources,
         enforceLiveAnswerStyle,

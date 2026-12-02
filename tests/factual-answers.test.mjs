@@ -1166,3 +1166,121 @@ test('OCR and attached media work both with Live Web Search ON (media-grounded s
         else process.env.GROQ_API_KEY = savedGroq;
     }
 });
+
+
+test('3-bucket semantic auto-router avoids unnecessary web triggers while separating LIVE_ONLY and PARALLEL_HYBRID', async () => {
+    const { classifySemanticWebRoute } = await import('../api/_lib/intent-separator.js');
+    const { __test: chatTest } = await import('../api/chat-groq.js');
+
+    // Bucket 1: NO_SEARCH (greetings, coding, math, creative, settled knowledge, webMode off)
+    for (const query of [
+        'hello there',
+        'Write a quicksort function in Python',
+        'Solve the integral of x^2 dx',
+        'Write a short poem about rain',
+        'Where was Albert Einstein born?',
+        'What is the boiling point of water?'
+    ]) {
+        const route = classifySemanticWebRoute(query, { webMode: 'auto' });
+        assert.equal(route.bucket, 'NO_SEARCH', `Expected NO_SEARCH for: ${query}`);
+        assert.equal(route.useLiveWeb, false);
+        assert.deepEqual(answerEvidencePolicy({ message: query, webMode: 'auto' }), { mode: 'model_knowledge', required: false });
+    }
+    assert.equal(classifySemanticWebRoute('current Bitcoin price', { webMode: 'off' }).bucket, 'NO_SEARCH');
+
+    // Bucket 2: LIVE_ONLY (real-time verticals, current officeholders, /verify, fact-checks)
+    for (const query of [
+        'What is the weather in Tokyo?',
+        'current Bitcoin price',
+        'Apple stock price',
+        'USD to INR exchange rate',
+        'Who is the CEO of Anthropic',
+        'latest NBA scores',
+        'recent earthquakes',
+        '/verify The Eiffel Tower is 300 meters tall',
+        'Fact check whether this quote is true'
+    ]) {
+        const route = classifySemanticWebRoute(query, { webMode: 'auto' });
+        assert.equal(route.bucket, 'LIVE_ONLY', `Expected LIVE_ONLY for: ${query}`);
+        assert.equal(route.useLiveWeb, true);
+        assert.equal(route.useParallelLlmDraft, false);
+        const policy = answerEvidencePolicy({ message: query, webMode: 'auto' });
+        assert.equal(policy.required, true, `Expected retrieved_passages required for: ${query}`);
+        assert.equal(policy.mode, 'retrieved_passages');
+        assert.equal(policy.semanticBucket, 'LIVE_ONLY');
+    }
+
+    // Bucket 3: PARALLEL_HYBRID (comparisons, evolving frameworks, guides, modern entity profiles)
+    for (const query of [
+        'Compare iPhone 16 Pro and Samsung S24 Ultra',
+        'Next.js 15 App Router caching',
+        'best places to visit in Kyoto',
+        'Warren Buffett',
+        'Check today weather in Tokyo and build a 3-day itinerary'
+    ]) {
+        const route = classifySemanticWebRoute(query, { webMode: 'auto' });
+        assert.equal(route.bucket, 'PARALLEL_HYBRID', `Expected PARALLEL_HYBRID for: ${query}`);
+        assert.equal(route.useLiveWeb, true);
+        assert.equal(route.useParallelLlmDraft, true);
+        const policy = answerEvidencePolicy({ message: query, webMode: 'auto' });
+        assert.equal(policy.hybrid, true, `Expected hybrid=true for: ${query}`);
+        assert.equal(policy.mode, 'hybrid_grounded_llm');
+        assert.equal(policy.required, false);
+    }
+
+    // Streaming contract: PARALLEL_HYBRID & hybrid_grounded stream cleanly while plain live_first preserves non-stream default
+    assert.equal(chatTest.shouldStreamChatRequest(
+        { stream: true, message: 'Compare iPhone 16 Pro and Samsung S24 Ultra', hybridLiveGrounded: true },
+        'hybrid_grounded',
+        null,
+        { strategy: 'search', semanticBucket: 'PARALLEL_HYBRID' },
+        false
+    ), true);
+});
+
+test('prepareParallelHybridContext executes LLM background draft and live web concurrently with Live-Overrides-LLM merge', async () => {
+    const { __test: chatTest } = await import('../api/chat-groq.js');
+
+    let liveStarted = false;
+    let draftStarted = false;
+    let bothOverlapped = false;
+
+    const merged = await chatTest.prepareParallelHybridContext({
+        effectiveMessage: 'Warren Buffett',
+        routingMessage: 'Warren Buffett',
+        liveSearchFn: async () => {
+            liveStarted = true;
+            if (draftStarted) bothOverlapped = true;
+            await new Promise(resolve => setTimeout(resolve, 25));
+            return {
+                sources: [{ sourceNumber: 1, title: 'India Today', url: 'https://indiatoday.in/buffett' }],
+                ragText: '[1] Title: India Today\nFull Extract: Warren Buffett died on December 1, 2026 at age 96 after stepping down as Berkshire Hathaway CEO at the end of 2025.'
+            };
+        },
+        draftModelFn: async () => {
+            draftStarted = true;
+            if (liveStarted) bothOverlapped = true;
+            await new Promise(resolve => setTimeout(resolve, 25));
+            return 'Warren Edward Buffett was born in Omaha in 1930 and is known for value investing at Berkshire Hathaway.';
+        }
+    });
+
+    assert.equal(bothOverlapped, true, 'Live search and LLM background draft must start concurrently');
+    assert.equal(merged.hybridMerged, true);
+    assert.equal(merged.sources.length, 1);
+    assert.match(merged.ragText, /LIVE WEB EVIDENCE \(HIGHEST AUTHORITY/);
+    assert.match(merged.ragText, /EXISTING LLM BACKGROUND KNOWLEDGE DRAFT/);
+    assert.match(merged.ragText, /LIVE WEB EVIDENCE strictly wins/);
+    assert.match(merged.ragText, /December 1, 2026/);
+    assert.match(merged.ragText, /Omaha in 1930/);
+
+    // Graceful degradation when draft fails and live returns 0 sources
+    const emptyMerged = await chatTest.prepareParallelHybridContext({
+        effectiveMessage: 'Next.js 15 caching',
+        liveSearchFn: async () => ({ sources: [], ragText: '' }),
+        draftModelFn: async () => { throw new Error('draft timeout'); }
+    });
+    assert.equal(emptyMerged.hybridMerged, true);
+    assert.equal(emptyMerged.sources.length, 0);
+    assert.match(emptyMerged.ragText, /0 verified external sources/);
+});

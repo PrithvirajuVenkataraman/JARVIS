@@ -21874,15 +21874,19 @@ function classifyClientWebExecutionMode(text, { isWebForced = false, hasExplicit
     if (!raw || /^\/verify\b/i.test(raw) || /^verify\s+this\s*:/i.test(raw)) return 'pure_factual_research';
     if (/\b(?:fact[- ]?check|is\s+(?:that|this|it)\s+true|are\s+you\s+sure)\b/i.test(raw)) return 'pure_factual_research';
 
-    const hasGenerativeOrAnalyticalTask = /\b(?:write|draft|compose|create|build|implement|code|refactor|debug|fix|optimize|convert|translate|format|design|architect|plan|itinerary|schedule|roadmap|checklist|email|letter|post|essay|script|function|class|component|module|api|sql|regex|formula|calculate|compute|estimate|simulate|recommend|suggest|advise|compare\s+and\s+recommend|pros?\s+and\s+cons|table|spreadsheet|quiz|study\s+guide|strategy|workflow|analyze|analyse)\b/i.test(raw)
+    const hasGenerativeOrAnalyticalTask = /\b(?:write|draft|compose|create|build|implement|code|refactor|debug|fix|optimize|convert|translate|format|design|architect|plan|itinerary|schedule|roadmap|checklist|email|letter|post|essay|script|function|class|component|module|api|sql|regex|formula|calculate|compute|estimate|simulate|recommend|suggest|advise|compare|vs\.?|versus|best\s+places|pros?\s+and\s+cons|table|spreadsheet|quiz|study\s+guide|strategy|workflow|guide|overview|analyze|analyse|tell\s+me\s+about)\b/i.test(raw)
         || /```/.test(raw);
     const hasLiveOrExternalSignals = hasExplicitSearchCue
-        || /\b(?:latest|current|currently|today|tonight|recent|recently|news|price|prices|rate|rates|weather|forecast|release\s+notes?|changelog|breaking\s+changes?|deprecat\w*|version\s+\d|202[5-9]|who\s+is|scores?|stock|crypto|bitcoin|schedule)\b/i.test(raw);
+        || /\b(?:latest|current|currently|today|tonight|recent|recently|news|price|prices|rate|rates|weather|forecast|release\s+notes?|changelog|breaking\s+changes?|deprecat\w*|version\s+\d|202[5-9]|who\s+is|scores?|stock|crypto|bitcoin|schedule|next\.?js|react\s*1[89]|vue\s*3|python\s*3\.1[2-9]|fastapi|caching|migration)\b/i.test(raw);
+    const isRealtimeOnlyLookup = /\b(?:weather|forecast|temperature|aqi|stock\s+price|share\s+price|bitcoin|btc|ethereum|crypto\s+price|exchange\s+rate|[a-z]{3}\s+to\s+[a-z]{3}|nba\s+scores?|nfl\s+scores?|cricket\s+score|live\s+score|earthquakes?|tsunami|breaking\s+news|today(?:'s)?\s+news|who\s+is\s+(?:the\s+)?(?:current\s+)?(?:ceo|cfo|president|prime\s+minister|pm|cm|chief\s+minister|governor|mayor|chairman))\b/i.test(raw);
+    if (isRealtimeOnlyLookup && !/\b(?:itinerary|compare|recommend|plan|build|write|draft|refactor|checklist)\b/i.test(raw)) {
+        return 'pure_factual_research';
+    }
 
     if (hasGenerativeOrAnalyticalTask && (hasLiveOrExternalSignals || isWebForced)) {
         return 'hybrid_live_and_llm';
     }
-    const isSelfContainedPureTask = /^(?:translate|rewrite|paraphrase|fix\s+grammar|summarize\s+this|refactor|debug|solve|calculate|compute|explain\s+(?:what\s+is|how\s+does)|write\s+(?:a\s+)?(?:poem|story|haiku|function|script|sql|regex|algorithm|sort))\b/i.test(raw)
+    const isSelfContainedPureTask = (/^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you)[!.\s]*$|^(?:translate|rewrite|paraphrase|fix\s+grammar|summarize\s+this|refactor|debug|solve|calculate|compute|explain\s+(?:what\s+is|how\s+does)|write\s+(?:a\s+)?(?:poem|story|haiku|function|script|sql|regex|algorithm|sort))\b/i.test(raw) || /^\s*[\d\s+\-*/^().=]+\s*$/.test(raw))
         && !hasLiveOrExternalSignals && !hasExplicitSearchCue;
     if (isSelfContainedPureTask) return 'pure_llm';
     return 'pure_factual_research';

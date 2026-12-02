@@ -1,4 +1,4 @@
-import { classifyQueryIntent } from './intent-separator.js';
+import { classifyQueryIntent, classifySemanticWebRoute } from './intent-separator.js';
 import { hasPresupposedPastParticipant } from './llm-router.js';
 import { currentRequestSignal } from './request-lifecycle.js';
 
@@ -16,9 +16,13 @@ export function isHybridLiveAndReasoningQuery(message = '', { grounded = false, 
         /\b(?:write|draft|compose|create|build|implement|code|refactor|debug|fix|optimize|convert|translate|format|design|architect|plan|itinerary|schedule|roadmap|checklist|email|letter|post|essay|script|function|class|component|module|api|sql|regex|formula|calculate|compute|estimate|simulate|recommend|suggest|advise|compare\s+and\s+recommend|pros?\s+and\s+cons|table|spreadsheet|quiz|study\s+guide|strategy|workflow)\b/i.test(raw)
         || /```/.test(raw);
 
+    const explicitLiveKeywords = /\b(?:search|look\s+up|find\s+online|latest|current|currently|today|recent|recently|news|price|prices|rate|rates|weather|forecast|release\s+notes?|changelog|version\s+\d|breaking\s+changes?|deprecat\w*|202[5-9])\b/i.test(raw);
+    const isCreativeCompositionOnly = /^(?:write|draft|compose|create)\s+(?:a\s+|an\s+|me\s+a\s+|me\s+an\s+)?(?:[a-z]+\s+){0,2}(?:poem|story|haiku|joke|fictional|tale|dialogue|monologue)\b/i.test(raw) && !explicitLiveKeywords && !isWebForced && webMode !== 'force';
+    if (isCreativeCompositionOnly) return false;
+
     const hasLiveOrExternalNeed = isWebForced
         || webMode === 'force'
-        || /\b(?:search|look\s+up|find\s+online|latest|current|currently|today|recent|recently|news|price|prices|rate|rates|weather|forecast|release\s+notes?|changelog|version\s+\d|breaking\s+changes?|deprecat\w*|202[5-9])\b/i.test(raw)
+        || explicitLiveKeywords
         || classifyQueryIntent(raw).requiresLiveGrounding;
 
     return Boolean(hasGenerativeOrAnalyticalTask && hasLiveOrExternalNeed);
@@ -59,6 +63,20 @@ export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}
     // When web search is explicitly OFF, let Normal LLM answer general/encyclopedic queries from model knowledge;
     // only block on explicit verification challenges or strictly real-time incumbent/current-state lookups.
     if (webMode === 'off' && !forced && !explicitCheck && !temporal) return { mode: 'model_knowledge', required: false };
+    const semanticRoute = webMode === 'auto'
+        ? classifySemanticWebRoute(message, { webMode, isWebForced: forced })
+        : null;
+    if (semanticRoute && !creative && !opinion) {
+        if (semanticRoute.bucket === 'LIVE_ONLY') {
+            return { mode: 'retrieved_passages', required: true, semanticBucket: 'LIVE_ONLY' };
+        }
+        if (!explicitCheck && semanticRoute.bucket === 'PARALLEL_HYBRID') {
+            return { mode: 'hybrid_grounded_llm', required: false, hybrid: true, semanticBucket: 'PARALLEL_HYBRID' };
+        }
+        if (!explicitCheck && semanticRoute.bucket === 'NO_SEARCH' && !temporal) {
+            return { mode: 'model_knowledge', required: false };
+        }
+    }
     const required = !hybrid && (forced ? (!opinion && !creative) : (!creative && !opinion && (explicitCheck || temporal || (webMode !== 'off' && (specificFacts || classification.requiresLiveGrounding || ['search', 'live_first', 'direct_then_live_if_needed'].includes(route.strategy))))));
     return { mode: required ? (webMode === 'off' ? 'evidence_unavailable' : 'retrieved_passages') : 'model_knowledge', required };
 }

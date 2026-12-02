@@ -659,3 +659,231 @@ export async function classifyQueryIntentSemantic(rawQuery = '', options = {}) {
         method: 'semantic_embedding'
     };
 }
+
+const THREE_BUCKET_PROTOTYPES = [
+    {
+        bucket: 'NO_SEARCH',
+        category: 'coding_math_creative',
+        exemplars: [
+            'hello hi good morning how are you thank you thanks bye',
+            'write a python function javascript code algorithm sort binary search debug refactor unit test',
+            'solve integral derivative matrix algebra geometry equation formula proof',
+            'explain photosynthesis thermodynamics quantum entanglement covalent bond anatomy history',
+            'write a poem short story haiku joke creative fiction translate grammar rewrite summarize this'
+        ]
+    },
+    {
+        bucket: 'LIVE_ONLY',
+        category: 'realtime_mutable_fact',
+        exemplars: [
+            'what is the weather forecast temperature rainfall air quality today in city',
+            'current bitcoin cryptocurrency ethereum stock price share rate exchange rate usd to inr today',
+            'who is the current ceo prime minister president governor chairman in office right now',
+            'latest nba cricket football match live scores standings schedule results today',
+            'recent earthquakes tsunami wildfire breaking news headlines today updates',
+            'fact check verify is that true are you sure cite sources check online'
+        ]
+    },
+    {
+        bucket: 'PARALLEL_HYBRID',
+        category: 'hybrid_synthesis',
+        exemplars: [
+            'compare iphone pro vs samsung ultra pros and cons which is better recommend',
+            'best places to visit in kyoto travel guide itinerary things to do restaurants hotels',
+            'next.js 15 app router caching react 19 python 3.13 release features migration guide',
+            'tell me about biography life career recent updates achievements company overview',
+            'analyze latest changes summarize recent trends and write starter code architecture strategy'
+        ]
+    }
+];
+
+let compiledBucketRouter = null;
+
+function getCompiledBucketRouter() {
+    if (compiledBucketRouter) return compiledBucketRouter;
+    const entries = [];
+    const bm25Docs = [];
+    let docId = 0;
+    for (const group of THREE_BUCKET_PROTOTYPES) {
+        for (const text of group.exemplars) {
+            entries.push({
+                id: docId,
+                bucket: group.bucket,
+                category: group.category,
+                vector: textToEmbeddingVector(text, 512)
+            });
+            bm25Docs.push({ id: docId, text, bucket: group.bucket, category: group.category });
+            docId++;
+        }
+    }
+    compiledBucketRouter = {
+        entries,
+        bm25: new BM25Index(bm25Docs, d => d.text)
+    };
+    return compiledBucketRouter;
+}
+
+const REALTIME_LIVE_ONLY_RE = /\b(?:weather|forecast|temperature|aqi|humidity|rainfall|stock\s+price|share\s+price|bitcoin|btc|ethereum|eth|crypto\s+price|exchange\s+rate|usd\s+to\s+[a-z]{3}|[a-z]{3}\s+to\s+[a-z]{3}|nba\s+scores?|nfl\s+scores?|cricket\s+score|match\s+score|live\s+score|scoreboard|standings|earthquakes?|tsunami|wildfires?|hurricanes?|breaking\s+news|today(?:'s)?\s+news|latest\s+news|who\s+is\s+(?:the\s+)?(?:current\s+)?(?:ceo|cfo|cto|coo|president|prime\s+minister|pm|cm|chief\s+minister|governor|mayor|chairman|chairwoman|chancellor|king|queen|pope|coach|manager)\b|who\s+won\b|fact[- ]?check|is\s+(?:that|this|it)\s+true|are\s+you\s+sure)\b|^\/verify\b|^verify\s+this\s*:/i;
+const HYB_TASK_RE = /\b(?:compare|comparison|vs\.?|versus|pros?\s+and\s+cons|recommend|suggest|best\s+places|itinerary|roadmap|strategy|migration|architecture|guide|overview|write|draft|compose|build|implement|refactor|analyze|analyse)\b/i;
+const HYB_EVOLVING_TECH_OR_TEMPORAL_RE = /\b(?:next\.?js|react\s*1[89]|vue\s*3|svelte\s*5|python\s*3\.1[2-9]|node(?:\.?js)?\s*2[0-9]|typescript\s*5|fastapi|tailwind\s*v?4|latest|recent|recently|today|current|currently|202[5-9]|release\s+notes?|changelog|breaking\s+changes?|deprecat\w*|caching)\b/i;
+const STRICT_PURE_LLM_RE = /^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you|bye|goodbye)[!.\s]*$|^(?:(?:write|compose|create|draft)\s+(?:a\s+|an\s+|me\s+a\s+|me\s+an\s+)?(?:[a-z]+\s+){0,2}(?:poem|story|haiku|joke|essay|fictional|tale|dialogue|monologue|letter|sorting\s+function|function)|translate|paraphrase|rewrite|fix\s+grammar|summarize\s+this|solve|calculate|compute|debug|refactor)\b/i;
+const BARE_PROPER_ENTITY_RE = /^(?:who\s+is\s+|tell\s+me\s+about\s+|overview\s+of\s+|biography\s+of\s+)?([A-Z][a-zA-Z.'-]+(?:\s+[A-Z][a-zA-Z.'-]+){0,3})[?!.\s]*$/;
+const HISTORICAL_CLOSED_FIGURE_RE = /\b(?:einstein|newton|darwin|galileo|shakespeare|napoleon|lincoln|aristotle|plato|socrates|mozart|beethoven|curie|tesla|edison|da\s+vinci|cleopatra|caesar|gandhi|tagore)\b/i;
+
+export function classifySemanticWebRoute(rawQuery = '', options = {}) {
+    const query = String(rawQuery || '').trim();
+    const webMode = String(options?.webMode || '').trim().toLowerCase();
+    const isWebForced = webMode === 'force' || options?.isWebForced === true;
+
+    if (!query || webMode === 'off') {
+        return {
+            bucket: 'NO_SEARCH',
+            confidence: 1.0,
+            reason: !query ? 'empty_query' : 'web_mode_off',
+            intentCategory: 'static_reasoning',
+            useLiveWeb: false,
+            useParallelLlmDraft: false
+        };
+    }
+
+    const universal = classifyUniversalEntityIntent(query, options?.context || {});
+    const isRealtimeLookup = REALTIME_LIVE_ONLY_RE.test(query) || universal.category === 'explicit_search';
+    const hasTemporalOrEvolving = HYB_EVOLVING_TECH_OR_TEMPORAL_RE.test(query) || isComplexTechnicalQuery(query);
+    const hasHybridTask = HYB_TASK_RE.test(query);
+
+    // 1. Explicit verify / fact-check / pure real-time vertical -> LIVE_ONLY
+    if (/^\/verify\b|^verify\s+this\s*:|\b(?:fact[- ]?check|is\s+(?:that|this|it)\s+true|are\s+you\s+sure)\b/i.test(query)) {
+        return {
+            bucket: 'LIVE_ONLY',
+            confidence: 0.98,
+            reason: 'verification_or_fact_check',
+            intentCategory: 'verification',
+            useLiveWeb: true,
+            useParallelLlmDraft: false
+        };
+    }
+
+    if (isRealtimeLookup && !(hasHybridTask && /\b(?:itinerary|compare|recommend|plan|build|write|draft)\b/i.test(query))) {
+        return {
+            bucket: 'LIVE_ONLY',
+            confidence: 0.95,
+            reason: universal.category || 'realtime_mutable_fact',
+            intentCategory: universal.category || 'realtime_mutable_fact',
+            useLiveWeb: true,
+            useParallelLlmDraft: false
+        };
+    }
+
+    // 2. Pure self-contained chat / math / creative / code / settled encyclopedic knowledge -> NO_SEARCH
+    if (!isWebForced && !hasTemporalOrEvolving && !isRealtimeLookup && (STRICT_PURE_LLM_RE.test(query) || /^\s*[\d\s+\-*/^().=xXyYzZ]+\s*$/.test(query))) {
+        return {
+            bucket: 'NO_SEARCH',
+            confidence: 0.96,
+            reason: 'self_contained_llm_task',
+            intentCategory: 'static_reasoning',
+            useLiveWeb: false,
+            useParallelLlmDraft: false
+        };
+    }
+    if (!isWebForced && !hasTemporalOrEvolving && !universal.isLiveRequired) {
+        const isBareModernEntity = BARE_PROPER_ENTITY_RE.test(query) && !HISTORICAL_CLOSED_FIGURE_RE.test(query) && !hasHybridTask;
+        const isStable = !isBareModernEntity && isStableGeographyOrGeneralFactQuery(query, options?.context || {});
+        if (isStable || (HISTORICAL_CLOSED_FIGURE_RE.test(query) && !/\b(?:202[5-9]|recent|latest|today|movie|news)\b/i.test(query))) {
+            return {
+                bucket: 'NO_SEARCH',
+                confidence: 0.92,
+                reason: 'settled_static_knowledge',
+                intentCategory: 'static_reasoning',
+                useLiveWeb: false,
+                useParallelLlmDraft: false
+            };
+        }
+        if (isBareModernEntity && query.split(/\s+/).length <= 5) {
+            return {
+                bucket: 'PARALLEL_HYBRID',
+                confidence: 0.84,
+                reason: 'contemporary_entity_overview',
+                intentCategory: 'hybrid_synthesis',
+                useLiveWeb: true,
+                useParallelLlmDraft: true
+            };
+        }
+    }
+
+    // 3. Explicit hybrid tasks (comparisons, travel guides, evolving tech/frameworks, code+latest)
+    if (hasHybridTask && (hasTemporalOrEvolving || universal.isLiveRequired || /\b(?:compare|vs\.?|versus|pros?\s+and\s+cons|best\s+places|itinerary)\b/i.test(query) || isWebForced)) {
+        return {
+            bucket: 'PARALLEL_HYBRID',
+            confidence: 0.9,
+            reason: 'hybrid_comparison_or_evolving_task',
+            intentCategory: 'hybrid_synthesis',
+            useLiveWeb: true,
+            useParallelLlmDraft: true
+        };
+    }
+
+    if (hasTemporalOrEvolving && !isRealtimeLookup && (/\b(?:caching|architecture|features?|guide|explain|how|overview|migration|next\.?js|react|vue|svelte|python|fastapi)\b/i.test(query) || isWebForced)) {
+        return {
+            bucket: 'PARALLEL_HYBRID',
+            confidence: 0.86,
+            reason: 'evolving_technical_domain',
+            intentCategory: 'hybrid_synthesis',
+            useLiveWeb: true,
+            useParallelLlmDraft: true
+        };
+    }
+
+    // 4. Semantic cosine + BM25 scoring across all 3 buckets
+    const { entries, bm25 } = getCompiledBucketRouter();
+    const qVec = textToEmbeddingVector(query, 512);
+    const maxCosineByBucket = { NO_SEARCH: 0, LIVE_ONLY: 0, PARALLEL_HYBRID: 0 };
+    for (const entry of entries) {
+        const sim = vectorCosineSimilarity(qVec, entry.vector);
+        if (sim > maxCosineByBucket[entry.bucket]) {
+            maxCosineByBucket[entry.bucket] = sim;
+        }
+    }
+    const bm25Hits = bm25.search(query, { topK: 5, minScore: 0.15 });
+    const bm25ByBucket = { NO_SEARCH: 0, LIVE_ONLY: 0, PARALLEL_HYBRID: 0 };
+    for (const hit of bm25Hits) {
+        const b = hit?.doc?.bucket;
+        if (b && hit.score > bm25ByBucket[b]) {
+            bm25ByBucket[b] = hit.score;
+        }
+    }
+
+    const combined = {
+        NO_SEARCH: maxCosineByBucket.NO_SEARCH + Math.min(0.45, bm25ByBucket.NO_SEARCH * 0.25),
+        LIVE_ONLY: maxCosineByBucket.LIVE_ONLY + Math.min(0.45, bm25ByBucket.LIVE_ONLY * 0.25),
+        PARALLEL_HYBRID: maxCosineByBucket.PARALLEL_HYBRID + Math.min(0.45, bm25ByBucket.PARALLEL_HYBRID * 0.25)
+    };
+
+    const sorted = Object.entries(combined).sort((a, b) => b[1] - a[1]);
+    let [topBucket, topScore] = sorted[0];
+    const secondScore = sorted[1]?.[1] || 0;
+
+    // Conservative precision guard: under auto mode, never auto-trigger live search on ambiguous queries unless forced or clearly live/hybrid
+    if (!isWebForced && !universal.isLiveRequired && topBucket !== 'NO_SEARCH' && (topScore < 0.34 || combined.NO_SEARCH >= topScore - 0.04)) {
+        topBucket = 'NO_SEARCH';
+        topScore = combined.NO_SEARCH;
+    }
+
+    if (isWebForced && topBucket === 'NO_SEARCH') {
+        topBucket = hasHybridTask || query.split(/\s+/).length >= 6 ? 'PARALLEL_HYBRID' : 'LIVE_ONLY';
+    }
+
+    return {
+        bucket: topBucket,
+        confidence: Number(Math.max(0.5, Math.min(0.99, topScore)).toFixed(3)),
+        reason: `semantic_score:${topBucket.toLowerCase()}`,
+        intentCategory: topBucket === 'NO_SEARCH' ? 'static_reasoning' : topBucket === 'LIVE_ONLY' ? 'realtime_mutable_fact' : 'hybrid_synthesis',
+        useLiveWeb: topBucket !== 'NO_SEARCH',
+        useParallelLlmDraft: topBucket === 'PARALLEL_HYBRID',
+        scores: {
+            NO_SEARCH: Number(combined.NO_SEARCH.toFixed(3)),
+            LIVE_ONLY: Number(combined.LIVE_ONLY.toFixed(3)),
+            PARALLEL_HYBRID: Number(combined.PARALLEL_HYBRID.toFixed(3)),
+            margin: Number((topScore - secondScore).toFixed(3))
+        }
+    };
+}
