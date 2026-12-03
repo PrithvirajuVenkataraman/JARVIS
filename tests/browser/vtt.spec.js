@@ -420,3 +420,64 @@ test('editing while Send waits cancels that submission and preserves the correct
     await expect(page.locator('#send-message-btn')).toBeEnabled();
     expect(sent).toHaveLength(0);
 });
+
+
+test('primary action button morphs between Converse and Send on typing and runs hands-free voice turns', async ({ page }) => {
+    const sendBtn = page.locator('#send-message-btn');
+    const input = page.locator('#text-input');
+    const liveBar = page.locator('#converse-live-bar');
+
+    await expect(sendBtn).toBeEnabled();
+    await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
+    await expect(sendBtn).toHaveAttribute('aria-label', 'Use Voice mode');
+    await expect(liveBar).toHaveClass(/hidden/);
+
+    // Typing morphs Converse -> Send automatically
+    await input.fill('Draft message');
+    await expect(sendBtn).toHaveAttribute('data-mode', 'send');
+    await expect(sendBtn).toHaveAttribute('aria-label', 'Send message');
+    await expect(sendBtn).toHaveClass(/is-send-ready/);
+
+    // Clearing text morphs Send -> Converse automatically
+    await input.fill('');
+    await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
+    await expect(sendBtn).toHaveAttribute('aria-label', 'Use Voice mode');
+    await expect(sendBtn).toBeEnabled();
+
+    // Clicking Converse when empty starts free-for-life Voice mode & shows inline live bar
+    await sendBtn.click();
+    await expect(sendBtn).toHaveAttribute('aria-label', 'End Voice mode');
+    await expect(sendBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(liveBar).not.toHaveClass(/hidden/);
+    await expect(page.locator('#converse-live-state-label')).toHaveText('Listening...');
+
+    // Composer stays visible so typing during active Converse morphs button to Send
+    await expect(input).toBeVisible();
+    await input.fill('Quick typed note');
+    await expect(sendBtn).toHaveAttribute('data-mode', 'send');
+    await expect(sendBtn).toHaveAttribute('aria-label', 'Send message');
+    await input.fill('');
+    await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
+    await expect(sendBtn).toHaveClass(/is-converse-active/);
+
+    // Emitting speech sends voiceMode: true on the chat stream and keeps Converse enabled afterward
+    const streamReqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+
+    await page.evaluate(() => {
+        const rec = window.__recognitions.at(-1);
+        rec.emit('hello converse mode', true);
+    });
+
+    const streamReq = await streamReqPromise;
+    expect(streamReq.postDataJSON().voiceMode).toBe(true);
+
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().converseEnabled))).toBe(true);
+
+    // Ending via live bar returns cleanly to idle Converse-ready state
+    await page.locator('#converse-live-end-btn').click();
+    await expect(liveBar).toHaveClass(/hidden/);
+    await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
+    await expect(sendBtn).toHaveAttribute('aria-label', 'Use Voice mode');
+    await expect(sendBtn).toHaveAttribute('aria-pressed', 'false');
+});

@@ -2074,3 +2074,132 @@ test('Full Entity Name Speech Readout & Query Understanding', async () => {
     console.log('  [PASS] Full entity name query understanding, biographical requirements, and sentence protection verified');
 });
 
+
+
+test('Free-for-life Converse Mode controller wiring, live bar states, and VTT separation', async () => {
+    const makeEl = (id, tagName = 'div') => {
+        const classes = new Set();
+        const attrs = {};
+        return {
+            id,
+            tagName: tagName.toUpperCase(),
+            value: '',
+            textContent: '',
+            innerHTML: '',
+            dataset: {},
+            style: {},
+            children: [],
+            addEventListener: () => {},
+            setAttribute(k, v) { attrs[k] = String(v); },
+            getAttribute(k) { return attrs[k] ?? null; },
+            focus() {},
+            setSelectionRange() {},
+            appendChild(c) { this.children.push(c); return c; },
+            classList: {
+                add: (...c) => c.forEach(x => classes.add(x)),
+                remove: (...c) => c.forEach(x => classes.delete(x)),
+                toggle: (c, f) => { if (f === undefined ? !classes.has(c) : f) classes.add(c); else classes.delete(c); },
+                contains: c => classes.has(c)
+            }
+        };
+    };
+    const elements = {
+        'text-input': makeEl('text-input', 'textarea'),
+        'voice-to-text-btn': makeEl('voice-to-text-btn', 'button'),
+        'send-message-btn': makeEl('send-message-btn', 'button'),
+        'chat-container': makeEl('chat-container'),
+        'chat-main': makeEl('chat-main'),
+        'speech-input-status': makeEl('speech-input-status'),
+        'vtt-waveform-container': makeEl('vtt-waveform-container'),
+        'input-bar-inner': makeEl('input-bar-inner'),
+        'input-bar-container': makeEl('input-bar-container')
+    };
+    globalThis.document = {
+        body: makeEl('body'),
+        documentElement: makeEl('html'),
+        getElementById: id => elements[id] || null,
+        createElement: tag => makeEl('', tag),
+        addEventListener: () => {}
+    };
+
+    const overlayCalls = [];
+    let toggleSendCalled = 0;
+    const submitted = [];
+    globalThis.updateLiveConverseOverlay = (...args) => overlayCalls.push(args);
+    globalThis.toggleSendButton = () => { toggleSendCalled++; };
+    globalThis.updateComposerPlaceholder = () => {};
+    globalThis.isConverseSpeechActive = () => false;
+    globalThis.clearLiveSpeechTranscriptionOnScreen = () => {};
+    globalThis.autoResizeComposerTextarea = () => {};
+    globalThis.handleComposerInput = () => {};
+
+    class ConverseMockRecognition {
+        static instances = [];
+        constructor() {
+            ConverseMockRecognition.instances.push(this);
+            this.lang = 'en-US';
+            this.onstart = null;
+            this.onresult = null;
+            this.onerror = null;
+            this.onend = null;
+        }
+        start() { queueMicrotask(() => this.onstart?.()); }
+        stop() { this.onend?.(); }
+        abort() { this.onend?.(); }
+    }
+
+    globalThis.SpeechRecognition = ConverseMockRecognition;
+    globalThis.window = {
+        isSecureContext: true,
+        location: { hostname: 'app.example.com' },
+        SpeechRecognition: ConverseMockRecognition,
+        navigator: {
+            mediaDevices: {
+                getUserMedia: async () => ({
+                    active: true,
+                    getTracks: () => [{ enabled: true, readyState: 'live', stop() {} }],
+                    getAudioTracks: () => [{ enabled: true, readyState: 'live', stop() {} }]
+                })
+            }
+        },
+        addEventListener: () => {}
+    };
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: globalThis.window.navigator });
+
+    const controller = installSpeechInputUI({
+        Recognition: ConverseMockRecognition,
+        completeTimeoutMs: 20,
+        normalTimeoutMs: 25,
+        incompleteTimeoutMs: 30,
+        onSubmit: async ({ text, source }) => submitted.push({ text, source })
+    });
+
+    const enabled = await globalThis.toggleConverseMode();
+    assert.equal(enabled, true, 'toggleConverseMode starts live Converse session');
+    assert.equal(controller.getState().converseEnabled, true, 'converseEnabled becomes true');
+    assert.ok(overlayCalls.some(c => c[0] === 'listening'), 'live bar receives listening state');
+    assert.ok(toggleSendCalled > 0, 'toggleSendButton called on state transitions');
+
+    const rec = ConverseMockRecognition.instances.at(-1);
+    const interimItem = [{ transcript: 'testing live bar', confidence: 0.9 }];
+    interimItem.isFinal = false;
+    rec.onresult?.({ resultIndex: 0, results: [interimItem] });
+    assert.ok(
+        overlayCalls.some(c => c[0] === 'listening' && String(c[1] || '').toLowerCase() === 'testing live bar' && c[2] === true),
+        'interim converse speech updates live bar transcript'
+    );
+
+    const finalItem = [{ transcript: 'hello converse world.', confidence: 0.95 }];
+    finalItem.isFinal = true;
+    rec.onresult?.({ resultIndex: 0, results: [finalItem] });
+    await new Promise(resolve => setTimeout(resolve, 750));
+    assert.ok(
+        submitted.some(s => s.source === 'converse' && s.text.toLowerCase().includes('hello converse world')),
+        'final converse utterance submits with source=converse'
+    );
+
+    const disabled = await globalThis.toggleConverseMode();
+    assert.equal(disabled, false, 'second toggleConverseMode stops Converse cleanly');
+    assert.equal(controller.getState().converseEnabled, false, 'converseEnabled becomes false');
+    assert.ok(overlayCalls.some(c => c[0] === 'idle'), 'live bar receives idle on exit');
+});

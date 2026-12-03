@@ -4236,6 +4236,13 @@ svg [fill]:not([fill="none"]) {
     fill: currentColor !important;
 }
 
+#send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop) { background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.18); color: #f4f4f5; box-shadow: none; }
+#send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop) svg, #send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop) svg * { color: #f4f4f5; stroke: #f4f4f5; }
+body:not(.dark) #send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop) { background: rgba(15, 23, 42, 0.08); border: 1px solid rgba(15, 23, 42, 0.14); color: #0f172a; }
+body:not(.dark) #send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop) svg, body:not(.dark) #send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop) svg * { color: #0f172a; stroke: #0f172a; }
+#send-message-btn.is-converse-active:not(.is-send-ready):not(.composer-send-stop) { background: #38bdf8; border-color: #38bdf8; color: #082f49; box-shadow: 0 0 14px rgba(56, 189, 248, 0.55); }
+#send-message-btn.is-converse-active:not(.is-send-ready):not(.composer-send-stop) svg, #send-message-btn.is-converse-active:not(.is-send-ready):not(.composer-send-stop) svg * { color: #082f49; stroke: #082f49; }
+
 /* Send / stop / active converse sit on a white chip — keep icons dark. */
 #send-message-btn.is-send-ready,
 #send-message-btn.composer-send-stop {

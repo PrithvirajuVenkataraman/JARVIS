@@ -102,7 +102,23 @@ body #input-bar-inner.composer-shell.has-web-search { border-color:var(--web-sea
 body #input-bar-inner .composer-leading { gap:2px; }
 .composer-entry { flex:1 1 auto; min-width:0; display:flex; }
 body #input-bar-inner #text-input { font-weight:400; }
-body #input-bar-inner.is-voice-active .composer-entry { display:none; }
+/* Keep text input visible in Converse mode so typing morphs #send-message-btn cleanly to Send */
+.converse-live-bar[hidden], .converse-live-bar.hidden { display:none !important; }
+.converse-live-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 12px; margin:0 0 6px; border-radius:16px; border:1px solid rgba(56,189,248,0.32); background:rgba(15,23,42,0.78); color:var(--core-text,#f4f4f5); font-size:13px; }
+body:not(.dark) .converse-live-bar { background:rgba(241,245,249,0.92); color:#0f172a; border-color:rgba(14,165,233,0.35); }
+.converse-live-status { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 auto; }
+.converse-live-orb { width:9px; height:9px; border-radius:50%; flex:none; background:#38bdf8; box-shadow:0 0 0 3px rgba(56,189,248,0.22); }
+.converse-live-orb.is-thinking { background:#f59e0b; box-shadow:0 0 0 3px rgba(245,158,11,0.22); }
+.converse-live-orb.is-speaking { background:#10b981; box-shadow:0 0 0 3px rgba(16,185,129,0.25); }
+.converse-live-orb.is-muted { background:#71717a; box-shadow:none; }
+.converse-live-state-label { font-weight:600; white-space:nowrap; }
+.converse-live-transcript { color:var(--core-muted,#a1a1aa); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+.converse-live-actions { display:flex; align-items:center; gap:6px; flex:none; }
+.converse-bar-btn { min-height:32px; padding:0 10px; border-radius:999px; border:1px solid rgba(255,255,255,0.16); background:rgba(255,255,255,0.08); color:inherit; font-size:12px; font-weight:600; cursor:pointer; }
+body:not(.dark) .converse-bar-btn { border-color:rgba(15,23,42,0.16); background:rgba(15,23,42,0.06); }
+.converse-bar-btn.is-muted { border-color:rgba(245,158,11,0.5); color:#fbbf24; }
+.converse-bar-end { border-color:rgba(239,68,68,0.45); color:#fca5a5; }
+body:not(.dark) .converse-bar-end { color:#dc2626; }
 body #input-bar-inner :is(.composer-plus-btn,.composer-think-btn,.speech-input-btn,.composer-send-btn) { min-width:44px; min-height:44px; }
 body #input-bar-inner #composer-think-btn { position:relative; z-index:3; touch-action:manipulation; pointer-events:auto; }
 body #input-bar-inner #composer-think-btn.is-active,

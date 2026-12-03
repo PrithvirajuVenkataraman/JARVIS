@@ -264,9 +264,9 @@ flowchart LR
 
 JARVIS features an enterprise-grade production dictation system matching professional dictation standards (ChatGPT Voice Typing, Apple Dictation, Word Dictation):
 
-1. **Complete Removal of Hands-Free Converse Mode**:
-   - The legacy continuous hands-free converse overlay, rotating orb, status modal, and continuous background audio capture loops have been excised.
-   - Zero unsolicited audio: speech output is strictly user-invoked on demand via the message action bar **Speak** button.
+1. **Free-for-Life Hands-Free Converse Mode (`#send-message-btn` + `#converse-live-bar`)**:
+   - Zero-cost browser-native hands-free loop powered by Web Speech (`SpeechRecognition`, with `/api/stt` Whisper fallback) and `window.speechSynthesis` streaming sentence-by-sentence TTS, acoustic echo suppression with sustained barge-in, and an inline composer bar (`#converse-live-bar`) offering live transcript, **Mute / Unmute**, **Stop**, and **End** controls.
+   - `#text-input` remains visible during active Converse sessions so typing or attaching files at any time immediately morphs `#send-message-btn` back to **Send (`↑`)**, while **Speak** buttons on messages still trigger explicit playback on demand.
 2. **Spoken Punctuation & Formatting Engine (`cleanSpeechFillers`)**:
    - Parses spoken punctuation commands in real time: `period` / `full stop` $\rightarrow$ `.`, `comma` $\rightarrow$ `,`, `question mark` $\rightarrow$ `?`, `exclamation mark` $\rightarrow$ `!`, `colon` $\rightarrow$ `:`, `semicolon` $\rightarrow$ `;`, `hyphen` / `dash` $\rightarrow$ `-`, `new line` $\rightarrow$ `\n`, `new paragraph` $\rightarrow$ `\n\n`.
 3. **Enterprise Acronym & Proper Noun Capitalization**:
@@ -425,7 +425,7 @@ To ensure zero hardcoding across the test harness itself, the test suites operat
 ### 17.1 Professional Send Button Architecture (`#send-message-btn`)
 - **Visual Design**: Replaces amateurish squircle/paper-airplane buttons with a modern 32px borderless circular disc (`border-radius: 50%`) centered with a crisp vertical upward arrow (`↑`), matching industry leaders ChatGPT and Claude.
 - **Dynamic State Engine**:
-  - **Disabled State**: Low-contrast disc (`rgba(255, 255, 255, 0.08)`) and arrow when the composer text area is empty.
+  - **Idle / Empty Composer (Converse Ready)**: Interactive circular disc (`#send-message-btn.is-converse-ready`, `AudioLines` waveform icon, `data-mode="converse"`) that launches free-for-life Converse Mode when `#text-input` and attachments are empty. Typing any searchable text or attaching a file automatically morphs the button to **Send (`↑`)**; clearing restores **Converse**. While `isPreparing > 0` or VTT `submissionPending` is true, the button stays disabled until preparation/transcription completes.
   - **Active / Typing State**: High-contrast white disc (`#ffffff`) with pitch black arrow (`#000000`) and a smooth hover scale transform (`scale(1.06)`).
   - **Stop Generating State**: High-contrast disc containing a clean rounded stop square (`■`) while AI streaming generation is in flight, allowing instant cancellation.
   - **Theme Adaptation**: Seamless dynamic CSS variables supporting dark and light mode themes.

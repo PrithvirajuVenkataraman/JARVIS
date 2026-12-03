@@ -595,7 +595,7 @@ export function createSpeechInputController(options = {}) {
     let converse = null;
     let converseActive = false;
     const current = () => converseActive ? converse : dictation;
-    return {
+    const controller = {
         getState: () => current().getState(),
         cancelDictation: () => dictation.cancelActive(),
         setLanguage: value => current().setLanguage(value),
@@ -608,13 +608,15 @@ export function createSpeechInputController(options = {}) {
                 dictation.stop({ cancelled: true });
                 converse ||= createLegacyConverseController(options);
                 converseActive = true;
-                return await converse.start({ ...settings, converse: true });
+                const started = await converse.start({ ...settings, converse: true });
+                if (!started && !converse.getState().converseEnabled) converseActive = false;
+                return started;
             }
             return await dictation.start();
         },
         async toggleConverse() {
             if (converseActive) { converse.stop({ disableConverse: true }); converseActive = false; return false; }
-            return await this.start({ converse: true });
+            return await controller.start({ converse: true });
         },
         stop(settings = {}) {
             current().stop(settings);
@@ -625,6 +627,7 @@ export function createSpeechInputController(options = {}) {
         resumeListening: () => converseActive ? converse.resumeListening() : false,
         _callbacks: { onInterim: options.onInterim || (() => {}), onFinal: options.onFinal || (() => {}), onState: options.onState || (() => {}), onError: options.onError || (() => {}) }
     };
+    return controller;
 }
 
 function createLegacyConverseController(options = {}) {
@@ -716,6 +719,7 @@ function createLegacyConverseController(options = {}) {
                 : err.code === 'transcription_timeout' ? 'Voice transcription timed out. Please try again.'
                 : err.code === 'unsupported' ? 'Voice input is unavailable in this browser.'
                 : 'Voice transcription is temporarily unavailable. Please try again or type your message.';
+            if (converseEnabled && !explicitlyStopped && err.code === 'transcription_empty') { if (restartTimer) clearTimeout(restartTimer); restartTimer = setTimeout(() => { if (converseEnabled && !explicitlyStopped && !processing) resumeListening(); }, 350); return; }
             stop({ disableConverse: true, cancelled: true });
             callbacks.onError(message);
         },
@@ -880,7 +884,7 @@ function createLegacyConverseController(options = {}) {
                 if (explicitlyStopped || version !== recognitionVersion) return;
                 if (event.error === 'no-speech') return;
                 if (['not-allowed', 'audio-capture'].includes(event.error)) {
-                    stop({ disableConverse: true, cancelled: true });
+stop({ disableConverse: true, cancelled: true });
                     callbacks.onError(ERROR_MESSAGES[event.error]);
                     return;
                 }
@@ -897,7 +901,7 @@ function createLegacyConverseController(options = {}) {
                     return;
                 }
                 const msg = ERROR_MESSAGES[event.error] || `Recognition error: ${event.error}`;
-                stop({ disableConverse: true, cancelled: true });
+stop({ disableConverse: true, cancelled: true });
                 callbacks.onError(msg);
             };
 
@@ -1460,6 +1464,7 @@ export function installSpeechInputUI(options = {}) {
                 }
             } else {
                 globalThis.updateLiveSpeechTranscriptionOnScreen?.(cleaned, true, 'converse');
+                globalThis.updateLiveConverseOverlay?.('listening', cleaned, true);
             }
         },
         async onFinal(text, event) {
@@ -1543,7 +1548,8 @@ export function installSpeechInputUI(options = {}) {
             vttButton.setAttribute('aria-pressed', isDictation ? 'true' : 'false');
             vttButton.setAttribute('aria-busy', isCleaningUp ? 'true' : 'false');
 
-            if (sendBtn) { sendBtn.classList.remove('is-converse-active', 'is-converse-ready'); }
+            if (sendBtn && !isConverse) { sendBtn.classList.remove('is-converse-active'); }
+            globalThis.toggleSendButton?.();
 
             if (composerShell) {
                 // Dictation edits the normal composer. These overlay classes hide/disable it.
@@ -1560,7 +1566,8 @@ export function installSpeechInputUI(options = {}) {
                 }
             }
 
-            /* live overlay removed */
+            const overlayState = isConverse ? (globalThis.isConverseSpeechActive?.() ? 'speaking' : (isProcessing ? 'thinking' : (isListening ? 'listening' : 'muted'))) : 'idle';
+            globalThis.updateLiveConverseOverlay?.(overlayState);
             options.onStateChanged?.(state);
             globalThis.updateComposerPlaceholder?.();
         },
@@ -1616,11 +1623,11 @@ export function installSpeechInputUI(options = {}) {
         }
     };
 
-    globalThis.toggleConverseMode = async () => false;
+    globalThis.toggleConverseMode = () => controller.toggleConverse();
 
     globalThis.__installedToggleVoiceToText = globalThis.toggleVoiceToText;
     globalThis.JarvisSpeechInput = controller;
-    globalThis.JarvisSpeechInput.toggleConverse = globalThis.toggleConverseMode;
+    // toggleConverse is exposed directly on controller
     globalThis.JarvisSpeechInput.resetCommittedText = globalThis.resetSpeechInputCommittedText;
     globalThis.syncVttUiState = () => controller.getState();
     globalThis.setVoiceInputLanguage = language => controller.setLanguage(language);

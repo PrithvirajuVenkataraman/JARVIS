@@ -1063,7 +1063,9 @@ async function handler(req, res) {
             preferences.isWebForced = Boolean(preferences.isWebForced || req.body?.isWebForced || req.body?.webMode === 'force' || preferences.webMode === 'force');
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
-            const contextDirective = contextReferenceDirective(reference); let systemPrompt = buildServerSystemPrompt(preferences, intent);
+            const isVoiceConverse = req.body?.voiceMode === true || String(req.body?.source || '').toLowerCase() === 'converse';
+            const voiceDirective = isVoiceConverse ? '\nVOICE CONVERSE MODE: Reply in clear, natural spoken sentences without markdown headings, bullet lists, tables, or raw URLs. Keep replies concise (2-4 crisp sentences) unless the user asks for deep detail or code.' : '';
+            const contextDirective = contextReferenceDirective(reference) + voiceDirective; let systemPrompt = buildServerSystemPrompt(preferences, intent);
             let effectiveMessage = buildGroundedUserMessage(sanitizedMessage, intent, grounding, images);
             request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage, contextDirective);
             const isAttachmentGrounding = isAttachmentGroundingPayload(grounding, intent);

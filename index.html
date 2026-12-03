@@ -253,6 +253,24 @@
             <div id="composer-attachment-tray" class="composer-attachment-tray hidden" aria-live="polite"></div>
             <div id="composer-selection-tray" class="composer-selection-tray hidden" aria-live="polite"></div>
             <div id="composer-dlp-tray" class="composer-dlp-tray hidden" aria-live="assertive"></div>
+            <div id="converse-live-bar" class="converse-live-bar hidden" role="region" aria-label="Voice mode" aria-live="polite" hidden>
+                <div class="converse-live-status">
+                    <span id="converse-live-orb" class="converse-live-orb is-listening" aria-hidden="true"></span>
+                    <span id="converse-live-state-label" class="converse-live-state-label">Listening...</span>
+                    <span id="converse-live-transcript" class="converse-live-transcript"></span>
+                </div>
+                <div class="converse-live-actions">
+                    <button id="converse-live-mic-btn" type="button" class="converse-bar-btn" title="Mute microphone" aria-label="Mute microphone" aria-pressed="false">
+                        <span id="converse-live-mic-label">Mute</span>
+                    </button>
+                    <button id="converse-live-interrupt-btn" type="button" class="converse-bar-btn hidden" title="Interrupt reply" aria-label="Interrupt reply">
+                        <span>Stop</span>
+                    </button>
+                    <button id="converse-live-end-btn" type="button" class="converse-bar-btn converse-bar-end" title="End Voice mode" aria-label="End Voice mode">
+                        <span>End</span>
+                    </button>
+                </div>
+            </div>
             <div id="input-bar-inner" class="composer-shell modern-input">
                 <div class="composer-leading">
                     <div class="composer-actions">
@@ -355,14 +373,14 @@
                     <button
                         id="send-message-btn"
                         type="button"
-                        class="composer-send-btn"
+                        class="composer-send-btn is-converse-ready" data-mode="converse"
 
-                        title="Send message"
-                        aria-label="Send message"
-                        disabled data-ui-static="shell-38">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <line x1="12" y1="19" x2="12" y2="5"></line>
-                            <polyline points="5 12 12 5 19 12"></polyline>
+                        title="Use Voice mode"
+                        aria-label="Use Voice mode" aria-pressed="false"
+                        data-ui-static="shell-38">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h2"></path><path d="M8 7v10"></path><path d="M12 4v16"></path><path d="M16 8v8"></path><path d="M20 12h-2"></path>
+
+
                         </svg>
                     </button>
                 </div>
