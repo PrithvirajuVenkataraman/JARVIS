@@ -115,18 +115,19 @@ Beyond RAG, the repository contains a production-grade conversational AI archite
   - One-way surrogate masking for OpenAI, Groq, Anthropic, Google, GitHub, and AWS keys, JWT tokens, Credit Card numbers, and Social Security Numbers (`[REDACTED_API_KEY]`, `[REDACTED_CREDIT_CARD]`) before dispatching to external LLMs.
 
 ### 3.2 Groq-First Resilient Model Cascade
-- **Primary Execution**: Ultra-low-latency Groq inference (`GPT-OSS 120B/20B`, `Qwen 3.8 27B`, `Safety GPT-OSS 20B`).
-- **Fast-Failover Cascade**: 3.5s timeout automatically triggers fallback to Google Gemini (`gemini-2.5-flash`, `gemini-1.5-pro`) without dropping user sessions.
+- **Primary Execution**: Ultra-low-latency Groq inference (`GPT-OSS 120B/20B`, `Qwen 3.8 27B`).
+- **Fast-Failover Cascade**: Bounded timeouts automatically cascade between Groq and Google Gemini (`gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.8-flash`, `gemini-4-hydrogen`) without dropping user sessions.
+- **KV / Prompt Caching & Quota Accounting (`api/_lib/provider-transport.js`, `api/_lib/token-budget.js`)**: Parses Groq `prompt_tokens_details.cached_tokens` into `cachedInputTokens` / `quotaInputTokens` so provider KV prefix hits reduce net quota deductions, with static-prefix ordering (immutable instructions ahead of volatile timestamps/evidence) and Gemini `cachedContentTokenCount` / explicit `cachedContents` lifecycle on the roadmap.
 
 ### 3.3 Dynamic Chain-of-Thought (CoT) Thinking
-- Streams and renders internal reasoning steps in expandable/collapsible `<details class="thinking-accordion">` blocks.
+- **Streams Genuine Provider CoT**: Non-trivial turns stream upstream provider reasoning summaries (`reasoning_format: 'parsed'` on Groq; `thinkingConfig.includeThoughts: true` on Gemini) into expandable/collapsible `<details class="thinking-accordion">` blocks, while suppressing thoughts on greetings and trivial turns.
 - **Zero Fake CoT**: Queries without actual reasoning steps (e.g. casual chat, greetings, location) produce `[]` (empty thought steps) and completely omit the thinking accordion rather than rendering an artificial "Thought for X.Xs" placeholder.
 
 ### 3.4 Enterprise Voice-to-Text (VTT / Dictation)
 - **Production Dictation**: Replaced legacy hands-free Converse mode with a dedicated, enterprise-grade Voice-to-Text dictation engine.
 - **Spoken Punctuation Parsing**: Real-time conversion of spoken commands (`period`, `comma`, `question mark`, `exclamation mark`, `colon`, `semicolon`, `hyphen`, `new line`, `new paragraph`) directly into clean text punctuation.
 - **Acronym Auto-Capitalization**: Automatically capitalizes common technical, cloud, and corporate acronyms (`AI`, `API`, `SQL`, `AWS`, `GCP`, `CEO`, `CTO`, `GPS`, `PDF`, `LLM`, `VTT`, etc.).
-- **Dual-Engine Fallback**: Instant local Web Speech API with automatic failover to Whisper STT (`/api/stt`).
+- **Dual-Engine Fallback & Anti-Duplicate Merging**: Instant local Web Speech API with automatic failover to Whisper STT (`/api/stt`), overlap/cumulative-prefix deduplication across `app/speech-input.js` and `app/dictation-session.js`, 25-word post-stop duplicate cleanup, and a compact `28px` idle composer that auto-expands up to `240px` desktop / `180px` mobile as you speak or type.
 
 ### 3.5 Self-Improving Memory & Learning Engine
 - Detects user corrections and stylistic preferences dynamically (e.g. *"Stop using emojis"*, *"Always write TypeScript with strict types"*).

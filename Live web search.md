@@ -10,8 +10,8 @@ This document provides a comprehensive technical overview of the **Live Web Sear
 flowchart TD
     UserQuery["User Input (Text or Multimodal Media Attachment)"] --> ModeCheck{"Web Search Opted?"}
     
-    ModeCheck -->|User Toggle ON or Route Requires Live| RouteStage["1. Query Intent & Routing Classifier"]
-    ModeCheck -->|No / Static Query| DirectModel["Standard LLM Reasoning (No Web Call)"]
+    ModeCheck -->|User Toggle ON or LIVE_ONLY / PARALLEL_HYBRID| RouteStage["1. Three-Bucket Semantic Router & Spelling Repair"]
+    ModeCheck -->|NO_SEARCH / Static Query| DirectModel["Standard LLM Reasoning (No Web Call)"]
     
     RouteStage --> SearchCacheCheck{"2. In-Memory & Edge Response Cache Hit?"}
     SearchCacheCheck -->|Cache Hit| ReturnCached["Return Cached Verified Synthesis (<50ms)"]
@@ -43,7 +43,7 @@ flowchart TD
     TemporalCheck --> RAGTriad["10. RAG Triad Evaluator (Context + Groundedness + Relevance)"]
     
     RAGTriad --> Synthesis{"Passes Verification Threshold?"}
-    Synthesis -->|Yes| GroundedLLM["11. Grounded LLM Synthesis (Groq GPT OSS 120B / Gemini 2.5 Flash)"]
+    Synthesis -->|Yes| GroundedLLM["11. Grounded LLM Synthesis (Groq GPT-OSS 120B / Qwen 3.8 27B / Gemini 3.5 Flash-Lite)"]
     Synthesis -->|No| FailClosed["Clean Refusal: 'I couldn't verify from reliable live sources.'"]
     
     GroundedLLM --> CacheStore["Store in Response Cache"]
@@ -58,6 +58,9 @@ flowchart TD
 * **Canonical Query Hashing**: User queries are normalized (lowercased, punctuation-stripped, whitespace-compacted) and hashed via SHA-256 into deterministic cache keys (`buildSearchCacheKey`).
 * **TTL-Governed Freshness**: Fast-changing queries (news, markets, sports) carry dynamic short TTLs (3–10 minutes), while encyclopedic/factual topics use bounded TTLs (up to 60 minutes).
 * **Distributed Memory Fallback**: Integrates with edge memory caches to prevent redundant external search calls for identical or near-identical concurrent user requests.
+* **Query Normalization & Split-Word Repair (`api/_lib/query-spelling.js`)**: Repairs misspelled tokens and mistakenly separated compound prefixes (e.g., `de limitation` -> `delimitation`) prior to query planning while preserving multi-word proper nouns, technical identifiers, and trailing geographic modifiers (such as `"in India"`).
+* **Three-Bucket Semantic Auto-Router (`api/_lib/intent-separator.js`)**: Routes each query across `NO_SEARCH`, `LIVE_ONLY`, and `PARALLEL_HYBRID` (executing an initial LLM knowledge pass in parallel with live retrieval for comparative/strategy + evolving-fact questions).
+* **Provider KV / Prompt Prefix Caching (`api/_lib/provider-transport.js`)**: Parses Groq `prompt_tokens_details.cached_tokens` into `cachedInputTokens` / `quotaInputTokens` so KV prefix hits reduce net TPM/TPD accounting, with static-prefix ordering and Gemini `cachedContentTokenCount` / explicit `cachedContents` caching planned next for multi-round synthesis.
 
 ### B. Free-Live Multi-Provider Racer (`api/_lib/free-live/providers.js`)
 * **Parallel Competitive Dispatch**: Queries are dispatched concurrently across independent search engines:
@@ -113,7 +116,7 @@ JARVIS operates under a strict **Zero-Hardcoding Guarantee**:
 ## 4. Grounded Synthesis & Fail-Closed Guardrails
 
 1. **Constrained Prompting**:
-   The synthesis pipeline (`api/_lib/research-model.js`) prioritizes Groq (`openai/gpt-oss-120b` → `qwen/qwen3.8-27b` → `openai/gpt-oss-20b`) with automatic failover to Google Gemini (`gemini-2.5-flash` / `gemini-2.5-flash-lite`) unless a Gemini model is explicitly selected. `/api/search` also exposes standard **MCP JSON-RPC 2.0** (`tools/list`, `tools/call`) for `web_search`, `web_fetch`, and `datetime_context`.
+   The synthesis pipeline (`api/_lib/research-model.js`) prioritizes Groq (`openai/gpt-oss-120b` → `qwen/qwen3.8-27b` → `openai/gpt-oss-20b`) with automatic failover to Google Gemini (`gemini-3.5-flash-lite` → `gemini-3.6-flash` → `gemini-3.8-flash`) unless a Gemini model is explicitly selected. `/api/search` also exposes standard **MCP JSON-RPC 2.0** (`tools/list`, `tools/call`) for `web_search`, `web_fetch`, and `datetime_context`.
 2. **Clean Prose (No Raw In-Text Citations)**:
    The synthesis prompt forbids bracket citation tokens (e.g. `[1]`, `[2]`, `(Source 1)`). All facts are synthesized into fluent, natural language.
 3. **Clean Refusal on Insufficient Evidence**:

@@ -68,8 +68,12 @@ For a custom model, set the known context and completion limits in `JARVIS_TOKEN
 2. **Chronological Date Inference & Decay (`api/_lib/hybrid-reranker.js`, `api/_lib/research-evidence.js`, `api/search.js`)**:
    - Partial dates (`Month DD`) infer explicit years present in URLs/titles/snippets instead of defaulting to the current year, preventing 2014/legacy pages from masquerading as fresh updates.
    - Exponential recency decay (`exp(-ageDays / 45)`) and staleness penalties (`>365d` / `>540d`) ensure current reporting outranks stale archives.
-3. **Deep Reasoning (`Think`) Allocation (`api/chat-groq.js`)**:
+3. **Three-Bucket Semantic Auto-Router (`api/_lib/intent-separator.js`, `api/chat-groq.js`)**:
+   - Classifies each turn into `NO_SEARCH` (pure LLM knowledge, coding, math, creative), `LIVE_ONLY` (strictly volatile facts, live telemetry, prices, current officeholders, `/verify`), or `PARALLEL_HYBRID` (queries combining reasoning/comparison/strategy with evolving facts, executing an initial LLM knowledge pass in parallel with live retrieval before grounded synthesis).
+   - Paired with [`api/_lib/query-spelling.js`](api/_lib/query-spelling.js) to conservatively repair misspelled or split compound technical/legal words (e.g., separated prefixes like `de limitation`) while preserving multi-word proper nouns, identifiers, and trailing geographic modifiers.
+4. **Visible Chain-of-Thought & `Think` Allocation (`api/chat-groq.js`, `api/_lib/provider-transport.js`)**:
    - When `#composer-think-btn` (`Think`) is enabled, requests preserve `forceReasoning: true` / `tier: 'deep'` through the centralized LLM router (`api/_lib/llm-router.js`) and apply the chosen model’s supported reasoning controls.
+   - Standard and deep reasoning turns stream genuine provider thinking summaries (`reasoning_format: 'parsed'` on supported Groq models; `thinkingConfig.includeThoughts: true` on Gemini) into the collapsible thinking UI, while trivial greetings and internal helper turns suppress thoughts so no synthetic thinking narrative is invented.
 
 ---
 
@@ -78,3 +82,18 @@ For a custom model, set the known context and completion limits in `JARVIS_TOKEN
 - **Multi-Key Pool (`GROQ_API_KEYS`)**: Round-robin key rotation across up to 10+ API keys.
 - **Failover Threshold**: 3,500ms timeout threshold before automatically cascading to the next provider.
 - **Circuit Breaker**: In-memory state machine isolating rate-limited keys for 30 seconds to maintain 0ms latency for subsequent requests.
+
+---
+
+## 5. Prompt & Provider KV Caching Architecture
+
+Provider-side KV (key-value) prefix caching reuses prefilled attention states across repeated system prompts, tool schemas, and multi-turn conversation histories to lower Time-to-First-Token (TTFT) and reduce input quota burn.
+
+### What Is Active Today
+- **Cached Input Usage Parsing (`api/_lib/provider-transport.js`)**: `normalizeUsage('groq', payload)` reads `usage.prompt_tokens_details.cached_tokens`, computes `cachedInputTokens`, and subtracts cached tokens from `inputTokens` to emit net uncached `quotaInputTokens`.
+- **Net Quota Settlement (`api/_lib/token-budget.js`)**: `tokenBudgetManager` credits `usage.quotaInputTokens ?? usage.inputTokens` during settlement so Groq prefix cache hits do not unnecessarily exhaust local TPM/TPD headroom.
+
+### Planned KV / Prompt Prefix Optimizations
+- **Prefix Stabilization**: Partition outgoing `messages` / `systemInstruction` so static identity, safety rules, formatting rules, and tool declarations remain byte-identical at the start of every request, pushing volatile timestamps, recalled memories, and per-turn live search evidence strictly *after* the static prefix so both Groq automatic prefix caching and Gemini Implicit Context Caching hit consistently across turns.
+- **Gemini Usage & Explicit Cache Lifecycle**: Extend `normalizeUsage('gemini', payload)` to parse `usageMetadata.cachedContentTokenCount` into `cachedInputTokens` / `quotaInputTokens`, and optionally cache large multi-turn document/research contexts (`>= 1,024` tokens) via Gemini `cachedContents` with bounded TTL and deterministic content-hash keys (`promptCacheKey`)—scoped per conversation/document so private data is never shared across sessions.
+- **Routing Telemetry**: Record `cachedInputTokens` and cache hit ratio inside `ANSWER_ROUTING` diagnostics without logging prompt text or credentials.

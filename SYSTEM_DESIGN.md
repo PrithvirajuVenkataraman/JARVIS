@@ -273,7 +273,9 @@ JARVIS features an enterprise-grade production dictation system matching profess
    - Automatically normalizes casing for technical, corporate, and cloud acronyms: `AI`, `API`, `UI`, `UX`, `URL`, `HTML`, `CSS`, `JSON`, `SQL`, `AWS`, `GCP`, `CEO`, `CTO`, `CFO`, `GPS`, `PDF`, `OS`, `SDK`, `LLM`, `TTS`, `STT`, `VTT`, `REST`, `GraphQL`.
 4. **Dual-Engine STT Architecture (`app/speech-input.js`)**:
    - Low-latency browser Web Speech API as primary engine.
-   - Automatic fallback to high-accuracy Whisper STT (`/api/stt`) when browser recognition is unsupported or network errors occur.
+   - Automatic fallback to high-accuracy Whisper STT (`/api/stt`) when browser recognition is unsupported or network errors occur, with full-boundary overlap & cumulative-prefix merging (`mergeTranscriptSegment` in `app/speech-input.js` and `app/dictation-session.js`) plus 25-word repeat cleanup preventing duplicate transcripts in `#text-input`.
+6. **Compact Auto-Expanding Composer (`app/core-ux.css`, `styles.css`, `app/legacy-runtime.js`)**:
+   - `#text-input` keeps a compact `28px` idle `min-height` with `44px` touch-target buttons and grows smoothly via `autoResizeComposerTextarea()` during typing and live VTT interim updates up to `240px` (`36dvh`) on desktop (`180px` clamp on `<= 768px` mobile).
 5. **Sensory Feedback**:
    - Native Web Audio synthesizer chimes (`playJarvisChime`) on activation.
 
@@ -293,16 +295,19 @@ To prevent browser `localStorage` 5MB quota exhaustion with multi-turn conversat
 
 ---
 
-## 10. Edge Semantic Caching & Predictive Pre-warming
+## 10. Provider KV Caching, Retrieval Cache & Predictive Pre-warming
 
-To maximize throughput, minimize API quota burn, and eliminate latency on repeated queries:
+To maximize throughput, minimize API quota burn, and reduce latency:
 
-* **Edge Semantic LRU Cache (`api/chat-groq.js`):**
-  - High-performance in-memory LRU cache storing 500 entries with a 15-minute TTL.
-  - Automatically replays identical and normalized queries/code snippets in `<10ms` with zero upstream model calls.
-  - Automatic bypass for live temporal queries (`now`, `today`, `live`, `weather`, `price`) and media attachments.
-* **Predictive Connection Pre-warming (`index.html`):**
-  - Debounced pre-flight ping (`HEAD /api/chat-groq`) when the user starts typing in the composer, pre-warming TCP/TLS handshakes to save 80–150ms on Time-to-First-Token (TTFT).
+* **Disabled Answer Replay / Public Retrieval Caching:**
+  - Shared generated-answer replay is disabled so private instructions, user preferences, and attachments never leak across turns.
+  - Retrieval caches (`api/_lib/search-response-cache.js`, `api/_lib/distributed-cache.js`) store public retrieved web passages and normalized search metadata with bounded temporal TTLs.
+* **Provider KV / Prompt Prefix Caching (`api/_lib/provider-transport.js`, `api/_lib/token-budget.js`):**
+  - `normalizeUsage('groq', payload)` parses `usage.prompt_tokens_details.cached_tokens` into `cachedInputTokens` and computes net uncached `quotaInputTokens = inputTokens - cachedInputTokens`, which `tokenBudgetManager` credits during budget settlement so cached prompt prefixes do not exhaust TPM/TPD headroom.
+  - KV prefix caching operates strictly inside upstream provider attention buffers per immutable prefix and never replays private user context across sessions.
+  - **KV Prefix Roadmap:** Separate static system instructions, safety policies, and tool schemas into an immutable prefix before volatile timestamps, memories, and live search passages to maximize Groq automatic prefix KV cache hits and Gemini Implicit Context Caching, paired with Gemini `cachedContentTokenCount` accounting and bounded-TTL explicit `cachedContents` handles for large attachments/research packs.
+* **Predictive Connection Pre-warming (`app/legacy-runtime.js`):**
+  - Debounced pre-flight ping (`HEAD /api/diagnostics`) when the user starts typing in the composer, pre-warming connections cleanly without burning inference quota.
 
 ---
 
@@ -324,9 +329,10 @@ JARVIS maintains **100% automated test coverage across all test suites**:
 
 ## 12. Conversational Chain of Thought & Responsive UI Architecture
 
-* **Conversational Inner Monologue**:
-  - Chain of Thought steps are rendered as natural human-like cognitive reflections (~40–50 words per stage) across 10 distinct knowledge domains without rigid bold subheadings, colons, or bullet tags.
-  - Server prompt directives instruct upstream LLMs to keep `<think>` tokens purely conversational and free of meta-prompt leakage.
+* **Visible Provider Reasoning Summaries**:
+  - Genuine upstream reasoning deltas (`reasoning_format: 'parsed'` on Groq; `thinkingConfig.includeThoughts: true` on Gemini) stream into the collapsible thinking disclosure on non-trivial reasoning turns, while trivial greetings and internal helpers suppress thoughts and prevent fake or meta-scratchpad leakage into answers.
+* **Three-Bucket Semantic Auto-Router & Query Normalization (`api/_lib/intent-separator.js`, `api/_lib/query-spelling.js`):**
+  - Classifies each query into `NO_SEARCH`, `LIVE_ONLY`, or `PARALLEL_HYBRID` (executing an initial LLM knowledge pass in parallel with live retrieval before grounded synthesis), while conservatively repairing typos/split compound words without clobbering proper nouns or trailing geographic modifiers.
 * **Unified Sidebar & Session Management**:
   - Streamlined sidebar without redundant view tabs, featuring real-time search across session titles and message contents.
   - Unified 3-dot context menu for chat session management (`Pin` / `Unpin`, `Rename`, `Share`, `Delete`) with pinned chats automatically anchored to the top.
