@@ -11,6 +11,7 @@ import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGJs
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
+import { normalizeQueryCompoundSplits, expandCompoundSplitVariants } from './_lib/query-spelling.js';
 import { buildCacheKey, getCachedRAGEntry, setCachedRAGEntry } from './_lib/distributed-cache.js';
 import { hybridRerank, parseDocumentDate, computeTemporalScore, extractQueryDateIntent, formatDocumentDate } from './_lib/hybrid-reranker.js';
 import { buildParentChildChunks, expandChildMatchesToParentContext } from './_lib/parent-child-chunker.js';
@@ -6670,7 +6671,8 @@ export function decomposeMultiPartQuery(rawQuery) {
 }
 
 export function buildDeterministicSearchQueries(query) {
-    const normalized = normalizeSearchQuery(distillSearchQuery(query));
+    const repaired = normalizeQueryCompoundSplits(distillSearchQuery(query));
+    const normalized = normalizeSearchQuery(repaired);
     if (!normalized) return [];
 
     // 0. Declarative claim verification expansion (Milestone 1)
@@ -6841,7 +6843,8 @@ export function buildDeterministicSearchQueries(query) {
         }
     }
 
-    return Array.from(new Set(candidates.map(s => s.replace(/\b(\w+)\s+\1\b/gi, '$1')).map(normalizeSearchQuery).filter(Boolean)));
+    const splitVariants = expandCompoundSplitVariants(query);
+    return Array.from(new Set([...candidates, ...splitVariants].map(s => s.replace(/\b(\w+)\s+\1\b/gi, '$1')).map(normalizeSearchQuery).filter(Boolean)));
 }
 
 function isCurrentTopicSearchQuery(query) {
@@ -6874,7 +6877,7 @@ function extractSearchSubject(query) {
         return cleanQueryTarget(whatOfMatch[1]);
     }
 
-    const distilled = cleanSubQueryClause(distillSearchQuery(normalized));
+    const distilled = cleanSubQueryClause(normalizeQueryCompoundSplits(distillSearchQuery(normalized)));
     const cleanedTarget = cleanQueryTarget(distilled);
     const text = (cleanedTarget || distilled)
         .replace(/\s+(?:compared\s+(?:with|to)|difference\s+between|versus|vs\.?).*$/i, '')

@@ -267,7 +267,8 @@ test('the chat HTTP endpoint preserves provider deltas and reports final attribu
                 decoder.push(new TextEncoder().encode(wire.join('')));
                 decoder.finish();
                 assert.equal(events.filter(([event]) => event === 'delta').map(([, { text }]) => text).join(''), parts.join(''));
-                assert.equal(events.some(([event]) => ['thinking', 'correction', 'reset'].includes(event)), false);
+                assert.equal(events.some(([event]) => ['correction', 'reset'].includes(event)), false);
+                assert.match(events.filter(([event]) => event === 'thinking').map(([, { text }]) => text).join(''), /unused private text/);
                 actual = events.find(([event]) => event === 'done')[1];
             }
             assert.equal(actual.response, parts.join(''));

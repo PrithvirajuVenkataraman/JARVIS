@@ -214,8 +214,12 @@ export function mergeTranscriptSegment(base = '', incoming = '') {
         const tail = incWords.slice(bWords.length).join(' ');
         return tail ? `${b} ${tail}` : b;
     }
+    // Ignore shorter duplicate cumulative prefixes re-emitted by mobile WebSpeech APIs.
+    if (incNorm.length > 0 && bNorm.length >= incNorm.length && incNorm.every((w, idx) => w && w === bNorm[idx])) {
+        return b;
+    }
 
-    const maxOverlap = Math.min(bNorm.length, incNorm.length, 12);
+    const maxOverlap = Math.min(bNorm.length, incNorm.length);
     for (let k = maxOverlap; k >= 1; k--) {
         let matched = true;
         for (let j = 0; j < k; j++) {
@@ -238,7 +242,7 @@ export function mergeTranscriptSegment(base = '', incoming = '') {
 export function cleanPostStopTranscript(text = '') {
     let s = cleanSpeechFillers(text);
     if (!s) return '';
-    s = s.replace(/\b([\p{L}\p{N}']+(?:\s+[\p{L}\p{N}']+){1,5})\b(?:\s*[,.;]?\s+)\1\b/giu, '$1');
+    s = s.replace(/\b([\p{L}\p{N}']+(?:\s+[\p{L}\p{N}']+){1,24})\b(?:\s*[,.;!?]?\s+)\1\b/giu, '$1');
     return cleanSpeechFillers(s);
 }
 
@@ -584,7 +588,8 @@ export function createSpeechInputController(options = {}) {
     const dictation = createDictationController({
         ...options, Recognition, createRecorder: createWhisperRecorder, acquireMicrophone,
         shareRecognitionTrack: options.shareRecognitionTrack ?? supportsRecognitionTrack(),
-        formatTranscript: cleanPostStopTranscript, normalizeLanguage: normalizeVoiceInputLanguage
+        formatTranscript: cleanPostStopTranscript, normalizeLanguage: normalizeVoiceInputLanguage,
+        mergeTranscript: mergeTranscriptSegment
     });
     // Keep the existing, disabled Converse API compatible without sharing dictation state.
     let converse = null;
@@ -1449,7 +1454,10 @@ export function installSpeechInputUI(options = {}) {
                 if (fullText === null) return;
                 input.value = fullText;
                 delete input.dataset.inputSource;
-                if (!recordingUi) options.onComposerChanged?.();
+                if (!recordingUi) {
+                    options.onComposerChanged?.();
+                    globalThis.autoResizeComposerTextarea?.();
+                }
             } else {
                 globalThis.updateLiveSpeechTranscriptionOnScreen?.(cleaned, true, 'converse');
             }

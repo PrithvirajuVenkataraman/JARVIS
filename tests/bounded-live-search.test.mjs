@@ -1505,11 +1505,16 @@ test('Regression 10: Prompt Box Resizing & Textarea Reset Invariant', () => {
     assert.equal(mockTextarea.style.height, '', 'Textarea height must collapse to empty/default upon clearing');
     assert.equal(mockTextarea.style.overflowY, 'hidden');
 
-    // Subsequent short prompt expands correctly without being stuck
+    // Subsequent short prompt stays compact (28px single-line height) and long prompt expands up to 240px
     mockTextarea.value = 'Short prompt';
-    mockTextarea.scrollHeight = 40;
+    mockTextarea.scrollHeight = 28;
     resize(mockTextarea);
-    assert.equal(mockTextarea.style.height, '40px', 'Textarea must adapt cleanly to next keystrokes');
+    assert.equal(mockTextarea.style.height, '28px', 'Textarea must stay compact on short single-line queries');
+
+    mockTextarea.value = 'Long query\n'.repeat(10);
+    mockTextarea.scrollHeight = 220;
+    resize(mockTextarea);
+    assert.equal(mockTextarea.style.height, '220px', 'Textarea must expand cleanly for longer queries up to 240px');
 });
 
 test('Regression 11: Multi-Part Query Synthesis Prompt & Grounded Coverage', async () => {

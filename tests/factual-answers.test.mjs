@@ -635,7 +635,7 @@ test('image chat failover extracts OCR text and falls back to text-only Groq mod
     }
 });
 
-test('simple casual chat routes directly to Groq gpt-oss-20b and chat never exposes private reasoning in SSE events', async () => {
+test('simple casual chat suppresses thinking events while explanatory prompts stream visible Chain-of-Thought cleanly across Groq and Gemini', async () => {
     const original = globalThis.fetch;
     const saved = {
         GROQ_API_KEY: process.env.GROQ_API_KEY,
@@ -650,7 +650,12 @@ test('simple casual chat routes directly to Groq gpt-oss-20b and chat never expo
             const body = JSON.parse(init.body || '{}');
             fastCalls.push({ url, model: body.model });
             if (url.includes('api.groq.com')) {
-                return new Response('data: {"choices":[{"delta":{"content":"Hello! How can I help?"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+                return new Response(
+                    'data: {"choices":[{"delta":{"reasoning":"Greeting check"}}]}\n\n' +
+                    'data: {"choices":[{"delta":{"content":"Hello! How can I help?"},"finish_reason":"stop"}]}\n\n' +
+                    'data: [DONE]\n\n',
+                    { headers: { 'content-type': 'text/event-stream' } }
+                );
             }
             assert.fail(`Casual greeting should not wait on Gemini: ${url}`);
         };
@@ -664,8 +669,9 @@ test('simple casual chat routes directly to Groq gpt-oss-20b and chat never expo
         await handler(fastReq, fastRes);
         assert.equal(fastRes.statusCode, 200);
         assert.equal(fastCalls[0].model, 'openai/gpt-oss-20b');
+        assert.doesNotMatch(fastRes.chunks.join(''), /event: thinking|Greeting check/, 'Trivial casual greeting must suppress thinking SSE events');
 
-        // Model reasoning fields are never exposed on the public answer stream.
+        // Groq reasoning deltas stream on event: thinking while event: delta carries clean answer text only.
         globalThis.fetch = async (input, init = {}) => {
             const url = String(input);
             if (url.includes('generativelanguage.googleapis.com')) {
@@ -695,10 +701,44 @@ test('simple casual chat routes directly to Groq gpt-oss-20b and chat never expo
         await handler(cotReq, cotRes);
         assert.equal(cotRes.statusCode, 200);
         const sseRaw = cotRes.chunks.join('');
-        assert.doesNotMatch(sseRaw, /event: thinking|Step 1: check orbital mechanics\./);
+        assert.match(sseRaw, /event: thinking[\s\S]*Step 1: check orbital mechanics\./, 'Visible CoT must stream on event: thinking');
         assert.match(sseRaw, /event: delta[\s\S]*Resonance occurs when orbital periods form a ratio\./);
-        assert.ok(!/event: delta[\s\S]*<think>/.test(sseRaw), 'delta SSE events must never leak raw <think> tags');
+        assert.ok(!/event: delta\ndata: [^\n]*(?:<think>|Step 1: check orbital mechanics\.)/.test(sseRaw), 'delta SSE events must never leak reasoning or raw <think> tags');
+
+        // Gemini part.thought parts and thinkingConfig.includeThoughts stream visible CoT too.
+        const { __test: chatTest } = await import('../api/chat-groq.js');
+        chatTest.resetModelAvailabilityCache(); resetTokenBudgetState();
+        delete process.env.GROQ_API_KEY;
+        let geminiBodySeen = null;
+        globalThis.fetch = async (input, init = {}) => {
+            const url = String(input);
+            if (url.includes('generativelanguage.googleapis.com')) {
+                geminiBodySeen = JSON.parse(init.body || '{}');
+                return new Response(
+                    'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"Evaluating Fourier coefficients."}]}}]}\n\n' +
+                    'data: {"candidates":[{"content":{"parts":[{"text":"A Fourier series decomposes periodic signals."}]},"finishReason":"STOP"}]}\n\n',
+                    { headers: { 'content-type': 'text/event-stream' } }
+                );
+            }
+            return Response.json({}, { status: 404 });
+        };
+        const gemReq = Object.assign(new EventEmitter(), {
+            method: 'POST',
+            headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '192.0.2.31' },
+            body: { useLlmRouter: false, message: 'Explain how Fourier series work', stream: true, webMode: 'off', forceReasoning: true, preferences: { selectedModel: 'auto' } }
+        });
+        const gemRes = response();
+        await handler(gemReq, gemRes);
+        assert.equal(gemRes.statusCode, 200);
+        assert.equal(geminiBodySeen?.generationConfig?.thinkingConfig?.includeThoughts, true, 'Gemini request must enable includeThoughts when CoT is active');
+        const gemSse = gemRes.chunks.join('');
+        assert.match(gemSse, /event: thinking[\s\S]*Evaluating Fourier coefficients\./, 'Gemini thought parts must stream on event: thinking');
+        assert.match(gemSse, /event: delta[\s\S]*A Fourier series decomposes periodic signals\./);
+        assert.ok(!/event: delta\ndata: [^\n]*Evaluating Fourier coefficients\./.test(gemSse), 'Gemini delta SSE must contain only visible answer text');
     } finally {
+        const { __test: chatTest } = await import('../api/chat-groq.js');
+        chatTest.resetModelAvailabilityCache(); resetTokenBudgetState();
         globalThis.fetch = original;
         for (const [key, value] of Object.entries(saved)) {
             if (value === undefined) delete process.env[key];

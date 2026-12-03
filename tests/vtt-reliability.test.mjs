@@ -263,6 +263,22 @@ test('Stop preserves the visible interim tail even when the browser never sends 
     } finally { controller.stop({ cancelled: true }); }
 });
 
+test('cumulative or repeated WebSpeech results and long >12-word repeats never print twice in the prompt box', async () => {
+    const finals = [];
+    const longUtterance = 'can you explain what happens when multiple services run concurrently on one thread today';
+    assert.equal(mergeTranscriptSegment(longUtterance, longUtterance), longUtterance);
+    assert.equal(cleanPostStopTranscript(`${longUtterance}. ${longUtterance}`), 'Can you explain what happens when multiple services run concurrently on one thread today');
+    const controller = createSpeechInputController({ Recognition: DrainingRecognition, postStopCleanupMs: 15, onFinal: text => finals.push(text) });
+    try {
+        await controller.toggleDictation(); const rec = DrainingRecognition.instances.at(-1);
+        // Simulate Android Chrome emitting overlapping/cumulative finalized segments across results[0] and results[1]
+        rec.emit('What is the', true);
+        rec.emit('what is the weather forecast today please', true);
+        controller.stop(); await new Promise(resolve => setTimeout(resolve, 30));
+        assert.equal(finals.at(-1), 'What is the weather forecast today please');
+    } finally { controller.stop({ cancelled: true }); }
+});
+
 test('an immediate restart drains the preceding native result and assigns the next clip a distinct identity', async () => {
     const draft = createDictationDraft(); let value = 'Draft:';
     const ids = [];

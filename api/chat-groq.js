@@ -1965,10 +1965,21 @@ async function handler(req, res) {
     }
 
     function writeSse(res, eventName, payload = {}) {
-        if (eventName === 'thinking') return;
+        if (res?.writableEnded || res?.destroyed) return;
+        if (eventName === 'thinking') {
+            const thoughtText = typeof payload?.text === 'string' ? payload.text : '';
+            if (!thoughtText) return;
+            if (typeof res?.write === 'function') {
+                res.write('event: thinking\n');
+                res.write(`data: ${JSON.stringify({ text: thoughtText })}\n\n`);
+            }
+            if (typeof res?.flush === 'function') {
+                try { res.flush(); } catch (_) {}
+            }
+            return;
+        }
         if (eventName !== 'delta') payload = publicAnswer(eventName === 'done' ? completionMetadata(withClarificationResolution(res, payload)) : payload);
 
-        if (res?.writableEnded || res?.destroyed) return;
         if (typeof res?.write === 'function') {
             res.write(`event: ${eventName}\n`);
             res.write(`data: ${JSON.stringify(payload)}\n\n`);
@@ -2305,6 +2316,13 @@ async function handler(req, res) {
                 streamedText += delta;
                 writeSse(res, 'delta', { text: delta });
             };
+            const minimalThinking = options?.forceReasoning === true
+                ? false
+                : (options?.minimalThinking === true || isMultipleChoiceQuestion(streamUserQuery) || ['fast_simple', 'casual_chat', 'chat_title'].includes(String(intent || '')) || scoreChatIntent(String(streamUserQuery || '').toLowerCase(), 'trivial_greeting') >= 0.28);
+            const publishThought = thoughtDelta => {
+                if (!thoughtDelta || minimalThinking) return;
+                writeSse(res, 'thinking', { text: thoughtDelta });
+            };
             const streamOptions = {
                 structuredMessages: structuredChat,
                 systemPrompt,
@@ -2319,7 +2337,7 @@ async function handler(req, res) {
                 tier: options?.tier || (options?.routeDecision?.llmRoute?.source === 'llm_router' ? options.routeDecision.llmRoute.complexity : undefined),
                 forceReasoning: options?.forceReasoning,
                 userSelectedModel: selectedModel,
-                minimalThinking: options?.minimalThinking === true || isMultipleChoiceQuestion(streamUserQuery) || ['fast_simple', 'casual_chat', 'chat_title'].includes(String(intent || '')) || scoreChatIntent(String(streamUserQuery || '').toLowerCase(), 'trivial_greeting') >= 0.28,
+                minimalThinking,
                 customGroqKey,
                 customGeminiKey,
                 prepareGroqContext: buildGroqEntityContextPreparer({
@@ -2345,6 +2363,7 @@ async function handler(req, res) {
                     customGeminiKey
                 }),
                 onModelContent: (provider, modelUsed) => writeSse(res, 'meta', { requestId, provider, modelUsed }),
+                onThought: publishThought,
                 onReset: () => {
                     streamedText = '';
                     firstTokenReceivedAt = null;
@@ -3465,7 +3484,11 @@ async function handler(req, res) {
         const speedPreferred = options?.preferSpeed ?? (!analytical && routingTier !== 'deep' && (routingTier === 'instant' || queryComplexity.preferSpeed));
         const isReasoningQuery = isExplicitReasoningIntent(options?.intent, routingQuery);
         const maxTokens = clampInt(lengthPolicy?.maxTokens, 16384, 128, 65536);
-        options = { ...options, tokenProfile: lengthPolicy?.budgetProfile || { complexity: options?.forceReasoning || options?.tier === 'deep' ? 'deep' : llmComplexityTier || 'standard', responseRequirements: options?.routeDecision?.llmRoute?.responseRequirements } };
+        const baseStreamProfile = lengthPolicy?.budgetProfile || { complexity: options?.forceReasoning || options?.tier === 'deep' ? 'deep' : llmComplexityTier || 'standard', responseRequirements: options?.routeDecision?.llmRoute?.responseRequirements };
+        const suppressStreamThoughts = options?.forceReasoning === true
+            ? false
+            : Boolean(options?.minimalThinking === true || ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) || scoreChatIntent(String(effectiveMsg || '').toLowerCase(), 'trivial_greeting') >= 0.28);
+        options = { ...options, tokenProfile: { ...baseStreamProfile, suppressThoughts: suppressStreamThoughts } };
 
 
         const failures = [];
@@ -3575,6 +3598,14 @@ async function handler(req, res) {
                         currentModelDeltasEmitted = true;
                         onDelta(delta);
                     };
+                    const perModelThought = typeof options?.onThought === 'function'
+                        ? (thought => {
+                            if (!thought) return;
+                            if (!currentModelDeltasEmitted) options.onModelContent?.('groq', model);
+                            currentModelDeltasEmitted = true;
+                            options.onThought(thought);
+                        })
+                        : undefined;
                 if (attemptsRemaining <= 0) return null;
                 attemptsRemaining--;
                     const result = await streamGroqModel({
@@ -3586,6 +3617,7 @@ async function handler(req, res) {
                         maxTokens,
                         timeoutMs: clampInt(lengthPolicy?.timeoutMs, options.tokenProfile.complexity === 'deep' ? 20000 : STREAM_MODEL_FETCH_TIMEOUT_MS, 1000, 20000),
                         onDelta: perModelDelta,
+                        onThought: perModelThought,
                         options: groqOptions
                     });
                     if (result?.upstream?.localRejection) { attemptsRemaining++; groqAttempts--; }
@@ -3631,6 +3663,14 @@ async function handler(req, res) {
                     currentModelDeltasEmitted = true;
                     onDelta(delta);
                 };
+                const perModelThought = typeof options?.onThought === 'function'
+                    ? (thought => {
+                        if (!thought) return;
+                        if (!currentModelDeltasEmitted) options.onModelContent?.('gemini', model);
+                        currentModelDeltasEmitted = true;
+                        options.onThought(thought);
+                    })
+                    : undefined;
                 const isDeepOrReasoning = routingTier === 'deep' || isReasoningQuery || options?.forceReasoning === true;
                 const geminiStreamTimeoutMs = options.tokenProfile.complexity === 'deep'
                     ? clampInt(lengthPolicy?.timeoutMs, 20000, STREAM_MODEL_FETCH_TIMEOUT_MS, 20000)
@@ -3648,6 +3688,7 @@ async function handler(req, res) {
                     maxTokens,
                     timeoutMs: geminiStreamTimeoutMs,
                     onDelta: perModelDelta,
+                    onThought: perModelThought,
                     options: { ...options, visionLane, allowCompatibilityRetry: false }
                 });
                 if (result.ok) {
@@ -3710,8 +3751,20 @@ async function handler(req, res) {
         return { ok: false, ...chatFailurePayload(hasKeys, failures) };
     }
 
-    async function streamGroqModel({ apiKey, model, prompt, images = [], temperature, maxTokens, timeoutMs, onDelta, options = {} }) {
-        const answerFilter = createAnswerFilter();
+    async function streamGroqModel({ apiKey, model, prompt, images = [], temperature, maxTokens, timeoutMs, onDelta, onThought, options = {} }) {
+        const isUserChosenR1Early = String(options?.userSelectedModel || '').toLowerCase().includes('r1');
+        const isMathOrDeepEarly = isMathematicalOrQuantitativeQuery(prompt, { hasImages: Array.isArray(images) && images.length > 0 }) ||
+            options?.tier === 'deep' ||
+            options?.forceReasoning === true;
+        const isTrivialGreetingEarly = scoreChatIntent(String(options?.effectiveMessage || prompt || '').toLowerCase(), 'trivial_greeting') >= 0.28;
+        const isReasoningEarly = isMathOrDeepEarly || isExplicitReasoningIntent(options?.intent, prompt) || isUserChosenR1Early;
+        const isSuppressedIntentEarly = ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) || isTrivialGreetingEarly;
+        const suppressThoughts = options?.forceReasoning === true ? false : (options?.minimalThinking === true || (isSuppressedIntentEarly && !isReasoningEarly));
+        const publishThought = thought => {
+            if (!thought || suppressThoughts || typeof onThought !== 'function') return;
+            onThought(thought);
+        };
+        const answerFilter = createAnswerFilter(publishThought);
         let visibleText = '', finishReason = '', streaming = false;
         const publish = text => {
             if (!text) return;
@@ -3762,14 +3815,6 @@ async function handler(req, res) {
                     messages[targetIdx] = { ...targetMsg, content };
                 }
             }
-            const isUserChosenR1 = String(options?.userSelectedModel || '').toLowerCase().includes('r1');
-            const isMathOrDeep = isMathematicalOrQuantitativeQuery(prompt, { hasImages: Array.isArray(images) && images.length > 0 }) ||
-                options?.tier === 'deep' ||
-                options?.forceReasoning === true;
-            const isTrivialGreeting = scoreChatIntent(String(options?.effectiveMessage || prompt || '').toLowerCase(), 'trivial_greeting') >= 0.28;
-            const isReasoning = isMathOrDeep || isExplicitReasoningIntent(options?.intent, prompt) || isUserChosenR1;
-            const isSuppressedIntent = ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) || isTrivialGreeting;
-            const shouldSuppressReasoning = options?.minimalThinking === true || (isSuppressedIntent && !isReasoning);
             const groqPayload = {
                 model,
                 temperature,
@@ -3778,11 +3823,7 @@ async function handler(req, res) {
                 messages
             };
             if (supportsGroqReasoningFormat(model)) {
-                if (shouldSuppressReasoning) {
-                    groqPayload.reasoning_format = 'hidden';
-                } else {
-                    groqPayload.reasoning_format = 'parsed';
-                }
+                groqPayload.reasoning_format = suppressThoughts ? 'hidden' : 'parsed';
             }
             const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
                 jarvisBudget: options.tokenProfile,
@@ -3816,6 +3857,10 @@ async function handler(req, res) {
                 if (choice?.finish_reason) {
                     finishReason = choice.finish_reason;
                 }
+                const reasoningChunk = choice?.delta?.reasoning ?? choice?.delta?.reasoning_content;
+                if (typeof reasoningChunk === 'string' && reasoningChunk) {
+                    publishThought(reasoningChunk);
+                }
                 publish(answerFilter.push(choice?.delta?.content));
             });
             publish(answerFilter.flush());
@@ -3834,8 +3879,15 @@ async function handler(req, res) {
         }
     }
 
-    async function streamGeminiModel({ apiKey, model, prompt, images = [], temperature, maxTokens, timeoutMs, onDelta, options = {} }) {
-        const answerFilter = createAnswerFilter();
+    async function streamGeminiModel({ apiKey, model, prompt, images = [], temperature, maxTokens, timeoutMs, onDelta, onThought, options = {} }) {
+        const isTrivialGreetingGemini = scoreChatIntent(String(options?.effectiveMessage || prompt || '').toLowerCase(), 'trivial_greeting') >= 0.28;
+        const isSuppressedIntentGemini = ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) || isTrivialGreetingGemini;
+        const suppressGeminiThoughts = options?.forceReasoning === true ? false : (options?.minimalThinking === true || isSuppressedIntentGemini);
+        const publishThought = thought => {
+            if (!thought || suppressGeminiThoughts || typeof onThought !== 'function') return;
+            onThought(thought);
+        };
+        const answerFilter = createAnswerFilter(publishThought);
         let visibleText = '', finishReason = '', streaming = false;
         const publish = text => {
             if (!text) return;
@@ -3937,7 +3989,7 @@ async function handler(req, res) {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     signal: controller.signal,
-                    jarvisBudget: options.tokenProfile,
+                    jarvisBudget: { ...(options.tokenProfile || {}), suppressThoughts: suppressGeminiThoughts },
                     body: JSON.stringify(bodyObj)
                 }
             );
@@ -3987,7 +4039,8 @@ async function handler(req, res) {
                 }
 
                 for (const part of candidate?.content?.parts || []) {
-                    if (!part?.thought) publish(answerFilter.push(part?.text));
+                    if (part?.thought) publishThought(part?.text);
+                    else publish(answerFilter.push(part?.text));
                 }
             });
             publish(answerFilter.flush());

@@ -42,6 +42,7 @@ import { normalizeResearchSources, BoundedLiveResearchController } from '../app/
 import { streamResearchRequest } from '../app/search/research-stream.mjs';
 import { clearExtractorCaches, crawlArticleResilient, extractArticleFromHtml, isParagraphRelevant } from '../api/_lib/article-extractor.js';
 import { normalizeCrawl4AiResult } from '../api/_lib/crawl4ai-client.js';
+import { normalizeQueryCompoundSplits, expandCompoundSplitVariants, repairQueryFromEvidence } from '../api/_lib/query-spelling.js';
 import { isPublicWebUrl } from '../api/_lib/public-web-url.js';
 import { callResearchModel, researchModelProviders, clearResearchModelHealth } from '../api/_lib/research-model.js';
 import { extractQueryDateIntent, parseDocumentDate, computeTemporalScore, hybridRerank } from '../api/_lib/hybrid-reranker.js';
@@ -2295,6 +2296,61 @@ test('Finance stocks/FX (searchExchangeRate, searchYahooFinanceQuotes company lo
     } finally {
         globalThis.fetch = origFetch;
     }
+});
+
+test('split compound words, user typos, location modifiers, and explainer follow-ups work end-to-end without prompt leakage', async () => {
+    // 1. Morphological split compound normalization & Latin/preposition guards
+    assert.equal(normalizeQueryCompoundSplits('Can you explain what is the de limitation rule which passed in India recently'), 'Can you explain what is the delimitation rule which passed in India recently');
+    assert.equal(normalizeQueryCompoundSplits('What is de facto standard for micro service govern ment'), 'What is de facto standard for microservice government');
+    assert.ok(expandCompoundSplitVariants('latest re organization policy').some(v => v.includes('reorganization')));
+
+    // 2. Evidence-guided typo & split repair + relevance matching against retrieved titles
+    const billSources = [
+        {
+            id: 1,
+            title: 'Delimitation Bill Explained: How Constituency Boundaries Are Redrawn',
+            url: 'https://news.example.test/delimitation-bill-explained',
+            snippet: 'Delimitation refers to redrawing parliamentary and assembly constituency boundaries based on census figures.',
+            fullArticleText: 'Delimitation refers to redrawing parliamentary and assembly constituency boundaries based on census figures. The amendment bill was introduced in Lok Sabha and tabled in Rajya Sabha for consideration.'
+        }
+    ];
+    assert.equal(assessSourceRelevance('what is the de limitation rule passed recently', billSources[0]).relevant, true);
+    assert.equal(assessSourceRelevance('what is the delimtation rule passed recently', billSources[0]).relevant, true);
+    assert.equal(assessSourceRelevance('what is the delimitashun rule', billSources[0]).relevant, true);
+    assert.equal(repairQueryFromEvidence('what is the delimtation rule', billSources), 'what is the delimitation rule');
+    assert.equal(buildDeterministicSearchQueries('de limitation rule India').some(q => q.includes('delimitation')), true);
+
+    // 3. Location qualifier ("in Regionia") must never hijack general entity requirements
+    const ruleReqs = buildResearchRequirements('Explain what is the delimitation rule which passed in Regionia recently', [], {
+        llmRouted: true,
+        answerScope: 'overview',
+        entities: [{ name: 'Regionia', type: 'place' }]
+    });
+    assert.ok(!ruleReqs.some(r => /introducing Regionia \(place\)/i.test(r.description)), 'Location modifier must not hijack policy/law subject');
+    assert.ok(!ruleReqs.some(r => /lifecycle state of Regionia/i.test(r.description)), 'Location modifier must not request place lifecycle state');
+
+    // 4. Explainer quotes succeed even for simple-terms follow-ups and gaps never leak raw prompt boilerplate
+    const followUpQuery = 'Explain the Delimitation Amendment Bill in simple terms';
+    const followUpReqs = buildResearchRequirements(followUpQuery, [], {
+        llmRouted: true,
+        answerScope: 'overview',
+        entities: [{ name: 'Delimitation Amendment Bill', type: 'other' }]
+    });
+    const validatedExplainer = validateResearchAnswer({
+        facts: [{
+            id: 'f1',
+            requirementId: 'r1',
+            value: 'Delimitation refers to redrawing parliamentary and assembly constituency boundaries based on census figures.',
+            sourceId: 1,
+            quote: 'Delimitation refers to redrawing parliamentary and assembly constituency boundaries based on census figures.'
+        }]
+    }, followUpReqs, billSources);
+    assert.equal(validatedExplainer.facts.length, 1);
+    assert.doesNotMatch(validatedExplainer.content, /whether it is active, available, released, upcoming, ongoing, discontinued/i);
+    assert.doesNotMatch(validatedExplainer.content, /Core identity and overview introducing/i);
+
+    const noFactsValidated = validateResearchAnswer({ facts: [] }, followUpReqs, billSources);
+    assert.doesNotMatch(noFactsValidated.content, /whether it is active, available, released, upcoming, ongoing, discontinued/i);
 });
 
 });

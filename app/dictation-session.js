@@ -2,6 +2,17 @@
 // Stopping capture and cancelling transcription are deliberately separate operations.
 export function createDictationController(options) {
     const { Recognition, createRecorder, formatTranscript, normalizeLanguage, acquireMicrophone } = options;
+    const mergeTranscript = typeof options.mergeTranscript === 'function'
+        ? options.mergeTranscript
+        : (base = '', incoming = '') => {
+            const b = String(base || '').trim();
+            const inc = String(incoming || '').trim();
+            if (!b) return inc;
+            if (!inc) return b;
+            if (b.toLowerCase() === inc.toLowerCase() || b.toLowerCase().endsWith(inc.toLowerCase())) return b;
+            if (inc.toLowerCase().startsWith(b.toLowerCase())) return inc;
+            return `${b} ${inc}`.trim();
+        };
     const sessions = new Map();
     let nextId = 0, active = null, externallyProcessing = false;
     let pendingSubmission = null;
@@ -56,7 +67,8 @@ export function createDictationController(options) {
         if (abort) { try { rec.abort?.(); } catch { /* The recognizer may have already ended. */ } }
     }
     function textFor(s) {
-        return formatTranscript([s.earlierText, s.nativeText, s.recordedText].filter(Boolean).join(' '));
+        const combined = [s.earlierText, s.nativeText, s.recordedText].reduce((acc, part) => mergeTranscript(acc, part), '');
+        return formatTranscript(combined);
     }
     function publish(s, final = false, settled = false) {
         if (!live(s)) return;
@@ -155,7 +167,12 @@ export function createDictationController(options) {
                     s.results[i] = { text: String(result[0]?.transcript || ''), final: Boolean(result.isFinal) };
                 }
                 s.results.length = event.results.length;
-                s.nativeText = s.results.map(r => r?.text || '').join(' ').trim();
+                let combinedNative = '';
+                for (const entry of s.results) {
+                    const piece = String(entry?.text || '').trim();
+                    if (piece) combinedNative = mergeTranscript(combinedNative, piece);
+                }
+                s.nativeText = combinedNative;
                 publish(s);
                 if (s.results.some(r => r?.final)) publish(s, true);
             };
@@ -165,7 +182,7 @@ export function createDictationController(options) {
                 detach(s);
                 const shortFailure = !s.nativeText && (!s.nativeStartedAt || (Date.now() - s.nativeStartedAt) < 900);
                 if (s.nativeText) {
-                    s.earlierText = [s.earlierText, s.nativeText].filter(Boolean).join(' ');
+                    s.earlierText = mergeTranscript(s.earlierText, s.nativeText);
                     s.nativeText = '';
                     s.results = [];
                     s.nativeRestarts = 0;

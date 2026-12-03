@@ -2,6 +2,7 @@ import { extractRegistrableDomain } from '../../app/search/corroboration.mjs';
 import { computeBM25Scores } from './bm25.js';
 import { classifyDomainTrustTier } from './domain-trust-registry.js';
 import { parseDocumentDate, extractQueryDateIntent } from './hybrid-reranker.js';
+import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMatch } from './query-spelling.js';
 
 const STOP = new Set(('a an the and or to of in on at for from by with without as is are was were be been being do does did can could would should will may how what which who where when why tell me please explain compare comparison between versus vs give list name names people persons three two four five six seven eight nine ten official documentation docs information details overview latest current today yesterday recent news updates year').split(' '));
 
@@ -170,27 +171,47 @@ export function canonicalResearchUrl(value) {
     } catch { return ''; }
 }
 
+const CONVERSATIONAL_FRAMING_TERMS = new Set('mean means meaning simple simply terms brief briefly concise explain explanation understand basically passed enacted happened become became recent recently final outcome'.split(' '));
+
 function hasTokenOrStem(words, token) {
     if (words.has(token)) return true;
     if (token.length >= 4 && token.endsWith('s') && words.has(token.slice(0, -1))) return true;
     if (token.length >= 5 && token.endsWith('es') && words.has(token.slice(0, -2))) return true;
     if (token.length >= 3 && words.has(`${token}s`)) return true;
+    if (token.length >= 5 && fuzzyTokenMatch(token, words)) return true;
     return false;
 }
 
 function assessSingleQueryRelevance(query, source = {}) {
+    const repairedQuery = normalizeQueryCompoundSplits(query);
     const text = `${source.title || ''} ${source.description || source.snippet || ''} ${source.fullArticleText || source.text || ''}`;
     const domain = source.domain || (() => { try { return new URL(source.url).hostname; } catch { return ''; } })();
-    if (!matchesSingleProtectedEntities(query, text, domain)) return { relevant: false, score: 0 };
-    const terms = researchTerms(query);
+    if (!matchesSingleProtectedEntities(repairedQuery, text, domain)) return { relevant: false, score: 0 };
+    const rawTerms = researchTerms(repairedQuery);
+    const coreTerms = rawTerms.filter(t => !CONVERSATIONAL_FRAMING_TERMS.has(t));
+    const terms = coreTerms.length >= 2 ? coreTerms : rawTerms;
+    const rawAlphaTokens = normalizeResearchAliases(query).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
     const words = new Set(normalizeResearchAliases(text).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
-    const hits = terms.filter(t => hasTokenOrStem(words, t));
+    const matchedCompoundParts = new Set();
+    let compoundHitCount = 0;
+    for (const pair of adjacentCompoundCandidates(rawAlphaTokens)) {
+        if (!rawTerms.includes(pair.joined) && hasTokenOrStem(words, pair.joined)) {
+            matchedCompoundParts.add(pair.left);
+            matchedCompoundParts.add(pair.right);
+            compoundHitCount++;
+        }
+    }
+    const effectiveTerms = matchedCompoundParts.size
+        ? [...terms.filter(t => !matchedCompoundParts.has(t)), ...Array(compoundHitCount).fill('__compound__')]
+        : terms;
+    const directHits = terms.filter(t => !matchedCompoundParts.has(t) && hasTokenOrStem(words, t)).length;
+    const totalHits = directHits + compoundHitCount;
     const isStructuredApi = ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event', 'free_sports_reference'].includes(source.sourceType)
         || (Array.isArray(source.qualitySignals) && source.qualitySignals.includes('free_public_api'));
     const threshold = isStructuredApi
         ? 1
-        : Math.min(isComparison(query) ? 2 : 3, Math.max(1, Math.ceil(terms.length * (isComparison(query) ? 0.2 : 0.35))));
-    return { relevant: terms.length === 0 || hits.length >= threshold, score: hits.length / Math.max(1, terms.length) };
+        : Math.min(isComparison(repairedQuery) ? 2 : 3, Math.max(1, Math.ceil(effectiveTerms.length * (isComparison(repairedQuery) ? 0.2 : 0.35))));
+    return { relevant: effectiveTerms.length === 0 || totalHits >= threshold, score: totalHits / Math.max(1, effectiveTerms.length) };
 }
 
 export function assessSourceRelevance(query, source = {}) {
@@ -355,9 +376,22 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
         || PERSON_ROLE_PROFESSION_RE.test(q)
         || /^(?:dr|prof|mr|mrs|ms|sir|lord)\.?\s+[A-Za-z]/i.test(q)
     );
-    const matchingGeneralEntity = !isNamedPersonSubject && !isRole && !isEntityLookup && !count && comparison.entities.length === 0
-        ? routedEntities.find(e => e?.name && e.type !== 'person' && researchTerms(e.name).some(t => researchTerms(q).includes(t)))
-        : null;
+    const isLocationQualifierOnly = (entity, queryText, queryTerms) => {
+        if (String(entity?.type || '').toLowerCase() !== 'place') return false;
+        const name = String(entity?.name || '').trim();
+        if (!name) return false;
+        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const usedInLocationPhrase = new RegExp(`\\b(?:in|at|from|across|within|for|on)\\s+${escaped}\\b`, 'i').test(queryText);
+        if (!usedInLocationPhrase) return false;
+        const placeTerms = new Set(researchTerms(name));
+        const nonPlaceSubjectTerms = queryTerms.filter(t => !placeTerms.has(t) && !CONVERSATIONAL_FRAMING_TERMS.has(t));
+        return nonPlaceSubjectTerms.length > 0;
+    };
+    const qTermsForEntity = researchTerms(normalizeQueryCompoundSplits(q));
+    const generalEntityCandidates = !isNamedPersonSubject && !isRole && !isEntityLookup && !count && comparison.entities.length === 0
+        ? routedEntities.filter(e => e?.name && e.type !== 'person' && researchTerms(e.name).some(t => qTermsForEntity.includes(t)) && !isLocationQualifierOnly(e, q, qTermsForEntity))
+        : [];
+    const matchingGeneralEntity = generalEntityCandidates.find(e => e.type !== 'place') || generalEntityCandidates[0] || null;
 
     if (comparison.entities.length >= 2) {
         for (const entity of comparison.entities) {
@@ -515,10 +549,12 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
     if (!val || val.length > 1800 || !quoteSupported) return false;
     if (normalizedText(val) === normalizedText(requirement.query) || /^[\s\W]*$/.test(val)) return false;
     const relevanceTarget = requirement.type === 'qualification' ? `${requirement.query} ${requirement.description}` : requirement.query;
+    const quoteAndTitleWords = new Set((normalizeResearchAliases(`${source.title || ''} ${quote}`).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []));
+    const quoteHasTargetTerm = researchTerms(normalizeQueryCompoundSplits(relevanceTarget)).some(t => hasTokenOrStem(quoteAndTitleWords, t));
     const quoteRelevant = assessSourceRelevance(relevanceTarget, { title: source.title, snippet: quote, url: source.url, domain: source.domain }).relevant
-        || (requirement.type === 'qualification' && researchTerms(requirement.query).some(t => researchTerms(`${source.title || ''} ${quote}`).includes(t)));
-    const fullSourceRelevant = assessSourceRelevance(relevanceTarget, source).relevant;
-    if (!quoteRelevant && !(requirement.type === 'explanation' && fullSourceRelevant && researchTerms(relevanceTarget).some(t => researchTerms(`${source.title || ''} ${quote}`).includes(t)))) return false;
+        || (requirement.type === 'qualification' && quoteHasTargetTerm);
+    const fullSourceRelevant = assessSourceRelevance(relevanceTarget, source).relevant || assessSourceRelevance(requirement.query, source).relevant;
+    if (!quoteRelevant && !(requirement.type === 'explanation' && fullSourceRelevant && quoteHasTargetTerm)) return false;
     if (requirement.entities?.some(entity => !normalizedText(normalizeResearchAliases(quote)).includes(normalizedText(normalizeResearchAliases(entity))))) return false;
     if (requirement.type === 'attribution') {
         // Keep the full cited statement so a qualification cannot be stripped from the value.
@@ -545,9 +581,9 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
         if (!/\d|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|million|billion|trillion)\b/i.test(val)) return false;
     } else {
         if (val.length < 12 || !/[\p{L}]/u.test(val)) return false;
-        const terms = researchTerms(requirement.entities?.join(' ') || requirement.query);
-        const words = new Set(researchTerms(`${source.title || ''} ${quote} ${val}`));
-        if (terms.length && !terms.some(term => words.has(term))) return false;
+        const terms = researchTerms(normalizeQueryCompoundSplits(requirement.entities?.join(' ') || requirement.query));
+        const words = new Set(normalizeResearchAliases(`${source.title || ''} ${quote} ${val}`).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+        if (terms.length && !terms.some(term => hasTokenOrStem(words, term))) return false;
         if (/^(?:what|who|which|how|why|when|where)\b/i.test(val)) return false;
         if (requirement.type === 'explanation' && /^(?:what (?:is|are)|explain|how .+ works?\b)/i.test(requirement.query) && protectedEntities(requirement.query).length && !/\b(?:is|are|means|refers?|allows?|enables?|renders?|runs?|executes?|functions?|uses?|supports?|processes?|represents?|makes?|can|designed|built|has|have|contains?|provides?|helps?|involves?|operates?|requires?|consists?)\b/i.test(val)) return false;
     }
@@ -645,11 +681,28 @@ export function validateResearchAnswer(data, requirements, sources) {
         if (corrected) return corrected.correctedCount === undefined || matches.filter(f => !f.premiseCorrection).length < corrected.correctedCount;
         return matches.length < Math.max(1, requirement.expectedCount || 1) || !hasExclusiveCountSupport(requirement, matches);
     });
+    const formatGapDetail = requirement => {
+        const desc = String(requirement?.description || '').trim();
+        const repairedRaw = cleanText(normalizeQueryCompoundSplits(requirement?.query || ''));
+        const originalWords = repairedRaw.match(/[\p{L}\p{N}.+-]+/gu) || [];
+        const topicWords = originalWords.filter(w => {
+            const low = w.toLowerCase();
+            return low.length > 2 && !STOP.has(low) && !CONVERSATIONAL_FRAMING_TERMS.has(low);
+        });
+        const topic = (topicWords.length ? topicWords : researchTerms(repairedRaw)).slice(0, 5).join(' ');
+        if (/^Current (?:real-world|corporate and market) status/i.test(desc)) {
+            return topic ? `current status and recent developments for ${topic}` : 'current status and recent developments';
+        }
+        if (/^Core identity(?: and overview|, brief background)?/i.test(desc) || /^Comprehensive overview/i.test(desc)) {
+            return topic ? `overview and background details for ${topic}` : 'overview and background details';
+        }
+        return desc;
+    };
     // Gaps come from unsatisfied requirements, not an untrusted model success flag.
     const gaps = missing.map(requirement => {
         const proposed = (Array.isArray(data?.gaps) ? data.gaps : []).find(g => g?.requirementId === requirement.id);
         const countOnly = requirement.exclusiveCount && facts.filter(f => f.requirementId === requirement.id).length >= requirement.expectedCount && !hasExclusiveCountSupport(requirement, facts.filter(f => f.requirementId === requirement.id));
-        return { requirementId: requirement.id, detail: cleanText(proposed?.detail) || (countOnly ? `Verify that only ${requirement.expectedCount} entities satisfy the condition; the identified examples do not establish exclusivity` : requirement.description), query: missingQuery(requirement, proposed?.query) };
+        return { requirementId: requirement.id, detail: cleanText(proposed?.detail) || (countOnly ? `Verify that only ${requirement.expectedCount} entities satisfy the condition; the identified examples do not establish exclusivity` : formatGapDetail(requirement)), query: missingQuery(requirement, proposed?.query) };
     });
     // Publish only complete, validated spans. Free-form `answer` and segment prose
     // are drafts, not evidence: attaching a real citation cannot validate new claims.

@@ -4744,6 +4744,7 @@ async function streamChatCompletion(payload, options = {}) {
                 userMessage,
                 streaming: true,
                 canonical: true,
+                thought: accumulatedThought || undefined,
                 entity: pendingEntity?.entity || undefined,
                 notableWorks: pendingEntity?.notableWorks || undefined,
                 modelUsed: streamMeta.modelUsed || streamMeta.model || '',
@@ -4775,6 +4776,7 @@ async function streamChatCompletion(payload, options = {}) {
             accumulated = event.data.text;
             updateStreamingAssistantMessage(ensureStreamMessage(), accumulated, {
                 userMessage, streaming: true, canonical: true,
+                thought: accumulatedThought || undefined,
                 modelUsed: streamMeta.modelUsed || streamMeta.model || '', provider: streamMeta.provider || ''
             });
             return;
@@ -4817,6 +4819,7 @@ async function streamChatCompletion(payload, options = {}) {
                 userMessage,
                 streaming: false,
                 canonical: true,
+                thought: accumulatedThought || donePayload.thought || undefined,
                 completionStatus,
                 clarification: donePayload.clarification,
                 clarificationResolution: donePayload.clarificationResolution,
@@ -4869,6 +4872,7 @@ async function streamChatCompletion(payload, options = {}) {
         const id = ensureStreamMessage();
         updateStreamingAssistantMessage(id, accumulated, {
             userMessage, streaming: false, canonical: true, completionStatus,
+            thought: accumulatedThought || undefined,
             stopped: completionStatus === 'cancelled', failureCode: completionStatus,
             modelUsed: streamMeta.modelUsed || streamMeta.model || '', provider: streamMeta.provider || '',
             route: options?.routeDecision?.route || '', routeReason: options?.routeDecision?.reason || ''
@@ -4925,6 +4929,7 @@ async function streamChatCompletion(payload, options = {}) {
     return {
         ...(donePayload || {}),
         response: finalResponse,
+        ...(accumulatedThought ? { thought: accumulatedThought } : {}),
         streamedToChat: Boolean(assistantMessageId),
         assistantMessageId
     };
@@ -10639,6 +10644,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (!card) return;
             const parent = (typeof card.closest === 'function') ? (card.closest('.thinking-process-card') || card) : card;
             const isExpanded = parent.classList.toggle('is-expanded');
+            if (parent.dataset) parent.dataset.userToggled = 'true';
             const header = (typeof parent.querySelector === 'function') ? parent.querySelector('.thinking-header') : null;
             if (header && typeof header.setAttribute === 'function') {
                 header.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
@@ -11158,9 +11164,10 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (!row.__thinkingStartedAt) {
                 row.__thinkingStartedAt = performance.now();
             }
+            const existingThoughtMeta = getAssistantMessageMeta(messageId) || {};
             const parsed = meta?.canonical ? { answer: String(text ?? ''), thought: '' } : extractThoughtAndAnswer(text);
             const cleanAnswer = parsed.answer;
-            const thoughtText = parsed.thought || String(meta?.thought || '');
+            const thoughtText = parsed.thought || (meta?.thought !== undefined ? String(meta.thought || '') : String(existingThoughtMeta.thought || ''));
 
             // Render Dynamic Visual Entity Header & Notable Works if entity metadata is attached
             if (meta?.entity && meta.entity !== row.__streamEntity) {
@@ -11242,7 +11249,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                             thinkingCard.remove();
                             thinkingCard = null;
                         } else {
-                            thinkingCard.className = 'thinking-process-card is-finished';
+                            const keepExpanded = thinkingCard.dataset?.userToggled === 'true' && thinkingCard.classList.contains('is-expanded');
+                            thinkingCard.className = keepExpanded ? 'thinking-process-card is-finished is-expanded' : 'thinking-process-card is-finished';
                             const timerEl = thinkingCard.querySelector('.thinking-timer');
                             if (timerEl) {
                                 if (isStopped) {
@@ -11253,7 +11261,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                             }
                             const header = thinkingCard.querySelector('.thinking-header');
                             if (header && typeof header.setAttribute === 'function') {
-                                header.setAttribute('aria-expanded', 'false');
+                                header.setAttribute('aria-expanded', keepExpanded ? 'true' : 'false');
                             }
                         }
                     } else {
@@ -13738,10 +13746,11 @@ ${code}
                 return;
             }
             input.style.height = 'auto';
-            const maxHeight = 180;
+            const isCompactMobile = (window.innerWidth || 1024) <= 768;
+            const maxHeight = isCompactMobile ? 180 : 240;
             const vpHeight = window.visualViewport?.height || window.innerHeight || 720;
-            const effectiveMaxHeight = vpHeight < 520 ? Math.min(maxHeight, Math.max(88, Math.floor(vpHeight * 0.3))) : maxHeight;
-            const next = Math.min(effectiveMaxHeight, Math.max(40, input.scrollHeight));
+            const effectiveMaxHeight = vpHeight < 520 ? Math.min(maxHeight, Math.max(96, Math.floor(vpHeight * 0.36))) : maxHeight;
+            const next = Math.min(effectiveMaxHeight, Math.max(28, input.scrollHeight));
             input.style.height = `${next}px`;
             input.style.overflowY = input.scrollHeight > effectiveMaxHeight ? 'auto' : 'hidden';
             motion?.animateComposerResize(input, from);

@@ -184,9 +184,9 @@ body #help-modal .settings-select { width:220px; max-width:100%; min-height:44px
 body #help-modal .recall-cache-actions { display:flex; justify-content:flex-start; padding-top:0; padding-inline-start:46px; }
 body #help-modal .settings-row:has(.settings-switch) { flex-wrap:nowrap; }
 @media(max-width:640px) {
-    body #input-bar-inner.composer-shell { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"input input" "leading trailing"; gap:2px 4px; padding:8px; border-radius:24px; }
+    body #input-bar-inner.composer-shell { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"input input" "leading trailing"; gap:0 4px; padding:5px 8px 3px; border-radius:22px; }
     .composer-entry { grid-area:input; }
-    body #input-bar-inner #text-input { padding:8px 10px; }
+    body #input-bar-inner #text-input { padding:4px 8px; min-height:28px; line-height:1.38; }
     body #input-bar-inner .composer-leading { grid-area:leading; min-width:0; }
     body #input-bar-inner .composer-trailing { grid-area:trailing; gap:0; }
     body #input-bar-inner :is(.composer-plus-btn,.composer-think-btn,.speech-input-btn,.composer-send-btn) { min-width:44px; min-height:44px; width:44px; height:44px; padding:0; margin:0; }
@@ -245,8 +245,8 @@ body.is-keyboard-open #input-bar-container { top:var(--keyboard-composer-top, ca
 body.is-keyboard-open #footer-disclaimer { display:none !important; }
 body.is-keyboard-open .speech-input-meta:not(:has(#speech-input-status:not(:empty))) { display:none !important; }
 @media(max-width:640px) {
-    body.is-keyboard-open #input-bar-inner.composer-shell { padding:8px 10px 6px; gap:4px; }
-    body.is-keyboard-open #input-bar-inner #text-input { padding:8px 10px 6px; min-height:40px; line-height:1.45; scroll-padding-bottom:6px; }
+    body.is-keyboard-open #input-bar-inner.composer-shell { padding:5px 8px 3px; gap:0 4px; }
+    body.is-keyboard-open #input-bar-inner #text-input { padding:4px 8px; min-height:28px; line-height:1.38; scroll-padding-bottom:4px; }
 }
 body.is-keyboard-open .scroll-to-bottom-pill { opacity:0; pointer-events:none; }
 body #app-root { position:fixed; top:var(--app-viewport-top,0px); left:0; right:0; min-height:0 !important; height:var(--app-viewport-height,100dvh) !important; max-height:var(--app-viewport-height,100dvh) !important; overflow:hidden !important; }
@@ -255,7 +255,7 @@ body #chat-main:has(#chat-container:empty) #chat-center-column,
 body #chat-container:empty { padding-bottom:16px !important; }
 body #chat-main:has(#chat-container:not(:empty)) #chat-center-column { padding-bottom:calc(var(--input-bar-safe-height,120px) + var(--keyboard-clearance,0px) + 56px + env(safe-area-inset-bottom)) !important; }
 body #chat-container > .chat-row:last-child, body #chat-container > :last-child { margin-bottom:12px; }
-body #input-bar-inner #text-input { color:var(--core-text) !important; -webkit-text-fill-color:var(--core-text) !important; max-height:min(180px,30dvh); }
+body #input-bar-inner #text-input { color:var(--core-text) !important; -webkit-text-fill-color:var(--core-text) !important; min-height:28px; max-height:min(240px,36dvh); }
 @media(min-width:1024px) {
     body.sidebar-docked .chat-sidebar-panel { width:var(--sidebar-docked-width,280px); }
     body.sidebar-docked #input-bar-container { left:var(--sidebar-docked-width,280px); }
@@ -269,7 +269,7 @@ body #help-modal .settings-routing-card { margin:0 0 16px; padding:18px; border-
 .settings-routing-details dd { margin:4px 0 0; color:#ddd; font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
 @media(max-width:520px) { .settings-routing-details { grid-template-columns:1fr; gap:14px; } }
 body, body.dark { --ui-bg:#080808; --ui-surface:var(--core-surface); --ui-surface-elevated:var(--core-raised); --ui-text:var(--core-text); --ui-text-muted:var(--core-muted); --header-bg:#080808; --composer-bg:var(--core-surface); font-family:var(--app-font-family); font-size:16px; line-height:1.5; }
-body #text-input { font-size:16px; line-height:1.5; font-weight:400; padding:8px 4px; max-height:min(32dvh, 220px); overflow-y:auto; color:var(--core-text); caret-color:var(--core-text); background:transparent; border:0; border-radius:0; resize:none; appearance:none; box-shadow:none; }
+body #text-input { font-size:16px; line-height:1.4; font-weight:400; min-height:28px; padding:4px 4px; max-height:min(36dvh, 240px); overflow-y:auto; color:var(--core-text); caret-color:var(--core-text); background:transparent; border:0; border-radius:0; resize:none; appearance:none; box-shadow:none; }
 /* The enclosing composer supplies the focus indicator for this embedded field. */
 body #text-input:focus-visible { outline:none; }
 body #text-input::placeholder { color:#a0a0a0; opacity:1; }

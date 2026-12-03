@@ -37,7 +37,7 @@ export function normalizeUsage(provider, payload) {
     return Object.values(result).every(value => Number.isFinite(value) && value >= 0) ? result : null;
 }
 
-function configureBody(request, plan) {
+function configureBody(request, plan, profile = {}) {
     const body = request.body;
     if (request.provider === 'groq') {
         delete body.max_tokens;
@@ -49,28 +49,42 @@ function configureBody(request, plan) {
         return;
     }
     const config = body.generationConfig ||= {};
+    const wantThoughts = (profile.purpose === 'answer' || profile.purpose === undefined) && profile.suppressThoughts !== true;
     if (plan.native) {
         if (plan.completionTokens) config.maxOutputTokens = plan.completionTokens;
         else delete config.maxOutputTokens;
         delete config.thinkingConfig;
         if (plan.reasoningMode === 'gemma_level') {
-            config.thinkingConfig = { thinkingLevel: plan.reasoningEffort === 'high' ? 'high' : 'minimal' };
+            config.thinkingConfig = {
+                thinkingLevel: plan.reasoningEffort === 'high' ? 'high' : 'minimal',
+                ...(wantThoughts && plan.reasoningEffort === 'high' ? { includeThoughts: true } : {})
+            };
         } else if (plan.reasoningMode === 'level') {
             delete config.topK;
-            if (plan.reasoningEffort) config.thinkingConfig = { thinkingLevel: 'HIGH' };
+            if (plan.reasoningEffort) config.thinkingConfig = { thinkingLevel: 'HIGH', ...(wantThoughts ? { includeThoughts: true } : {}) };
         } else if (plan.reasoningMode === 'budget' && plan.reasoningEffort) {
-            config.thinkingConfig = { thinkingBudget: -1 };
+            config.thinkingConfig = { thinkingBudget: -1, ...(wantThoughts ? { includeThoughts: true } : {}) };
         }
         return;
     }
     config.maxOutputTokens = plan.completionTokens;
     if (plan.reasoningMode === 'gemma_level') {
-        config.thinkingConfig = { thinkingLevel: plan.reasoningEffort === 'high' ? 'high' : 'minimal' };
+        config.thinkingConfig = {
+            thinkingLevel: plan.reasoningEffort === 'high' ? 'high' : 'minimal',
+            ...(wantThoughts && plan.reasoningEffort === 'high' ? { includeThoughts: true } : {})
+        };
     } else if (plan.reasoningMode === 'level') {
         delete config.topK;
-        config.thinkingConfig = { thinkingLevel: plan.reasoningEffort === 'high' && plan.reasoningTokens >= 512 ? 'HIGH' : plan.canDisableReasoning ? 'MINIMAL' : 'LOW' };
+        const level = plan.reasoningEffort === 'high' && plan.reasoningTokens >= 512 ? 'HIGH' : plan.canDisableReasoning ? 'MINIMAL' : 'LOW';
+        config.thinkingConfig = {
+            thinkingLevel: level,
+            ...(wantThoughts && level !== 'MINIMAL' ? { includeThoughts: true } : {})
+        };
     } else if (plan.reasoningMode === 'budget') {
-        config.thinkingConfig = { thinkingBudget: plan.reasoningTokens };
+        config.thinkingConfig = {
+            thinkingBudget: plan.reasoningTokens,
+            ...(wantThoughts && plan.reasoningTokens > 0 ? { includeThoughts: true } : {})
+        };
     } else delete config.thinkingConfig;
 }
 
@@ -130,7 +144,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
             signal.throwIfAborted();
             const estimate = estimateGenerationInput(request.provider, request.body, getTokenBudgetConfig().mediaEstimates);
             receipt = await manager.reserve({ ...request, inputTokens: Math.max(estimate.tokens, Number(profile.estimatedInputTokens) || 0), inputClass: estimate.mediaTokens ? 'media' : 'text', requestedMaxTokens: request.body.max_completion_tokens || request.body.max_tokens || request.body.generationConfig?.maxOutputTokens, profile, deadlineAt });
-            configureBody(request, receipt.plan);
+            configureBody(request, receipt.plan, profile);
             const wireInit = { ...init }; delete wireInit.jarvisBudget;
             signal.throwIfAborted();
             context.beforeDispatch?.();

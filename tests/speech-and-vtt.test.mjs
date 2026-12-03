@@ -1851,7 +1851,7 @@ console.log('--- Device 5: Mobile Android Chrome (Google Pixel & Samsung Galaxy)
 {
     // A. Verify Composer Auto-Resize and Dynamic Bounds
     assert.ok(
-        indexHtml.includes('maxHeight = 180'),
+        /maxHeight\s*=\s*isCompactMobile\s*\?\s*180\s*:\s*240/.test(indexHtml),
         'Android: Composer textarea clamps to max 180px so it never swallows small mobile screens'
     );
     assert.ok(

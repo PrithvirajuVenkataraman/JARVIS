@@ -11,7 +11,11 @@ export function normalizeGeminiGenerationConfig(model, config) {
     if (/^gemini-[34](?:[.-]|$)/i.test(model)) {
         delete config.topK;
         const budget = config.thinkingConfig?.thinkingBudget;
-        config.thinkingConfig = { thinkingLevel: budget > 0 ? 'HIGH' : 'LOW' };
+        const includeThoughts = config.thinkingConfig?.includeThoughts === true;
+        config.thinkingConfig = {
+            thinkingLevel: budget > 0 ? 'HIGH' : 'LOW',
+            ...(includeThoughts ? { includeThoughts: true } : {})
+        };
     }
     return config;
 }
