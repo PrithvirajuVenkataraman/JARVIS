@@ -6,10 +6,13 @@ import { createMemoryQuotaStore, createRedisQuotaStore } from '../api/_lib/quota
 import { fetchWithTokenBudget, normalizeUsage } from '../api/_lib/provider-transport.js';
 import { classifyProviderFailure } from '../api/_lib/provider-failure.js';
 import { withRequestLifecycle, fetchWithLifecycle, setRequestTokenProfile, completionMetadata } from '../api/_lib/request-lifecycle.js';
+import { partitionPromptSections, computePrefixCacheFingerprint, getOrCreateGeminiCachedContent, invalidateGeminiCachedContent, resetGeminiExplicitCacheState } from '../api/_lib/prompt-cache.js';
+import { bindAnswerConversation } from '../api/_lib/answer-preferences.js';
+import { routeWithLlm } from '../api/_lib/llm-router.js';
 import { getModelCapabilities } from '../app/model-capabilities.js';
 import { getModelTokenBudget } from '../app/document-rag.js';
 import { validateRoutingDecision, minimalDeterministicFallbackRoute } from '../api/_lib/llm-router.js';
-import { __test as chat } from '../api/chat-groq.js';
+import handler, { __test as chat } from '../api/chat-groq.js';
 
 let saved;
 const envNames = ['JARVIS_TOKEN_BUDGET_CONFIG', 'JARVIS_ANSWER_INFERENCE_MODE', 'JARVIS_BUDGET_LOGS', 'GROQ_API_KEYS', 'GROQ_API_KEY', 'GEMINI_API_KEY', 'JARVIS_QUOTA_COORDINATION'];
@@ -366,4 +369,199 @@ test('diagnostic records contain budgets/categories but no prompts, credentials,
 test('document context planning never confuses model capacity with a free-plan quota', () => {
     const budget = getModelTokenBudget(defaults.model, 'groq'); assert.ok(budget.safeInputTokens > 100000);
     assert.equal(getModelTokenBudget(defaults.model, 'groq', { historyTokens: 131072 }).availableDocTokens, 0);
+});
+
+test('KV prompt caching: normalizeUsage parses Gemini cachedContentTokenCount & Groq cached_tokens cleanly', async () => {
+    const groqUsage = normalizeUsage('groq', {
+        usage: { prompt_tokens: 1500, completion_tokens: 120, prompt_tokens_details: { cached_tokens: 1024 } }
+    });
+    assert.equal(groqUsage.cachedInputTokens, 1024);
+    assert.equal(groqUsage.quotaInputTokens, 476);
+
+    const geminiUsage = normalizeUsage('gemini', {
+        usageMetadata: { promptTokenCount: 2400, cachedContentTokenCount: 1800, candidatesTokenCount: 150, thoughtsTokenCount: 30, totalTokenCount: 2580 }
+    });
+    assert.equal(geminiUsage.cachedInputTokens, 1800);
+    assert.equal(geminiUsage.quotaInputTokens, 600);
+
+    const logs = [];
+    const m = manager({ log: entry => logs.push(entry) });
+    const receipt = await m.reserve({ provider: 'gemini', model: 'gemini-3.5-flash-lite', credential: 'fixture-gemini', inputTokens: 2400, requestedMaxTokens: 1024 });
+    await m.settle(receipt, { usage: geminiUsage, finishReason: 'STOP' });
+    assert.equal(m.status().cachedInputTokens, 1800);
+    assert.equal(logs.at(-1).cachedInputTokens, 1800);
+});
+
+test('KV prompt caching: immutable system core precedes volatile user/RAG data and router system stays date-invariant', async () => {
+    const turn1 = bindAnswerConversation({
+        systemPrompt: 'Static core instruction block',
+        message: 'First question',
+        ragText: 'Fresh snippet A (Today is 2026-12-01)',
+        summary: 'Short history v1',
+        lengthGuidance: 'Keep brief'
+    });
+    const turn2 = bindAnswerConversation({
+        systemPrompt: 'Static core instruction block',
+        message: 'Second question',
+        ragText: 'Different snippet B (Today is 2026-12-03)',
+        summary: 'Expanded history v2',
+        lengthGuidance: 'Keep detailed'
+    });
+    const sys1 = turn1[0].content;
+    const sys2 = turn2[0].content;
+    const prefixLen = 'Static core instruction block\n\nEVIDENCE BOUNDARY:'.length;
+    assert.equal(sys1.slice(0, prefixLen), sys2.slice(0, prefixLen));
+    assert.ok(sys1.indexOf('EVIDENCE BOUNDARY:') < sys1.indexOf('Keep brief'));
+    assert.ok(sys1.indexOf('EVIDENCE BOUNDARY:') < sys1.indexOf('Fresh snippet A'));
+
+    const partitioned = partitionPromptSections({
+        staticCore: ['Line A  ', 'Line B\r\n'],
+        sessionDirectives: ['User: Test'],
+        turnVolatile: ['Date: 2026-12-03']
+    });
+    assert.match(partitioned, /^Line A\n\nLine B\n\nUser: Test\n\nDate: 2026-12-03$/);
+    const fp1 = computePrefixCacheFingerprint({ provider: 'groq', model: 'openai/gpt-oss-120b', systemText: 'word '.repeat(1100) });
+    assert.equal(fp1.cacheEligible, true);
+    assert.equal(fp1.fingerprint.length, 16);
+
+    let routerSystem = '';
+    let routerPrompt = '';
+    await routeWithLlm('Summarize React 19 release notes', {
+        bypassCache: true,
+        adapter: async ({ system, prompt }) => {
+            routerSystem = system;
+            routerPrompt = prompt;
+            return {
+                intent: 'technical summary', intents: ['summary'], strategy: 'hybrid_live_llm', answerScope: 'overview',
+                entities: [{ name: 'React 19', type: 'product', roleOrContext: 'release' }], requiredTools: ['web_search'],
+                retrievalRequired: true, freshness: 'recent', temporalWindow: 'month', verticalHint: 'technology',
+                slots: {}, documentScope: 'none', visionLane: 'none', complexity: 'standard',
+                responseRequirements: { targetOutputTokens: 2048, minOutputTokens: 256, reasoningEffort: 'low' },
+                standaloneQuery: 'Summarize React 19 release notes', searchQueries: ['React 19 release notes'], clarification: ''
+            };
+        }
+    });
+    assert.doesNotMatch(routerSystem, /Current UTC date:/);
+    assert.match(routerPrompt, /"currentUtcDate":"\d{4}-\d{2}-\d{2}"/);
+});
+
+test('KV prompt caching: explicit Gemini cachedContents reuses cache handle when opted-in and invalidates cleanly', async () => {
+    const prevFlag = process.env.JARVIS_GEMINI_EXPLICIT_CACHE;
+    resetGeminiExplicitCacheState();
+    try {
+        const longSystem = 'Immutable enterprise system prompt instructions for grounded reasoning. '.repeat(350);
+        // Disabled by default: returns null with zero network calls
+        delete process.env.JARVIS_GEMINI_EXPLICIT_CACHE;
+        const skipped = await getOrCreateGeminiCachedContent({
+            apiKey: 'gem-key',
+            apiModel: 'gemini-3.5-flash-lite',
+            systemInstructionText: longSystem,
+            fetchFn: async () => assert.fail('Must not call cachedContents when opt-in flag is off')
+        });
+        assert.equal(skipped, null);
+
+        // Opt-in enabled: creates once, reuses on second call
+        process.env.JARVIS_GEMINI_EXPLICIT_CACHE = 'true';
+        let postCalls = 0;
+        const mockFetch = async () => {
+            postCalls++;
+            return Response.json({ name: 'cachedContents/abc123' });
+        };
+        const first = await getOrCreateGeminiCachedContent({ apiKey: 'gem-key', apiModel: 'gemini-3.5-flash-lite', systemInstructionText: longSystem, fetchFn: mockFetch });
+        const second = await getOrCreateGeminiCachedContent({ apiKey: 'gem-key', apiModel: 'gemini-3.5-flash-lite', systemInstructionText: longSystem, fetchFn: mockFetch });
+        assert.equal(first, 'cachedContents/abc123');
+        assert.equal(second, 'cachedContents/abc123');
+        assert.equal(postCalls, 1);
+
+        invalidateGeminiCachedContent('gem-key', 'gemini-3.5-flash-lite', longSystem);
+        const third = await getOrCreateGeminiCachedContent({ apiKey: 'gem-key', apiModel: 'gemini-3.5-flash-lite', systemInstructionText: longSystem, fetchFn: mockFetch });
+        assert.equal(third, 'cachedContents/abc123');
+        assert.equal(postCalls, 2);
+    } finally {
+        resetGeminiExplicitCacheState();
+        if (prevFlag === undefined) delete process.env.JARVIS_GEMINI_EXPLICIT_CACHE;
+        else process.env.JARVIS_GEMINI_EXPLICIT_CACHE = prevFlag;
+    }
+});
+
+test('KV prompt caching end-to-end: chat handler emits promptCache + cacheHitRate and falls back if explicit cache expires', async () => {
+    const origFetch = globalThis.fetch;
+    const prevExplicit = process.env.JARVIS_GEMINI_EXPLICIT_CACHE;
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevOrder = process.env.JARVIS_CHAT_PROVIDER_ORDER;
+    resetGeminiExplicitCacheState();
+    chat.resetModelAvailabilityCache();
+    process.env.GEMINI_API_KEY = 'gem-e2e-key';
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
+    process.env.JARVIS_GEMINI_EXPLICIT_CACHE = 'true';
+
+    const makeRes = () => Object.assign(new EventEmitter(), {
+        headers: {}, statusCode: 200, chunks: [],
+        setHeader(k, v) { this.headers[k] = v; },
+        status(code) { this.statusCode = code; return this; },
+        json(data) { this.data = data; this.writableEnded = true; return this; },
+        write(c) { this.chunks.push(c); },
+        end() { this.writableEnded = true; }
+    });
+
+    try {
+        let cacheCreateCount = 0;
+        const bodies = [];
+        globalThis.fetch = async (input, init = {}) => {
+            const target = String(input);
+            if (target.includes('/v1beta/cachedContents')) {
+                cacheCreateCount++;
+                return Response.json({ name: `cachedContents/session-${cacheCreateCount}` });
+            }
+            const parsed = JSON.parse(init.body || '{}');
+            bodies.push(parsed);
+            // Simulate expired cachedContent handle on turn 2 first attempt -> 404 triggers transparent inline fallback
+            if (bodies.length === 2 && parsed.cachedContent) {
+                return Response.json({ error: { message: 'CachedContent not found' } }, { status: 404 });
+            }
+            return Response.json({
+                candidates: [{ content: { parts: [{ text: 'Verified KV answer.' }] }, finishReason: 'STOP' }],
+                usageMetadata: { promptTokenCount: 3000, cachedContentTokenCount: 2400, candidatesTokenCount: 40, totalTokenCount: 3040 }
+            });
+        };
+
+        const bigSavedContext = 'User architectural guideline block for workspace memory. '.repeat(250);
+        const makeReq = (msg) => Object.assign(new EventEmitter(), {
+            method: 'POST',
+            headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '127.0.0.1' },
+            body: {
+                useLlmRouter: false,
+                webMode: 'off',
+                stream: false,
+                message: msg,
+                preferences: { selectedModel: 'gemini-3.5-flash-lite', savedMemoryContext: bigSavedContext }
+            }
+        });
+
+        const res1 = makeRes();
+        await handler(makeReq('First cacheable turn'), res1);
+        assert.equal(res1.statusCode, 200);
+        assert.equal(cacheCreateCount, 1);
+        assert.equal(bodies[0].cachedContent, 'cachedContents/session-1');
+        assert.equal(bodies[0].system_instruction, undefined);
+        assert.equal(res1.data.usage.cachedInputTokens, 2400);
+        assert.equal(res1.data.usage.quotaInputTokens, 600);
+        assert.equal(res1.data.modelRouting.cacheHitRate, 0.8);
+        assert.equal(res1.data.modelRouting.promptCache.cacheEligible, true);
+        assert.equal(res1.data.modelRouting.promptCache.explicitCache, true);
+
+        const res2 = makeRes();
+        await handler(makeReq('Second turn after cache expiry'), res2);
+        assert.equal(res2.statusCode, 200);
+        assert.equal(bodies[1].cachedContent, 'cachedContents/session-1');
+        assert.ok(bodies[2].system_instruction?.parts?.[0]?.text, 'Expired cache 404 must transparently retry inline with system_instruction');
+    } finally {
+        resetGeminiExplicitCacheState();
+        chat.resetModelAvailabilityCache();
+        globalThis.fetch = origFetch;
+        if (prevExplicit === undefined) delete process.env.JARVIS_GEMINI_EXPLICIT_CACHE; else process.env.JARVIS_GEMINI_EXPLICIT_CACHE = prevExplicit;
+        if (prevGemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevGemini;
+        if (prevOrder === undefined) delete process.env.JARVIS_CHAT_PROVIDER_ORDER; else process.env.JARVIS_CHAT_PROVIDER_ORDER = prevOrder;
+    }
 });

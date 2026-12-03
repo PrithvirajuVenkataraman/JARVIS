@@ -60,7 +60,7 @@ flowchart TD
 * **Distributed Memory Fallback**: Integrates with edge memory caches to prevent redundant external search calls for identical or near-identical concurrent user requests.
 * **Query Normalization & Split-Word Repair (`api/_lib/query-spelling.js`)**: Repairs misspelled tokens and mistakenly separated compound prefixes (e.g., `de limitation` -> `delimitation`) prior to query planning while preserving multi-word proper nouns, technical identifiers, and trailing geographic modifiers (such as `"in India"`).
 * **Three-Bucket Semantic Auto-Router (`api/_lib/intent-separator.js`)**: Routes each query across `NO_SEARCH`, `LIVE_ONLY`, and `PARALLEL_HYBRID` (executing an initial LLM knowledge pass in parallel with live retrieval for comparative/strategy + evolving-fact questions).
-* **Provider KV / Prompt Prefix Caching (`api/_lib/provider-transport.js`)**: Parses Groq `prompt_tokens_details.cached_tokens` into `cachedInputTokens` / `quotaInputTokens` so KV prefix hits reduce net TPM/TPD accounting, with static-prefix ordering and Gemini `cachedContentTokenCount` / explicit `cachedContents` caching planned next for multi-round synthesis.
+* **Provider KV / Prompt Prefix Caching (`api/_lib/prompt-cache.js`, `api/_lib/provider-transport.js`)**: Keeps immutable core rules ahead of volatile evidence, parses both Groq `prompt_tokens_details.cached_tokens` and Gemini `usageMetadata.cachedContentTokenCount` into `cachedInputTokens` / `quotaInputTokens`, and supports opt-in explicit Gemini `cachedContents` reuse (`JARVIS_GEMINI_EXPLICIT_CACHE=true`).
 
 ### B. Free-Live Multi-Provider Racer (`api/_lib/free-live/providers.js`)
 * **Parallel Competitive Dispatch**: Queries are dispatched concurrently across independent search engines:

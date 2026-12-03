@@ -7,6 +7,7 @@ export function classifyProviderFailure({ status = 0, body = {}, headers, error,
     const retry = typeof headers?.get === 'function' ? headers.get('retry-after') : headers?.['retry-after'];
     const retryAt = retry ? parseResetAt(retry, now, 30000) : undefined;
     if (status === 401 || status === 403 || /API_KEY_INVALID|invalid_api_key/i.test(code + details)) return { category: 'authentication_failed', retryable: false, status };
+    if ((status === 400 || status === 404) && /cached\s*content|cachedContents/i.test(code + ' ' + details)) return { category: 'invalid_request', status, retryable: false, cachedContentExpired: true };
     if (status === 404 || status === 410) return { category: 'model_unavailable', retryable: false, status };
     const errorDetails = body?.error?.details;
     const violations = Array.isArray(errorDetails) ? errorDetails.flatMap(detail => Array.isArray(detail?.violations) ? detail.violations : []).filter(item => item?.quotaId || item?.quotaMetric) : [];

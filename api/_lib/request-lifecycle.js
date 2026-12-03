@@ -37,6 +37,12 @@ export function noteAnswerCandidates(provider, eligible, excluded = []) {
     }
 }
 
+export function noteCacheMetadata(meta = {}) {
+    const scope = requestScope.getStore();
+    if (!scope || !meta || typeof meta !== 'object') return;
+    scope.cacheMetadata = { ...(scope.cacheMetadata || {}), ...meta };
+}
+
 export function answerRoutingDiagnostics(payload = {}) {
     const scope = requestScope.getStore();
     const trace = scope?.answerTrace;
@@ -47,9 +53,9 @@ export function answerRoutingDiagnostics(payload = {}) {
     const usedProvider = ['groq', 'gemini'].includes(payload.provider) ? payload.provider : undefined;
     const notAttempted = trace.order.filter(provider => !trace.attempts.some(attempt => attempt.provider === provider))
         .map(provider => ({ provider, reason: usedProvider ? 'prior_provider_returned_answer' : 'no_generation_dispatched' }));
-    return { ...trace, notAttempted, initialModel: first?.model, respondingProvider: usedProvider,
+    const cacheHitRate = payload.usage?.inputTokens > 0 && Number.isFinite(payload.usage?.cachedInputTokens) ? Number((Math.min(payload.usage.inputTokens, payload.usage.cachedInputTokens) / payload.usage.inputTokens).toFixed(3)) : undefined; return { ...trace, notAttempted, initialModel: first?.model, respondingProvider: usedProvider,
         respondingModel: safeModel(payload.modelUsed), completionStatus: payload.completionStatus, finishReason, truncated: payload.truncated,
-        usage: payload.usage, ttftMs: payload.timing?.ttftMs, totalMs: payload.timing?.totalMs ?? Date.now() - scope.startedAt };
+        usage: payload.usage, ...(cacheHitRate !== undefined ? { cacheHitRate } : {}), ...(scope.cacheMetadata ? { promptCache: scope.cacheMetadata } : {}), ttftMs: payload.timing?.ttftMs, totalMs: payload.timing?.totalMs ?? Date.now() - scope.startedAt };
 }
 
 export function completionMetadata(payload) {

@@ -33,7 +33,8 @@ export function normalizeUsage(provider, payload) {
     }
     const inputTokens = Number(usage.promptTokenCount || 0) + Number(usage.toolUsePromptTokenCount || 0), reasoningTokens = Number(usage.thoughtsTokenCount || 0);
     const outputTokens = Math.max(Number(usage.candidatesTokenCount || 0) + reasoningTokens, Number(usage.totalTokenCount || 0) - inputTokens);
-    const result = { inputTokens, outputTokens, reasoningTokens, totalTokens: Number(usage.totalTokenCount || inputTokens + outputTokens) };
+    const cachedInputTokens = Math.min(inputTokens, Number(usage.cachedContentTokenCount || 0));
+    const result = { inputTokens, outputTokens, reasoningTokens, totalTokens: Number(usage.totalTokenCount || inputTokens + outputTokens), ...(cachedInputTokens > 0 ? { cachedInputTokens, quotaInputTokens: Math.max(0, inputTokens - cachedInputTokens) } : {}) };
     return Object.values(result).every(value => Number.isFinite(value) && value >= 0) ? result : null;
 }
 
@@ -147,7 +148,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
             configureBody(request, receipt.plan, profile);
             const wireInit = { ...init }; delete wireInit.jarvisBudget;
             signal.throwIfAborted();
-            context.beforeDispatch?.();
+            if (correction === 0) context.beforeDispatch?.();
             sent = true;
             attempt({ status: 'dispatched', inferenceMode: receipt.plan.native ? 'native' : receipt.plan.maximum ? 'maximum' : 'managed', inputTokens: receipt.plan.inputTokens, completionTokens: receipt.plan.completionTokens,
                 reasoningTokens: receipt.plan.reasoningTokens, availableQuota: receipt.plan.availableQuota });
@@ -160,6 +161,13 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 await safeUpdate(() => manager.settle(receipt, { failure }));
                 attempt({ status: 'failed', reason: failure.category, retryAt: failure.retryAt });
                 context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', failure: failure.category });
+                if (request.provider === 'gemini' && request.body.cachedContent && (failure.cachedContentExpired || failure.status === 404) && correction === 0 && profile.inlineSystemInstruction) {
+                    delete request.body.cachedContent;
+                    request.body.system_instruction = profile.inlineSystemInstruction;
+                    profile.onCacheInvalidated?.();
+                    correction++;
+                    continue;
+                }
                 if (failure.category === 'request_too_large' && failure.limit && correction === 0 && request.provider === 'groq') {
                     if (receipt.plan.native || receipt.plan.maximum) {
                         const capacity = (failure.remaining ?? failure.limit) - receipt.plan.inputTokens;

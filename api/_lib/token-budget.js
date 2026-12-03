@@ -198,7 +198,7 @@ function scopeFor(provider, model, credential, settings) {
 }
 
 export function createTokenBudgetManager({ now = () => Date.now(), store, log = () => {} } = {}) {
-    const metrics = { reservations: 0, completed: 0, rejected: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, unknownUsage: 0, truncatedResponses: 0 };
+    const metrics = { reservations: 0, completed: 0, rejected: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningTokens: 0, unknownUsage: 0, truncatedResponses: 0 };
     const storage = () => store || configuredQuotaStore();
     const emit = (event, data) => log({ tag: 'LLM_BUDGET', event, ...data });
     async function reserve({ provider, model, credential = '', inputTokens, inputClass = 'text', requestedMaxTokens, profile = {}, deadlineAt = now() + 52000 }) {
@@ -309,9 +309,9 @@ export function createTokenBudgetManager({ now = () => Date.now(), store, log = 
         if (failure?.category === 'authentication_failed') await storage().transact(receipt.authKey, () => ({ state: { until: now() + 900000, updatedAt: now() }, value: true }));
         metrics.completed++;
         if (truncated) metrics.truncatedResponses++;
-        if (usage) { metrics.inputTokens += usage.inputTokens; metrics.outputTokens += usage.outputTokens; metrics.reasoningTokens += usage.reasoningTokens; }
+        if (usage) { metrics.inputTokens += usage.inputTokens; metrics.cachedInputTokens += usage.cachedInputTokens || 0; metrics.outputTokens += usage.outputTokens; metrics.reasoningTokens += usage.reasoningTokens; }
         else metrics.unknownUsage++;
-        emit('completed', { callId: receipt.plan.id, provider: receipt.plan.provider, model: getModelCapabilities(receipt.plan.model).known ? receipt.plan.model : 'custom_model', usageKnown: Boolean(usage), inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens, reasoningTokens: usage?.reasoningTokens, finishReason: ['stop', 'STOP', 'length', 'MAX_TOKENS'].includes(finishReason) ? finishReason : undefined, truncated, outcome: failure?.category || (truncated ? 'truncated' : 'success') });
+        emit('completed', { callId: receipt.plan.id, provider: receipt.plan.provider, model: getModelCapabilities(receipt.plan.model).known ? receipt.plan.model : 'custom_model', usageKnown: Boolean(usage), inputTokens: usage?.inputTokens, ...(usage?.cachedInputTokens ? { cachedInputTokens: usage.cachedInputTokens } : {}), outputTokens: usage?.outputTokens, reasoningTokens: usage?.reasoningTokens, finishReason: ['stop', 'STOP', 'length', 'MAX_TOKENS'].includes(finishReason) ? finishReason : undefined, truncated, outcome: failure?.category || (truncated ? 'truncated' : 'success') });
     }
     return { reserve, observe, settle, status: () => {
         try { getTokenBudgetConfig(); return { configurationValid: true, coordination: storage().mode, quotaLimitsSource: 'configuration_and_provider_headers', ...metrics }; }

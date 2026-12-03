@@ -442,9 +442,9 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
     };
 }
 
-function buildRouterSystemPrompt(todayIso) {
+function buildRouterSystemPrompt() {
     return [
-        `You are JARVIS's centralized semantic router. Current UTC date: ${todayIso}.`,
+        "You are JARVIS's centralized semantic router.",
         'Return strict JSON matching the schema below. Never answer the user question; only classify intent, resolve follow-up context, extract entities/slots, pick authorized tools, and produce focused search queries when web retrieval is needed.',
         `Authorized tool names: ${REGISTERED_TOOLS.join(', ')}. Never invent unregistered tool names.`,
         'Routing rules:',
@@ -588,8 +588,9 @@ export async function routeWithLlm(message, options = {}) {
 
     const effectiveProviders = providers.length ? providers : [{ name: 'adapter', key: 'adapter', model: 'mock-router' }];
     const todayIso = new Date().toISOString().slice(0, 10);
-    const system = buildRouterSystemPrompt(todayIso);
+    const system = buildRouterSystemPrompt();
     const prompt = JSON.stringify({
+        currentUtcDate: todayIso,
         query: raw.slice(0, 2000),
         webMode: String(options.webMode || 'auto'),
         history: contextInfo.turns,
