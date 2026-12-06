@@ -461,6 +461,16 @@ test('primary action button morphs between Converse and Send on typing and runs 
     await expect(sendBtn).toHaveClass(/is-converse-active/);
 
     // Emitting speech sends voiceMode: true on the chat stream and keeps Converse enabled afterward
+    await page.evaluate(() => {
+        window.__spokenTexts = [];
+        const synth = window.speechSynthesis;
+        if (synth) {
+            synth.speak = u => {
+                window.__spokenTexts.push(u.text);
+                setTimeout(() => u.onend?.({ type: 'end' }), 35);
+            };
+        }
+    });
     const streamReqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
 
     await page.evaluate(() => {
@@ -472,7 +482,19 @@ test('primary action button morphs between Converse and Send on typing and runs 
     expect(streamReq.postDataJSON().voiceMode).toBe(true);
 
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
-    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().converseEnabled))).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.__spokenTexts.some(t => t.trim().length > 0))).toBe(true);
+    await expect.poll(() => page.evaluate(() => {
+        const s = window.JarvisSpeechInput?.getState?.();
+        return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
+    })).toBe(true);
+
+    // Mute and Unmute controls work reliably in #converse-live-bar
+    await page.locator('#converse-live-mic-btn').click();
+    await expect(page.locator('#converse-live-state-label')).toHaveText('Muted');
+    await expect(page.locator('#converse-live-mic-label')).toHaveText('Unmute');
+    await page.locator('#converse-live-mic-btn').click();
+    await expect(page.locator('#converse-live-state-label')).toHaveText('Listening...');
+    await expect(page.locator('#converse-live-mic-label')).toHaveText('Mute');
 
     // Ending via live bar returns cleanly to idle Converse-ready state
     await page.locator('#converse-live-end-btn').click();

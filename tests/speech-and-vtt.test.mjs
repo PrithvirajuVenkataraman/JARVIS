@@ -2203,3 +2203,64 @@ test('Free-for-life Converse Mode controller wiring, live bar states, and VTT se
     assert.equal(controller.getState().converseEnabled, false, 'converseEnabled becomes false');
     assert.ok(overlayCalls.some(c => c[0] === 'idle'), 'live bar receives idle on exit');
 });
+
+test('Converse setProcessing detaches stopped recognition, Mute respects pause, and rapid empty ends halt loops', async () => {
+    const prevMediaRecorder = globalThis.MediaRecorder;
+    delete globalThis.MediaRecorder;
+    try {
+        const errors = [];
+        const states = [];
+        const stoppedRecs = [];
+        class AuditRecognition {
+            static instances = [];
+            constructor() {
+                AuditRecognition.instances.push(this);
+                this.onstart = null;
+                this.onresult = null;
+                this.onerror = null;
+                this.onend = null;
+            }
+            start() { queueMicrotask(() => this.onstart?.()); }
+            stop() { stoppedRecs.push(this); }
+            abort() { stoppedRecs.push(this); }
+        }
+
+        const ctrl = createSpeechInputController({
+            Recognition: AuditRecognition,
+            onState: s => states.push(s),
+            onError: msg => errors.push(msg)
+        });
+
+        await ctrl.toggleConverse();
+        const rec1 = AuditRecognition.instances.at(-1);
+
+        // 1. Async error on rec1 after setProcessing(true) must NOT fall back or abort Converse
+        ctrl.setProcessing(true);
+        rec1.onerror?.({ error: 'aborted' });
+        rec1.onerror?.({ error: 'network' });
+        assert.equal(ctrl.getState().converseEnabled, true, 'async onerror after setProcessing(true) does not disable Converse');
+        assert.equal(errors.length, 0, 'no false errors emitted when stopped recognition fires async error');
+        ctrl.setProcessing(false);
+        await new Promise(r => setTimeout(r, 240));
+
+        // 2. Explicit mute keeps Converse muted even across resumeListening() without unmute
+        ctrl.stop({ keepStream: true, mute: true });
+        assert.equal(ctrl.getState().muted, true, 'explicit mute sets muted=true');
+        assert.equal(ctrl.resumeListening(), false, 'plain resumeListening does not unmute user-muted mic');
+        assert.equal(ctrl.resumeListening({ unmute: true }), true, 'resumeListening({ unmute: true }) restores listening');
+        assert.equal(ctrl.getState().muted, false, 'unmuting clears muted flag');
+
+        // 3. Rapid empty onend cycles stop infinite restarts cleanly when no Whisper fallback is present
+        for (let i = 0; i < 4; i++) {
+            const currentRec = AuditRecognition.instances.at(-1);
+            currentRec?.onend?.();
+            await new Promise(r => setTimeout(r, 175));
+        }
+        assert.equal(ctrl.getState().converseEnabled, false, 'rapid empty restarts stop instead of looping forever');
+        assert.ok(errors.length >= 1, 'reports actionable error when recognition repeatedly drops');
+    } finally {
+        if (prevMediaRecorder !== undefined) {
+            globalThis.MediaRecorder = prevMediaRecorder;
+        }
+    }
+});

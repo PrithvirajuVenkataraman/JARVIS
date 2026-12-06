@@ -4791,8 +4791,8 @@ async function streamChatCompletion(payload, options = {}) {
             const doneResponse = typeof donePayload.response === 'string' ? donePayload.response : accumulated;
             const id = ensureStreamMessage();
 
-            if (isConverseStream && doneResponse) {
-                finishStreamingConverseSpeech(doneResponse, activeTurnId);
+            if (isConverseStream) {
+                finishStreamingConverseSpeech(doneResponse || '', activeTurnId);
             }
             hideThinkingIndicator(true);
             const finalSources = Array.isArray(donePayload.sources) && donePayload.sources.length > 0
@@ -4870,6 +4870,9 @@ async function streamChatCompletion(payload, options = {}) {
     });
     const preservePartial = completionStatus => {
         hideThinkingIndicator();
+        if (isConverseStream) {
+            stopConverseSpeech(completionStatus);
+        }
         const id = ensureStreamMessage();
         updateStreamingAssistantMessage(id, accumulated, {
             userMessage, streaming: false, canonical: true, completionStatus,
@@ -4898,6 +4901,9 @@ async function streamChatCompletion(payload, options = {}) {
         });
     } catch (error) {
         hideThinkingIndicator();
+        if (isConverseStream) {
+            stopConverseSpeech('stream_error');
+        }
         if (accumulated.trim()) return preservePartial(streamTimedOut || error?.name === 'TimeoutError' ? 'timeout'
             : signal?.aborted || isAbortError(error) ? 'cancelled' : 'interrupted');
         if (signal?.aborted && assistantMessageId && options?.preserveMessageOnAbort !== true) discardStreamingAssistantMessage(assistantMessageId);
@@ -7574,7 +7580,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
             }
             const nextState = window.JarvisSpeechInput?.getState?.() || {};
-            updateLiveConverseOverlay(nextState.converseEnabled ? (nextState.listening ? 'listening' : 'muted') : 'idle');
+            updateLiveConverseOverlay(nextState.converseEnabled ? (nextState.muted ? 'muted' : 'listening') : 'idle');
             toggleSendButton();
             updateComposerPlaceholder();
         }
@@ -7835,11 +7841,19 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             resetAssistantProcessingState();
             hideThinkingIndicator();
             window.JarvisSpeechInput?.setProcessing?.(false);
+            const resetSpeechState = window.JarvisSpeechInput?.getState?.() || {};
+            const keepConverse = Boolean(resetSpeechState.converseEnabled);
             window.JarvisInteractionState?.resetToIdle?.('reset_composer');
             const compShell = document.getElementById('input-bar-inner');
-            if (compShell) compShell.classList.remove('is-voice-active', 'is-processing');
+            if (compShell) {
+                compShell.classList.toggle('is-voice-active', Boolean(keepConverse && resetSpeechState.listening));
+                compShell.classList.remove('is-processing');
+            }
             if (typeof document !== 'undefined' && document.body) {
                 document.body.classList.remove('is-processing');
+            }
+            if (typeof updateLiveConverseOverlay === 'function') {
+                updateLiveConverseOverlay(keepConverse ? (resetSpeechState.muted ? 'muted' : 'listening') : 'idle');
             }
             toggleSendButton();
         }
@@ -8087,7 +8101,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     window.JarvisInteractionState?.resetToIdle?.(reason);
                 }
             }
-            if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay(keepConverseBar ? (postStopSpeechState.listening ? 'listening' : 'muted') : 'idle');
+            if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay(keepConverseBar ? (postStopSpeechState.muted ? 'muted' : 'listening') : 'idle');
             toggleSendButton();
             if (reason === 'manual') showTemporaryMessage('Response stopped.');
         }
@@ -11146,8 +11160,10 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 }
                 };
                 startAssistantRender();
-                // Assistant reply is text-first (Converse mode removed)
-                
+                if (!allowEmptyAssistant && !meta?.restored && !meta?.detached && !meta?.skipAutoSpeak && (activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled === true) && typeof speakConverseReply === 'function' && !isConverseSpeechActive()) {
+                    speakConverseReply(plainMessageText || cleanDisplayText);
+                }
+
                 maybeAutoScroll(chatContainer);
                 updateChatEmptyStateVisibility();
                 if (!meta?.skipRecord && !meta?.restored) {
@@ -11880,7 +11896,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
 
             const resolvedState = (state === 'speaking' || isConverseSpeechActive()) ? 'speaking'
                 : (state === 'thinking' || state === 'submitting' || state === 'responding' || speechState.processing) ? 'thinking'
-                : (state === 'muted' || !speechState.listening) ? 'muted'
+                : (state === 'muted' || speechState.muted) ? 'muted'
                 : 'listening';
 
             if (orb) {
@@ -11968,8 +11984,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (!speechInput) return;
             const state = speechInput.getState?.() || {};
             if (!state.converseEnabled) return;
-            if (state.listening) {
-                speechInput.stop?.({ keepStream: true });
+            if (!state.muted && (state.listening || state.processing)) {
+                speechInput.stop?.({ keepStream: true, mute: true });
                 if (micBtn) {
                     micBtn.classList.add('is-muted');
                     micBtn.setAttribute('aria-pressed', 'true');
@@ -11977,14 +11993,14 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 if (micLabel) micLabel.textContent = 'Unmute';
                 updateLiveConverseOverlay('muted');
             } else {
-                const resumed = speechInput.resumeListening?.();
+                const resumed = speechInput.resumeListening?.({ unmute: true, preserveProcessing: state.processing });
                 if (!resumed) void speechInput.start?.({ converse: true });
                 if (micBtn) {
                     micBtn.classList.remove('is-muted');
                     micBtn.setAttribute('aria-pressed', 'false');
                 }
                 if (micLabel) micLabel.textContent = 'Mute';
-                updateLiveConverseOverlay('listening');
+                updateLiveConverseOverlay(state.processing ? 'thinking' : 'listening');
             }
         }
 
@@ -12045,6 +12061,29 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     window.speechSynthesis.resume();
                 }
                 refreshAvailableVoices();
+                if (!globalThis.__jarvisSpeechGestureUnlocked && typeof SpeechSynthesisUtterance === 'function' && !isConverseSpeechActive()) {
+                    globalThis.__jarvisSpeechGestureUnlocked = true;
+                    const warmup = new SpeechSynthesisUtterance(' ');
+                    warmup.volume = 0;
+                    warmup.rate = 2;
+                    globalThis.__jarvisWarmupSpeaking = true;
+                    const clearWarmup = () => {
+                        globalThis.__jarvisWarmupSpeaking = false;
+                        globalThis.__jarvisWarmupStuck = false;
+                    };
+                    warmup.onend = clearWarmup;
+                    warmup.onerror = clearWarmup;
+                    setTimeout(() => {
+                        if (globalThis.__jarvisWarmupSpeaking) {
+                            globalThis.__jarvisWarmupSpeaking = false;
+                            globalThis.__jarvisWarmupStuck = true;
+                            if (!isConverseSpeechActive()) {
+                                try { window.speechSynthesis?.cancel?.(); } catch (_) {}
+                            }
+                        }
+                    }, 180);
+                    window.speechSynthesis.speak(warmup);
+                }
                 return true;
             } catch (error) {
                 return false;
@@ -12218,6 +12257,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
 
             streamingConverseSpeech.isPlaying = true;
             window.JarvisInteractionState?.transition?.('SPEAKING');
+            window.JarvisInteractionState?.touch?.();
             setConverseUiState('speaking', 'streaming_segment');
 
             const utterance = createConverseUtterance(nextSegment, streamingConverseSpeech.spokenSegments.length, 10, streamingConverseSpeech.telemetry);
@@ -12265,6 +12305,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 if (window.speechSynthesis.paused) {
                     try { window.speechSynthesis.resume(); } catch (_) {}
                 }
+                globalThis.__jarvisWarmupSpeaking = false;
+                globalThis.__jarvisWarmupStuck = false;
                 window.speechSynthesis.speak(utterance);
             } catch (err) {
                 if (segmentDone) return;
@@ -12327,6 +12369,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             };
             const speakNextSegment = () => {
                 if (speechRun.cancelled || activeConverseSpeechRun !== speechRun) return;
+                window.JarvisInteractionState?.touch?.();
                 if (speechRun.index >= segments.length) {
                     finishSpeechRun('speech_finished');
                     return;
@@ -12372,6 +12415,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     if (window.speechSynthesis.paused) {
                         try { window.speechSynthesis.resume(); } catch (_) {}
                     }
+                    globalThis.__jarvisWarmupSpeaking = false;
+                    globalThis.__jarvisWarmupStuck = false;
                     window.speechSynthesis.speak(utterance);
                 } catch (err) {
                     if (segDone) return;
@@ -14009,12 +14054,17 @@ ${code}
 
         function handleLocalVoiceCommand(text, inputSource = 'text') {
             const source = String(inputSource || '').toLowerCase();
-            if (source !== 'vtt') return false;
+            if (source !== 'vtt' && source !== 'converse') return false;
             const t = String(text || '').toLowerCase().replace(/[.!?]+$/g, '').trim();
             if (!t) return false;
+            if (/^(end voice mode|exit voice mode|stop converse|stop listening|turn off voice)$/.test(t) || (source === 'converse' && /^(stop|goodbye|bye)$/.test(t))) {
+                endConverseMode('manual');
+                showTemporaryMessage('Voice mode ended.');
+                return true;
+            }
             if (/^(stop|stop generating|cancel|cancel response|pause)$/.test(t)) {
                 stopActiveGeneration('manual');
-                window.JarvisSpeechInput?.stop?.({ releaseStream: true });
+                window.JarvisSpeechInput?.stop?.({ disableConverse: source === 'converse', releaseStream: true });
                 showTemporaryMessage('Stopped.');
                 return true;
             }
@@ -14199,6 +14249,9 @@ async function sendTextInput(submission = {}) {
                         delete input.dataset.inputSource;
                         input.style.height = '';
                         autoResizeComposerTextarea();
+                    }
+                    if (isConverseSubmission && window.JarvisSpeechInput?.getState?.().converseEnabled) {
+                        window.JarvisSpeechInput?.setProcessing?.(false);
                     }
                     globalThis.resetSpeechInputCommittedText?.();
                     toggleSendButton();
@@ -21845,6 +21898,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     sources: sources || [],
                     ragText: prompt,
                     intent: isWebForced ? 'deep_reasoning' : 'chat',
+                    voiceMode: Boolean(activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled),
                     webMode: isWebForced ? 'force' : 'auto',
                     isWebForced
                 }, {
@@ -22008,7 +22062,12 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
 
                     // Live web search follow-up questions section completely removed per user request
 
-                    window.JarvisInteractionState?.transition?.('IDLE');
+                    const converseActiveOnLive = Boolean(activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled);
+                    if (converseActiveOnLive && content && !isConverseSpeechActive() && typeof speakConverseReply === 'function') {
+                        speakConverseReply(content, getConversationTurn(controller.turnId));
+                    } else if (!isConverseSpeechActive()) {
+                        window.JarvisInteractionState?.transition?.(converseActiveOnLive ? 'LISTENING' : 'IDLE');
+                    }
                     saveToHistory(rawUserText || query, content, { turnId: controller.turnId });
                     resolve(true);
                 }

@@ -1965,15 +1965,15 @@ body:not(.dark) .composer-think-btn[aria-pressed="true"] {
         height: 30px;
     }
     .composer-think-icon {
-        width: 14px;
-        height: 14px;
+        width: 19px;
+        height: 19px;
     }
 }
 
 @media (max-width: 640px) {
     .vtt-shifted-left {
-        margin-right: 6px !important;
-        transform: translateX(-2px);
+        margin-right: 0;
+        transform: none;
     }
 }
 
@@ -11403,8 +11403,14 @@ body #input-bar-inner #send-message-btn:disabled,
 body #input-bar-inner #send-message-btn:not(:disabled),
 body #input-bar-inner #send-message-btn.is-send-ready,
 body #input-bar-inner #send-message-btn.composer-send-stop { position: relative; width:44px; height:44px; min-width:44px; min-height:44px; background:transparent; border:0; }
-#send-message-btn::before { content:''; position:absolute; inset:6px; border-radius:50%; background:#27272a; }
-#send-message-btn.is-send-ready::before, #send-message-btn.composer-send-stop::before { background:#fff; }
+#send-message-btn::before { content:''; position:absolute; inset:4px; border-radius:50%; background:#27272a; transition:background 160ms ease, box-shadow 160ms ease, transform 140ms ease, opacity 140ms ease; }
+#send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop):not(:disabled)::before { background:#2d3039; box-shadow:inset 0 0 0 1px rgba(255,255,255,0.16); }
+#send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop):not(:disabled):hover::before { background:#383c47; box-shadow:inset 0 0 0 1px rgba(255,255,255,0.24); }
+body:not(.dark) #send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop):not(:disabled)::before { background:#e2e8f0; box-shadow:inset 0 0 0 1px rgba(15,23,42,0.12); }
+#send-message-btn.is-converse-active:not(.is-send-ready):not(.composer-send-stop)::before { background:#38bdf8; box-shadow:0 0 0 3px rgba(56,189,248,0.24); }
+#send-message-btn.is-send-ready::before, #send-message-btn.composer-send-stop::before { background:#ffffff; box-shadow:none; }
+body:not(.dark) #send-message-btn.is-send-ready::before, body:not(.dark) #send-message-btn.composer-send-stop::before { background:#0f172a; }
+#send-message-btn:disabled::before { background:rgba(39,39,42,0.65); opacity:0.55; }
 #send-message-btn > * { position:relative; z-index:1; }
 #composer-plus-btn, .input-utility-btn, #composer-think-btn, #web-search-toggle-btn { min-width:44px; min-height:44px; }
 .assistant-message-text .assistant-link { color:#7dd3fc !important; text-decoration:underline; text-underline-offset:3px; }

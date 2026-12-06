@@ -337,18 +337,39 @@ export function createWhisperRecorder(options = {}) {
             const source = audioCtx.createMediaStreamSource(stream);
             source.connect(analyser);
 
-            const buffer = new Uint8Array(analyser.frequencyBinCount);
+            const buffer = new Uint8Array(analyser.frequencyBinCount || 128);
+            const timeBuffer = typeof analyser.getByteTimeDomainData === 'function'
+                ? new Uint8Array(analyser.fftSize || 256)
+                : null;
+            let noiseFloor = 1.2;
+            const startedMonitorAt = Date.now();
             speechDetected = false;
 
             volumeMonitorInterval = setInterval(() => {
                 if (!isRecording || !analyser) return;
                 analyser.getByteFrequencyData(buffer);
-                let sum = 0;
-                for (let i = 0; i < buffer.length; i++) sum += buffer[i];
-                const avgVolume = sum / buffer.length;
+                let freqSum = 0;
+                for (let i = 0; i < buffer.length; i++) freqSum += buffer[i];
+                const avgVolume = freqSum / Math.max(1, buffer.length);
 
-                // Barge-in check: if user speaks while assistant is speaking, halt speech
-                if (avgVolume > 14) {
+                let rmsLevel = 0;
+                if (timeBuffer && typeof analyser.getByteTimeDomainData === 'function') {
+                    analyser.getByteTimeDomainData(timeBuffer);
+                    let sqSum = 0;
+                    for (let i = 0; i < timeBuffer.length; i++) {
+                        const centered = (timeBuffer[i] - 128) / 128;
+                        sqSum += centered * centered;
+                    }
+                    rmsLevel = Math.sqrt(sqSum / Math.max(1, timeBuffer.length)) * 100;
+                    if (!speechDetected && rmsLevel > 0.05) {
+                        noiseFloor = Math.min(8, Math.max(0.8, noiseFloor * 0.92 + rmsLevel * 0.08));
+                    }
+                }
+
+                const isSpeech = avgVolume > 14 || rmsLevel > Math.max(2.2, noiseFloor * 1.9);
+                const isQuiet = avgVolume <= 8 && (!timeBuffer || rmsLevel <= Math.max(1.3, noiseFloor * 1.25));
+
+                if (isSpeech) {
                     if (!speechDetected) options.onSpeechDetected?.();
                     if ((globalThis.speechSynthesis?.speaking && !globalThis.__isConverseGreetingSpeaking) || globalThis.isConverseSpeechActive?.()) {
                         try { globalThis.speechSynthesis?.cancel?.(); } catch (_) {}
@@ -360,7 +381,7 @@ export function createWhisperRecorder(options = {}) {
                         clearTimeout(silenceTimer);
                         silenceTimer = null;
                     }
-                } else if (speechDetected && avgVolume <= 8) {
+                } else if (speechDetected && isQuiet) {
                     // Speech was occurring, now silence detected -> natural pause
                     if (typeof options.shouldAutoStopOnSilence === 'function' && !options.shouldAutoStopOnSilence()) {
                         return;
@@ -370,10 +391,16 @@ export function createWhisperRecorder(options = {}) {
                             silenceTimer = null;
                             speechDetected = false;
                             if (isRecording && mediaRecorder && mediaRecorder.state === 'recording') {
+                                keepStreamOnStop = true;
                                 try { mediaRecorder.stop(); } catch (_) {}
                             }
                         }, 850);
                     }
+                } else if (!speechDetected && typeof options.shouldAutoStopOnSilence === 'function' && options.shouldAutoStopOnSilence() && (Date.now() - startedMonitorAt) > 25000) {
+                    // Reset idle Converse Whisper buffer every 25s so it never exceeds Vercel's 4 MB upload budget
+                    keepStreamOnStop = true;
+                    audioChunks.length = 0;
+                    try { mediaRecorder?.stop?.(); } catch (_) {}
                 }
             }, 60);
         } catch (_) {}
@@ -624,7 +651,7 @@ export function createSpeechInputController(options = {}) {
         },
         setProcessing: value => current().setProcessing(value),
         prepareSubmit: () => converseActive ? Promise.resolve(true) : dictation.prepareSubmit(),
-        resumeListening: () => converseActive ? converse.resumeListening() : false,
+        resumeListening: opts => converseActive ? converse.resumeListening(opts) : false,
         _callbacks: { onInterim: options.onInterim || (() => {}), onFinal: options.onFinal || (() => {}), onState: options.onState || (() => {}), onError: options.onError || (() => {}) }
     };
     return controller;
@@ -660,7 +687,12 @@ function createLegacyConverseController(options = {}) {
     let lastLiveCandidate = '';
     let lastEmittedFinal = '';
     let explicitlyStopped = false;
+    let converseMuted = false;
+    let consecutiveAbortErrors = 0;
+    let quickEndCount = 0;
+    let recognitionStartedAt = 0;
     let recognitionVersion = 0;
+    let lastEmittedAt = 0;
     let transcribing = false;
     let whisperTranscribing = false;
     let postStopTimer = null;
@@ -742,13 +774,16 @@ function createLegacyConverseController(options = {}) {
             r.maxAlternatives = 1;
 
             r.onresult = event => {
-                if (version !== recognitionVersion) return;
+                if (version !== recognitionVersion || (converseEnabled && processing)) return;
+                consecutiveAbortErrors = 0;
+                quickEndCount = 0;
                 if (globalThis.__isConverseGreetingSpeaking) {
                     globalThis.__isConverseGreetingSpeaking = false;
                     try { globalThis.speechSynthesis?.cancel?.(); } catch (_) {}
                 }
+                const rawSynthSpeaking = Boolean(globalThis.speechSynthesis?.speaking) && !globalThis.__jarvisWarmupSpeaking && !globalThis.__jarvisWarmupStuck;
                 const isSpeaking = Boolean(
-                    globalThis.speechSynthesis?.speaking ||
+                    rawSynthSpeaking ||
                     globalThis.isConverseSpeechActive?.()
                 );
 
@@ -865,10 +900,15 @@ function createLegacyConverseController(options = {}) {
 
                 if (converseEnabled) {
                     adaptiveTurnTimer = setTimeout(() => {
+                        if (version !== recognitionVersion || explicitlyStopped || processing || converseMuted) return;
                         const targetText = accumulatedTranscript || liveCandidate;
                         const cleanedFinal = cleanSpeechFillers(targetText);
                         accumulatedTranscript = '';
-                        if (cleanedFinal) {
+                        lastLiveCandidate = '';
+                        const now = Date.now();
+                        if (cleanedFinal && !(cleanedFinal === lastEmittedFinal && (now - lastEmittedAt) < 1500)) {
+                            lastEmittedFinal = cleanedFinal;
+                            lastEmittedAt = now;
                             callbacks.onFinal(cleanedFinal, {
                                 autoSubmit: true,
                                 source: 'converse',
@@ -881,14 +921,19 @@ function createLegacyConverseController(options = {}) {
             };
 
             r.onerror = event => {
-                if (explicitlyStopped || version !== recognitionVersion) return;
+                if (explicitlyStopped || processing || converseMuted || version !== recognitionVersion) return;
                 if (event.error === 'no-speech') return;
                 if (['not-allowed', 'audio-capture'].includes(event.error)) {
-stop({ disableConverse: true, cancelled: true });
+                    stop({ disableConverse: true, cancelled: true });
                     callbacks.onError(ERROR_MESSAGES[event.error]);
                     return;
                 }
-                
+                if (event.error === 'aborted' && converseEnabled) {
+                    consecutiveAbortErrors++;
+                    if (consecutiveAbortErrors < 2 && !globalThis.isConverseSpeechActive?.()) {
+                        return;
+                    }
+                }
                 if ((converseEnabled || mode === 'dictation') && !fallbackMode && whisperRecorder.isSupported()) {
                     fallbackMode = true;
                     recognitionVersion++;
@@ -897,27 +942,42 @@ stop({ disableConverse: true, cancelled: true });
                     r.onerror = null;
                     browserRecognition = null;
                     try { r.abort?.(); } catch (_) {}
-                    whisperRecorder.start(language);
+                    void whisperRecorder.start(language);
                     return;
                 }
                 const msg = ERROR_MESSAGES[event.error] || `Recognition error: ${event.error}`;
-stop({ disableConverse: true, cancelled: true });
+                stop({ disableConverse: true, cancelled: true });
                 callbacks.onError(msg);
             };
 
             r.onend = () => {
                 if (finishingRecognition === r) finishingRecognition = null;
                 if (version !== recognitionVersion) return;
-                if (explicitlyStopped || (!converseEnabled && mode !== 'dictation')) {
+                if (explicitlyStopped || converseMuted || (!converseEnabled && mode !== 'dictation')) {
                     browserRecognition = null;
                     emitState();
                     return;
                 }
 
                 if (converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
+                    const elapsed = recognitionStartedAt ? (Date.now() - recognitionStartedAt) : 1000;
+                    quickEndCount = elapsed < 400 ? (quickEndCount + 1) : 0;
+                    if (quickEndCount >= 4) {
+                        quickEndCount = 0;
+                        browserRecognition = null;
+                        if (whisperRecorder.isSupported() && !fallbackMode) {
+                            fallbackMode = true;
+                            void whisperRecorder.start(language);
+                            emitState();
+                            return;
+                        }
+                        stop({ disableConverse: true, cancelled: true });
+                        callbacks.onError('Speech recognition ended unexpectedly. Check microphone or speech settings.');
+                        return;
+                    }
                     if (restartTimer) clearTimeout(restartTimer);
                     restartTimer = setTimeout(() => {
-                        if (!explicitlyStopped && converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
+                        if (!explicitlyStopped && !converseMuted && converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
                             startBrowserRecognition();
                         }
                     }, 150);
@@ -954,6 +1014,7 @@ stop({ disableConverse: true, cancelled: true });
         browserRecognition = initBrowserRecognition();
         if (browserRecognition) {
             try {
+                recognitionStartedAt = Date.now();
                 browserRecognition.start();
             } catch (err) {
                 const isAlreadyStarted = String(err?.message || '').toLowerCase().includes('already started');
@@ -976,6 +1037,7 @@ stop({ disableConverse: true, cancelled: true });
             supported: whisperRecorder.isSupported() || Boolean(Recognition),
             mode,
             converseEnabled,
+            muted: converseMuted,
             listening: whisperRecorder.isRecording() || Boolean(browserRecognition),
             processing: processing || transcribing,
             transcribing,
@@ -1048,6 +1110,9 @@ stop({ disableConverse: true, cancelled: true });
         }
         if (postStopTimer) finalizePostStopCleanup();
         explicitlyStopped = false;
+        converseMuted = false;
+        consecutiveAbortErrors = 0;
+        quickEndCount = 0;
         accumulatedTranscript = '';
         lastLiveCandidate = '';
         lastEmittedFinal = '';
@@ -1065,7 +1130,17 @@ stop({ disableConverse: true, cancelled: true });
             startBrowserRecognition();
         } else if (whisperRecorder.isSupported()) {
             fallbackMode = true;
-            await whisperRecorder.start(language);
+            const started = await whisperRecorder.start(language);
+            if (!started) {
+                converseEnabled = false;
+                converseMuted = false;
+                mode = 'idle';
+                emitState();
+                return false;
+            }
+        } else {
+            callbacks.onError('Voice input is unavailable on this device.');
+            return false;
         }
         if (globalThis.JarvisInteractionState) {
             globalThis.JarvisInteractionState.transition?.('LISTENING', {
@@ -1085,6 +1160,8 @@ stop({ disableConverse: true, cancelled: true });
     }
 
     function setProcessing(isProc) {
+        const nextProcessing = Boolean(isProc);
+        if (nextProcessing === processing) return;
         if (adaptiveTurnTimer) {
             clearTimeout(adaptiveTurnTimer);
             adaptiveTurnTimer = null;
@@ -1106,7 +1183,7 @@ stop({ disableConverse: true, cancelled: true });
             clearTimeout(restartTimer);
             restartTimer = null;
         }
-        processing = Boolean(isProc);
+        processing = nextProcessing;
         if (processing) {
             if (globalThis.JarvisInteractionState) {
                 globalThis.JarvisInteractionState.transition?.('TRANSCRIBING');
@@ -1117,18 +1194,22 @@ stop({ disableConverse: true, cancelled: true });
             }, 20000);
             whisperRecorder.stop({ keepStream: true });
             if (browserRecognition) {
+                recognitionVersion++;
                 const rec = browserRecognition;
                 browserRecognition = null;
+                rec.onresult = null;
+                rec.onerror = null;
+                rec.onend = null;
                 try { rec.stop(); } catch {}
             }
-        } else if (converseEnabled && !explicitlyStopped) {
+        } else if (converseEnabled && !explicitlyStopped && !converseMuted) {
             if (restartTimer) clearTimeout(restartTimer);
             restartTimer = setTimeout(() => {
-                if (converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
+                if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
                     if (Recognition && !fallbackMode) {
                         startBrowserRecognition();
                     } else {
-                        whisperRecorder.start(language);
+                        void whisperRecorder.start(language);
                     }
                 }
             }, 200);
@@ -1139,14 +1220,22 @@ stop({ disableConverse: true, cancelled: true });
         emitState();
     }
 
-    function resumeListening() {
-        if (!converseEnabled || explicitlyStopped) return false;
-        processing = false;
+    function resumeListening(resumeOptions = {}) {
+        if (!converseEnabled) return false;
+        if (resumeOptions?.unmute) {
+            converseMuted = false;
+            explicitlyStopped = false;
+        }
+        if (explicitlyStopped || converseMuted) return false;
+        if (!resumeOptions?.preserveProcessing) {
+            processing = false;
+        }
         if (adaptiveTurnTimer) {
             clearTimeout(adaptiveTurnTimer);
             adaptiveTurnTimer = null;
         }
         accumulatedTranscript = '';
+        lastLiveCandidate = '';
         if (processingTimer) {
             clearTimeout(processingTimer);
             processingTimer = null;
@@ -1156,13 +1245,13 @@ stop({ disableConverse: true, cancelled: true });
             restartTimer = null;
         }
         if (typeof document !== 'undefined' && document.body) {
-            document.body.classList.toggle('is-processing', false);
+            document.body.classList.toggle('is-processing', processing);
         }
-        if (!globalThis.isConverseSpeechActive?.()) {
+        if (!processing && !globalThis.isConverseSpeechActive?.()) {
             if (Recognition && !fallbackMode) {
                 startBrowserRecognition();
             } else {
-                whisperRecorder.start(language);
+                void whisperRecorder.start(language);
             }
         }
         emitState();
@@ -1225,7 +1314,10 @@ stop({ disableConverse: true, cancelled: true });
             clearTimeout(restartTimer);
             restartTimer = null;
         }
-        if (processing) {
+        const isMuteOnly = Boolean(options.mute && converseEnabled && !options.disableConverse);
+        if (isMuteOnly) {
+            converseMuted = true;
+        } else if (processing) {
             processing = false;
             if (typeof document !== 'undefined' && document.body) {
                 document.body.classList.toggle('is-processing', false);
@@ -1236,6 +1328,7 @@ stop({ disableConverse: true, cancelled: true });
         }
         if (options.disableConverse) {
             converseEnabled = false;
+            converseMuted = false;
             mode = 'idle';
         } else if (mode === 'dictation') {
             mode = 'idle';
@@ -1405,7 +1498,10 @@ export function installSpeechInputUI(options = {}) {
     });
 
     globalThis.resetSpeechInputCommittedText = () => {
-        controller.stop({ cancelled: true });
+        const state = controller.getState?.() || {};
+        if (!state.converseEnabled && (state.mode === 'dictation' || state.listening || state.transcribing || state.finishing)) {
+            controller.stop({ cancelled: true });
+        }
         dictationDraft.reset(input.value || '');
     };
 
@@ -1480,10 +1576,12 @@ export function installSpeechInputUI(options = {}) {
             }
 
             if (isConverse && typeof options.onSubmit === 'function' && event?.autoSubmit !== false) {
-                input.value = '';
-                delete input.dataset.inputSource;
-                options.onComposerChanged?.();
-                globalThis.handleComposerInput?.();
+                if (!String(input?.value || '').trim()) {
+                    input.value = '';
+                    delete input.dataset.inputSource;
+                    options.onComposerChanged?.();
+                    globalThis.handleComposerInput?.();
+                }
                 await options.onSubmit({
                     text: cleaned,
                     source: 'converse',
@@ -1566,7 +1664,7 @@ export function installSpeechInputUI(options = {}) {
                 }
             }
 
-            const overlayState = isConverse ? (globalThis.isConverseSpeechActive?.() ? 'speaking' : (isProcessing ? 'thinking' : (isListening ? 'listening' : 'muted'))) : 'idle';
+            const overlayState = isConverse ? (globalThis.isConverseSpeechActive?.() ? 'speaking' : (isProcessing ? 'thinking' : (state.muted ? 'muted' : 'listening'))) : 'idle';
             globalThis.updateLiveConverseOverlay?.(overlayState);
             options.onStateChanged?.(state);
             globalThis.updateComposerPlaceholder?.();
