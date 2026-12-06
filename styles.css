@@ -11398,6 +11398,7 @@ body:not(.dark) .jarvis-visual-step-detail {
 :where(button, a, input, textarea, select):focus-visible { outline: 2px solid #7dd3fc; outline-offset: 3px; }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.65; transform: scale(0.95); } }
+@keyframes converse-btn-blink { 0%, 100% { opacity: 1; transform: scale(1); } 45%, 55% { opacity: 0.2; transform: scale(0.92); } }
 body #input-bar-inner #send-message-btn,
 body #input-bar-inner #send-message-btn:disabled,
 body #input-bar-inner #send-message-btn:not(:disabled),
@@ -11407,7 +11408,9 @@ body #input-bar-inner #send-message-btn.composer-send-stop { position: relative;
 #send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop):not(:disabled)::before { background:#2d3039; box-shadow:inset 0 0 0 1px rgba(255,255,255,0.16); }
 #send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop):not(:disabled):hover::before { background:#383c47; box-shadow:inset 0 0 0 1px rgba(255,255,255,0.24); }
 body:not(.dark) #send-message-btn.is-converse-ready:not(.is-send-ready):not(.composer-send-stop):not(:disabled)::before { background:#e2e8f0; box-shadow:inset 0 0 0 1px rgba(15,23,42,0.12); }
-#send-message-btn.is-converse-active:not(.is-send-ready):not(.composer-send-stop)::before { background:#38bdf8; box-shadow:0 0 0 3px rgba(56,189,248,0.24); }
+#send-message-btn.is-converse-active:not(.is-send-ready):not(.composer-send-stop):not(.is-converse-muted)::before { background:#38bdf8; box-shadow:0 0 0 3px rgba(56,189,248,0.28); animation:converse-btn-blink 1.1s ease-in-out infinite; }
+#send-message-btn.is-converse-active:not(.is-send-ready):not(.composer-send-stop):not(.is-converse-muted) svg { animation:converse-btn-blink 1.1s ease-in-out infinite; }
+#send-message-btn.is-converse-active.is-converse-muted:not(.is-send-ready):not(.composer-send-stop)::before { background:#52525b; box-shadow:none; animation:none; }
 #send-message-btn.is-send-ready::before, #send-message-btn.composer-send-stop::before { background:#ffffff; box-shadow:none; }
 body:not(.dark) #send-message-btn.is-send-ready::before, body:not(.dark) #send-message-btn.composer-send-stop::before { background:#0f172a; }
 #send-message-btn:disabled::before { background:rgba(39,39,42,0.65); opacity:0.55; }
@@ -11417,7 +11420,7 @@ body:not(.dark) #send-message-btn.is-send-ready::before, body:not(.dark) #send-m
 .compliance-badge.warning, .compliance-badge.warning * { color:#fbbf24; }
 .compliance-badge.enforced, .compliance-badge.enforced * { color:#86efac; }
 @media (max-width:640px) { #text-input { font-size:16px; } }
-@media (prefers-reduced-motion:reduce) { .floating-input-bar, .chat-input-shell { backdrop-filter:none !important; } }
+@media (prefers-reduced-motion:reduce) { .floating-input-bar, .chat-input-shell { backdrop-filter:none !important; } #send-message-btn.is-converse-active::before, #send-message-btn.is-converse-active svg { animation:none !important; } }
 
 }
 

@@ -6443,17 +6443,6 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         function updateComposerPlaceholder() {
             const input = document.getElementById('text-input');
             if (!input) return;
-            const speechState = window.JarvisSpeechInput?.getState?.() || {};
-            if (speechState.converseEnabled) {
-                input.placeholder = speechState.processing
-                    ? 'Thinking...'
-                    : (isConverseSpeechActive() ? 'Speaking... (speak to interrupt)' : (speechState.listening ? 'Listening... or type a message' : 'Mic muted — type or tap Unmute'));
-                return;
-            }
-            if (speechState.listening && speechState.mode === 'dictation') {
-                input.placeholder = 'Listening...';
-                return;
-            }
             input.placeholder = 'Ask Jarvis...';
         }
 
@@ -7449,11 +7438,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 return;
             }
             const isConverseActive = Boolean(speechState.converseEnabled);
+            const isConverseMuted = Boolean(speechState.converseEnabled && speechState.muted);
             if (sendBtn.dataset.mode !== 'converse') sendBtn.innerHTML = getConverseIconSvg();
             sendBtn.dataset.mode = 'converse';
             sendBtn.classList.remove('is-send-ready');
             sendBtn.classList.add('is-converse-ready');
             sendBtn.classList.toggle('is-converse-active', isConverseActive);
+            sendBtn.classList.toggle('is-converse-muted', isConverseMuted);
             sendBtn.disabled = false;
             sendBtn.title = isConverseActive ? 'End Voice mode' : 'Use Voice mode';
             sendBtn.setAttribute('aria-label', isConverseActive ? 'End Voice mode' : 'Use Voice mode');
@@ -11865,7 +11856,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (!isConverseActive) {
                 if (liveBar) { liveBar.classList.add('hidden'); liveBar.hidden = true; }
                 if (transcriptEl) {
-                    transcriptEl.textContent = 'Tap Mute or speak naturally';
+                    transcriptEl.textContent = '';
                     transcriptEl.classList.remove('is-interim');
                 }
                 if (micBtn) {
@@ -11903,10 +11894,10 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 orb.classList.remove('is-listening', 'is-thinking', 'is-speaking', 'is-muted');
                 orb.classList.add(`is-${resolvedState}`);
             }
-            const labelMap = { speaking: 'Speaking...', thinking: 'Thinking...', muted: 'Muted', listening: 'Listening...' };
-            const labelText = labelMap[resolvedState] || 'Listening...';
+            const labelMap = { speaking: '', thinking: '', muted: 'Muted', listening: '' };
+            const labelText = labelMap[resolvedState] || '';
             if (stateLabel) stateLabel.textContent = labelText;
-            if (statusText) statusText.textContent = resolvedState === 'listening' ? '' : labelText;
+            if (statusText) statusText.textContent = labelText;
 
             const isMuted = resolvedState === 'muted';
             if (micBtn) {
@@ -11922,8 +11913,9 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 if (transcriptText) {
                     transcriptEl.textContent = transcriptText;
                     transcriptEl.classList.toggle('is-interim', isInterim);
-                } else if (resolvedState === 'listening' && !transcriptEl.classList.contains('is-interim')) {
-                    transcriptEl.textContent = 'Speak naturally - type anytime to send';
+                } else if (!isInterim) {
+                    transcriptEl.textContent = '';
+                    transcriptEl.classList.remove('is-interim');
                 }
             }
         }
@@ -11955,7 +11947,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 <div class="chat-bubble-user text-white relative group" style="border: 1px solid rgba(56, 189, 248, 0.4); box-shadow: 0 4px 20px rgba(14, 165, 233, 0.25);">
                     <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px; opacity:0.9; font-size:11px; font-weight:600; color:#e0f2fe; text-transform:uppercase; letter-spacing:0.05em;">
                         <span style="width:7px; height:7px; border-radius:50%; background:#38bdf8; display:inline-block; animation: pulse 1.2s infinite ease-in-out;"></span>
-                        <span>${modeLabel} (Listening...)</span>
+                        <span>${modeLabel}</span>
                     </div>
                     <p class="text-sm font-medium leading-relaxed" style="margin:0;">${safeText}</p>
                 </div>
@@ -12013,8 +12005,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             window.__jarvisConverseState = snapshot;
             const status = document.getElementById('speech-input-status');
             if (status) {
-                if (snapshot.state === 'speaking') status.textContent = 'Speaking';
-                else if (snapshot.state === 'recovering') status.textContent = 'Tap to enable voice replies';
+                if (snapshot.state === 'recovering') status.textContent = 'Tap to enable voice replies';
                 else status.textContent = '';
             }
             const input = document.getElementById('text-input');
@@ -22023,6 +22014,9 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                                         isFallback: true
                                     });
                                     recordActiveChatMessage('assistant', preserved, controller.turnId, { answerStatus: 'partial', verified: false, sources });
+                                    if ((activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled) && preserved && !isConverseSpeechActive() && typeof speakConverseReply === 'function') {
+                                        speakConverseReply(preserved, getConversationTurn(controller.turnId));
+                                    }
                                 }
                                 return true;
                             }).catch(() => {
@@ -22038,6 +22032,9 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                                     isFallback: true
                                 });
                                 recordActiveChatMessage('assistant', preserved, controller.turnId, { answerStatus: 'partial', verified: false, sources });
+                                if ((activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled) && preserved && !isConverseSpeechActive() && typeof speakConverseReply === 'function') {
+                                    speakConverseReply(preserved, getConversationTurn(controller.turnId));
+                                }
                                 return true;
                             });
                             return;

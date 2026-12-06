@@ -159,7 +159,9 @@ test('without Web Audio the static indicator works and disconnection releases th
     await page.locator('#voice-to-text-btn').click();
     await expect(page.getByRole('button', { name: 'Finish recording' })).toBeEnabled();
     await expect(page.locator('#dictation-waveform')).toHaveAttribute('d', 'M0 20H320');
-    await expect(page.locator('#speech-input-status')).toContainText('Recording voice');
+    await expect(page.locator('.dictation-waveform')).toBeVisible();
+    await expect(page.locator('#speech-input-status')).toHaveText('');
+    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
     await page.evaluate(() => {
         window.__lastTrack.readyState = 'ended';
         window.__lastTrack.dispatchEvent(new Event('ended'));
@@ -449,7 +451,11 @@ test('primary action button morphs between Converse and Send on typing and runs 
     await expect(sendBtn).toHaveAttribute('aria-label', 'End Voice mode');
     await expect(sendBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(liveBar).not.toHaveClass(/hidden/);
-    await expect(page.locator('#converse-live-state-label')).toHaveText('Listening...');
+    await expect(page.locator('#converse-live-state-label')).toHaveText('');
+    await expect(page.locator('#speech-input-status')).toHaveText('');
+    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
+    await expect(sendBtn).toHaveClass(/is-converse-active/);
+    expect(await page.evaluate(() => getComputedStyle(document.getElementById('send-message-btn'), '::before').animationName)).toBe('converse-btn-blink');
 
     // Composer stays visible so typing during active Converse morphs button to Send
     await expect(input).toBeVisible();
@@ -488,13 +494,15 @@ test('primary action button morphs between Converse and Send on typing and runs 
         return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
     })).toBe(true);
 
-    // Mute and Unmute controls work reliably in #converse-live-bar
+    // Mute and Unmute controls work reliably in #converse-live-bar without Listening text
     await page.locator('#converse-live-mic-btn').click();
     await expect(page.locator('#converse-live-state-label')).toHaveText('Muted');
     await expect(page.locator('#converse-live-mic-label')).toHaveText('Unmute');
+    await expect(sendBtn).toHaveClass(/is-converse-muted/);
     await page.locator('#converse-live-mic-btn').click();
-    await expect(page.locator('#converse-live-state-label')).toHaveText('Listening...');
+    await expect(page.locator('#converse-live-state-label')).toHaveText('');
     await expect(page.locator('#converse-live-mic-label')).toHaveText('Mute');
+    await expect(sendBtn).not.toHaveClass(/is-converse-muted/);
 
     // Ending via live bar returns cleanly to idle Converse-ready state
     await page.locator('#converse-live-end-btn').click();

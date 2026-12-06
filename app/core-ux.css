@@ -119,6 +119,7 @@ body:not(.dark) .converse-live-bar { background:rgba(241,245,249,0.92); color:#0
 .converse-live-orb.is-speaking { background:#10b981; box-shadow:0 0 0 3px rgba(16,185,129,0.25); }
 .converse-live-orb.is-muted { background:#71717a; box-shadow:none; }
 .converse-live-state-label { font-weight:600; white-space:nowrap; }
+.converse-live-state-label:empty, .converse-live-transcript:empty { display:none; }
 .converse-live-transcript { color:var(--core-muted,#a1a1aa); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
 .converse-live-actions { display:flex; align-items:center; gap:6px; flex:none; }
 .converse-bar-btn { min-height:32px; padding:0 10px; border-radius:999px; border:1px solid rgba(255,255,255,0.16); background:rgba(255,255,255,0.08); color:inherit; font-size:12px; font-weight:600; cursor:pointer; }
@@ -175,9 +176,9 @@ body #input-bar-inner.is-dictating > :is(.composer-leading,.composer-entry,.comp
     display:block;
     width:100%;
     height:40px;
-    color:var(--ui-text-muted);
+    color:var(--core-text, #f4f4f5);
 }
-.dictation-waveform path { stroke:var(--ui-text-muted) !important; }
+.dictation-waveform path { stroke:var(--core-text, #f4f4f5) !important; stroke-width:1.75; }
 @media(prefers-reduced-motion:no-preference) {
     .dictation-controls,
     .dictation-has-recorded:not(.is-dictating) > :is(.composer-leading,.composer-entry,.composer-trailing) { animation:dictation-enter 150ms ease-out; }

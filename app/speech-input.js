@@ -289,6 +289,7 @@ export function createWhisperRecorder(options = {}) {
     let captureId = 0;
     let transcription = null;
     let keepStreamOnStop = false;
+    let discardOnStop = false;
     let audioCtx = null;
     let analyser = null;
     let silenceTimer = null;
@@ -399,7 +400,7 @@ export function createWhisperRecorder(options = {}) {
                 } else if (!speechDetected && typeof options.shouldAutoStopOnSilence === 'function' && options.shouldAutoStopOnSilence() && (Date.now() - startedMonitorAt) > 25000) {
                     // Reset idle Converse Whisper buffer every 25s so it never exceeds Vercel's 4 MB upload budget
                     keepStreamOnStop = true;
-                    audioChunks.length = 0;
+                    discardOnStop = true;
                     try { mediaRecorder?.stop?.(); } catch (_) {}
                 }
             }, 60);
@@ -419,6 +420,7 @@ export function createWhisperRecorder(options = {}) {
         transcription?.abort();
         transcription = null;
         keepStreamOnStop = false;
+        discardOnStop = false;
         const audioChunks = [];
         try {
             if (existingStream) mediaStream = existingStream;
@@ -468,6 +470,13 @@ export function createWhisperRecorder(options = {}) {
                 }
 
                 if (!keepStreamOnStop) releaseStreamTracks();
+                if (discardOnStop) {
+                    discardOnStop = false;
+                    audioChunks.length = 0;
+                    onState({ recording: false, processing: false });
+                    options.onIdleRollover?.();
+                    return;
+                }
                 if (audioChunks.length === 0) {
                     onState({ recording: false, processing: false });
                     return;
@@ -692,6 +701,7 @@ function createLegacyConverseController(options = {}) {
     let quickEndCount = 0;
     let recognitionStartedAt = 0;
     let recognitionVersion = 0;
+    let converseTurnEpoch = 0;
     let lastEmittedAt = 0;
     let transcribing = false;
     let whisperTranscribing = false;
@@ -734,9 +744,29 @@ function createLegacyConverseController(options = {}) {
         shouldAutoStopOnSilence() {
             return Boolean(converseEnabled);
         },
+        onIdleRollover() {
+            if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
+                if (restartTimer) clearTimeout(restartTimer);
+                restartTimer = setTimeout(() => {
+                    if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
+                        void whisperRecorder.start(language);
+                    }
+                }, 80);
+            }
+        },
         onTranscribed(text) {
             const clean = cleanPostStopTranscript(text);
-            if (!clean || clean === lastEmittedFinal) return;
+            if (!clean || clean === lastEmittedFinal) {
+                if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
+                    if (restartTimer) clearTimeout(restartTimer);
+                    restartTimer = setTimeout(() => {
+                        if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
+                            resumeListening();
+                        }
+                    }, 250);
+                }
+                return;
+            }
             lastEmittedFinal = clean;
             callbacks.onFinal(clean, {
                 autoSubmit: converseEnabled && mode === 'converse',
@@ -899,12 +929,14 @@ function createLegacyConverseController(options = {}) {
                 }
 
                 if (converseEnabled) {
+                    const turnEpoch = converseTurnEpoch;
                     adaptiveTurnTimer = setTimeout(() => {
-                        if (version !== recognitionVersion || explicitlyStopped || processing || converseMuted) return;
+                        if (turnEpoch !== converseTurnEpoch || explicitlyStopped || processing || converseMuted) return;
                         const targetText = accumulatedTranscript || liveCandidate;
                         const cleanedFinal = cleanSpeechFillers(targetText);
                         accumulatedTranscript = '';
                         lastLiveCandidate = '';
+                        quickEndCount = 0;
                         const now = Date.now();
                         if (cleanedFinal && !(cleanedFinal === lastEmittedFinal && (now - lastEmittedAt) < 1500)) {
                             lastEmittedFinal = cleanedFinal;
@@ -961,7 +993,8 @@ function createLegacyConverseController(options = {}) {
 
                 if (converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
                     const elapsed = recognitionStartedAt ? (Date.now() - recognitionStartedAt) : 1000;
-                    quickEndCount = elapsed < 400 ? (quickEndCount + 1) : 0;
+                    const hasSpokenInSession = Boolean((accumulatedTranscript || lastLiveCandidate || '').trim());
+                    quickEndCount = (!hasSpokenInSession && elapsed < 400) ? (quickEndCount + 1) : 0;
                     if (quickEndCount >= 4) {
                         quickEndCount = 0;
                         browserRecognition = null;
@@ -1109,6 +1142,7 @@ function createLegacyConverseController(options = {}) {
             return false;
         }
         if (postStopTimer) finalizePostStopCleanup();
+        converseTurnEpoch++;
         explicitlyStopped = false;
         converseMuted = false;
         consecutiveAbortErrors = 0;
@@ -1185,6 +1219,7 @@ function createLegacyConverseController(options = {}) {
         }
         processing = nextProcessing;
         if (processing) {
+            converseTurnEpoch++;
             if (globalThis.JarvisInteractionState) {
                 globalThis.JarvisInteractionState.transition?.('TRANSCRIBING');
             }
@@ -1207,9 +1242,9 @@ function createLegacyConverseController(options = {}) {
             restartTimer = setTimeout(() => {
                 if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
                     if (Recognition && !fallbackMode) {
-                        startBrowserRecognition();
+                        if (!browserRecognition) startBrowserRecognition();
                     } else {
-                        void whisperRecorder.start(language);
+                        if (!whisperRecorder.isRecording()) void whisperRecorder.start(language);
                     }
                 }
             }, 200);
@@ -1227,6 +1262,8 @@ function createLegacyConverseController(options = {}) {
             explicitlyStopped = false;
         }
         if (explicitlyStopped || converseMuted) return false;
+        converseTurnEpoch++;
+        quickEndCount = 0;
         if (!resumeOptions?.preserveProcessing) {
             processing = false;
         }
@@ -1265,6 +1302,7 @@ function createLegacyConverseController(options = {}) {
         const cleanupDelayMs = Number.isFinite(rawCleanupDelay) ? Math.max(0, rawCleanupDelay) : postStopCleanupMs;
         const hasPendingSpeech = Boolean((accumulatedTranscript || lastLiveCandidate || '').trim());
         const shouldDelayCleanup = !cancelled && !options.immediate && !fallbackMode && mode === 'dictation' && cleanupDelayMs > 0 && (hasPendingSpeech || finishNative);
+        converseTurnEpoch++;
         if (cancelled) recognitionVersion++;
         if (postStopTimer) {
             clearTimeout(postStopTimer);
@@ -1659,8 +1697,7 @@ export function installSpeechInputUI(options = {}) {
                 if (!state.supported) {
                     setStatusText('Voice input unavailable in this browser.');
                 } else {
-                    setStatusText(isDictation ? (isListening ? 'Recording voice. Finish or cancel when ready.' : 'Starting microphone...')
-                        : state.transcribing ? (state.transcriptionPhase === 'cleanup' ? 'Cleaning up transcript...' : 'Transcribing voice...') : '');
+                    setStatusText(state.transcribing ? (state.transcriptionPhase === 'cleanup' ? 'Cleaning up transcript...' : 'Transcribing voice...') : '');
                 }
             }
 

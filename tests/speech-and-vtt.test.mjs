@@ -462,7 +462,7 @@ await globalThis.toggleVoiceToText(); // stop
     await uiController.toggleDictation();
     assert.equal(composerShell.classList.contains('is-voice-active'), false, 'Dictation keeps the normal composer visible and editable');
     assert.equal(recordingControls.hidden, false);
-    assert.match(statusEl.textContent, /Recording voice/);
+    assert.equal(statusEl.textContent, '', 'Dictation displays waveform without listening/recording status text');
 
     // Stop dictation
     uiController.stop();
@@ -2263,4 +2263,44 @@ test('Converse setProcessing detaches stopped recognition, Mute respects pause, 
             globalThis.MediaRecorder = prevMediaRecorder;
         }
     }
+});
+
+test('Converse submits spoken turn even when recognition ends naturally right after speech', async () => {
+    const submitted = [];
+    class MobileRec {
+        static instances = [];
+        constructor() {
+            MobileRec.instances.push(this);
+            this.onstart = null;
+            this.onresult = null;
+            this.onerror = null;
+            this.onend = null;
+        }
+        start() { queueMicrotask(() => this.onstart?.()); }
+        stop() {}
+        abort() {}
+    }
+
+    const ctrl = createSpeechInputController({
+        Recognition: MobileRec,
+        completeTimeoutMs: 120,
+        normalTimeoutMs: 260,
+        incompleteTimeoutMs: 360,
+        onFinal: (text, meta) => submitted.push({ text, meta })
+    });
+
+    await ctrl.toggleConverse();
+    const firstRec = MobileRec.instances.at(-1);
+    const item = [{ transcript: 'what is the capital of Japan', confidence: 0.96 }];
+    item.isFinal = true;
+    firstRec.onresult?.({ resultIndex: 0, results: [item] });
+    // Simulate Android/iOS Safari firing onend naturally 40ms later, triggering auto-restart before adaptiveTurnTimer fires
+    await new Promise(r => setTimeout(r, 40));
+    firstRec.onend?.();
+    await new Promise(r => setTimeout(r, 420));
+
+    assert.equal(submitted.length, 1, 'spoken turn still submits after natural recognition restart');
+    assert.equal(submitted[0].meta.source, 'converse');
+    assert.match(submitted[0].text.toLowerCase(), /capital of japan/);
+    ctrl.stop({ disableConverse: true, cancelled: true });
 });
