@@ -46,6 +46,15 @@ export async function request(query = '') {
     const sessionId = window.getActiveChatSession?.()?.id;
     window.showThinkingIndicator?.('Getting your location…');
     try {
+        const perm = await globalThis.JarvisPermissions?.getEffectivePermission?.('geolocation').catch(() => null);
+        if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
+            const err = new Error(perm.state === 'disabled_by_user'
+                ? 'Location access is off. Enable Location in Settings > Permissions or your browser settings and retry.'
+                : 'Location access is blocked. Enable it in your browser settings and retry.');
+            err.code = 1;
+            err.permissionDenied = true;
+            throw err;
+        }
         const value = await resolveDeviceLocation({ reverseUrl: window.APP_CONFIG?.externalUrls?.nominatimReverse, signal: controller.signal });
         if (active !== controller || (sessionId && window.getActiveChatSession?.()?.id !== sessionId)) return;
         const text = formatLocation(value);
@@ -55,7 +64,11 @@ export async function request(query = '') {
         window.saveToHistory?.(query || 'Where am I?', text);
     } catch (error) {
         if (controller.signal.aborted || active !== controller) return;
-        const text = error?.code === 1 ? 'Location access is blocked. Enable it in your browser settings and retry.' : 'Device location is unavailable. Please retry.';
+        const text = error?.permissionDenied
+            ? error.message
+            : error?.code === 1
+                ? 'Location access is blocked. Enable it in your browser settings and retry.'
+                : 'Device location is unavailable. Please retry.';
         const host = document.createElement('div'); host.className = 'location-reply'; host.textContent = text;
         const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.locationRetry = ''; retry.textContent = 'Retry location'; host.append(document.createElement('br'), retry);
         window.addChatMessage?.(host.outerHTML, false, false);

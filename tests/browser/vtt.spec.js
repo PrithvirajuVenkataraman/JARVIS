@@ -55,14 +55,24 @@ test('desktop Think stays functional as an aligned 44-pixel icon control', async
         expect(Math.abs(control.cy - metrics[0].cy)).toBeLessThan(2);
     }
     expect(metrics[2].x - metrics[1].x - metrics[1].width).toBeLessThanOrEqual(4);
+    const input = page.locator('#text-input');
+    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
     await think.click();
     await expect(think).toHaveAttribute('aria-pressed', 'true');
+    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis and let it think and answer');
+    const thinkGlow = await page.evaluate(() => {
+        const btn = document.getElementById('composer-think-btn');
+        const svg = btn.querySelector('svg');
+        return { bg: getComputedStyle(btn).backgroundColor, filter: getComputedStyle(svg).filter };
+    });
+    expect(thinkGlow.bg).toBe('rgba(0, 0, 0, 0)');
+    expect(thinkGlow.filter).toContain('drop-shadow');
     const request = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
-    const input = page.locator('#text-input');
     await input.fill('Explain a worked example of Gaussian elimination.');
     await input.press('Enter');
     expect((await request).postDataJSON().forceReasoning).toBe(true);
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis and let it think and answer');
 });
 
 test('a browser audio track drives the shared native meter and cancellation releases it', async ({ page }, info) => {
@@ -179,6 +189,13 @@ test('native dictation preserves the typed prefix and final words after Stop wit
     await input.fill(prefix); await mic.click();
     await expect(mic).toHaveAttribute('aria-pressed', 'true');
     await expect(input).toBeHidden(); await expect(page.getByRole('button', { name: 'Finish recording' })).toBeEnabled();
+    const micGlow = await page.evaluate(() => {
+        const btn = document.getElementById('voice-to-text-btn');
+        const icon = btn.querySelector('.vtt-mic-icon');
+        return { bg: getComputedStyle(btn).backgroundColor, filter: getComputedStyle(icon).filter };
+    });
+    expect(micGlow.bg).toBe('rgba(0, 0, 0, 0)');
+    expect(micGlow.filter).toContain('drop-shadow');
     await page.evaluate(() => window.__recognitions.at(-1).emit('um hello', false));
     await expect(input).toHaveValue(`${prefix} Hello`);
     await finish(page); await expect(mic).toHaveAttribute('aria-pressed', 'false');
@@ -477,22 +494,24 @@ test('primary action button morphs between Converse and Send on typing and runs 
             };
         }
     });
-    const streamReqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+    await expect(page.locator('#converse-live-end-btn')).toHaveCount(0);
 
-    await page.evaluate(() => {
-        const rec = window.__recognitions.at(-1);
-        rec.emit('hello converse mode', true);
-    });
+    for (const spokenPhrase of ['hello converse mode', 'ask a second converse question', 'ask a third converse question']) {
+        const streamReqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+        await page.evaluate(text => {
+            const rec = window.__recognitions.at(-1);
+            rec.emit(text, true);
+        }, spokenPhrase);
 
-    const streamReq = await streamReqPromise;
-    expect(streamReq.postDataJSON().voiceMode).toBe(true);
-
-    await expect(page.locator('#request-status')).toHaveText('Response finished.');
-    await expect.poll(() => page.evaluate(() => window.__spokenTexts.some(t => t.trim().length > 0))).toBe(true);
-    await expect.poll(() => page.evaluate(() => {
-        const s = window.JarvisSpeechInput?.getState?.();
-        return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
-    })).toBe(true);
+        const streamReq = await streamReqPromise;
+        expect(streamReq.postDataJSON().voiceMode).toBe(true);
+        await expect(page.locator('#request-status')).toHaveText('Response finished.');
+        await expect.poll(() => page.evaluate(() => window.__spokenTexts.some(t => t.trim().length > 0))).toBe(true);
+        await expect.poll(() => page.evaluate(() => {
+            const s = window.JarvisSpeechInput?.getState?.();
+            return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
+        })).toBe(true);
+    }
 
     // Mute and Unmute controls work reliably in #converse-live-bar without Listening text
     await page.locator('#converse-live-mic-btn').click();
@@ -504,8 +523,8 @@ test('primary action button morphs between Converse and Send on typing and runs 
     await expect(page.locator('#converse-live-mic-label')).toHaveText('Mute');
     await expect(sendBtn).not.toHaveClass(/is-converse-muted/);
 
-    // Ending via live bar returns cleanly to idle Converse-ready state
-    await page.locator('#converse-live-end-btn').click();
+    // Converse button itself acts as the ON/OFF switch
+    await sendBtn.click();
     await expect(liveBar).toHaveClass(/hidden/);
     await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
     await expect(sendBtn).toHaveAttribute('aria-label', 'Use Voice mode');

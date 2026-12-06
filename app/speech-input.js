@@ -292,7 +292,9 @@ export function createWhisperRecorder(options = {}) {
     let discardOnStop = false;
     let audioCtx = null;
     let analyser = null;
+    let sourceNode = null;
     let silenceTimer = null;
+    let fallbackCaptureTimer = null;
     let speechDetected = false;
     let volumeMonitorInterval = null;
 
@@ -327,16 +329,53 @@ export function createWhisperRecorder(options = {}) {
         return Boolean(typeof navigator !== 'undefined' && navigator?.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined');
     }
 
+    function ensureAudioContext() {
+        const AudioContextClass = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+        if (!AudioContextClass) return null;
+        if (!audioCtx || audioCtx.state === 'closed') {
+            audioCtx = new AudioContextClass();
+        }
+        if (audioCtx.state === 'suspended') {
+            void audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+    }
+
+    function scheduleSuspendedFallback() {
+        if (fallbackCaptureTimer) clearTimeout(fallbackCaptureTimer);
+        if (typeof options.shouldAutoStopOnSilence !== 'function' || !options.shouldAutoStopOnSilence()) return;
+        fallbackCaptureTimer = setTimeout(() => {
+            fallbackCaptureTimer = null;
+            if (!isRecording || !mediaRecorder || mediaRecorder.state !== 'recording') return;
+            if (!audioCtx || audioCtx.state !== 'running') {
+                keepStreamOnStop = true;
+                try { mediaRecorder.stop(); } catch (_) {}
+            }
+        }, 4200);
+    }
+
     function setupAudioAnalyser(stream) {
         try {
-            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-            if (!AudioContextClass) return;
-            audioCtx = new AudioContextClass();
-            if (audioCtx.state === 'suspended') void audioCtx.resume().catch(() => {});
-            analyser = audioCtx.createAnalyser();
+            const ctx = ensureAudioContext();
+            if (!ctx) {
+                scheduleSuspendedFallback();
+                return;
+            }
+            if (sourceNode) {
+                try { sourceNode.disconnect(); } catch (_) {}
+                sourceNode = null;
+            }
+            if (analyser) {
+                try { analyser.disconnect(); } catch (_) {}
+                analyser = null;
+            }
+            analyser = ctx.createAnalyser();
             analyser.fftSize = 256;
-            const source = audioCtx.createMediaStreamSource(stream);
-            source.connect(analyser);
+            sourceNode = ctx.createMediaStreamSource(stream);
+            sourceNode.connect(analyser);
+            if (ctx.state !== 'running') {
+                scheduleSuspendedFallback();
+            }
 
             const buffer = new Uint8Array(analyser.frequencyBinCount || 128);
             const timeBuffer = typeof analyser.getByteTimeDomainData === 'function'
@@ -371,6 +410,10 @@ export function createWhisperRecorder(options = {}) {
                 const isQuiet = avgVolume <= 8 && (!timeBuffer || rmsLevel <= Math.max(1.3, noiseFloor * 1.25));
 
                 if (isSpeech) {
+                    if (fallbackCaptureTimer) {
+                        clearTimeout(fallbackCaptureTimer);
+                        fallbackCaptureTimer = null;
+                    }
                     if (!speechDetected) options.onSpeechDetected?.();
                     if ((globalThis.speechSynthesis?.speaking && !globalThis.__isConverseGreetingSpeaking) || globalThis.isConverseSpeechActive?.()) {
                         try { globalThis.speechSynthesis?.cancel?.(); } catch (_) {}
@@ -423,11 +466,13 @@ export function createWhisperRecorder(options = {}) {
         discardOnStop = false;
         const audioChunks = [];
         try {
+            if (options.monitorConverse !== false) ensureAudioContext();
             if (existingStream) mediaStream = existingStream;
-            const hasLiveTracks = mediaStream && mediaStream.active && mediaStream.getAudioTracks().some(t => t.readyState === 'live');
+            const hasLiveTracks = mediaStream && mediaStream.active && mediaStream.getAudioTracks().some(t => t.readyState === 'live' && !t.muted);
             if (hasLiveTracks) {
                 mediaStream.getAudioTracks().forEach(t => { t.enabled = true; });
             } else {
+                if (mediaStream && !existingStream) releaseStreamTracks();
                 const acquired = await acquireMicrophone();
                 if (id !== captureId) { acquired.getTracks().forEach(track => track.stop()); mediaStream = null; return false; }
                 mediaStream = acquired;
@@ -463,12 +508,18 @@ export function createWhisperRecorder(options = {}) {
                     clearTimeout(silenceTimer);
                     silenceTimer = null;
                 }
-                if (audioCtx) {
-                    try { audioCtx.close(); } catch (_) {}
-                    audioCtx = null;
+                if (fallbackCaptureTimer) {
+                    clearTimeout(fallbackCaptureTimer);
+                    fallbackCaptureTimer = null;
+                }
+                if (sourceNode) {
+                    try { sourceNode.disconnect(); } catch (_) {}
+                    sourceNode = null;
+                }
+                if (analyser) {
+                    try { analyser.disconnect(); } catch (_) {}
                     analyser = null;
                 }
-
                 if (!keepStreamOnStop) releaseStreamTracks();
                 if (discardOnStop) {
                     discardOnStop = false;
@@ -597,6 +648,10 @@ export function createWhisperRecorder(options = {}) {
             clearTimeout(silenceTimer);
             silenceTimer = null;
         }
+        if (fallbackCaptureTimer) {
+            clearTimeout(fallbackCaptureTimer);
+            fallbackCaptureTimer = null;
+        }
         if (mediaRecorder && mediaRecorder.state !== 'inactive') {
             try { mediaRecorder.stop(); } catch {}
         }
@@ -631,24 +686,47 @@ export function createSpeechInputController(options = {}) {
     let converse = null;
     let converseActive = false;
     const current = () => converseActive ? converse : dictation;
+    function isMicBlockedSync() {
+        const choices = globalThis.JarvisPermissions?.getPermissionChoices?.();
+        if (choices && choices.microphone === false) {
+            options.onError?.('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
+            return true;
+        }
+        return false;
+    }
+    async function ensureMicPermission() {
+        if (isMicBlockedSync()) return false;
+        if (!globalThis.JarvisPermissions?.getEffectivePermission) return true;
+        const perm = await globalThis.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
+        if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
+            options.onError?.('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
+            return false;
+        }
+        return true;
+    }
     const controller = {
         getState: () => current().getState(),
         cancelDictation: () => dictation.cancelActive(),
         setLanguage: value => current().setLanguage(value),
-        async toggleDictation(settings) {
+        toggleDictation(settings) {
             if (converseActive) { converse.stop({ disableConverse: true, cancelled: true }); converseActive = false; }
-            return await dictation.toggleDictation(settings);
+            if (dictation.getState().mode !== 'dictation' && isMicBlockedSync()) return Promise.resolve(false);
+            return dictation.toggleDictation(settings);
         },
-        async start(settings = {}) {
+        start(settings = {}) {
             if (settings.converse || converseActive) {
-                dictation.stop({ cancelled: true });
-                converse ||= createLegacyConverseController(options);
-                converseActive = true;
-                const started = await converse.start({ ...settings, converse: true });
-                if (!started && !converse.getState().converseEnabled) converseActive = false;
-                return started;
+                return (async () => {
+                    if (!(await ensureMicPermission())) return false;
+                    dictation.stop({ cancelled: true });
+                    converse ||= createLegacyConverseController(options);
+                    converseActive = true;
+                    const started = await converse.start({ ...settings, converse: true });
+                    if (!started && !converse.getState().converseEnabled) converseActive = false;
+                    return started;
+                })();
             }
-            return await dictation.start();
+            if (isMicBlockedSync()) return Promise.resolve(false);
+            return dictation.start();
         },
         async toggleConverse() {
             if (converseActive) { converse.stop({ disableConverse: true }); converseActive = false; return false; }
@@ -703,6 +781,7 @@ function createLegacyConverseController(options = {}) {
     let recognitionVersion = 0;
     let converseTurnEpoch = 0;
     let lastEmittedAt = 0;
+    let lastResumeAt = 0;
     let transcribing = false;
     let whisperTranscribing = false;
     let postStopTimer = null;
@@ -960,9 +1039,16 @@ function createLegacyConverseController(options = {}) {
                     callbacks.onError(ERROR_MESSAGES[event.error]);
                     return;
                 }
-                if (event.error === 'aborted' && converseEnabled) {
+                if (converseEnabled && (event.error === 'aborted' || (event.error === 'audio-capture' && (Date.now() - lastResumeAt) < 2000))) {
                     consecutiveAbortErrors++;
-                    if (consecutiveAbortErrors < 2 && !globalThis.isConverseSpeechActive?.()) {
+                    const retryBudget = (Date.now() - lastResumeAt) < 2000 ? 3 : 2;
+                    if (consecutiveAbortErrors < retryBudget && !globalThis.isConverseSpeechActive?.()) {
+                        if (restartTimer) clearTimeout(restartTimer);
+                        restartTimer = setTimeout(() => {
+                            if (!explicitlyStopped && !converseMuted && converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
+                                startBrowserRecognition();
+                            }
+                        }, 240 * consecutiveAbortErrors);
                         return;
                     }
                 }
@@ -1098,6 +1184,13 @@ function createLegacyConverseController(options = {}) {
             callbacks.onError('Microphone access requires HTTPS or localhost.');
             return false;
         }
+        if (mode !== 'dictation' && globalThis.JarvisPermissions?.getEffectivePermission) {
+            const perm = await globalThis.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
+            if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
+                callbacks.onError(ERROR_MESSAGES['not-allowed']);
+                return false;
+            }
+        }
         if (postStopTimer) finalizePostStopCleanup();
         if (mode === 'dictation') {
             stop(options);
@@ -1140,6 +1233,17 @@ function createLegacyConverseController(options = {}) {
         if (typeof window !== 'undefined' && window.isSecureContext === false && window.location?.hostname !== 'localhost' && window.location?.hostname !== '127.0.0.1') {
             callbacks.onError('Microphone access requires HTTPS or localhost.');
             return false;
+        }
+        if (globalThis.JarvisPermissions?.getEffectivePermission) {
+            const perm = await globalThis.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
+            if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
+                converseEnabled = false;
+                converseMuted = false;
+                mode = 'idle';
+                emitState();
+                callbacks.onError(ERROR_MESSAGES['not-allowed']);
+                return false;
+            }
         }
         if (postStopTimer) finalizePostStopCleanup();
         converseTurnEpoch++;
@@ -1220,6 +1324,8 @@ function createLegacyConverseController(options = {}) {
         processing = nextProcessing;
         if (processing) {
             converseTurnEpoch++;
+            lastEmittedFinal = '';
+            lastEmittedAt = 0;
             if (globalThis.JarvisInteractionState) {
                 globalThis.JarvisInteractionState.transition?.('TRANSCRIBING');
             }
@@ -1264,6 +1370,10 @@ function createLegacyConverseController(options = {}) {
         if (explicitlyStopped || converseMuted) return false;
         converseTurnEpoch++;
         quickEndCount = 0;
+        consecutiveAbortErrors = 0;
+        lastEmittedFinal = '';
+        lastEmittedAt = 0;
+        lastResumeAt = Date.now();
         if (!resumeOptions?.preserveProcessing) {
             processing = false;
         }

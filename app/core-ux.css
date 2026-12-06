@@ -29,6 +29,7 @@ body #help-modal .settings-modal-heading { color:var(--core-text); text-shadow:n
 body #jarvis-toast-region { pointer-events:none; }
 body .jarvis-toast-pill { border-radius:10px; background:#24262b; border:1px solid #393c43; box-shadow:0 3px 16px #0005; font-size:13px; max-width:min(440px,calc(100vw - 32px)); }
 body .jarvis-toast-pill::before { display:none; }
+body .permissions-modal-backdrop { animation:none; opacity:1; }
 body .permissions-modal-panel { position:relative; display:block; max-width:440px; width:calc(100vw - 32px); max-height:calc(100dvh - 32px); overflow:auto; padding:28px; border:1px solid var(--core-border); border-radius:16px; background:var(--core-surface); color:var(--core-text); box-shadow:0 12px 64px #0008; }
 .permissions-modal-panel button:focus-visible { outline:2px solid #d4d4d8; outline-offset:2px; }
 .permissions-modal-panel h2 { font-size:21px; line-height:1.3; margin:0 52px 12px 0; }
@@ -38,7 +39,17 @@ body .permissions-modal-panel { position:relative; display:block; max-width:440p
 .permission-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-bottom:1px solid var(--core-border); font-size:13px; }
 .permission-row strong,.permission-row div span { display:block; }
 .permission-row div span { color:var(--core-muted); margin-top:4px; }
-.permission-row [data-permission] { color:#d4d4d8; text-align:right; min-width:82px; font-size:12px; }
+.permission-row-controls { display:inline-flex; align-items:center; gap:10px; flex-shrink:0; }
+.permission-row [data-permission] { color:#d4d4d8; text-align:right; min-width:74px; font-size:12px; }
+.permission-switch { position:relative; display:inline-flex; align-items:center; width:40px; height:24px; cursor:pointer; }
+.permission-switch input { position:absolute; inset:0; z-index:1; opacity:0; width:100%; height:100%; margin:0; cursor:pointer; }
+.permission-switch-track { width:40px; height:24px; border-radius:999px; background:#3f3f46; border:1px solid rgba(255,255,255,0.16); transition:background 160ms ease, border-color 160ms ease; position:relative; }
+.permission-switch-track::after { content:''; position:absolute; top:2px; left:2px; width:18px; height:18px; border-radius:50%; background:#f4f4f5; transition:transform 160ms ease; }
+.permission-switch input:checked + .permission-switch-track { background:#22c55e; border-color:#22c55e; }
+.permission-switch input:checked + .permission-switch-track::after { transform:translateX(16px); }
+.permission-switch input:focus-visible + .permission-switch-track { outline:2px solid #7dd3fc; outline-offset:2px; }
+body:not(.dark) .permission-switch-track { background:#cbd5e1; border-color:rgba(15,23,42,0.16); }
+body:not(.dark) .permission-switch-track::after { background:#ffffff; }
 .permission-enable { width:100%; min-height:44px; border:0; border-radius:10px; background:var(--core-text); color:var(--core-canvas); font-weight:650; }
 .permission-enable:disabled { opacity:.7; }
 .permission-later { display:block; margin:8px auto 0; min-height:44px; border:0; color:#d4d4d8; background:transparent; }
@@ -134,9 +145,21 @@ body:not(.dark) #input-bar-inner :is(.composer-plus-btn,.composer-think-btn,.spe
 body:not(.dark) #input-bar-inner :is(.composer-plus-btn,.composer-think-btn,.speech-input-btn):hover { background:rgba(15,23,42,0.06); color:#0f172a; }
 body #input-bar-inner #composer-think-btn { position:relative; z-index:3; touch-action:manipulation; pointer-events:auto; }
 body #input-bar-inner #composer-think-btn.is-active,
-body #input-bar-inner #composer-think-btn[aria-pressed="true"] { background:rgba(168,85,247,0.22) !important; border:1px solid rgba(192,132,252,0.6) !important; border-radius:999px !important; color:#e9d5ff !important; }
+body #input-bar-inner #composer-think-btn[aria-pressed="true"] { background:transparent !important; border:0 !important; box-shadow:none !important; color:#fde047 !important; }
+body #input-bar-inner #composer-think-btn.is-active svg,
+body #input-bar-inner #composer-think-btn[aria-pressed="true"] svg { stroke:#fde047 !important; filter:drop-shadow(0 0 7px rgba(250,204,21,0.85)) drop-shadow(0 0 14px rgba(250,204,21,0.45)); }
+body #input-bar-inner #composer-think-btn.is-active svg path:last-of-type,
+body #input-bar-inner #composer-think-btn[aria-pressed="true"] svg path:last-of-type { fill:rgba(250,204,21,0.22); }
 body:not(.dark) #input-bar-inner #composer-think-btn.is-active,
-body:not(.dark) #input-bar-inner #composer-think-btn[aria-pressed="true"] { background:rgba(147,51,234,0.12) !important; border-color:rgba(147,51,234,0.45) !important; color:#6b21a8 !important; }
+body:not(.dark) #input-bar-inner #composer-think-btn[aria-pressed="true"] { background:transparent !important; border:0 !important; box-shadow:none !important; color:#d97706 !important; }
+body:not(.dark) #input-bar-inner #composer-think-btn.is-active svg,
+body:not(.dark) #input-bar-inner #composer-think-btn[aria-pressed="true"] svg { stroke:#d97706 !important; filter:drop-shadow(0 0 6px rgba(217,119,6,0.65)); }
+body:not(.dark) #input-bar-inner #composer-think-btn.is-active svg path:last-of-type,
+body:not(.dark) #input-bar-inner #composer-think-btn[aria-pressed="true"] svg path:last-of-type { fill:rgba(245,158,11,0.2); }
+body #input-bar-inner #voice-to-text-btn.is-listening { background:transparent !important; border:0 !important; box-shadow:none !important; color:#38bdf8 !important; }
+body #input-bar-inner #voice-to-text-btn.is-listening .vtt-mic-icon { stroke:#38bdf8 !important; filter:drop-shadow(0 0 7px rgba(56,189,248,0.85)) drop-shadow(0 0 14px rgba(56,189,248,0.45)); }
+body:not(.dark) #input-bar-inner #voice-to-text-btn.is-listening { background:transparent !important; border:0 !important; box-shadow:none !important; color:#0284c7 !important; }
+body:not(.dark) #input-bar-inner #voice-to-text-btn.is-listening .vtt-mic-icon { stroke:#0284c7 !important; filter:drop-shadow(0 0 6px rgba(2,132,199,0.6)); }
 body #send-message-btn.composer-send-stop { animation:none; box-shadow:none; }
 @media(min-width:641px) {
     body #input-bar-inner .composer-trailing { gap:2px; }

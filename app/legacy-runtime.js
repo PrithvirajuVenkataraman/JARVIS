@@ -6178,7 +6178,7 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             if (action === 'document_ocr') {
                 if (input) {
                     input.focus();
-                    input.placeholder = 'Ask Jarvis...';
+                    updateComposerPlaceholder();
                 }
                 if (typeof triggerComposerFilePicker === 'function') {
                     triggerComposerFilePicker('file-browse');
@@ -6226,10 +6226,6 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             if (nextState) {
                 setPreferredModelTier('deep');
                 _activeCapabilityPill = 'deep_reasoning';
-                const input = document.getElementById('text-input');
-                if (input && !input.value.trim()) {
-                    input.placeholder = 'Ask Jarvis...';
-                }
             } else {
                 if (_preferredModelTier === 'deep') {
                     setPreferredModelTier('standard');
@@ -6237,12 +6233,9 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
                 if (_activeCapabilityPill === 'deep_reasoning') {
                     _activeCapabilityPill = null;
                 }
-                const input = document.getElementById('text-input');
-                if (input && !input.value.trim()) {
-                    input.placeholder = 'Ask Jarvis...';
-                }
             }
             updateDeepReasoningUi();
+            updateComposerPlaceholder();
             if (typeof updateCapabilityPillsUi === 'function') {
                 updateCapabilityPillsUi();
             }
@@ -6267,6 +6260,7 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
                 _isDeepReasoningEnabled = false;
             }
             updateDeepReasoningUi();
+            updateComposerPlaceholder();
         }
 
         function getPreferredModelTier() {
@@ -6299,9 +6293,9 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             if (typeof setWebSearchMode === 'function') {
                 setWebSearchMode('off');
             }
+            updateComposerPlaceholder();
             const input = document.getElementById('text-input');
             if (input) {
-                input.placeholder = 'Ask Jarvis...';
                 input.focus();
             }
         }
@@ -6342,9 +6336,7 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
                 if (capability === 'live_search' && typeof setWebSearchMode === 'function') {
                     setWebSearchMode('off');
                 }
-                if (input) {
-                    input.placeholder = 'Ask Jarvis...';
-                }
+                updateComposerPlaceholder();
                 return;
             }
 
@@ -6358,8 +6350,8 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
                 _preferredModelTier = 'standard';
                 if (input) {
                     input.focus();
-                    input.placeholder = 'Ask Jarvis...';
                 }
+                updateComposerPlaceholder();
                 return;
             }
 
@@ -6370,8 +6362,8 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
                 }
                 if (input) {
                     input.focus();
-                    input.placeholder = 'Ask Jarvis...';
                 }
+                updateComposerPlaceholder();
                 if (typeof triggerComposerFilePicker === 'function') {
                     triggerComposerFilePicker('file-browse');
                 } else {
@@ -6443,7 +6435,10 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         function updateComposerPlaceholder() {
             const input = document.getElementById('text-input');
             if (!input) return;
-            input.placeholder = 'Ask Jarvis...';
+            const isThinkActive = typeof isDeepReasoningActive === 'function' && isDeepReasoningActive();
+            input.placeholder = isThinkActive
+                ? 'Ask Jarvis and let it think and answer'
+                : 'Ask Jarvis...';
         }
 
 
@@ -7503,11 +7498,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     toggleSendButton();
                 });
             }
-            const endBtn = document.getElementById('converse-live-end-btn');
-            if (endBtn && endBtn.dataset.boundConverse !== '1') {
-                endBtn.dataset.boundConverse = '1';
-                endBtn.addEventListener('click', () => endConverseMode('manual'));
-            }
         }
 
         function handlePrimaryActionButtonClick() {
@@ -7557,6 +7547,15 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             updateLiveConverseOverlay('listening');
 
             try {
+                if (window.JarvisPermissions?.getEffectivePermission) {
+                    const micPerm = await window.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
+                    if (micPerm && !micPerm.allowed && (micPerm.state === 'disabled_by_user' || micPerm.state === 'denied')) {
+                        showTemporaryMessage('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
+                        updateLiveConverseOverlay('idle');
+                        toggleSendButton();
+                        return;
+                    }
+                }
                 const toggleFn = typeof window.JarvisSpeechInput?.toggleConverse === 'function' ? () => window.JarvisSpeechInput.toggleConverse() : window.toggleConverseMode;
                 if (typeof toggleFn === 'function') {
                     const toggled = await toggleFn();
@@ -8021,6 +8020,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const hadSpeech = isConverseSpeechActive();
             const hadStateBusy = Boolean(window.JarvisInteractionState?.isBusy?.());
             if (!hadLiveResearch && !hadRequest && !hadTypewriter && !hadSpeech && !isAssistantProcessing() && !hadStateBusy) {
+                if (reason === 'converse_interruption' && window.JarvisSpeechInput?.getState?.().converseEnabled) {
+                    window.JarvisInteractionState?.transition?.('LISTENING');
+                    toggleSendButton();
+                    return;
+                }
                 resetComposerToIdle();
                 return;
             }
@@ -10555,7 +10559,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }
             const input = document.getElementById('text-input');
             if (input && input.placeholder === 'Ask a question about this text...') {
-                input.placeholder = 'Ask Jarvis...';
+                updateComposerPlaceholder();
             }
         }
         window.showComposerSelectionTray = showComposerSelectionTray;
@@ -12010,7 +12014,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }
             const input = document.getElementById('text-input');
             if (input && !input.value) {
-                input.placeholder = 'Ask Jarvis...';
+                updateComposerPlaceholder();
             }
             updateLiveConverseOverlay(snapshot.state);
             toggleSendButton();
@@ -12211,20 +12215,30 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                         streamingConverseSpeech.telemetry.mark('turnCompleted');
                         logLatencyTrace('voice_turn_telemetry', streamingConverseSpeech.telemetry.getMetrics?.() || {});
                     }
+                    if (streamingConverseSpeech._keepAlive) {
+                        clearInterval(streamingConverseSpeech._keepAlive);
+                        streamingConverseSpeech._keepAlive = null;
+                    }
                     streamingConverseSpeech.active = false;
+                    streamingConverseSpeech.spokenSegments = [];
+                    streamingConverseSpeech.enqueuedSegments = [];
                     activeConverseSpeechRun = null;
                     activeConverseSpeechUtterance = null;
                     activeConverseUtterances.clear();
+                    try {
+                        if (window.speechSynthesis?.speaking || window.speechSynthesis?.paused) {
+                            window.speechSynthesis.cancel();
+                        }
+                    } catch (_) {}
                     setConverseUiState('listening', 'speech_finished');
                     const continueConverse = window.JarvisSpeechInput?.getState?.().converseEnabled === true;
                     window.JarvisInteractionState?.transition?.(continueConverse ? 'LISTENING' : 'IDLE');
-                    // 150ms acoustic echo debounce before auto-rearming recognition
                     setTimeout(() => {
                         const speechInput = window.JarvisSpeechInput;
                         if (speechInput?.resumeListening) speechInput.resumeListening();
                         else speechInput?.setProcessing?.(false);
                         toggleSendButton();
-                    }, 60);
+                    }, 200);
                 }
                 return;
             }
@@ -12292,6 +12306,18 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 }
             };
 
+            if (!streamingConverseSpeech._keepAlive && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                streamingConverseSpeech._keepAlive = setInterval(() => {
+                    if (!streamingConverseSpeech?.active) {
+                        clearInterval(streamingConverseSpeech._keepAlive);
+                        streamingConverseSpeech._keepAlive = null;
+                        return;
+                    }
+                    try {
+                        if (window.speechSynthesis?.paused) window.speechSynthesis.resume();
+                    } catch (_) {}
+                }, 3500);
+            }
             try {
                 if (window.speechSynthesis.paused) {
                     try { window.speechSynthesis.resume(); } catch (_) {}
@@ -12347,6 +12373,14 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 activeConverseSpeechRun = null;
                 activeConverseSpeechUtterance = null;
                 activeConverseUtterances.clear();
+                if (streamingConverseSpeech) {
+                    streamingConverseSpeech.spokenSegments = [];
+                }
+                try {
+                    if (window.speechSynthesis?.speaking || window.speechSynthesis?.paused) {
+                        window.speechSynthesis.cancel();
+                    }
+                } catch (_) {}
                 setConverseUiState('listening', reason || 'speech_finished');
                 const continueConverse = window.JarvisSpeechInput?.getState?.().converseEnabled === true;
                 window.JarvisInteractionState?.transition?.(continueConverse ? 'LISTENING' : 'IDLE');
@@ -12356,7 +12390,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     if (speechInput?.resumeListening) speechInput.resumeListening();
                     else speechInput?.setProcessing?.(false);
                     toggleSendButton();
-                }, 150);
+                }, 200);
             };
             const speakNextSegment = () => {
                 if (speechRun.cancelled || activeConverseSpeechRun !== speechRun) return;
@@ -13453,8 +13487,15 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }
         }
 
-        function triggerComposerFilePicker(kind) {
+        async function triggerComposerFilePicker(kind) {
             closeComposerActionsMenu();
+            if (kind === 'photo-camera' && window.JarvisPermissions?.getEffectivePermission) {
+                const camPerm = await window.JarvisPermissions.getEffectivePermission('camera').catch(() => null);
+                if (camPerm && !camPerm.allowed && (camPerm.state === 'disabled_by_user' || camPerm.state === 'denied')) {
+                    showTemporaryMessage('Camera access is off. Enable Camera in Settings > Permissions or your browser settings.');
+                    return;
+                }
+            }
             const map = {
                 'photo-library': 'composer-photo-library-input',
                 'photo-camera': 'composer-photo-camera-input',
@@ -14037,7 +14078,7 @@ ${code}
                 input.style.height = '';
                 window.JarvisSessionRecovery?.clearComposerDraft?.();
                 globalThis.resetSpeechInputCommittedText?.();
-                input.placeholder = 'Ask Jarvis...';
+                updateComposerPlaceholder();
                 autoResizeComposerTextarea();
                 toggleSendButton();
             }
@@ -14359,7 +14400,7 @@ async function sendTextInput(submission = {}) {
                     input.style.height = '';
                     autoResizeComposerTextarea(input, promptSnapshot?.rect.height);
                     globalThis.resetSpeechInputCommittedText?.();
-                    input.placeholder = 'Ask Jarvis...';
+                    updateComposerPlaceholder();
                     toggleSendButton();
                     setLastVisibleUserMessage(displayOutgoingText);
                     addVisibleInputHistory(displayOutgoingText);
@@ -24599,6 +24640,12 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
         }
 
         async function getGeolocationPermissionState() {
+            if (window.JarvisPermissions?.getEffectivePermission) {
+                const perm = await window.JarvisPermissions.getEffectivePermission('geolocation').catch(() => null);
+                if (perm?.state === 'disabled_by_user' || perm?.state === 'denied') return 'denied';
+                if (perm?.state === 'unavailable') return 'unsupported';
+                if (perm?.state === 'granted' || perm?.state === 'prompt') return perm.state;
+            }
             if (!navigator.geolocation) return 'unsupported';
             try {
                 if (navigator.permissions?.query) {
@@ -24750,31 +24797,6 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
             const state = await getGeolocationPermissionState();
 
             if (state === 'unsupported' || state === 'denied') {
-                if (action?.type === 'whereami') {
-                    showThinkingIndicator('Resolving approximate network location...');
-                    try {
-                        const suite = globalThis.JarvisLocationSuite || {};
-                        const ipLoc = typeof suite.fetchApproximateLocationByIp === 'function'
-                            ? await suite.fetchApproximateLocationByIp()
-                            : null;
-                        if (ipLoc) {
-                            const position = {
-                                coords: {
-                                    latitude: ipLoc.latitude,
-                                    longitude: ipLoc.longitude,
-                                    accuracy: ipLoc.accuracy || 5000,
-                                    isApproximate: true
-                                },
-                                isApproximate: true,
-                                approximateDetails: ipLoc,
-                                timestamp: Date.now()
-                            };
-                            window.__jarvisPendingLocationAction = action;
-                            await continuePendingLocationAction(position);
-                            return;
-                        }
-                    } catch (_) {}
-                }
                 await handleGeolocationFailure(new Error(state === 'denied' ? 'denied' : 'Geolocation is not supported in this browser.'), action);
                 return;
             }
@@ -25400,6 +25422,14 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
         }
 
         async function getCurrentPositionAsync(options = {}) {
+            if (window.JarvisPermissions?.getEffectivePermission) {
+                const perm = await window.JarvisPermissions.getEffectivePermission('geolocation').catch(() => null);
+                if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
+                    const err = new Error('Location access is blocked.');
+                    err.code = 1;
+                    throw err;
+                }
+            }
             // Layer 1: High-accuracy device GPS with FAST 1.5s timeout
             if (navigator.geolocation) {
                 try {

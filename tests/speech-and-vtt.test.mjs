@@ -2304,3 +2304,46 @@ test('Converse submits spoken turn even when recognition ends naturally right af
     assert.match(submitted[0].text.toLowerCase(), /capital of japan/);
     ctrl.stop({ disableConverse: true, cancelled: true });
 });
+
+test('Converse stays active and transcribes Turn 2 and Turn 3 cleanly after Turn 1 completes', async () => {
+    const submitted = [];
+    class MultiTurnRec {
+        static instances = [];
+        constructor() {
+            MultiTurnRec.instances.push(this);
+            this.onstart = null;
+            this.onresult = null;
+            this.onerror = null;
+            this.onend = null;
+        }
+        start() { queueMicrotask(() => this.onstart?.()); }
+        stop() {}
+        abort() {}
+    }
+
+    const ctrl = createSpeechInputController({
+        Recognition: MultiTurnRec,
+        completeTimeoutMs: 60,
+        normalTimeoutMs: 80,
+        incompleteTimeoutMs: 100,
+        onFinal: (text, meta) => submitted.push({ text, meta })
+    });
+
+    await ctrl.toggleConverse();
+    for (const phrase of ['first voice question.', 'second voice question.', 'third voice question.']) {
+        const rec = MultiTurnRec.instances.at(-1);
+        const res = [{ transcript: phrase, confidence: 0.95 }];
+        res.isFinal = true;
+        rec.onresult?.({ resultIndex: 0, results: [res] });
+        await new Promise(r => setTimeout(r, 110));
+        ctrl.setProcessing(true);
+        await new Promise(r => setTimeout(r, 20));
+        ctrl.setProcessing(false);
+        assert.equal(ctrl.resumeListening(), true, 'resumeListening re-arms after turn');
+        await new Promise(r => setTimeout(r, 30));
+    }
+
+    assert.equal(submitted.length, 3, 'all three consecutive Converse turns submit');
+    assert.deepEqual(submitted.map(s => s.text.toLowerCase()), ['first voice question.', 'second voice question.', 'third voice question.']);
+    ctrl.stop({ disableConverse: true, cancelled: true });
+});

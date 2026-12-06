@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
-import { permissionStates, requestPermissions } from '../app/permission-controller.js';
+import { permissionStates, requestPermissions, getEffectivePermission, setPermissionChoice } from '../app/permission-controller.js';
 import { resolveDeviceLocation, formatLocation } from '../app/location-controller.js';
 import { shouldAttachPaste } from '../app/paste-controller.js';
 import { chunkText, selectDocumentText } from '../app/text-chunks.js';
@@ -36,6 +36,21 @@ test('permission setup reports partial grants, skips blocked devices, and releas
     assert.deepEqual(requested, [{ audio: true }]); assert.equal(stops, 1);
     assert.ok(!changes.some(([name, state]) => name === 'geolocation' && state === 'granted'));
     assert.deepEqual(await permissionStates({}), { microphone: 'unavailable', camera: 'unavailable', geolocation: 'unavailable' });
+
+    const skippedResult = await requestPermissions({ nav, allowed: { microphone: false, camera: true, geolocation: false } });
+    assert.equal(skippedResult.microphone, 'denied');
+    assert.equal(skippedResult.geolocation, 'denied');
+    const prevStorage = globalThis.localStorage;
+    const store = new Map();
+    globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+    try {
+        setPermissionChoice('geolocation', false);
+        assert.deepEqual(await getEffectivePermission('geolocation', nav), { allowed: false, state: 'disabled_by_user' });
+        setPermissionChoice('geolocation', true);
+        assert.deepEqual(await getEffectivePermission('geolocation', nav), { allowed: true, state: 'prompt' });
+    } finally {
+        globalThis.localStorage = prevStorage;
+    }
 });
 
 test('dismissal releases a late stream and does not request the next permission', async () => {

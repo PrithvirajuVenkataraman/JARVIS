@@ -71,10 +71,12 @@ export function installDialogController() {
         }
         next.setAttribute('aria-modal', 'true');
     };
-    const observer = new MutationObserver(() => {
+    const scheduleSync = () => {
         if (!scheduled) { scheduled = true; requestAnimationFrame(sync); }
-    });
+    };
+    const observer = new MutationObserver(scheduleSync);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+    document.addEventListener('animationend', scheduleSync, true);
     document.addEventListener('keydown', event => {
         if (!current) return;
         if (event.key === 'Tab') {
