@@ -530,6 +530,7 @@ export function createWhisperRecorder(options = {}) {
                 }
                 if (audioChunks.length === 0) {
                     onState({ recording: false, processing: false });
+                    options.onIdleRollover?.();
                     return;
                 }
 
@@ -778,6 +779,7 @@ function createLegacyConverseController(options = {}) {
     let converseMuted = false;
     let consecutiveAbortErrors = 0;
     let startThrowRetries = 0;
+    let whisperTransientRetries = 0;
     let quickEndCount = 0;
     let recognitionStartedAt = 0;
     let recognitionVersion = 0;
@@ -837,7 +839,8 @@ function createLegacyConverseController(options = {}) {
         },
         onTranscribed(text) {
             const clean = cleanPostStopTranscript(text);
-            if (!clean || clean === lastEmittedFinal) {
+            const now = Date.now();
+            if (!clean || (clean === lastEmittedFinal && (now - lastEmittedAt) < 1500)) {
                 if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
                     if (restartTimer) clearTimeout(restartTimer);
                     restartTimer = setTimeout(() => {
@@ -848,7 +851,9 @@ function createLegacyConverseController(options = {}) {
                 }
                 return;
             }
+            whisperTransientRetries = 0;
             lastEmittedFinal = clean;
+            lastEmittedAt = now;
             callbacks.onFinal(clean, {
                 autoSubmit: converseEnabled && mode === 'converse',
                 source: converseEnabled && mode === 'converse' ? 'converse' : 'vtt',
@@ -862,7 +867,25 @@ function createLegacyConverseController(options = {}) {
                 : err.code === 'transcription_timeout' ? 'Voice transcription timed out. Please try again.'
                 : err.code === 'unsupported' ? 'Voice input is unavailable in this browser.'
                 : 'Voice transcription is temporarily unavailable. Please try again or type your message.';
-            if (converseEnabled && !explicitlyStopped && err.code === 'transcription_empty') { if (restartTimer) clearTimeout(restartTimer); restartTimer = setTimeout(() => { if (converseEnabled && !explicitlyStopped && !processing) resumeListening(); }, 350); return; }
+            if (converseEnabled && !explicitlyStopped && err.code === 'transcription_empty') {
+                if (restartTimer) clearTimeout(restartTimer);
+                restartTimer = setTimeout(() => {
+                    if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
+                        resumeListening();
+                    }
+                }, 350);
+                return;
+            }
+            if (converseEnabled && !explicitlyStopped && ['stt_network_error', 'transcription_timeout'].includes(err.code) && whisperTransientRetries < 2) {
+                whisperTransientRetries++;
+                if (restartTimer) clearTimeout(restartTimer);
+                restartTimer = setTimeout(() => {
+                    if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
+                        resumeListening();
+                    }
+                }, 500 * whisperTransientRetries);
+                return;
+            }
             stop({ disableConverse: true, cancelled: true });
             callbacks.onError(message);
         },
@@ -1048,7 +1071,7 @@ function createLegacyConverseController(options = {}) {
                     return;
                 }
                 const withinResumeWindow = (Date.now() - lastResumeAt) < 3000;
-                if (converseEnabled && (event.error === 'aborted' || (event.error === 'audio-capture' && (withinResumeWindow || consecutiveAbortErrors < 2)))) {
+                if (converseEnabled && (event.error === 'aborted' || (event.error === 'network' && consecutiveAbortErrors < 2) || (event.error === 'audio-capture' && (withinResumeWindow || consecutiveAbortErrors < 2)))) {
                     consecutiveAbortErrors++;
                     const retryBudget = withinResumeWindow ? 3 : 2;
                     if (consecutiveAbortErrors < retryBudget && !globalThis.isConverseSpeechActive?.()) {
@@ -1424,6 +1447,7 @@ function createLegacyConverseController(options = {}) {
         quickEndCount = 0;
         consecutiveAbortErrors = 0;
         startThrowRetries = 0;
+        whisperTransientRetries = 0;
         lastEmittedFinal = '';
         lastEmittedAt = 0;
         lastResumeAt = Date.now();
@@ -1449,8 +1473,11 @@ function createLegacyConverseController(options = {}) {
         }
         if (!processing && !globalThis.isConverseSpeechActive?.()) {
             if (Recognition && !fallbackMode) {
-                startBrowserRecognition();
-            } else {
+                const recentlyStarted = Boolean(browserRecognition) && recognitionStartedAt && (Date.now() - recognitionStartedAt) < 500;
+                if (!recentlyStarted || resumeOptions?.forceRestart) {
+                    startBrowserRecognition();
+                }
+            } else if (!whisperRecorder.isRecording()) {
                 void whisperRecorder.start(language);
             }
         }

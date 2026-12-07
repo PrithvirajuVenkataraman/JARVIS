@@ -7710,7 +7710,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (nextState === 'IDLE') stateRecord.startedAt = null;
 
                 clearWatchdog();
-                if (!['IDLE', 'CANCELLED', 'INTERRUPTED'].includes(nextState)) {
+                if (!['IDLE', 'LISTENING', 'CANCELLED', 'INTERRUPTED'].includes(nextState)) {
                     const timeout = typeof context.watchdogMs === 'number' && context.watchdogMs > 0
                         ? context.watchdogMs
                         : (nextState === 'SPEAKING' ? 25000 : (nextState === 'ANALYZING' ? 120000 : 35000));
@@ -14466,6 +14466,12 @@ async function sendTextInput(submission = {}) {
                     delete input.dataset.inputSource;
                     input.style.height = '';
                     autoResizeComposerTextarea();
+                    if (isConverseSubmission && window.JarvisSpeechInput?.getState?.().converseEnabled) {
+                        window.JarvisSpeechInput?.setProcessing?.(false);
+                        if (!isConverseSpeechActive()) {
+                            window.JarvisSpeechInput?.resumeListening?.();
+                        }
+                    }
                     globalThis.resetSpeechInputCommittedText?.();
                     toggleSendButton();
                     return;

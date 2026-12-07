@@ -762,3 +762,49 @@ test('Think mode streams interactive Chain of Thought card, finishes with toggle
     await page.evaluate(id => window.restoreChatSession(id), sessionId);
     await expect(page.locator('.thinking-process-card .thinking-raw-content').first()).toContainText('Step 1: Decompose problem variables.');
 });
+
+test('Converse supports unlimited consecutive voice turns including repeated phrases across 6 turns', async ({ page }) => {
+    test.setTimeout(60000);
+    const sendBtn = page.locator('#send-message-btn');
+    await sendBtn.click();
+    await expect(sendBtn).toHaveClass(/is-converse-active/);
+
+    await page.evaluate(() => {
+        window.__unlimitedTurnsSpoken = 0;
+        if (window.speechSynthesis) {
+            window.speechSynthesis.speak = u => {
+                window.__unlimitedTurnsSpoken += 1;
+                u.onstart?.({ type: 'start' });
+                setTimeout(() => u.onend?.({ type: 'end' }), 25);
+            };
+        }
+    });
+
+    const turns = [
+        'converse turn one hello',
+        'converse turn two follow up',
+        'tell me more about that',
+        'tell me more about that',
+        'converse turn five question',
+        'converse turn six wrap up'
+    ];
+
+    for (let i = 0; i < turns.length; i++) {
+        const reqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+        await page.evaluate(text => {
+            window.__recognitions.at(-1).emit(text, true);
+        }, turns[i]);
+        const req = await reqPromise;
+        expect(req.postDataJSON().voiceMode).toBe(true);
+        await expect(page.locator('#request-status')).toHaveText('Response finished.');
+        await expect.poll(() => page.evaluate(expected => window.__unlimitedTurnsSpoken >= expected, i + 1)).toBe(true);
+        await expect.poll(() => page.evaluate(() => {
+            const s = window.JarvisSpeechInput?.getState?.();
+            return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
+        })).toBe(true);
+    }
+
+    expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(6);
+    await sendBtn.click();
+    await expect(sendBtn).not.toHaveClass(/is-converse-active/);
+});

@@ -72,8 +72,8 @@ export function createInteractionStateMachine(options = {}) {
 
     function scheduleWatchdog(currentState, reqId, overrideMs = null) {
         clearWatchdog();
-        // IDLE, INTERRUPTED, CANCELLED do not require an active execution timeout
-        if ([InteractionState.IDLE, InteractionState.CANCELLED, InteractionState.INTERRUPTED].includes(currentState)) {
+        // IDLE, LISTENING, INTERRUPTED, CANCELLED do not auto-timeout into IDLE during passive pauses
+        if ([InteractionState.IDLE, InteractionState.LISTENING, InteractionState.CANCELLED, InteractionState.INTERRUPTED].includes(currentState)) {
             return;
         }
 

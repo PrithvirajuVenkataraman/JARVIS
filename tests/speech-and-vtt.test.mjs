@@ -2453,3 +2453,93 @@ test('Converse recovers from post-TTS audio-capture and start throws, pauseForSp
         else delete globalThis.isConverseSpeechActive;
     }
 });
+
+test('Converse sustains unlimited consecutive turns with repeated phrases, transient network errors, and passive LISTENING stay-alive', async () => {
+    const { createInteractionStateMachine } = await import('../app/interaction-state.js');
+    const machine = createInteractionStateMachine({ watchdogMs: 60 });
+    machine.transition('LISTENING', { metadata: { mode: 'converse' } });
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(machine.getState(), 'LISTENING', 'LISTENING state stays alive past passive watchdog window');
+
+    const prevMediaRecorder = globalThis.MediaRecorder;
+    delete globalThis.MediaRecorder;
+    const prevSpeechActive = globalThis.isConverseSpeechActive;
+    let fakeSpeaking = false;
+    globalThis.isConverseSpeechActive = () => fakeSpeaking;
+
+    try {
+        const submitted = [];
+        const errors = [];
+        class UnlimitedRec {
+            static instances = [];
+            constructor() {
+                UnlimitedRec.instances.push(this);
+                this.onstart = null;
+                this.onresult = null;
+                this.onerror = null;
+                this.onend = null;
+            }
+            start() { queueMicrotask(() => this.onstart?.()); }
+            stop() {}
+            abort() {}
+        }
+
+        const ctrl = createSpeechInputController({
+            Recognition: UnlimitedRec,
+            completeTimeoutMs: 40,
+            normalTimeoutMs: 55,
+            incompleteTimeoutMs: 75,
+            onFinal: (text, meta) => submitted.push({ text, meta }),
+            onError: msg => errors.push(msg)
+        });
+
+        await ctrl.toggleConverse();
+        const phrases = [
+            'turn 1 question.',
+            'turn 2 follow up.',
+            'tell me more.',
+            'tell me more.',
+            'turn 5 switch topic.',
+            'turn 6 detail.',
+            'turn 7 verify.',
+            'turn 8 final check.'
+        ];
+
+        for (let i = 0; i < phrases.length; i++) {
+            const phrase = phrases[i];
+            if (i === 2) {
+                UnlimitedRec.instances.at(-1).onerror?.({ error: 'network' });
+                await new Promise(r => setTimeout(r, 290));
+            }
+            if (i === 5) {
+                UnlimitedRec.instances.at(-1).onerror?.({ error: 'audio-capture' });
+                await new Promise(r => setTimeout(r, 290));
+            }
+            const rec = UnlimitedRec.instances.at(-1);
+            const item = [{ transcript: phrase, confidence: 0.96 }];
+            item.isFinal = true;
+            rec.onresult?.({ resultIndex: 0, results: [item] });
+            await new Promise(r => setTimeout(r, 75));
+
+            ctrl.setProcessing(true);
+            fakeSpeaking = true;
+            ctrl.pauseForSpeech?.();
+            await new Promise(r => setTimeout(r, 15));
+            fakeSpeaking = false;
+            ctrl.setProcessing(false);
+            assert.equal(ctrl.resumeListening(), true, `resumeListening succeeds on turn ${i + 1}`);
+            await new Promise(r => setTimeout(r, 25));
+        }
+
+        assert.equal(errors.length, 0, 'zero fatal errors across 8 turns + transient recovery');
+        assert.deepEqual(submitted.map(s => s.text.toLowerCase()), phrases);
+        assert.equal(ctrl.getState().converseEnabled, true);
+        assert.equal(ctrl.getState().listening, true);
+        ctrl.stop({ disableConverse: true, cancelled: true });
+    } finally {
+        machine.resetToIdle('cleanup');
+        if (prevMediaRecorder !== undefined) globalThis.MediaRecorder = prevMediaRecorder;
+        if (prevSpeechActive !== undefined) globalThis.isConverseSpeechActive = prevSpeechActive;
+        else delete globalThis.isConverseSpeechActive;
+    }
+});
