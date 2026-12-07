@@ -85,11 +85,11 @@ export function createDictationWaveform(path) {
     }
 
     function pulse(activity = 0.55) {
-        if (!path || stopMeter) return;
+        if (!path || stopMeter || motion?.matches) return;
         pulseLevel = Math.max(pulseLevel, Math.min(1, Number(activity) || 0.45));
         if (pulseTimer) return;
         pulseTimer = setInterval(() => {
-            if (stopMeter || !path) { stopPulse(); return; }
+            if (stopMeter || !path || motion?.matches) { stopPulse(); resetBaseline(); return; }
             drawLevel(pulseLevel);
             pulseLevel *= 0.72;
             if (pulseLevel < 0.02) {
@@ -97,7 +97,24 @@ export function createDictationWaveform(path) {
                 drawLevel(0);
                 stopPulse();
             }
-        }, motion?.matches ? 90 : 40);
+        }, 40);
+    }
+
+    function resetBaseline() {
+        waveformPath(0);
+        lastRenderedPath = BASELINE;
+        path?.setAttribute('d', BASELINE);
+    }
+
+    function syncMotion() {
+        if (motion?.matches) {
+            stopPulse();
+            stopMeter?.();
+            stopMeter = null;
+            resetBaseline();
+        } else if (stream && !stopMeter) {
+            attach(stream);
+        }
     }
 
     function stop() {
@@ -105,9 +122,8 @@ export function createDictationWaveform(path) {
         stopMeter?.();
         stopMeter = null;
         stream = null;
-        waveformPath(0);
-        lastRenderedPath = BASELINE;
-        path?.setAttribute('d', BASELINE);
+        motion?.removeEventListener?.('change', syncMotion);
+        resetBaseline();
     }
 
     function start(input) {
@@ -115,7 +131,8 @@ export function createDictationWaveform(path) {
         stop();
         stream = input;
         if (!input || !path) return;
-        attach(input);
+        motion?.addEventListener?.('change', syncMotion);
+        syncMotion();
     }
 
     function attach(input) {
@@ -154,7 +171,7 @@ export function createDictationWaveform(path) {
             const samples = new Float32Array(analyser.fftSize);
             let byteSamples = null;
             const envelope = createWaveformEnvelope();
-            const minFrameMs = motion?.matches ? 80 : 32;
+            const minFrameMs = 32;
             let last = -Infinity;
             const draw = time => {
                 if (disposed) return;

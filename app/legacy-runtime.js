@@ -6924,14 +6924,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             const jsonStr = window.JarvisObservability.exportLocalDiagnostics();
             const blob = new Blob([jsonStr], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `jarvis-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
+            triggerBlobDownload(blob, `jarvis-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`);
         }
 
         function clearComplianceDiagnosticsLog() {
@@ -14129,7 +14122,7 @@ ${code}
         function setWebSearchMode(mode = 'off', options = {}) {
             // Normalize: 'auto' treated as 'off' — allow force unless server explicitly disabled search
             const searchCap = window.JarvisCapabilities?.getCapability?.('search');
-            const explicitlyDisabled = Boolean(window.JarvisCapabilities?.hasLoaded?.() && searchCap && !searchCap.available && searchCap.reasonCode === 'retrieval_disabled');
+            const explicitlyDisabled = Boolean(window.JarvisCapabilities?.hasLoaded?.() && searchCap && !searchCap.available);
             const normalized = mode === 'force' && !explicitlyDisabled ? 'force' : 'off';
             _composerWebMode = normalized;
             if (normalized === 'force') _activeCapabilityPill = 'live_search';
@@ -26591,20 +26584,26 @@ async function deleteUnifiedMemoryItem(id) {
 }
 window.deleteUnifiedMemoryItem = deleteUnifiedMemoryItem;
 
+function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+    }, 1500);
+}
+
 function exportUnifiedMemoriesMarkdown() {
     if (!window.JarvisUnifiedMemory?.unifiedMemoryStore) return;
     const items = window.JarvisUnifiedMemory.unifiedMemoryStore.getAll ? window.JarvisUnifiedMemory.unifiedMemoryStore.getAll() : [];
     if (!items.length) { showTemporaryMessage?.('No saved memories to export.'); return; }
     const lines = ['# Saved Memories', '*Exported from JARVIS on ' + new Date().toLocaleString() + '*', '', ...items.map(m => '- **' + (m.category || 'general') + '**: ' + String(m.text || '').trim())];
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `jarvis-memories-${new Date().toISOString().slice(0, 10)}.md`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `jarvis-memories-${new Date().toISOString().slice(0, 10)}.md`);
     showTemporaryMessage?.('Saved memories exported as Markdown');
 }
 window.exportUnifiedMemoriesMarkdown = exportUnifiedMemoriesMarkdown;
@@ -30029,14 +30028,7 @@ function exportCurrentChat() {
     const safeTitle = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'chat';
     const filename = `jarvis-${safeTitle}-${dateStr}.${fileExtension}`;
     const blob = new Blob([fileContent], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, filename);
     showTemporaryMessage(`Conversation exported as ${fileExtension.toUpperCase()}`);
 }
 
@@ -32559,14 +32551,7 @@ function exportActiveChatAsMarkdown() {
         lines.push('');
     }
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now()}.md`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now()}.md`);
     showTemporaryMessage('Exported as Markdown (.md)');
 }
 
@@ -32577,14 +32562,7 @@ function exportActiveChatAsJson() {
         return;
     }
     const blob = new Blob([JSON.stringify(activeChat, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `jarvis_chat_${activeChat.id || Date.now()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(blob, `jarvis_chat_${activeChat.id || Date.now()}.json`);
     showTemporaryMessage('Exported as JSON');
 }
 

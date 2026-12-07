@@ -417,7 +417,7 @@ test('VTT waveform animates smoothly with byte-sample fallback, silent sink, and
     const pausedSvg = wavePath(0);
     assert.ok(pausedSvg.includes('V'), 'Expected trailing bars to linger smoothly on brief syllable pause');
 
-    // createDictationWaveform works even with prefers-reduced-motion, suspended->running AudioContext, and getByteTimeDomainData fallback
+    // createDictationWaveform works with suspended->running AudioContext and getByteTimeDomainData fallback, and stops under prefers-reduced-motion
     const savedGlobals = {
         matchMedia: globalThis.matchMedia,
         AudioContext: globalThis.AudioContext,
@@ -446,7 +446,9 @@ test('VTT waveform animates smoothly with byte-sample fallback, silent sink, and
         async close() { this.state = 'closed'; }
     }
     let rafTimer = null;
-    globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+    let motionListener = null;
+    const motionState = { matches: false, addEventListener: (ev, cb) => { if (ev === 'change') motionListener = cb; }, removeEventListener: () => { motionListener = null; } };
+    globalThis.matchMedia = () => motionState;
     globalThis.AudioContext = MockAudioContext;
     globalThis.requestAnimationFrame = (fn) => { rafTimer = setTimeout(() => fn(performance.now() + 100), 5); return 1; };
     globalThis.cancelAnimationFrame = () => { if (rafTimer) clearTimeout(rafTimer); };
@@ -457,6 +459,13 @@ test('VTT waveform animates smoothly with byte-sample fallback, silent sink, and
         await new Promise(resolve => setTimeout(resolve, 35));
         assert.equal(sinkConnected, true, 'Analyser must connect through silent GainNode sink to destination');
         assert.ok(pathAttrs.some(d => d !== 'M0 20H320' && d.includes('V')), 'Expected waveform SVG path bars to update when speaking');
+        motionState.matches = true;
+        motionListener?.();
+        assert.equal(pathAttrs.at(-1), 'M0 20H320');
+        motionState.matches = false;
+        motionListener?.();
+        await new Promise(resolve => setTimeout(resolve, 35));
+        assert.ok(pathAttrs.at(-1) !== 'M0 20H320' && pathAttrs.at(-1).includes('V'));
         viz.stop();
         assert.equal(pathAttrs.at(-1), 'M0 20H320');
     } finally {

@@ -550,17 +550,23 @@ export function createWhisperRecorder(options = {}) {
                                 onState({ recording: false, processing: false });
                                 return;
                             }
-                            const res = await fetch('/api/stt', {
-                                method: 'POST',
-                                signal: AbortSignal.any([requestController.signal, AbortSignal.timeout(Math.max(1, Number(options.transcriptionTimeoutMs) || 20000))]),
-                                headers: { 'Content-Type': 'application/json' },
-                                body: serializeRequestPayload({
-                                    audioBase64: base64Audio,
-                                    mimeType: mime,
-                                    language: language || options.language || 'en-US',
-                                    model: options.model || 'whisper-large-v3-turbo'
-                                })
-                            });
+                            const sttTimeoutMs = Math.max(1, Number(options.transcriptionTimeoutMs) || 20000);
+                            const hasAbortAny = typeof AbortSignal?.any === 'function' && typeof AbortSignal?.timeout === 'function';
+                            const sttFallbackTimer = hasAbortAny ? null : setTimeout(() => requestController.abort(), sttTimeoutMs);
+                            let res;
+                            try {
+                                res = await fetch('/api/stt', {
+                                    method: 'POST',
+                                    signal: hasAbortAny ? AbortSignal.any([requestController.signal, AbortSignal.timeout(sttTimeoutMs)]) : requestController.signal,
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: serializeRequestPayload({
+                                        audioBase64: base64Audio,
+                                        mimeType: mime,
+                                        language: language || options.language || 'en-US',
+                                        model: options.model || 'whisper-large-v3-turbo'
+                                    })
+                                });
+                            } finally { if (sttFallbackTimer) clearTimeout(sttFallbackTimer); }
                             const data = await res.json();
                             if (id !== captureId || requestController.signal.aborted) return;
                             onState({ recording: false, processing: false });
@@ -699,7 +705,7 @@ export function createSpeechInputController(options = {}) {
         if (isMicBlockedSync()) return false;
         if (!globalThis.JarvisPermissions?.getEffectivePermission) return true;
         const perm = await globalThis.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
-        if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
+        if (perm && !perm.allowed && perm.state === 'disabled_by_user') {
             options.onError?.('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
             return false;
         }
@@ -1237,7 +1243,7 @@ function createLegacyConverseController(options = {}) {
         }
         if (mode !== 'dictation' && globalThis.JarvisPermissions?.getEffectivePermission) {
             const perm = await globalThis.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
-            if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
+            if (perm && !perm.allowed && perm.state === 'disabled_by_user') {
                 callbacks.onError(ERROR_MESSAGES['not-allowed']);
                 return false;
             }
@@ -1674,36 +1680,8 @@ export function installSpeechInputUI(options = {}) {
 
     const visualizer = createDictationWaveform(document.getElementById('dictation-waveform'));
     let hasControllerStream = false;
-    let monitorStream = null;
-    let monitorRequested = false;
     let wasDictationUiActive = false;
-    async function ensureWaveformMonitor() {
-        if (hasControllerStream || monitorStream || monitorRequested) return;
-        const gum = navigator?.mediaDevices?.getUserMedia;
-        if (typeof gum !== 'function') return;
-        monitorRequested = true;
-        try {
-            const stream = await gum.call(navigator.mediaDevices, {
-                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-            });
-            const stateNow = controller?.getState?.();
-            if (!stateNow || stateNow.mode !== 'dictation' || hasControllerStream) {
-                stream.getTracks?.().forEach(t => t.stop());
-                return;
-            }
-            monitorStream = stream;
-            visualizer.start(stream);
-        } catch (_) {
-            // Browser or OS blocked parallel mic stream; onInterim pulse fallback handles bar motion.
-        } finally {
-            monitorRequested = false;
-        }
-    }
     function stopWaveformMonitor() {
-        if (monitorStream) {
-            try { monitorStream.getTracks?.().forEach(t => t.stop()); } catch (_) {}
-            monitorStream = null;
-        }
         hasControllerStream = false;
         visualizer.stop();
     }
@@ -1767,7 +1745,7 @@ export function installSpeechInputUI(options = {}) {
         Recognition,
         language: 'en-US',
         onSessionStart({ sessionId }) { dictationDraft.begin(sessionId, input.value); },
-        onCaptureStream(stream) { if (stream) { hasControllerStream = true; if (monitorStream && monitorStream !== stream) { try { monitorStream.getTracks?.().forEach(t => t.stop()); } catch (_) {} monitorStream = null; } visualizer.start(stream); } else { stopWaveformMonitor(); } },
+        onCaptureStream(stream) { if (stream) { hasControllerStream = true; visualizer.start(stream); } else { stopWaveformMonitor(); } },
         onCancel(ids) {
             const value = dictationDraft.discard(ids, input.value);
             if (value !== input.value) { input.value = value; notifyDraft(); }
@@ -1778,7 +1756,7 @@ export function installSpeechInputUI(options = {}) {
 
             if (!isConverse) {
                 // VTT Dictation: words stream directly into the chatbox (input textarea), NOT on the chat window
-                if (!hasControllerStream && !monitorStream) visualizer.pulse?.(0.6);
+                if (!hasControllerStream) visualizer.pulse?.(0.6);
                 const fullText = dictationDraft.update(state.sessionId, cleaned, input.value);
                 if (fullText === null) return;
                 input.value = fullText;
@@ -1868,7 +1846,7 @@ export function installSpeechInputUI(options = {}) {
             const isDictation = state.mode === 'dictation' && (isListening || state.starting);
             const isConverse = Boolean(state.converseEnabled);
             showRecording(isDictation, isListening);
-            if (isDictation) { wasDictationUiActive = true; if (!hasControllerStream && !monitorStream) void ensureWaveformMonitor(); } else { stopWaveformMonitor(); if (state.mode === 'idle' && !isCleaningUp) wasDictationUiActive = false; }
+            if (isDictation) { wasDictationUiActive = true; } else { stopWaveformMonitor(); if (state.mode === 'idle' && !isCleaningUp) wasDictationUiActive = false; }
 
             vttButton.classList.toggle('is-listening', isDictation);
             vttButton.classList.toggle('is-processing', isCleaningUp);

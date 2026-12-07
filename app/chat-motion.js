@@ -85,7 +85,7 @@ export function animateComposerResize(input, from) {
     if (!from || !input.animate || reducedMotion().matches) return;
     const to = input.offsetHeight;
     if (!to || Math.abs(to - from) < 4) return;
-    const animation = input.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 140, easing: 'ease-out' });
+    const animation = input.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 200, easing: 'ease-out' });
     composerResizes.set(input, animation);
     const clean = () => { if (composerResizes.get(input) === animation) composerResizes.delete(input); };
     animation.finished.then(clean, clean);

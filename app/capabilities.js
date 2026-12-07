@@ -25,18 +25,13 @@ export function applyCapabilities(value) {
         try { return Boolean(localStorage.getItem(key)); } catch { return false; }
     });
     for (const [name, selector] of Object.entries(selectors)) {
-        const cap = capabilities?.[name];
-        const explicitSearchDisable = name === 'search' && cap && !cap.available && cap.reasonCode === 'retrieval_disabled';
-        const available = name === 'search'
-            ? !explicitSearchDisable
-            : (isAvailable(name) || (name === 'vision' && sealedKeys && isAvailable('byok')));
+        const available = isAvailable(name) || (name === 'vision' && sealedKeys && isAvailable('byok'));
         for (const element of document.querySelectorAll(selector)) {
             element.hidden = !available;
             element.dataset.capabilityUnavailable = available ? 'false' : 'true';
         }
     }
-    const searchExplicitlyDisabled = capabilities?.search && !capabilities.search.available && capabilities.search.reasonCode === 'retrieval_disabled';
-    if (searchExplicitlyDisabled && (previous?.search?.available || document.getElementById('web-search-toggle-btn')?.dataset.webMode === 'force')) window.setWebSearchMode?.('off', { persist: false });
+    if (!isAvailable('search') && (previous?.search?.available || document.getElementById('web-search-toggle-btn')?.dataset.webMode === 'force' || window.getWebSearchMode?.() === 'force')) window.setWebSearchMode?.('off', { persist: false });
     if (JSON.stringify(previous) !== JSON.stringify(value)) window.dispatchEvent(new Event('jarvis:capabilities'));
 }
 

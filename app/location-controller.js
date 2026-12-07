@@ -47,10 +47,8 @@ export async function request(query = '') {
     window.showThinkingIndicator?.('Getting your location…');
     try {
         const perm = await globalThis.JarvisPermissions?.getEffectivePermission?.('geolocation').catch(() => null);
-        if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
-            const err = new Error(perm.state === 'disabled_by_user'
-                ? 'Location access is off. Enable Location in Settings > Permissions or your browser settings and retry.'
-                : 'Location access is blocked. Enable it in your browser settings and retry.');
+        if (perm && !perm.allowed && perm.state === 'disabled_by_user') {
+            const err = new Error('Location access is off. Enable Location in Settings > Permissions or your browser settings and retry.');
             err.code = 1;
             err.permissionDenied = true;
             throw err;
