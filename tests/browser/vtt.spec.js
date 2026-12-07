@@ -59,7 +59,8 @@ test('desktop Think stays functional as an aligned 44-pixel icon control', async
     await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
     await think.click();
     await expect(think).toHaveAttribute('aria-pressed', 'true');
-    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis and let it think and answer');
+    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
+    await expect(page.locator('.composer-mode-chip-think')).toHaveCount(0);
     const thinkGlow = await page.evaluate(() => {
         const btn = document.getElementById('composer-think-btn');
         const svg = btn.querySelector('svg');
@@ -72,7 +73,8 @@ test('desktop Think stays functional as an aligned 44-pixel icon control', async
     await input.press('Enter');
     expect((await request).postDataJSON().forceReasoning).toBe(true);
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
-    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis and let it think and answer');
+    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
+    await expect(page.locator('.composer-mode-chip-think')).toHaveCount(0);
 });
 
 test('a browser audio track drives the shared native meter and cancellation releases it', async ({ page }, info) => {
@@ -807,4 +809,55 @@ test('Converse supports unlimited consecutive voice turns including repeated phr
     expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(6);
     await sendBtn.click();
     await expect(sendBtn).not.toHaveClass(/is-converse-active/);
+});
+
+test('explicit Today query auto-triggers live web search even when Web Search pill is off', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+        window.__todaySearchHits = 0;
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input?.url || '');
+            if (url.endsWith('/api/search') && String(init?.method || 'GET').toUpperCase() === 'POST') {
+                window.__todaySearchHits += 1;
+                const enc = new TextEncoder();
+                const sources = [
+                    { id: 1, domain: 'reuters.com', title: 'Top News Headlines Today', url: 'https://www.reuters.com/' },
+                    { id: 2, domain: 'bbc.com', title: 'World Updates Today', url: 'https://www.bbc.com/news' }
+                ];
+                const stream = new ReadableStream({
+                    async start(controller) {
+                        const sendEvent = (event, data) => {
+                            controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+                        };
+                        sendEvent('status', { state: 'SEARCHING', message: 'Searching live sources...' });
+                        await new Promise(r => setTimeout(r, 120));
+                        sendEvent('sources', { sources, provenance: 'web_grounded' });
+                        await new Promise(r => setTimeout(r, 120));
+                        sendEvent('done', {
+                            content: 'Top updates today [1][2].',
+                            sources,
+                            provenance: 'web_grounded',
+                            answerStatus: 'complete',
+                            verified: true
+                        });
+                        controller.close();
+                    }
+                });
+                return new Response(stream, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' }
+                });
+            }
+            return origFetch(input, init);
+        };
+    });
+
+    // Note: web search mode remains 'off' (default)
+    await page.locator('#text-input').fill('What is the news today');
+    await page.locator('#text-input').press('Enter');
+
+    await expect.poll(() => page.evaluate(() => window.__todaySearchHits)).toBeGreaterThan(0);
+    await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 5000 });
+    await expect(page.locator('.assistant-message-text').first()).toContainText('Top updates today');
 });

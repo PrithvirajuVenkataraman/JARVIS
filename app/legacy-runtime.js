@@ -6297,18 +6297,8 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
   if (!tray) { tray = document.createElement('div'); tray.id = 'composer-mode-chips'; tray.className = 'composer-mode-chips'; const bar = document.getElementById('input-bar-inner'); bar?.before(tray); }
   tray.replaceChildren();
   const web = typeof getWebSearchMode === 'function' && getWebSearchMode() === 'force';
-  const deep = typeof isDeepReasoningActive === 'function' && isDeepReasoningActive();
   const label = !web && _activeCapabilityPill === 'document_ocr' ? 'Document mode' : '';
   window.JarvisComposerTools?.syncSearchState();
-  if (deep) {
-    const thinkChip = document.createElement('button');
-    thinkChip.type = 'button';
-    thinkChip.className = 'composer-mode-chip composer-mode-chip-think';
-    thinkChip.textContent = 'Think ×';
-    thinkChip.setAttribute('aria-label', 'Turn off Think mode');
-    thinkChip.addEventListener('click', () => { toggleDeepReasoningMode(false); document.getElementById('text-input')?.focus(); });
-    tray.append(thinkChip);
-  }
   if (label) { const button = document.createElement('button'); button.type = 'button'; button.className = 'composer-mode-chip'; button.textContent = label + ' ×'; button.setAttribute('aria-label', 'Turn off ' + label); button.addEventListener('click', handleComposerModeBadgeClick); tray.append(button); }
  }
 
@@ -6459,10 +6449,7 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         function updateComposerPlaceholder() {
             const input = document.getElementById('text-input');
             if (!input) return;
-            const isThinkActive = typeof isDeepReasoningActive === 'function' && isDeepReasoningActive();
-            input.placeholder = isThinkActive
-                ? 'Ask Jarvis and let it think and answer'
-                : 'Ask Jarvis...';
+            input.placeholder = 'Ask Jarvis...';
         }
 
 
@@ -15071,7 +15058,8 @@ Answer the user directly and conversationally based on the quoted context.`;
                             sendTrace.routeEndedAt = performance.now();
                             return;
                         }
-                        const effectiveWebForced = !completionCheck?.completed && isWebForced;
+                        const autoTodayWebSearch = !completionCheck?.completed && typeof hasExplicitTodayWebSearchCue === 'function' && hasExplicitTodayWebSearchCue(queryForRoute);
+                        const effectiveWebForced = !completionCheck?.completed && (isWebForced || autoTodayWebSearch);
                         const activeHistoryTurns = getActiveResearchContext(queryForRoute);
                         const reference = window.JarvisConversation?.resolveReference?.(queryForRoute);
                         if (await handlePendingChatClarification(queryForRoute, submission)) return;
@@ -15081,7 +15069,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                             return;
                         }
                         const hasExplicitSearchCue = typeof isExplicitWebSearchRequest === 'function' && isExplicitWebSearchRequest(queryForRoute);
-                        if ((effectiveWebForced || hasExplicitSearchCue) && isFactSearchEnabled(queryForRoute)) {
+                        if ((effectiveWebForced || hasExplicitSearchCue) && (autoTodayWebSearch || isFactSearchEnabled(queryForRoute))) {
                             const execMode = classifyClientWebExecutionMode(queryForRoute, {
                                 isWebForced: effectiveWebForced,
                                 hasExplicitSearchCue,
@@ -18020,6 +18008,15 @@ function isLiveRetrievalQuery(text) {
     return /\b(what(?:'s| is)|tell me|give me|brief me|update me)\b/.test(t) &&
            /\b(in|about|on)\b/.test(t) &&
            /\b(middle[\s-]?east|ukraine|russia|israel|gaza|iran|syria|oil market|stock market|economy|inflation|forex|usd|inr|bitcoin|crypto|holiday calendar|release schedule|match schedule)\b/.test(t);
+}
+
+function hasExplicitTodayWebSearchCue(text) {
+    const t = String(text || '').trim();
+    if (!t) return false;
+    if (!/\btoday(?:'s)?\b/i.test(t)) return false;
+    if (typeof isCasualConversationQuery === 'function' && isCasualConversationQuery(t)) return false;
+    if (/^\s*(?:what\s+time\s+is\s+it|current\s+time)\b/i.test(t)) return false;
+    return true;
 }
 
 function isExplicitWebSearchRequest(text) {

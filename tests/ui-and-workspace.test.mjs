@@ -1018,7 +1018,7 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
 
     assert.ok(coreUxCss.includes('#composer-think-btn') && coreUxCss.includes('touch-action:manipulation'), 'Think button must opt into crisp mobile tap handling and elevated stacking');
     assert.ok(indexHtml.includes('window.toggleDeepReasoningMode = toggleDeepReasoningMode;') && indexHtml.includes('window.isDeepReasoningActive = isDeepReasoningActive;'), 'Deep reasoning toggles must be exposed on window for direct action dispatch');
-    assert.ok(indexHtml.includes("'Think ×'"), 'Composer mode chips must surface an active Think × dismiss pill when deep reasoning is enabled');
+    assert.ok(!indexHtml.includes("'Think ×'") && indexHtml.includes("input.placeholder = 'Ask Jarvis...'"), 'Deep reasoning must not render a Think × chip and must preserve Ask Jarvis... placeholder');
     assert.ok(chatGroqJs.includes('forceReasoning === true') && chatGroqJs.includes('tokenProfile') && !chatGroqJs.includes('REASONING_TOKEN_ALLOWANCE'), 'Deep reasoning must flow through the central dynamic budget instead of a fixed allowance');
 
     const visualStubMd = 'Summary paragraph.\n\n```visual\nJSON block (type: flow)\n```\n';
