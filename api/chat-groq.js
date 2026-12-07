@@ -1325,6 +1325,14 @@ async function handler(req, res) {
                 }
                 return res.status(200).json(payload);
             }
+            const manualThinkRequested = req.body?.forceReasoning === true || preferences?.forceReasoning === true || intent === 'deep_reasoning';
+            const forcedResponseRequirements = manualThinkRequested
+                ? {
+                    ...(llmRoute?.responseRequirements || {}),
+                    reasoningEffort: 'high',
+                    reasoningFraction: Math.max(0.35, Number(llmRoute?.responseRequirements?.reasoningFraction || 0))
+                }
+                : llmRoute?.responseRequirements;
             const lengthPolicy = applyCostCapToLengthPolicy(
                 buildLengthPolicy(routingMessage, '', {
                     isInternalSummary,
@@ -1332,9 +1340,9 @@ async function handler(req, res) {
                     preferences,
                     responseStyle: preferences?.responseStyle,
                     responseLength: preferences?.responseLength,
-                    complexity: req.body?.forceReasoning === true || preferences?.forceReasoning === true || req.body?.tier === 'deep'
+                    complexity: manualThinkRequested || req.body?.tier === 'deep'
                         ? 'deep' : routeDecision.complexity || llmRoute?.complexity,
-                    responseRequirements: llmRoute?.responseRequirements,
+                    responseRequirements: forcedResponseRequirements,
                     analytical: ['analytical', 'reasoning'].includes(llmRoute?.answerScope) || llmRoute?.visionLane === 'math_diagram',
                     hasImages: hasRequestImages
                 }),
@@ -1905,7 +1913,7 @@ async function handler(req, res) {
             buildIntentPromptHint(intent, options.routingMessage || message, { ...options, ragText: ragBlock }),
             `User message: ${message}`,
             lengthGuidance ? `Length guidance:\n${lengthGuidance}` : '',
-            buildReasoningInstruction(intent, model, userSelectedModel, message)
+            buildReasoningInstruction(intent, model, userSelectedModel, message, options)
         ].filter(Boolean).join('\n\n');
     }
 
@@ -2020,7 +2028,7 @@ async function handler(req, res) {
 
     function supportsGroqReasoningFormat(modelName = '') {
         const m = String(modelName || '').toLowerCase();
-        return m.includes('deepseek') || m.includes('r1');
+        return m.includes('deepseek') || m.includes('r1') || m.includes('qwen3') || m.includes('qwen/qwen3');
     }
 
     function supportsGeminiThinking(modelName = '') {
@@ -2036,20 +2044,21 @@ async function handler(req, res) {
         return scoreChatIntent(msg, 'explicit_math_logic_proof') >= 0.28 || scoreChatIntent(msg, 'risk_calculation') >= 0.30;
     }
 
-    function buildReasoningInstruction(intent, model = '', userSelectedModel = null, message = '') {
+    function buildReasoningInstruction(intent, model = '', userSelectedModel = null, message = '', options = {}) {
+        const forceThinkMode = options?.forceReasoning === true || String(intent || '').toLowerCase() === 'deep_reasoning';
         const suppressedIntents = ['chat_title', 'fast_simple', 'internal_summary', 'pop_culture_reference', 'casual_chat'];
-        if (suppressedIntents.includes(String(intent || ''))) {
+        if (!forceThinkMode && suppressedIntents.includes(String(intent || ''))) {
             return 'Return only the final assistant answer as natural text.';
         }
         const isUserChosenR1 = String(userSelectedModel || '').toLowerCase().includes('r1');
-        const needsReasoning = isNativeReasoningModel(model) && (isExplicitReasoningIntent(intent, message) || isUserChosenR1);
+        const needsReasoning = forceThinkMode || (isNativeReasoningModel(model) && (isExplicitReasoningIntent(intent, message) || isUserChosenR1));
         const isMathOrQuant = isMathematicalOrQuantitativeQuery(message) || scoreChatIntent(message, 'explicit_math_logic_proof') >= 0.28;
 
         if (needsReasoning) {
             const mathClause = isMathOrQuant
                 ? ' For mathematical calculations, algebraic formulas, or geometric derivations, verify all arithmetic and equations carefully, and include an executable Python verification code block (using sympy or math) that prints the exact result.'
                 : '';
-            return `Reasoning instruction: Work through the problem within <think>...</think> tags before delivering the final answer. Keep internal reasoning concise, focused, and minimal (1-3 short sentences max without rambling guesswork). Everything after </think> must be ONLY the final polished answer for the user with zero meta-commentary.${mathClause}`;
+            return `Reasoning instruction: Work through the problem within <think>...</think> tags before delivering the final answer. Keep internal reasoning concise, focused, and clear (2-5 short steps or sentences without rambling guesswork). Everything after </think> must be ONLY the final polished answer for the user with zero meta-commentary.${mathClause}`;
         }
         if (isMathOrQuant) {
             return 'Accuracy & formatting rules: Deliver the polished final answer directly with clarity and precision. For mathematical calculations, algebraic formulas, or geometric derivations, verify all arithmetic and equations carefully. FLOWING NARRATIVE WITHOUT BULLETS: Explain derivations and working strictly in clean, continuous prose paragraphs. NEVER use bullet points (•, -, *, +) or numbered lists for mathematical explanations or derivation steps. Use $$...$$ on its own line for display equations and $...$ for inline math. Every mathematical symbol, variable, or LaTeX expression like \\text{...} MUST be wrapped in dollar signs ($...$ or $$...$$). Include an executable Python snippet (using sympy or math) printing the exact result.';
@@ -2064,24 +2073,24 @@ async function handler(req, res) {
             buildIntentPromptHint(intent, options.routingMessage || message, options),
             `User message: ${message}`,
             lengthGuidance ? `Length guidance:\n${lengthGuidance}` : '',
-            buildReasoningInstruction(intent, model, userSelectedModel, message),
+            buildReasoningInstruction(intent, model, userSelectedModel, message, options),
             'Do not wrap the answer in JSON.',
             'Accuracy rules: Be clear, thorough, well-structured, and accurate. Keep internal reasoning concise and focused without producing lengthy speculative guesswork. If unsure about a fact, say so directly instead of inventing names, dates, numbers, or sources. Never invent person names, locations, affiliations, URLs, or citations. When asked for a specific count of people or entities, extract the exact individuals named in the sources without replacing, substituting, or omitting them with unmentioned figures from memory. Resolve pronouns and follow-up references only from the recent turns above. If an identity or location is not explicitly stated in retrieved evidence, state that it is unconfirmed or unreleased. EXCEPTION FOR ASTROLOGY, HOROSCOPES, FICTION & SPECULATIVE/CREATIVE TOPICS: When the user asks for astrology, horoscopes, zodiac readings, mythology, hypothetical scenarios, creative writing, science fiction, or speculative concepts, do NOT refuse or claim lack of sources. Answer freely, engagingly, and conversationally in the appropriate creative/astrological tradition without requiring empirical verification.'
         ].filter(Boolean).join('\n\n');
     }
 
     function composeProviderConversation(options) {
-        return bindAnswerConversation({ ...options, systemPrompt: [options.systemPrompt, buildIntentPromptHint(options.intent, options.routingMessage || options.message, options), buildReasoningInstruction(options.intent, options.model, options.userSelectedModel, options.message)].filter(Boolean).join('\n\n') });
+        return bindAnswerConversation({ ...options, systemPrompt: [options.systemPrompt, buildIntentPromptHint(options.intent, options.routingMessage || options.message, options), buildReasoningInstruction(options.intent, options.model, options.userSelectedModel, options.message, options)].filter(Boolean).join('\n\n') });
     }
 
-    function composeStructuredChatMessages({ systemPrompt, ragBlock = '', contextBlock = '', context = [], retrievedTurns = [], rollingSummary = '', message = '', lengthGuidance = '', intent = 'chat', model = '', userSelectedModel = null }) {
+    function composeStructuredChatMessages({ systemPrompt, ragBlock = '', contextBlock = '', context = [], retrievedTurns = [], rollingSummary = '', message = '', lengthGuidance = '', intent = 'chat', model = '', userSelectedModel = null, forceReasoning = false }) {
         const messages = [];
 
         const systemParts = [
             systemPrompt,
             buildIntentPromptHint(intent),
             lengthGuidance ? `Length guidance:\n${lengthGuidance}` : '',
-            buildReasoningInstruction(intent, model, userSelectedModel, message),
+            buildReasoningInstruction(intent, model, userSelectedModel, message, { forceReasoning }),
             'Accuracy rules: Be clear, thorough, well-structured, and accurate. If unsure about a fact, say so directly. Never invent person names, locations, affiliations, URLs, or citations. When asked for a specific count of people or entities, extract the exact individuals named in the sources without replacing, substituting, or omitting them with unmentioned figures from memory. Resolve pronouns and follow-up references strictly from the conversation context and retrieved sources. If a person\'s name or place is not explicitly confirmed in the sources, state that it is unreleased or unconfirmed rather than guessing. Maintain conversational continuity across turns without repeating previous statements unnecessarily. EXCEPTION FOR ASTROLOGY, HOROSCOPES, FICTION & SPECULATIVE/CREATIVE TOPICS: When the user asks for astrology, horoscopes, zodiac readings, mythology, hypothetical scenarios, creative writing, science fiction, or speculative concepts, do NOT refuse or claim lack of sources. Answer freely, engagingly, and conversationally in the appropriate creative/astrological tradition without requiring empirical verification.'
         ];
 
@@ -2281,12 +2290,16 @@ async function handler(req, res) {
         let streamedText = '';
         try {
             const prompt = liveRag.ragText
-                ? composeFinalPrompt(systemPrompt, liveRag.ragText, contextBlock, effectiveMessage, lengthPolicy?.instruction || '', intent, selectedModel, selectedModel)
+                ? composeFinalPrompt(systemPrompt, liveRag.ragText, contextBlock, effectiveMessage, lengthPolicy?.instruction || '', intent, selectedModel, selectedModel, {
+                    routingMessage: options?.routingMessage,
+                    forceReasoning: Boolean(options?.forceReasoning)
+                })
                 : composeStreamingPrompt(systemPrompt, contextBlock, effectiveMessage, lengthPolicy?.instruction || '', intent, selectedModel, selectedModel, {
                     routingMessage: options?.routingMessage,
                     isWebForced: Boolean(options?.isWebForced),
                     needsContextClarification: Boolean(options?.needsContextClarification),
-                    hasImages: Boolean(images?.length)
+                    hasImages: Boolean(images?.length),
+                    forceReasoning: Boolean(options?.forceReasoning)
                 });
             const hasAssistantInStructured = Array.isArray(structuredMessages) && structuredMessages.some(m => m.role === 'assistant');
             const hasAssistantInContext = Array.isArray(context) && context.some(m => m.role === 'assistant');
@@ -2306,7 +2319,8 @@ async function handler(req, res) {
                     userSelectedModel: selectedModel,
                     isWebForced: Boolean(options?.isWebForced),
                     needsContextClarification: Boolean(options?.needsContextClarification),
-                    hasImages: Boolean(images?.length)
+                    hasImages: Boolean(images?.length),
+                    forceReasoning: Boolean(options?.forceReasoning)
                 });
             if (isContinuation && continuationPreviousText) {
                 const resumeGuidance = 'CONTINUATION DIRECTIVE: Seamlessly resume and continue generating your response from exactly where you left off. Do not repeat previous sentences or restart. Pick up immediately with the next word or line:';

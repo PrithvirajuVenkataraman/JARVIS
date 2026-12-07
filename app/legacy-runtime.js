@@ -4572,13 +4572,16 @@ async function streamChatCompletion(payload, options = {}) {
             routeReason: options?.routeDecision?.reason || '',
             turnSource: activeResponseRenderContext?.source || '',
             sourcePolicy: options?.routeDecision?.sourcePolicy || '',
-            minimalThinking: options?.routeDecision?.minimalThinking === true || options?.routeDecision?.route === 'fast_simple'
+            minimalThinking: streamMinimalThinking,
+            forceReasoning: streamForceReasoning
         });
         return assistantMessageId;
     };
     const activeTurnId = String(activeResponseRenderContext?.turnId || '').trim();
     const activeTurnSource = String(activeResponseRenderContext?.source || options?.turnSource || '').toLowerCase();
     const isConverseStream = activeTurnSource === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled === true;
+    const streamForceReasoning = Boolean(payload?.forceReasoning);
+    const streamMinimalThinking = streamForceReasoning ? false : (options?.routeDecision?.minimalThinking === true || options?.routeDecision?.route === 'fast_simple');
 
     const streamStartedAt = performance.now();
     let firstTokenAt = 0;
@@ -4636,7 +4639,8 @@ async function streamChatCompletion(payload, options = {}) {
                     provider: streamMeta.provider || '',
                     failover: streamMeta.failover || false,
                     route: options?.routeDecision?.route || '',
-                    minimalThinking: options?.routeDecision?.minimalThinking === true || options?.routeDecision?.route === 'fast_simple'
+                    minimalThinking: streamMinimalThinking,
+                    forceReasoning: streamForceReasoning
                 });
             }
             return;
@@ -4706,7 +4710,8 @@ async function streamChatCompletion(payload, options = {}) {
                 failover: streamMeta.failover || false,
                 route: options?.routeDecision?.route || '',
                 sources: options?.sources || undefined,
-                minimalThinking: options?.routeDecision?.minimalThinking === true || options?.routeDecision?.route === 'fast_simple'
+                minimalThinking: streamMinimalThinking,
+                forceReasoning: streamForceReasoning
             });
             return;
         }
@@ -4760,7 +4765,8 @@ async function streamChatCompletion(payload, options = {}) {
                 failover: streamMeta.failover || false,
                 route: options?.routeDecision?.route || '',
                 sources: options?.sources || undefined,
-                minimalThinking: options?.routeDecision?.minimalThinking === true || options?.routeDecision?.route === 'fast_simple'
+                minimalThinking: streamMinimalThinking,
+                forceReasoning: streamForceReasoning
             });
             return;
         }
@@ -4849,6 +4855,8 @@ async function streamChatCompletion(payload, options = {}) {
                 routing: donePayload.routing || null,
                 route: options?.routeDecision?.route || '',
                 routeReason: options?.routeDecision?.reason || '',
+                minimalThinking: streamMinimalThinking,
+                forceReasoning: streamForceReasoning,
                 turnSource: activeResponseRenderContext?.source || '',
                 sourcePolicy: options?.routeDecision?.sourcePolicy || '',
                 telemetry
@@ -11289,7 +11297,9 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 row.__thinkingStartedAt = performance.now();
             }
             const existingThoughtMeta = getAssistantMessageMeta(messageId) || {};
-            const parsed = meta?.canonical ? { answer: String(text ?? ''), thought: '' } : extractThoughtAndAnswer(text);
+            const rawTextStr = String(text ?? '');
+            const containsRawThinkTag = rawTextStr.toLowerCase().includes('<think');
+            const parsed = (meta?.canonical && !containsRawThinkTag) ? { answer: rawTextStr, thought: '' } : extractThoughtAndAnswer(rawTextStr);
             const cleanAnswer = parsed.answer;
             const thoughtText = parsed.thought || (meta?.thought !== undefined ? String(meta.thought || '') : String(existingThoughtMeta.thought || ''));
 
@@ -11307,12 +11317,14 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const priorUserPrompt = String(meta?.userMessage || getAssistantMessageMeta(messageId)?.priorUserPrompt || '').trim();
             
             const textStr = String(text || '').trimStart();
-            const isMinimalThinking = Boolean(
-                meta?.minimalThinking === true ||
-                meta?.route === 'fast_simple' ||
-                meta?.routeDecision?.route === 'fast_simple' ||
-                meta?.routing?.route === 'fast_simple'
-            );
+            const isMinimalThinking = meta?.forceReasoning === true
+                ? false
+                : Boolean(
+                    meta?.minimalThinking === true ||
+                    meta?.route === 'fast_simple' ||
+                    meta?.routeDecision?.route === 'fast_simple' ||
+                    meta?.routing?.route === 'fast_simple'
+                );
             if (isMinimalThinking && thinkingCard && (cleanAnswer || !meta?.streaming)) {
                 if (row.__thinkingTimerInterval) {
                     clearInterval(row.__thinkingTimerInterval);
@@ -11487,6 +11499,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     }
                 }
                 recordActiveChatMessage('assistant', cleanText, turnId, {
+                    ...(thoughtText ? { thought: thoughtText } : {}),
                     answerStatus: meta?.answerStatus, verified: meta?.verified, sources: presentation.sources, completionStatus: meta.completionStatus,
                     clarification: meta.clarification, clarificationResolution: meta.clarificationResolution,
                     qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality
@@ -27578,6 +27591,7 @@ function normalizeChatSession(raw) {
             .map(item => ({
                 role: item?.role === 'assistant' ? 'assistant' : 'user',
                 text: String(item?.text ?? ''),
+                ...(item?.thought ? { thought: String(item.thought).slice(0, 6000) } : {}),
                 ...(item?.completionStatus ? { completionStatus: window.JarvisResponseProtocol.publicCompletion(item) } : {}),
                 ...window.JarvisClarification?.clarificationMetadata(item),
                 timestamp: String(item?.timestamp || raw.updatedAt || new Date().toISOString()),
@@ -27990,6 +28004,7 @@ function compactChatSessionForStorage(session, options = {}) {
             .map(item => ({
                 role: item?.role === 'assistant' ? 'assistant' : 'user',
                 text: item?.completionStatus ? String(item.text || '') : String(item?.text || '').slice(0, maxChars),
+                ...(item?.thought ? { thought: String(item.thought).slice(0, 6000) } : {}),
                 timestamp: String(item?.timestamp || ''),
                 turnId: String(item?.turnId || ''),
                 answerStatus: item?.answerStatus || '',
@@ -28828,6 +28843,7 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
     const now = new Date().toISOString();
     const effectiveTurnId = String(turnId || '').trim();
     const qualityMeta = {
+        ...(extra?.thought ? { thought: String(extra.thought) } : {}),
         ...(extra.qualityId ? { qualityId: extra.qualityId, quality: extra.quality } : {}),
         ...(extra.completionStatus ? { completionStatus: window.JarvisResponseProtocol.publicCompletion(extra) } : {}),
         ...window.JarvisClarification?.clarificationMetadata(extra)
@@ -28997,6 +29013,7 @@ function restoreChatSession(sessionId) {
                 restored: true,
                 userMessage: item.role === 'assistant' ? priorUserPrompt : '',
                 canonical: Boolean(item.completionStatus),
+                ...(item.thought ? { thought: item.thought } : {}),
                 completionStatus: item.completionStatus,
                 failureCode: item.completionStatus && item.completionStatus !== 'complete' ? item.completionStatus : '',
                 qualityId: item.qualityId || (item.role === 'assistant' ? `legacy_${index}_${String(item.timestamp || '').replace(/[^\d]/g, '')}` : ''), quality: item.quality,

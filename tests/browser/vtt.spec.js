@@ -698,3 +698,67 @@ test('bounded live research renders animated circular source logos through SEARC
     await expect(page.locator('.research-source-logos-strip')).toHaveCount(0);
     await expect(page.locator('.assistant-message-text').first()).toContainText('Bounded research synthesis');
 });
+
+test('Think mode streams interactive Chain of Thought card, finishes with toggleable Thought summary, and persists across restore', async ({ page }) => {
+    await page.evaluate(() => {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input?.url || '');
+            if (url.endsWith('/api/chat-groq') && String(init?.method || 'GET').toUpperCase() === 'POST') {
+                const body = JSON.parse(init?.body || '{}');
+                const enc = new TextEncoder();
+                const stream = new ReadableStream({
+                    async start(controller) {
+                        const sendEvent = (event, data) => {
+                            controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+                        };
+                        sendEvent('meta', { provider: 'groq', modelUsed: 'openai/gpt-oss-120b', forceReasoning: Boolean(body.forceReasoning) });
+                        sendEvent('thinking', { text: 'Step 1: Decompose problem variables.\n' });
+                        await new Promise(r => setTimeout(r, 120));
+                        sendEvent('thinking', { text: 'Step 2: Verify edge cases and constraints.' });
+                        await new Promise(r => setTimeout(r, 120));
+                        sendEvent('delta', { text: 'Final verified answer.' });
+                        sendEvent('done', {
+                            response: 'Final verified answer.',
+                            provider: 'groq',
+                            modelUsed: 'openai/gpt-oss-120b'
+                        });
+                        controller.close();
+                    }
+                });
+                return new Response(stream, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' }
+                });
+            }
+            return origFetch(input, init);
+        };
+    });
+
+    await page.getByRole('button', { name: 'Deep Reasoning (Think)' }).click();
+    await page.locator('#text-input').fill('What is 2 plus 2');
+    await page.locator('#text-input').press('Enter');
+
+    const thinkingCard = page.locator('.thinking-process-card').first();
+    await expect(thinkingCard).toBeVisible();
+    await expect(thinkingCard.locator('.thinking-raw-content')).toContainText('Step 1: Decompose problem variables.');
+
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect(thinkingCard).toHaveClass(/is-finished/);
+    await expect(thinkingCard.locator('.thinking-timer')).toContainText('Thought for');
+
+    // Toggle open & confirm Chain of Thought text is readable
+    await thinkingCard.locator('.thinking-header').click();
+    await expect(thinkingCard).toHaveClass(/is-expanded/);
+    await expect(thinkingCard.locator('.thinking-raw-content')).toContainText('Step 2: Verify edge cases and constraints.');
+
+    // Persist + reload session -> Chain of Thought remains attached
+    const sessionId = await page.evaluate(() => {
+        window.JarvisPersistence?.flush?.();
+        return window.getActiveChatSession().id;
+    });
+    await page.reload();
+    await page.waitForFunction(() => window.__jarvisModernReady === true);
+    await page.evaluate(id => window.restoreChatSession(id), sessionId);
+    await expect(page.locator('.thinking-process-card .thinking-raw-content').first()).toContainText('Step 1: Decompose problem variables.');
+});

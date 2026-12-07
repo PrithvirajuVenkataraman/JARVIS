@@ -210,6 +210,10 @@ console.log('--- Section 4: Chat Groq API & Reasoning Protocols (api/chat-groq.j
     const standardPrompt = chatTest.composeFinalPrompt('System prompt', '', '', 'Explain photosynthesis', '', 'chat', 'qwen-2.5-coder-32b');
     assert.match(standardPrompt, /Do not output artificial <think> tags/);
 
+    // When Think mode (forceReasoning) is enabled, even standard models receive <think> reasoning instructions
+    const forcedThinkPrompt = chatTest.composeFinalPrompt('System prompt', '', '', 'Explain photosynthesis', '', 'chat', 'openai/gpt-oss-120b', 'openai/gpt-oss-120b', { forceReasoning: true });
+    assert.match(forcedThinkPrompt, /<think>\.\.\.<\/think>/);
+
     // Word count parsing and enforcement
     const spec50 = chatTest.parseWordCountRequest('explain photosynthesis in 50 words');
     assert.equal(spec50?.targetWords, 50);
