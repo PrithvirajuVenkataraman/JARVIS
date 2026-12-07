@@ -7615,6 +7615,136 @@ body:not(.dark) .research-shimmer-line {
     100% { background-position: -200% 0; }
 }
 
+/* Perplexity-style continuous animated circular source logos before expansion */
+.research-dossier-bar.is-logos-only {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.research-source-logos-strip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 34px;
+    padding: 4px 2px;
+    flex-wrap: nowrap;
+}
+
+.research-source-logo-orb {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 9999px;
+    background: rgba(15, 23, 42, 0.92);
+    border: 2px solid rgba(56, 189, 248, 0.35);
+    box-shadow: 0 2px 10px rgba(2, 132, 199, 0.18);
+    overflow: hidden;
+    flex-shrink: 0;
+    margin-left: -8px;
+    text-decoration: none;
+    transition: transform 0.2s ease, border-color 0.2s ease;
+    z-index: calc(20 - var(--logo-index, 0));
+}
+
+.research-source-logo-orb:first-child {
+    margin-left: 0;
+}
+
+.research-source-logo-orb:hover {
+    transform: translateY(-2px) scale(1.08);
+    border-color: rgba(56, 189, 248, 0.85);
+    z-index: 30;
+}
+
+body:not(.dark) .research-source-logo-orb {
+    background: #ffffff;
+    border-color: rgba(2, 132, 199, 0.3);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+
+.research-source-logo-img {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    object-fit: contain;
+    background: #fff;
+}
+
+.research-source-logo-orb.is-placeholder {
+    background: linear-gradient(110deg, rgba(30, 41, 59, 0.85) 20%, rgba(56, 189, 248, 0.28) 50%, rgba(30, 41, 59, 0.85) 80%);
+    background-size: 200% 100%;
+    border-color: rgba(148, 163, 184, 0.3);
+}
+
+body:not(.dark) .research-source-logo-orb.is-placeholder {
+    background: linear-gradient(110deg, rgba(226, 232, 240, 0.9) 20%, rgba(56, 189, 248, 0.22) 50%, rgba(226, 232, 240, 0.9) 80%);
+    background-size: 200% 100%;
+}
+
+.research-source-logo-overflow {
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: #38bdf8;
+    background: rgba(14, 165, 233, 0.14);
+}
+
+.research-source-logos-strip.is-animating .research-source-logo-orb {
+    animation:
+        researchLogoPopIn 0.35s cubic-bezier(0.22, 1, 0.36, 1) both,
+        researchLogoWave 1.45s ease-in-out infinite;
+    animation-delay:
+        calc(var(--logo-index, 0) * 65ms),
+        calc(var(--logo-index, 0) * 140ms);
+}
+
+.research-sources-carousel.is-expanding {
+    animation: researchSourcesExpandIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes researchLogoPopIn {
+    0% {
+        opacity: 0;
+        transform: scale(0.6) translateY(4px);
+    }
+    100% {
+        opacity: 1;
+        transform: scale(1) translateY(0);
+    }
+}
+
+@keyframes researchLogoWave {
+    0%, 100% {
+        transform: translateY(0) scale(1);
+        box-shadow: 0 2px 8px rgba(56, 189, 248, 0.16);
+    }
+    50% {
+        transform: translateY(-4px) scale(1.07);
+        box-shadow: 0 6px 14px rgba(56, 189, 248, 0.36);
+        border-color: rgba(56, 189, 248, 0.85);
+    }
+}
+
+@keyframes researchSourcesExpandIn {
+    0% {
+        opacity: 0;
+        transform: translateY(4px);
+    }
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .research-source-logos-strip.is-animating .research-source-logo-orb,
+    .research-sources-carousel.is-expanding {
+        animation: none !important;
+    }
+}
+
 /* ==========================================================================
    Live Speech Transcription On-Screen Bubbles (VTT & Converse)
    ========================================================================== */

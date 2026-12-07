@@ -2347,3 +2347,109 @@ test('Converse stays active and transcribes Turn 2 and Turn 3 cleanly after Turn
     assert.deepEqual(submitted.map(s => s.text.toLowerCase()), ['first voice question.', 'second voice question.', 'third voice question.']);
     ctrl.stop({ disableConverse: true, cancelled: true });
 });
+
+test('Converse recovers from post-TTS audio-capture and start throws, pauseForSpeech keeps Converse alive, and onend clears stale recognition', async () => {
+    const prevMediaRecorder = globalThis.MediaRecorder;
+    delete globalThis.MediaRecorder;
+    const prevSpeechActive = globalThis.isConverseSpeechActive;
+    let fakeSpeaking = false;
+    globalThis.isConverseSpeechActive = () => fakeSpeaking;
+    try {
+        const submitted = [];
+        const errors = [];
+        let throwOnNextStart = false;
+
+        class RecoveryRec {
+            static instances = [];
+            constructor() {
+                RecoveryRec.instances.push(this);
+                this.onstart = null;
+                this.onresult = null;
+                this.onerror = null;
+                this.onend = null;
+            }
+            start() {
+                if (throwOnNextStart) {
+                    throwOnNextStart = false;
+                    const err = new Error('recognition still tearing down');
+                    err.name = 'InvalidStateError';
+                    throw err;
+                }
+                queueMicrotask(() => this.onstart?.());
+            }
+            stop() {}
+            abort() {}
+        }
+
+        const ctrl = createSpeechInputController({
+            Recognition: RecoveryRec,
+            completeTimeoutMs: 50,
+            normalTimeoutMs: 70,
+            incompleteTimeoutMs: 90,
+            onFinal: (text, meta) => submitted.push({ text, meta }),
+            onError: msg => errors.push(msg)
+        });
+
+        await ctrl.toggleConverse();
+        const rec1 = RecoveryRec.instances.at(-1);
+        const turn1 = [{ transcript: 'turn one hello.', confidence: 0.96 }];
+        turn1.isFinal = true;
+        rec1.onresult?.({ resultIndex: 0, results: [turn1] });
+        await new Promise(r => setTimeout(r, 90));
+
+        // 1. During processing + onend race, stale browserRecognition must clear
+        ctrl.setProcessing(true);
+        fakeSpeaking = true;
+        rec1.onend?.();
+        assert.equal(ctrl.getState().listening, false, 'listening clears when recognition ends mid-processing/TTS');
+
+        // 2. pauseForSpeech() keeps Converse alive while silencing mic
+        const paused = ctrl.pauseForSpeech?.();
+        assert.equal(paused, true, 'pauseForSpeech returns true in active Converse');
+        assert.equal(ctrl.getState().converseEnabled, true, 'pauseForSpeech keeps Converse enabled');
+        assert.equal(ctrl.getState().listening, false, 'pauseForSpeech stops active listening');
+
+        // 3. After TTS finishes, transient audio-capture within resume window retries instead of disabling Converse
+        fakeSpeaking = false;
+        ctrl.setProcessing(false);
+        assert.equal(ctrl.resumeListening(), true, 'resumeListening re-arms after TTS');
+        const rec2 = RecoveryRec.instances.at(-1);
+        rec2.onerror?.({ error: 'audio-capture' });
+        assert.equal(ctrl.getState().converseEnabled, true, 'transient audio-capture right after resume does NOT kill Converse');
+        assert.equal(errors.length, 0, 'transient post-TTS audio-capture does not emit fatal error');
+        await new Promise(r => setTimeout(r, 300));
+
+        const rec3 = RecoveryRec.instances.at(-1);
+        assert.notEqual(rec3, rec2, 'transient audio-capture schedules clean retry recognition');
+        const turn2 = [{ transcript: 'turn two working.', confidence: 0.95 }];
+        turn2.isFinal = true;
+        rec3.onresult?.({ resultIndex: 0, results: [turn2] });
+        await new Promise(r => setTimeout(r, 90));
+
+        // 4. Synchronous InvalidStateError on start() retries cleanly before Turn 3
+        ctrl.setProcessing(true);
+        fakeSpeaking = true;
+        ctrl.pauseForSpeech?.();
+        fakeSpeaking = false;
+        ctrl.setProcessing(false);
+        throwOnNextStart = true;
+        assert.equal(ctrl.resumeListening(), true, 'resumeListening handles start throw via retry');
+        await new Promise(r => setTimeout(r, 240));
+        const rec4 = RecoveryRec.instances.at(-1);
+        const turn3 = [{ transcript: 'turn three recovered.', confidence: 0.95 }];
+        turn3.isFinal = true;
+        rec4.onresult?.({ resultIndex: 0, results: [turn3] });
+        await new Promise(r => setTimeout(r, 90));
+
+        assert.deepEqual(
+            submitted.map(s => s.text.toLowerCase()),
+            ['turn one hello.', 'turn two working.', 'turn three recovered.'],
+            'all 3 Converse turns submit smoothly across audio-capture & InvalidStateError recovery'
+        );
+        ctrl.stop({ disableConverse: true, cancelled: true });
+    } finally {
+        if (prevMediaRecorder !== undefined) globalThis.MediaRecorder = prevMediaRecorder;
+        if (prevSpeechActive !== undefined) globalThis.isConverseSpeechActive = prevSpeechActive;
+        else delete globalThis.isConverseSpeechActive;
+    }
+});

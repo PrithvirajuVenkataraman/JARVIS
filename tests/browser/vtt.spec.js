@@ -530,3 +530,171 @@ test('primary action button morphs between Converse and Send on typing and runs 
     await expect(sendBtn).toHaveAttribute('aria-label', 'Use Voice mode');
     await expect(sendBtn).toHaveAttribute('aria-pressed', 'false');
 });
+
+test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and completes Turn 2', async ({ page }) => {
+    const sendBtn = page.locator('#send-message-btn');
+    await sendBtn.click();
+    await expect(sendBtn).toHaveClass(/is-converse-active/);
+
+    // First turn uses a silently hung TTS (never fires onstart/onend; speaking remains false)
+    await page.evaluate(() => {
+        window.__ttsCalls = 0;
+        if (window.speechSynthesis) {
+            window.speechSynthesis.speak = () => {
+                window.__ttsCalls += 1;
+                // Intentionally never fire onstart or onend to simulate blocked browser TTS
+            };
+        }
+    });
+
+    const req1Promise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+    await page.evaluate(() => {
+        window.__recognitions.at(-1).emit('first question with silent tts', true);
+    });
+    await req1Promise;
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect.poll(() => page.evaluate(() => window.__ttsCalls)).toBeGreaterThan(0);
+
+    // 1.8s onstart watchdog must auto-rearm Turn 2 cleanly (well under old 10s segment stall)
+    await expect.poll(async () => page.evaluate(() => {
+        const s = window.JarvisSpeechInput?.getState?.();
+        return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
+    }), { timeout: 4500 }).toBe(true);
+
+    // Now Turn 2 speech must submit and receive a normal response
+    const req2Promise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+    await page.evaluate(() => {
+        window.__recognitions.at(-1).emit('second turn after watchdog recovery', true);
+    });
+    const req2 = await req2Promise;
+    expect(req2.postDataJSON().voiceMode).toBe(true);
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await sendBtn.click();
+});
+
+test('live web search renders animated circular source logos continuously and holds T-1s after text starts before expanding', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input?.url || '');
+            if (url.endsWith('/api/chat-groq') && String(init?.method || 'GET').toUpperCase() === 'POST') {
+                const enc = new TextEncoder();
+                const stream = new ReadableStream({
+                    async start(controller) {
+                        const sendEvent = (event, data) => {
+                            controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+                        };
+                        sendEvent('meta', { provider: 'groq', modelUsed: 'test-model' });
+                        sendEvent('status', { state: 'SEARCHING', label: 'SEARCHING' });
+                        await new Promise(r => setTimeout(r, 150));
+                        sendEvent('sources', {
+                            sources: [
+                                { id: 1, domain: 'example.com', title: 'Example Reference One', url: 'https://example.com/1' },
+                                { id: 2, domain: 'wikipedia.org', title: 'Wikipedia Article Two', url: 'https://en.wikipedia.org/wiki/Test' },
+                                { id: 3, domain: 'mozilla.org', title: 'MDN Docs Three', url: 'https://developer.mozilla.org/en-US/' }
+                            ]
+                        });
+                        await new Promise(r => setTimeout(r, 250));
+                        sendEvent('delta', { text: 'Live search answer begins streaming smoothly. ' });
+                        await new Promise(r => setTimeout(r, 1450));
+                        sendEvent('delta', { text: 'Expanded cards should now be visible.' });
+                        sendEvent('done', {
+                            response: 'Live search answer begins streaming smoothly. Expanded cards should now be visible.',
+                            sources: [
+                                { id: 1, domain: 'example.com', title: 'Example Reference One', url: 'https://example.com/1' },
+                                { id: 2, domain: 'wikipedia.org', title: 'Wikipedia Article Two', url: 'https://en.wikipedia.org/wiki/Test' },
+                                { id: 3, domain: 'mozilla.org', title: 'MDN Docs Three', url: 'https://developer.mozilla.org/en-US/' }
+                            ]
+                        });
+                        controller.close();
+                    }
+                });
+                return new Response(stream, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' }
+                });
+            }
+            return origFetch(input, init);
+        };
+    });
+
+    await page.locator('#text-input').fill('Explain JavaScript async generators');
+    await page.locator('#text-input').press('Enter');
+
+    // Stage 1: Animated circular logos strip renders immediately without expanded source text cards
+    const logosStrip = page.locator('.research-source-logos-strip.is-animating').first();
+    await expect(logosStrip).toBeVisible();
+    await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
+    await expect(page.locator('.research-source-logo-orb').first()).toBeVisible();
+    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoWave');
+    await expect(page.locator('.research-source-card')).toHaveCount(0);
+
+    // Stage 2: Once sources + first text token arrive, logos-only strip stays active during ~1s (T-1s) hold
+    await expect(page.locator('.assistant-message-text').first()).toContainText('Live search answer begins');
+    await expect(page.locator('.research-source-logos-strip.is-animating').first()).toBeVisible();
+    await expect(page.locator('.research-source-card')).toHaveCount(0);
+
+    // Stage 3: After the 1000ms (T-1s) hold, full clickable source pills replace logos-only strip
+    await expect(page.locator('.research-source-card')).toHaveCount(3, { timeout: 3000 });
+    await expect(page.locator('.research-source-logos-strip')).toHaveCount(0);
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+});
+
+test('bounded live research renders animated circular source logos through SEARCHING and holds T-1s before expanding', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input?.url || '');
+            if (url.endsWith('/api/search') && String(init?.method || 'GET').toUpperCase() === 'POST') {
+                const enc = new TextEncoder();
+                const sources = [
+                    { id: 1, domain: 'example.com', title: 'Caching Standard Spec', url: 'https://example.com/cache' },
+                    { id: 2, domain: 'web.dev', title: 'HTTP Caching Guide', url: 'https://web.dev/http-cache' }
+                ];
+                const stream = new ReadableStream({
+                    async start(controller) {
+                        const sendEvent = (event, data) => {
+                            controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+                        };
+                        sendEvent('status', { state: 'SEARCHING', message: 'Searching web sources...' });
+                        await new Promise(r => setTimeout(r, 150));
+                        sendEvent('sources', { sources, provenance: 'web_grounded' });
+                        await new Promise(r => setTimeout(r, 250));
+                        sendEvent('token', { delta: 'Bounded research synthesis ' });
+                        await new Promise(r => setTimeout(r, 1450));
+                        sendEvent('token', { delta: 'with verified sources.' });
+                        sendEvent('done', {
+                            content: 'Bounded research synthesis with verified sources [1][2].',
+                            sources,
+                            provenance: 'web_grounded',
+                            answerStatus: 'complete',
+                            verified: true
+                        });
+                        controller.close();
+                    }
+                });
+                return new Response(stream, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' }
+                });
+            }
+            return origFetch(input, init);
+        };
+    });
+
+    await page.evaluate(() => window.setWebSearchMode?.('force'));
+    await page.locator('#text-input').fill('What is the current weather in Tokyo');
+    await page.locator('#text-input').press('Enter');
+
+    await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
+    await expect(page.locator('.research-source-logos-strip.is-animating').first()).toBeVisible();
+    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoWave');
+    await expect(page.locator('.research-source-card')).toHaveCount(0);
+
+    // Wait for expanded clickable source pills after T-1s hold + completion
+    await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 5000 });
+    await expect(page.locator('.research-source-logos-strip')).toHaveCount(0);
+    await expect(page.locator('.assistant-message-text').first()).toContainText('Bounded research synthesis');
+});

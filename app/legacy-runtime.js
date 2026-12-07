@@ -4668,8 +4668,10 @@ async function streamChatCompletion(payload, options = {}) {
             showThinkingIndicator(label);
             if (nextState === 'SEARCHING') {
                 const id = ensureStreamMessage();
+                if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
+                if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(id);
                 if (typeof renderResearchSourcesBar === 'function') {
-                    renderResearchSourcesBar(id, [], true);
+                    renderResearchSourcesBar(id, Array.isArray(options?.sources) ? options.sources : [], true, { logosOnly: true });
                 }
             }
             return;
@@ -4680,8 +4682,10 @@ async function streamChatCompletion(payload, options = {}) {
             if (sourcesList.length > 0) {
                 options.sources = sourcesList;
                 const id = ensureStreamMessage();
+                if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
+                if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(id);
                 if (typeof renderResearchSourcesBar === 'function') {
-                    renderResearchSourcesBar(id, sourcesList, false);
+                    renderResearchSourcesBar(id, sourcesList, false, { logosOnly: true });
                 }
             }
             return;
@@ -4740,6 +4744,9 @@ async function streamChatCompletion(payload, options = {}) {
                 });
             }
             const id = ensureStreamMessage();
+            if (Array.isArray(options?.sources) && options.sources.length > 0 && typeof scheduleResearchSourcesExpand === 'function') {
+                scheduleResearchSourcesExpand(id, options.sources, 1000, () => !donePayload && !signal?.aborted);
+            }
             const pendingEntity = pendingEntityPayload;
             updateStreamingAssistantMessage(id, accumulated, {
                 userMessage,
@@ -4764,6 +4771,8 @@ async function streamChatCompletion(payload, options = {}) {
             firstDeltaLogged = false;
             tokenChunkCount = 0;
             const id = ensureStreamMessage();
+            if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
+            if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(id);
             updateStreamingAssistantMessage(id, '', {
                 userMessage,
                 streaming: true,
@@ -4798,8 +4807,10 @@ async function streamChatCompletion(payload, options = {}) {
             const finalSources = Array.isArray(donePayload.sources) && donePayload.sources.length > 0
                 ? donePayload.sources
                 : (Array.isArray(options?.sources) ? options.sources : []);
+            if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
+            if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.add(id);
             if (typeof renderResearchSourcesBar === 'function') {
-                renderResearchSourcesBar(id, finalSources, false);
+                renderResearchSourcesBar(id, finalSources, false, { logosOnly: false });
             }
             const totalStreamDuration = (performance.now() - (firstTokenAt || streamStartedAt)) / 1000;
             const tps = totalStreamDuration > 0 && tokenChunkCount > 0
@@ -4874,6 +4885,11 @@ async function streamChatCompletion(payload, options = {}) {
             stopConverseSpeech(completionStatus);
         }
         const id = ensureStreamMessage();
+        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
+        if (Array.isArray(options?.sources) && options.sources.length > 0 && typeof renderResearchSourcesBar === 'function') {
+            if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.add(id);
+            renderResearchSourcesBar(id, options.sources, false, { logosOnly: false });
+        }
         updateStreamingAssistantMessage(id, accumulated, {
             userMessage, streaming: false, canonical: true, completionStatus,
             thought: accumulatedThought || undefined,
@@ -12261,6 +12277,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }
 
             streamingConverseSpeech.isPlaying = true;
+            window.JarvisSpeechInput?.pauseForSpeech?.();
             window.JarvisInteractionState?.transition?.('SPEAKING');
             window.JarvisInteractionState?.touch?.();
             setConverseUiState('speaking', 'streaming_segment');
@@ -12270,9 +12287,12 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             activeConverseUtterances.add(utterance);
 
             let segmentDone = false;
+            let utteranceStarted = false;
+            let startWatchdog = null;
             const segmentWatchdog = setTimeout(() => {
                 if (segmentDone) return;
                 segmentDone = true;
+                if (startWatchdog) clearTimeout(startWatchdog);
                 activeConverseUtterances.delete(utterance);
                 if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                 streamingConverseSpeech.spokenSegments.push(nextSegment);
@@ -12280,9 +12300,34 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 processStreamingSpeechQueue();
             }, 10000);
 
+            startWatchdog = setTimeout(() => {
+                if (segmentDone || utteranceStarted) return;
+                if (window.speechSynthesis?.speaking) {
+                    utteranceStarted = true;
+                    return;
+                }
+                segmentDone = true;
+                clearTimeout(segmentWatchdog);
+                activeConverseUtterances.delete(utterance);
+                if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
+                try { window.speechSynthesis?.cancel?.(); } catch (_) {}
+                streamingConverseSpeech.isPlaying = false;
+                if (streamingConverseSpeech.completed) {
+                    streamingConverseSpeech.queue = [];
+                    streamingConverseSpeech.rawBuffer = '';
+                }
+                processStreamingSpeechQueue();
+            }, 1800);
+
+            utterance.onstart = () => {
+                utteranceStarted = true;
+                if (startWatchdog) clearTimeout(startWatchdog);
+            };
+
             utterance.onend = () => {
                 if (segmentDone) return;
                 segmentDone = true;
+                if (startWatchdog) clearTimeout(startWatchdog);
                 clearTimeout(segmentWatchdog);
                 activeConverseUtterances.delete(utterance);
                 if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
@@ -12294,6 +12339,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             utterance.onerror = () => {
                 if (segmentDone) return;
                 segmentDone = true;
+                if (startWatchdog) clearTimeout(startWatchdog);
                 clearTimeout(segmentWatchdog);
                 activeConverseUtterances.delete(utterance);
                 if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
@@ -12328,6 +12374,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             } catch (err) {
                 if (segmentDone) return;
                 segmentDone = true;
+                if (startWatchdog) clearTimeout(startWatchdog);
                 clearTimeout(segmentWatchdog);
                 activeConverseUtterances.delete(utterance);
                 streamingConverseSpeech.isPlaying = false;
@@ -12405,17 +12452,40 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 activeConverseUtterances.add(utterance);
 
                 let segDone = false;
+                let segStarted = false;
+                let segStartWatchdog = null;
                 const segWatchdog = setTimeout(() => {
                     if (segDone) return;
                     segDone = true;
+                    if (segStartWatchdog) clearTimeout(segStartWatchdog);
                     activeConverseUtterances.delete(utterance);
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                     speakNextSegment();
                 }, 10000);
 
+                segStartWatchdog = setTimeout(() => {
+                    if (segDone || segStarted || speechRun.cancelled || activeConverseSpeechRun !== speechRun) return;
+                    if (window.speechSynthesis?.speaking) {
+                        segStarted = true;
+                        return;
+                    }
+                    segDone = true;
+                    clearTimeout(segWatchdog);
+                    activeConverseUtterances.delete(utterance);
+                    if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
+                    logLatencyTrace('speech_blocked', { stage: 'onstart_timeout', segment: speechRun.index });
+                    finishSpeechRun('speech_start_timeout');
+                }, 1800);
+
+                utterance.onstart = () => {
+                    segStarted = true;
+                    if (segStartWatchdog) clearTimeout(segStartWatchdog);
+                };
+
                 utterance.onend = () => {
                     if (segDone) return;
                     segDone = true;
+                    if (segStartWatchdog) clearTimeout(segStartWatchdog);
                     clearTimeout(segWatchdog);
                     activeConverseUtterances.delete(utterance);
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
@@ -12424,16 +12494,13 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 utterance.onerror = event => {
                     if (segDone) return;
                     segDone = true;
+                    if (segStartWatchdog) clearTimeout(segStartWatchdog);
                     clearTimeout(segWatchdog);
                     activeConverseUtterances.delete(utterance);
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                     if (speechRun.cancelled) return;
-                    activeConverseSpeechRun = null;
-                    setConverseUiState('listening', `speech_blocked:${String(event?.error || 'unknown')}`);
                     logLatencyTrace('speech_blocked', { stage: 'synthesis', error: String(event?.error || 'unknown') });
-                    const continueConverse = window.JarvisSpeechInput?.getState?.().converseEnabled === true;
-                    window.JarvisInteractionState?.transition?.(continueConverse ? 'LISTENING' : 'IDLE');
-                    window.JarvisSpeechInput?.resumeListening?.();
+                    finishSpeechRun(`speech_blocked:${String(event?.error || 'unknown')}`);
                     showConverseSpeechUnlockPrompt();
                 };
                 try {
@@ -12446,12 +12513,14 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 } catch (err) {
                     if (segDone) return;
                     segDone = true;
+                    if (segStartWatchdog) clearTimeout(segStartWatchdog);
                     clearTimeout(segWatchdog);
                     activeConverseUtterances.delete(utterance);
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                     speakNextSegment();
                 }
             };
+            window.JarvisSpeechInput?.pauseForSpeech?.();
             setConverseUiState('speaking', 'speech_start');
             window.JarvisInteractionState?.transition?.('SPEAKING');
             logLatencyTrace('speech_start', { source: 'converse', chars: spokenText.length, segments: segments.length });
@@ -12982,7 +13051,33 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             `;
         }
 
-        function renderResearchSourcesBar(messageId, sources = [], isSearching = false) {
+        const activeSourceExpandTimers = new Map();
+        const expandedResearchSourceIds = new Set();
+
+        function cancelResearchSourcesExpand(messageId) {
+            const key = String(messageId || '').trim();
+            if (!key) return;
+            const timer = activeSourceExpandTimers.get(key);
+            if (timer) {
+                clearTimeout(timer);
+                activeSourceExpandTimers.delete(key);
+            }
+        }
+
+        function scheduleResearchSourcesExpand(messageId, sources = [], delayMs = 1000, guardFn = null) {
+            const key = String(messageId || '').trim();
+            if (!key || !Array.isArray(sources) || sources.length === 0) return;
+            if (expandedResearchSourceIds.has(key) || activeSourceExpandTimers.has(key)) return;
+            const timer = setTimeout(() => {
+                activeSourceExpandTimers.delete(key);
+                if (typeof guardFn === 'function' && !guardFn()) return;
+                expandedResearchSourceIds.add(key);
+                renderResearchSourcesBar(key, sources, false, { logosOnly: false });
+            }, Math.max(0, Number(delayMs) || 1000));
+            activeSourceExpandTimers.set(key, timer);
+        }
+
+        function renderResearchSourcesBar(messageId, sources = [], isSearching = false, renderOptions = {}) {
             const row = findAssistantMessageRow(messageId);
             if (!row) return;
             const bubble = row.querySelector('.chat-bubble-assistant') || row.querySelector('.min-w-0');
@@ -12993,6 +13088,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (existingLegacy) existingLegacy.remove();
 
             if (!isSearching && (!Array.isArray(sources) || sources.length === 0)) {
+                cancelResearchSourcesExpand(messageId);
+                expandedResearchSourceIds.delete(String(messageId || '').trim());
                 if (bar) bar.remove();
                 return;
             }
@@ -13013,23 +13110,55 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 }
             }
 
-            if (isSearching && (!Array.isArray(sources) || sources.length === 0)) {
+            const logosOnly = Boolean(renderOptions?.logosOnly || isSearching);
+            const hasSources = Array.isArray(sources) && sources.length > 0;
+
+            if (logosOnly && !hasSources) {
+                bar.classList.add('is-logos-only');
                 bar.innerHTML = `
                     <div class="research-status-header">
                         <span class="research-status-pulse"></span>
                         <span>Searching live sources...</span>
                     </div>
-                    <div class="research-sources-carousel">
-                        ${Array.from({ length: 4 }).map(() => `
-                            <div class="research-source-card-shimmer">
-                                <div style="display:flex;align-items:center;gap:6px;">
-                                    <div class="research-shimmer-line" style="width:14px;height:14px;border-radius:3px;"></div>
-                                    <div class="research-shimmer-line" style="width:72px;height:10px;"></div>
-                                </div>
-                                <div class="research-shimmer-line" style="width:100%;height:11px;"></div>
-                                <div class="research-shimmer-line" style="width:75%;height:11px;"></div>
-                            </div>
+                    <div class="research-source-logos-strip is-animating" role="list" aria-label="Searching source logos">
+                        ${Array.from({ length: 5 }).map((_, i) => `
+                            <span class="research-source-logo-orb is-placeholder" style="--logo-index:${i}" role="listitem" aria-hidden="true"></span>
                         `).join('')}
+                    </div>
+                `;
+                return;
+            }
+
+            if (logosOnly && hasSources) {
+                const maxLogoOrbs = 8;
+                const overflowLogoCount = Math.max(0, sources.length - maxLogoOrbs);
+                bar.classList.add('is-logos-only');
+                bar.innerHTML = `
+                    <div class="research-status-header">
+                        <span class="research-status-pulse"></span>
+                        <span>Reading ${sources.length} source${sources.length === 1 ? '' : 's'}...</span>
+                    </div>
+                    <div class="research-source-logos-strip is-animating" role="list" aria-label="Consulted source logos">
+                        ${sources.slice(0, maxLogoOrbs).map((s, i) => {
+                            const sourceId = Number.isInteger(s.id) ? s.id : i + 1;
+                            let rawDomain = s.domain || '';
+                            if (!rawDomain && s.url) {
+                                try { rawDomain = new URL(s.url).hostname.replace(/^www\./i, ''); } catch { rawDomain = 'web'; }
+                            }
+                            const domain = escapeHtml(rawDomain || 'web');
+                            const title = escapeHtml(s.title || domain);
+                            const favicon = escapeHtml(s.favicon || `/api/favicon?domain=${encodeURIComponent(rawDomain || 'web')}`);
+                            const url = escapeHtml(s.url || '#');
+                            const fallbackSvg = globalThis.JarvisMarkdownRenderer?.getDomainMonogramSvg ? globalThis.JarvisMarkdownRenderer.getDomainMonogramSvg(rawDomain || 'web') : '';
+                            return `
+                                <a href="${url}" target="_blank" rel="noopener noreferrer" class="research-source-logo-orb" style="--logo-index:${i}" data-source-id="${sourceId}" title="${domain}: ${title}" role="listitem">
+                                    <img class="research-source-logo-img" src="${favicon}" alt="${domain}" loading="lazy" ${window.JarvisTrustedUI.bindUiEvent("error", function(event) { this.onerror=null;this.src=(String(fallbackSvg)); })} />
+                                </a>
+                            `;
+                        }).join('')}
+                        ${overflowLogoCount > 0 ? `
+                            <span class="research-source-logo-orb research-source-logo-overflow" style="--logo-index:${maxLogoOrbs}" role="listitem" title="${overflowLogoCount} more sources">+${overflowLogoCount}</span>
+                        ` : ''}
                     </div>
                 `;
                 return;
@@ -13037,6 +13166,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
 
             const maxVisible = 8;
             const overflowCount = Math.max(0, sources.length - maxVisible);
+            bar.classList.remove('is-logos-only');
             bar.innerHTML = `
                 <div class="research-status-header">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
@@ -13046,7 +13176,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     </svg>
                     <span>${sources.length} Source${sources.length === 1 ? '' : 's'} Consulted</span>
                 </div>
-                <div class="research-sources-carousel">
+                <div class="research-sources-carousel is-expanding">
                     ${sources.map((s, i) => {
                         const sourceId = Number.isInteger(s.id) ? s.id : i + 1;
                         let rawDomain = s.domain || '';
@@ -21948,6 +22078,13 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     if (state === 'SEARCHING') {
                         window.JarvisInteractionState?.transition?.('SEARCHING', { metadata: { query, turnId: controller.turnId } });
                         showThinkingIndicator('SEARCHING');
+                        const row = getRow();
+                        if (row) row.style.display = '';
+                        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
+                        if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(assistantMessageId);
+                        if (typeof renderResearchSourcesBar === 'function') {
+                            renderResearchSourcesBar(assistantMessageId, Array.isArray(controller.sources) ? controller.sources : [], true, { logosOnly: true });
+                        }
                         const label = document.querySelector('#chat-thinking-indicator .thinking-timer');
                         if (label && meta?.message) label.textContent = meta.message; updateThinkingSearchTrace(meta);
                     } else if (state === 'SOURCE_GROUNDED_SYNTHESIS') {
@@ -21958,21 +22095,22 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 },
                 onSourcesValidated: ({ sources, provenance }) => {
                     if (!isCurrentResearch() || controller.isTerminal) return;
-                    // Keep SEARCHING indicator visible and active until first token arrives.
-                    // Keep the empty assistant row hidden so no empty blinking box is shown before synthesis,
-                    // BUT preserve row visibility if an entity header is already mounted so it does not flicker or disappear!
                     const row = getRow();
+                    const validatedList = Array.isArray(sources) ? sources : [];
                     if (row) {
                         const hasMountedContent = Boolean(
+                            validatedList.length > 0 ||
+                            row.querySelector('.research-dossier-bar') ||
                             row.querySelector('.chat-entity-visual-container') ||
                             controller.entity ||
                             controller.streamedText
                         );
-                        if (!hasMountedContent) {
-                            row.style.display = 'none';
-                        } else {
-                            row.style.display = '';
-                        }
+                        row.style.display = hasMountedContent ? '' : 'none';
+                    }
+                    if (validatedList.length > 0 && typeof renderResearchSourcesBar === 'function') {
+                        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
+                        if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(assistantMessageId);
+                        renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: true });
                     }
                     showThinkingIndicator('SEARCHING');
                 },
@@ -21981,6 +22119,9 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     const row = getRow();
                     if (row && row.style.display === 'none') {
                         row.style.display = '';
+                    }
+                    if (Array.isArray(controller.sources) && controller.sources.length > 0 && typeof scheduleResearchSourcesExpand === 'function') {
+                        scheduleResearchSourcesExpand(assistantMessageId, controller.sources, 1000, () => isCurrentResearch() && !controller.isTerminal);
                     }
                     // Tokens are provisional. Keep the previous answer visible until canonical completion.
                     const label = document.querySelector('#chat-thinking-indicator .thinking-timer');
@@ -22011,12 +22152,16 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         }
                     }
 
+                    if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
+                    if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.add(assistantMessageId);
                     if (row) {
                         row.style.display = '';
                         if (!isVerified) {
                             row.dataset.boundedResearchTerminal = 'true';
                         }
-                        if (hasSources && window.JarvisLiveResearch?.renderOrUpdateSourcesCarousel) {
+                        if (hasSources && typeof renderResearchSourcesBar === 'function') {
+                            renderResearchSourcesBar(assistantMessageId, sources, false, { logosOnly: false });
+                        } else if (hasSources && window.JarvisLiveResearch?.renderOrUpdateSourcesCarousel) {
                             window.JarvisLiveResearch.renderOrUpdateSourcesCarousel(row, sources);
                         }
                         if (entity && window.JarvisLiveResearch?.renderOrUpdateVisualEntityHeader) {
@@ -22115,6 +22260,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 resolve(await pendingFallbackPromise);
                 return;
             }
+            if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
             if (result?.aborted && isCurrentResearch()) {
                 const currentRow = getRow();
                 if (!controller.streamedText?.trim() && !(controller.sources?.length)) {

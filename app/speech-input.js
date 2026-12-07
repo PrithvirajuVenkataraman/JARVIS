@@ -738,6 +738,7 @@ export function createSpeechInputController(options = {}) {
         },
         setProcessing: value => current().setProcessing(value),
         prepareSubmit: () => converseActive ? Promise.resolve(true) : dictation.prepareSubmit(),
+        pauseForSpeech: () => converseActive ? converse.pauseForSpeech?.() : false,
         resumeListening: opts => converseActive ? converse.resumeListening(opts) : false,
         _callbacks: { onInterim: options.onInterim || (() => {}), onFinal: options.onFinal || (() => {}), onState: options.onState || (() => {}), onError: options.onError || (() => {}) }
     };
@@ -776,6 +777,7 @@ function createLegacyConverseController(options = {}) {
     let explicitlyStopped = false;
     let converseMuted = false;
     let consecutiveAbortErrors = 0;
+    let startThrowRetries = 0;
     let quickEndCount = 0;
     let recognitionStartedAt = 0;
     let recognitionVersion = 0;
@@ -1031,24 +1033,33 @@ function createLegacyConverseController(options = {}) {
                 }
             };
 
+            r.onstart = () => {
+                if (version !== recognitionVersion) return;
+                consecutiveAbortErrors = 0;
+                startThrowRetries = 0;
+            };
+
             r.onerror = event => {
                 if (explicitlyStopped || processing || converseMuted || version !== recognitionVersion) return;
                 if (event.error === 'no-speech') return;
-                if (['not-allowed', 'audio-capture'].includes(event.error)) {
+                if (event.error === 'not-allowed') {
                     stop({ disableConverse: true, cancelled: true });
                     callbacks.onError(ERROR_MESSAGES[event.error]);
                     return;
                 }
-                if (converseEnabled && (event.error === 'aborted' || (event.error === 'audio-capture' && (Date.now() - lastResumeAt) < 2000))) {
+                const withinResumeWindow = (Date.now() - lastResumeAt) < 3000;
+                if (converseEnabled && (event.error === 'aborted' || (event.error === 'audio-capture' && (withinResumeWindow || consecutiveAbortErrors < 2)))) {
                     consecutiveAbortErrors++;
-                    const retryBudget = (Date.now() - lastResumeAt) < 2000 ? 3 : 2;
+                    const retryBudget = withinResumeWindow ? 3 : 2;
                     if (consecutiveAbortErrors < retryBudget && !globalThis.isConverseSpeechActive?.()) {
+                        if (browserRecognition === r) browserRecognition = null;
                         if (restartTimer) clearTimeout(restartTimer);
                         restartTimer = setTimeout(() => {
                             if (!explicitlyStopped && !converseMuted && converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
                                 startBrowserRecognition();
                             }
                         }, 240 * consecutiveAbortErrors);
+                        emitState();
                         return;
                     }
                 }
@@ -1061,6 +1072,11 @@ function createLegacyConverseController(options = {}) {
                     browserRecognition = null;
                     try { r.abort?.(); } catch (_) {}
                     void whisperRecorder.start(language);
+                    return;
+                }
+                if (event.error === 'audio-capture') {
+                    stop({ disableConverse: true, cancelled: true });
+                    callbacks.onError(ERROR_MESSAGES[event.error]);
                     return;
                 }
                 const msg = ERROR_MESSAGES[event.error] || `Recognition error: ${event.error}`;
@@ -1081,9 +1097,9 @@ function createLegacyConverseController(options = {}) {
                     const elapsed = recognitionStartedAt ? (Date.now() - recognitionStartedAt) : 1000;
                     const hasSpokenInSession = Boolean((accumulatedTranscript || lastLiveCandidate || '').trim());
                     quickEndCount = (!hasSpokenInSession && elapsed < 400) ? (quickEndCount + 1) : 0;
+                    if (browserRecognition === r) browserRecognition = null;
                     if (quickEndCount >= 4) {
                         quickEndCount = 0;
-                        browserRecognition = null;
                         if (whisperRecorder.isSupported() && !fallbackMode) {
                             fallbackMode = true;
                             void whisperRecorder.start(language);
@@ -1100,10 +1116,11 @@ function createLegacyConverseController(options = {}) {
                             startBrowserRecognition();
                         }
                     }, 150);
+                    emitState();
                 } else {
+                    if (browserRecognition === r) browserRecognition = null;
                     if (mode === 'dictation') {
                         mode = 'idle';
-                        browserRecognition = null;
                     }
                     emitState();
                 }
@@ -1141,6 +1158,17 @@ function createLegacyConverseController(options = {}) {
                     return;
                 }
                 browserRecognition = null;
+                if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.() && startThrowRetries < 2) {
+                    startThrowRetries++;
+                    if (restartTimer) clearTimeout(restartTimer);
+                    restartTimer = setTimeout(() => {
+                        if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
+                            startBrowserRecognition();
+                        }
+                    }, 180 * startThrowRetries);
+                    emitState();
+                    return;
+                }
                 if (whisperRecorder.isSupported() && !fallbackMode) {
                     fallbackMode = true;
                     whisperRecorder.start(language);
@@ -1361,6 +1389,30 @@ function createLegacyConverseController(options = {}) {
         emitState();
     }
 
+    function pauseForSpeech() {
+        if (!converseEnabled || explicitlyStopped) return false;
+        if (restartTimer) {
+            clearTimeout(restartTimer);
+            restartTimer = null;
+        }
+        if (adaptiveTurnTimer) {
+            clearTimeout(adaptiveTurnTimer);
+            adaptiveTurnTimer = null;
+        }
+        recognitionVersion++;
+        whisperRecorder.stop({ keepStream: true });
+        if (browserRecognition) {
+            const rec = browserRecognition;
+            browserRecognition = null;
+            rec.onresult = null;
+            rec.onerror = null;
+            rec.onend = null;
+            try { rec.stop(); } catch (_) {}
+        }
+        emitState();
+        return true;
+    }
+
     function resumeListening(resumeOptions = {}) {
         if (!converseEnabled) return false;
         if (resumeOptions?.unmute) {
@@ -1371,6 +1423,7 @@ function createLegacyConverseController(options = {}) {
         converseTurnEpoch++;
         quickEndCount = 0;
         consecutiveAbortErrors = 0;
+        startThrowRetries = 0;
         lastEmittedFinal = '';
         lastEmittedAt = 0;
         lastResumeAt = Date.now();
@@ -1517,6 +1570,7 @@ function createLegacyConverseController(options = {}) {
         toggleDictation,
         toggleConverse,
         setProcessing,
+        pauseForSpeech,
         resumeListening,
         stop,
         _callbacks: callbacks
