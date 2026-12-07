@@ -116,7 +116,7 @@ JARVIS operates under a strict **Zero-Hardcoding Guarantee**:
 ## 4. Grounded Synthesis & Fail-Closed Guardrails
 
 1. **Constrained Prompting**:
-   The synthesis pipeline (`api/_lib/research-model.js`) prioritizes Groq (`openai/gpt-oss-120b` → `qwen/qwen3.8-27b` → `openai/gpt-oss-20b`) with automatic failover to Google Gemini (`gemini-3.5-flash-lite` → `gemini-3.6-flash` → `gemini-3.8-flash`) unless a Gemini model is explicitly selected. `/api/search` also exposes standard **MCP JSON-RPC 2.0** (`tools/list`, `tools/call`) for `web_search`, `web_fetch`, and `datetime_context`.
+   The synthesis pipeline (`api/_lib/research-model.js`) prioritizes Groq (`openai/gpt-oss-120b` → `qwen/qwen3.8-27b` → `openai/gpt-oss-20b`) with automatic failover to Google Gemini (`gemini-3.5-flash-lite` → `gemini-3.6-flash` → `gemini-3.8-flash`) unless a Gemini model is explicitly selected. `/api/search` also exposes standard **MCP JSON-RPC 2.0** (`tools/list`, `tools/call`) backed by `api/_lib/mcp-tools.js` (`web_search`, `web_fetch`, place-aware `datetime_context`, remote `context7_docs` & `deepwiki_ask`, and free `dictionary_lookup`, `currency_fx`, `package_registry_lookup`, and `science_literature_lookup`).
 2. **Clean Prose (No Raw In-Text Citations)**:
    The synthesis prompt forbids bracket citation tokens (e.g. `[1]`, `[2]`, `(Source 1)`). All facts are synthesized into fluent, natural language.
 3. **Clean Refusal on Insufficient Evidence**:

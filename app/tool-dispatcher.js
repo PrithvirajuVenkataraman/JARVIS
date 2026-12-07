@@ -265,6 +265,36 @@ export function executeSessionMemory(query = '', conversationHistory = [], attac
     };
 }
 
+async function dispatchRemoteMcpTool(toolName, args = {}) {
+    try {
+        const mcpRes = await fetch('/api/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: `mcp_${toolName}_${Date.now()}`,
+                method: 'tools/call',
+                params: { name: toolName, arguments: args }
+            })
+        }).then(r => r.json()).catch(e => ({ isError: true, error: String(e?.message || e) }));
+        const resultObj = mcpRes?.result || mcpRes || {};
+        const contentText = resultObj?.content?.[0]?.text || '';
+        let parsed = contentText;
+        if (contentText && (contentText.startsWith('{') || contentText.startsWith('['))) {
+            try { parsed = JSON.parse(contentText); } catch { /* Keep raw text */ }
+        }
+        const isErr = Boolean(resultObj?.isError || mcpRes?.isError || mcpRes?.error || !contentText);
+        return {
+            tool: toolName,
+            success: !isErr,
+            output: resultObj?.structuredContent || parsed || mcpRes?.error || '',
+            sources: Array.isArray(resultObj?.sources) ? resultObj.sources : []
+        };
+    } catch (err) {
+        return { tool: toolName, success: false, output: String(err?.message || err), sources: [] };
+    }
+}
+
 /**
  * Main dispatcher to execute a tool by name with arguments.
  * @param {string} name
@@ -292,8 +322,24 @@ export async function dispatchToolCall(name, args = {}, context = {}) {
             return { tool: 'knowledge_lookup', success: llmRes.success, output: llmRes.success ? llmRes.response : llmRes.error };
         }
         case 'datetime_context': {
+            if (parsedArgs?.place || parsedArgs?.location) {
+                return await dispatchRemoteMcpTool('datetime_context', parsedArgs);
+            }
             const res = executeDatetimeContext(parsedArgs?.timezone, parsedArgs?.operation);
             return { tool: 'datetime_context', success: res.success, output: res.data };
+        }
+        case 'context7_docs':
+        case 'resolve-library-id':
+        case 'query-docs':
+        case 'deepwiki_ask':
+        case 'ask_wiki_question':
+        case 'read_wiki_structure':
+        case 'read_wiki_contents':
+        case 'dictionary_lookup':
+        case 'currency_fx':
+        case 'package_registry_lookup':
+        case 'science_literature_lookup': {
+            return await dispatchRemoteMcpTool(name, parsedArgs);
         }
         case 'session_memory': {
             const res = executeSessionMemory(

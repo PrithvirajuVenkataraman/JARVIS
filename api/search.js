@@ -35,8 +35,9 @@ import { RESEARCH_LIMITS, researchTimeoutSignal } from '../app/search/research-c
 import { isPublicWebUrl } from './_lib/public-web-url.js';
 import { resolveEntityVisuals } from './_lib/visual-answer-engine.js';
 import { resolvePersonPhoto } from './_lib/person-photos.js';
+import { MCP_TOOL_DEFINITIONS, executeMcpToolCall } from './_lib/mcp-tools.js';
 import { isConceptualSoftwareQuery, buildOfficialDocumentationQuery, isGoogleNewsWrapper, preserveDiscoveryMetadata, buildPublisherRecoveryQuery, isMatchingPublisherArticle, isUnrelatedSoftwareIncident, buildComparisonSearchQueries, matchesComparisonAttribute } from './_lib/research-retrieval.js';
-export { classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt, crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, resolveEntityVisuals };
+export { MCP_TOOL_DEFINITIONS, classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt, crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, resolveEntityVisuals };
 
 const SERPER_SEARCH_URL = 'https://google.serper.dev/search';
 const WIKIPEDIA_SEARCH_URL = 'https://en.wikipedia.org/w/api.php';
@@ -345,53 +346,7 @@ const TOPIC_AUTHORITY_REGISTRY = Object.freeze({
     }
 });
 
-export const MCP_TOOL_DEFINITIONS = Object.freeze([
-    {
-        name: 'web_search',
-        description: 'Searches the live web for verified facts, up-to-date documentation, official policies, and fresh information.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                query: {
-                    type: 'string',
-                    description: 'The search query to look up on the live web.'
-                },
-                limit: {
-                    type: 'integer',
-                    description: 'Maximum number of verified results to return (1-20, default 8).'
-                }
-            },
-            required: ['query']
-        }
-    },
-    {
-        name: 'web_fetch',
-        description: 'Fetches and converts a web page or article into clean markdown text using web crawler extraction.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                url: {
-                    type: 'string',
-                    description: 'The target URL to fetch and convert to markdown.'
-                }
-            },
-            required: ['url']
-        }
-    },
-    {
-        name: 'datetime_context',
-        description: 'Returns the exact current UTC and local timezone date/time for freshness validation and calendar calculations.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                timezone: {
-                    type: 'string',
-                    description: 'Optional IANA timezone name (e.g., "UTC", "Asia/Kolkata", "America/New_York").'
-                }
-            }
-        }
-    }
-]);
+// MCP_TOOL_DEFINITIONS is imported from ./_lib/mcp-tools.js and re-exported below.
 
 export function getGroqApiKey() {
     const raw = String(process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || process.env.GROQ_KEY || '').trim();
@@ -795,18 +750,7 @@ async function handler(req, res) {
     if (req.body?.method === 'tools/call' || req.body?.action === 'mcp_call_tool' || req.body?.type === 'tools/call') {
         const toolName = String(req.body?.params?.name || req.body?.name || '').trim();
         const args = req.body?.params?.arguments || req.body?.args || req.body?.arguments || {};
-        if (toolName === 'datetime_context') {
-            const now = new Date();
-            const tz = String(args.timezone || 'UTC').trim() || 'UTC';
-            let formatted = now.toISOString();
-            try {
-                formatted = new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeStyle: 'long', timeZone: tz }).format(now);
-            } catch (_) {}
-            return mcpReply({
-                content: [{ type: 'text', text: JSON.stringify({ formatted, iso: now.toISOString(), timezone: tz, year: now.getUTCFullYear() }) }],
-                isError: false
-            });
-        }
+
         if (toolName === 'web_search') {
             const q = String(args.query || args.q || '').trim();
             const safety = inspectInputSafety(q, { channel: 'search' });
@@ -851,10 +795,26 @@ async function handler(req, res) {
                 isError: !textContent
             });
         }
-        return mcpReply({
-            content: [{ type: 'text', text: `Unknown tool: ${toolName}` }],
-            isError: true
-        }, 400);
+        const queryLikeText = String(args?.query || args?.question || args?.place || args?.location || args?.word || '').trim();
+        if (queryLikeText) {
+            const safety = inspectInputSafety(queryLikeText, { channel: 'search' });
+            if (!safety.safe) {
+                return mcpReply({
+                    content: [{ type: 'text', text: safety.refusalMessage }],
+                    guardrailBlocked: true,
+                    guardrailCategory: safety.category,
+                    isError: true
+                });
+            }
+        }
+        const delegated = await executeMcpToolCall(toolName, args, { signal: req.signal });
+        if (delegated.isError && String(delegated.content?.[0]?.text || '').startsWith('Unknown MCP tool:')) {
+            return mcpReply({
+                content: [{ type: 'text', text: `Unknown tool: ${toolName}` }],
+                isError: true
+            }, 400);
+        }
+        return mcpReply(delegated);
     }
 
     // ChatGPT-Style Streaming RAG endpoint

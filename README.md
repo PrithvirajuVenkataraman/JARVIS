@@ -65,7 +65,8 @@ Release checks require a passing `check`, production build, browser suite, and r
 - `app/capabilities.js`: diagnostics-driven feature visibility. Unavailable features are hidden from normal flows.
 - `app/local-vision-engine.js`, `app/vision-worker.js`: on-demand browser ONNX vision fallback (`@huggingface/transformers` captioning + image classification) and Canvas diagnostics when cloud vision quotas exhaust.
 - `app/features/`: settings (including Compliance, BYOK, Workspace Backup, and FAQ sub-view) and camera code loaded on demand. Attachments, document parsers, and image generation are also loaded on demand.
-- `app/tool-dispatcher.js`, `app/agent-orchestrator.js`: agentic tool loop and DAG orchestration bridged to `/api/search` over MCP JSON-RPC 2.0 (`web_search`, `web_fetch`, `datetime_context`).
+- `app/tool-dispatcher.js`, `app/agent-orchestrator.js`: agentic tool loop and DAG orchestration bridged to `/api/search` over MCP JSON-RPC 2.0 (`web_search`, `web_fetch`, `datetime_context`, `context7_docs`, `deepwiki_ask`, `dictionary_lookup`, `currency_fx`, `package_registry_lookup`, `science_literature_lookup`).
+- `api/_lib/mcp-tools.js`: Streamable HTTP remote MCP client (Context7 library docs, DeepWiki public repo architecture), place-aware dynamic timezone clock (`datetime_context`), and zero-key structured knowledge/science tools (Dictionary/Wiktionary, Frankfurter/OpenER FX, npm/PyPI registry metadata, CrossRef/PubMed/Wikipedia).
 - `app/code-runner.js`: isolated, explicitly requested JavaScript execution; code cannot access application storage.
 - `app/performance-metrics.js`: bounded local performance measurements without prompt, response, or credential collection.
 - `api/chat-groq.js`, `api/vision.js`, `api/search.js`: chat, image understanding, and research endpoints.

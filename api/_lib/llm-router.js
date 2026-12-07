@@ -9,6 +9,12 @@ export const REGISTERED_TOOLS = Object.freeze([
     'code_interpreter',
     'knowledge_lookup',
     'datetime_context',
+    'context7_docs',
+    'deepwiki_ask',
+    'dictionary_lookup',
+    'currency_fx',
+    'package_registry_lookup',
+    'science_literature_lookup',
     'session_memory',
     'document_qa',
     'vision_qa',
@@ -461,6 +467,7 @@ function buildRouterSystemPrompt() {
         '- Mark historicalAttribution=true for obscure claims about who took part in a past event or when a disputed attribution needs verification. Keep an unknown person unnamed in the query, entities and search terms. Set retrievalRequired=true and supply separate search queries for the reported attribution and archival or scholarly evidence. Preserve the event name and era. The need for evidence is independent of Web search availability. Common, well-established historical facts and overviews can be answered directly.',
         '- When images are attached, set visionLane ("math_diagram" for equations/geometry/plots, "fast_ocr_scene" for reading/text/scenes, "fine_grained_id" for identifying objects/species/flags/logos/landmarks).',
         '- When documents/attachments are present, set documentScope ("exhaustive" for summaries/comparisons/full reviews across files, "pinpoint" for targeted lookup).',
+        '- Specialized free MCP tools: pick "datetime_context" (and put city/country in slots.location and entities with type="place") when asked the current time, date, or timezone anywhere; pick "context7_docs" for programming library/SDK documentation and versioned code examples; pick "deepwiki_ask" for GitHub repository architecture/codebase Q&A (owner/repo); pick "dictionary_lookup" for definitions/etymology; pick "currency_fx" for currency conversion/exchange rates; pick "package_registry_lookup" for npm/PyPI package versions/metadata; pick "science_literature_lookup" for academic DOIs, PubMed biomedical papers, CrossRef citations, or scientific summaries.',
         'JSON schema (optional fields: historicalAttribution: true, clarificationOptions: [{"label":""}], interpretation: {"action":"corrected|assumption|select|reject|refine|answer|topic_change","candidateId":""}):',
         '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":""}'
     ].join('\n');

@@ -13,6 +13,7 @@ import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
+import { planAndRunMcpToolsForQuery } from './_lib/mcp-tools.js';
 import { isPublicWebUrl } from './_lib/public-web-url.js';
 import { computePrefixCacheFingerprint, getOrCreateGeminiCachedContent, invalidateGeminiCachedContent, isExplicitGeminiCacheEnabled } from './_lib/prompt-cache.js';
 import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, currentRequestCompletion, allowGenerationAttempts, allowAnswerContinuation, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates, noteCacheMetadata } from './_lib/request-lifecycle.js';
@@ -1208,15 +1209,24 @@ async function handler(req, res) {
                 if (isLlmRouterShadowEnabled()) {
                     console.info(JSON.stringify({ tag: 'ROUTER_SHADOW', requestId, ...compareRouterVsLegacy(llmRoute, legacyDecision), latencyMs: llmRoute.latencyMs }));
                 }
-                if (Array.isArray(llmRoute.requiredTools) && llmRoute.requiredTools.includes('datetime_context')) {
-                    const tz = String(req.body?.timeZone || 'UTC').trim() || 'UTC';
-                    let formattedNow = new Date().toISOString();
-                    try {
-                        formattedNow = new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeStyle: 'long', timeZone: tz }).format(new Date());
-                    } catch (_) {}
-                    const dtNote = `[Tool Observation - datetime_context (${tz})]: ${formattedNow}`;
-                    contextBlock = contextBlock ? `${contextBlock}\n\n${dtNote}` : dtNote;
-                }
+                // Handled below via unified planAndRunMcpToolsForQuery for both routed & fallback turns.
+            }
+            const mcpToolPlan = (!isInternalSummary && intent !== 'chat_title' && !hasRequestImages && !isAttachmentGrounding && !needsContextClarification)
+                ? await planAndRunMcpToolsForQuery({
+                    message: sanitizedMessage,
+                    routingMessage,
+                    llmRoute,
+                    timeZone: String(req.body?.timeZone || 'UTC').trim() || 'UTC',
+                    webMode: preferences?.webMode || req.body?.webMode || 'auto',
+                    signal: currentRequestSignal()
+                })
+                : { contextNote: '', sources: [], ragText: '', satisfiesQueryWithoutScrape: false, results: [] };
+            if (mcpToolPlan.contextNote) {
+                contextBlock = contextBlock ? `${contextBlock}\n\n${mcpToolPlan.contextNote}` : mcpToolPlan.contextNote;
+            }
+            if (mcpToolPlan.satisfiesQueryWithoutScrape && !hadForcedWebMode) {
+                routeDecision.strategy = 'direct';
+                routeDecision.webEligible = false;
             }
             routeDecision = {
                 ...routeDecision,
@@ -1255,7 +1265,7 @@ async function handler(req, res) {
                 grounded: isAttachmentGrounding || Boolean(images?.length),
                 internal: isInternalSummary,
                 referenceStatus: shouldResume || resolution?.action === 'topic_change' ? '' : reference?.status,
-                hybridLiveGrounded: hasPreloadedHybridEvidence,
+                hybridLiveGrounded: hasPreloadedHybridEvidence || Boolean(mcpToolPlan?.satisfiesQueryWithoutScrape),
                 precomputedRoute: llmRoute
             });
             if (evidencePolicy.hybrid) {
@@ -1356,9 +1366,9 @@ async function handler(req, res) {
                     tier: req.body?.tier || preferences?.tier,
                     forceReasoning: req.body?.forceReasoning === true || preferences?.forceReasoning === true,
                     selectedModel: preferences?.selectedModel || null,
-                    sources: Array.isArray(req.body?.sources) ? req.body.sources : (Array.isArray(grounding?.sources) ? grounding.sources : null),
-                    ragText: typeof req.body?.ragText === 'string' ? req.body.ragText : null,
-                    hybridLiveGrounded: Boolean(req.body?.hybridLiveGrounded || evidencePolicy?.hybrid),
+                    sources: Array.isArray(req.body?.sources) ? req.body.sources : (Array.isArray(grounding?.sources) ? grounding.sources : (mcpToolPlan?.sources?.length ? mcpToolPlan.sources : null)),
+                    ragText: typeof req.body?.ragText === 'string' ? req.body.ragText : (mcpToolPlan?.ragText || null),
+                    hybridLiveGrounded: Boolean(req.body?.hybridLiveGrounded || mcpToolPlan?.satisfiesQueryWithoutScrape || evidencePolicy?.hybrid),
                     liveSourcesEmpty: Boolean(req.body?.liveSourcesEmpty),
                     isContinuation: Boolean(request.value.isContinuation),
                     continuationPreviousText: request.value.continuationPreviousText || '',
@@ -1403,6 +1413,11 @@ async function handler(req, res) {
                 preloadedLiveRag = {
                     sources: grounding.sources,
                     ragText: grounding.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n')
+                };
+            } else if (Array.isArray(mcpToolPlan?.sources) && mcpToolPlan.sources.length > 0) {
+                preloadedLiveRag = {
+                    sources: mcpToolPlan.sources,
+                    ragText: mcpToolPlan.ragText || mcpToolPlan.contextNote || ''
                 };
             } else if (preferences?.webMode !== 'off' && (preferences?.isWebForced === true || (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding))) {
                 const searchStart = Date.now();
