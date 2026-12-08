@@ -353,3 +353,64 @@ test('Converse MediaRecorder fallback completes consecutive turns when AudioWork
     await sendBtn.click();
     await expect(sendBtn).not.toHaveClass(/is-converse-active/);
 });
+
+test('Converse voice cues reuse persistent AudioContext without creating secondary contexts and VAD config updates cleanly', async ({ page }) => {
+    await setupBrowserConverseFixture(page);
+
+    await page.evaluate(() => {
+        const OriginalAudioContext = window.AudioContext;
+        window.__appAudioCtxCreates = 0;
+        window.__appAudioCtxCloses = 0;
+        class TrackedAudioContext extends OriginalAudioContext {
+            constructor(...args) {
+                super(...args);
+                window.__appAudioCtxCreates += 1;
+            }
+            close(...args) {
+                window.__appAudioCtxCloses += 1;
+                return super.close(...args);
+            }
+        }
+        window.AudioContext = TrackedAudioContext;
+        window.webkitAudioContext = TrackedAudioContext;
+    });
+
+    const sendBtn = page.locator('#send-message-btn');
+    await sendBtn.click();
+    await expect.poll(() => page.evaluate(() => {
+        const s = window.JarvisSpeechInput?.getState?.();
+        return Boolean(s?.converseEnabled && s?.listening);
+    })).toBe(true);
+
+    // playVoiceCue('start') runs automatically when entering listening; explicit calls must also reuse the single active context.
+    await page.evaluate(() => {
+        window.playVoiceCue?.('start');
+        window.__vadUpdateResult = window.JarvisSpeechInput?.setConverseVadConfig?.({
+            endOfSpeechSilenceMs: 1200,
+            postTtsEchoSuppressionMs: 300
+        });
+    });
+
+    const duringState = await page.evaluate(() => ({
+        creates: window.__appAudioCtxCreates,
+        closes: window.__appAudioCtxCloses,
+        vad: window.__vadUpdateResult,
+        listening: window.JarvisSpeechInput?.getState?.()?.listening === true
+    }));
+    expect(duringState.creates).toBe(1);
+    expect(duringState.closes).toBe(0);
+    expect(duringState.vad).toMatchObject({
+        endOfSpeechSilenceMs: 1200,
+        postTtsEchoSuppressionMs: 300
+    });
+    expect(duringState.listening).toBe(true);
+
+    await sendBtn.click();
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.()?.converseEnabled === false)).toBe(true);
+    const afterState = await page.evaluate(() => ({
+        creates: window.__appAudioCtxCreates,
+        closes: window.__appAudioCtxCloses
+    }));
+    expect(afterState.creates).toBe(1);
+    expect(afterState.closes).toBe(1);
+});

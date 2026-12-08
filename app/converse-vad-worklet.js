@@ -85,7 +85,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                         ? Math.max(0, Math.round(suppressMs / FRAME_MS))
                         : 0;
                 }
-            } else if (msg.type === 'config') {
+            } else if (msg.type === 'config' || msg.type === 'configure') {
                 if (Number.isFinite(msg.preSpeechBufferMs)) {
                     this.preSpeechFramesCount = Math.max(1, Math.round(msg.preSpeechBufferMs / FRAME_MS));
                 }

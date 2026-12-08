@@ -908,7 +908,7 @@ export function installSpeechInputUI(options = {}) {
         Recognition,
         language: 'en-US',
         onSessionStart({ sessionId }) { dictationDraft.begin(sessionId, input.value); },
-        onCaptureStream(stream) { if (stream) { hasControllerStream = true; visualizer.start(stream); } else { stopWaveformMonitor(); } },
+        onCaptureStream(stream) { if (stream && !controller?.getState?.()?.converseEnabled) { hasControllerStream = true; visualizer.start(stream); } else { stopWaveformMonitor(); } },
         onCancel(ids) {
             const value = dictationDraft.discard(ids, input.value);
             if (value !== input.value) { input.value = value; notifyDraft(); }

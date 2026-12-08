@@ -678,7 +678,7 @@ export function createConverseAudioSession(options = {}) {
         if (pipelineMode === 'worklet' && workletNode) {
             try {
                 workletNode.port.postMessage({
-                    type: 'configure',
+                    type: 'config',
                     endOfSpeechSilenceMs: vadConfig.endOfSpeechSilenceMs,
                     postTtsEchoSuppressionMs: vadConfig.postTtsEchoSuppressionMs
                 });

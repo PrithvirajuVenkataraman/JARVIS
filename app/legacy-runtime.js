@@ -7608,16 +7608,19 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 return;
             }
 
-            unlockConverseSpeechFromGesture();
             updateLiveConverseOverlay('initializing');
 
             try {
                 const toggleFn = typeof window.JarvisSpeechInput?.toggleConverse === 'function' ? () => window.JarvisSpeechInput.toggleConverse() : window.toggleConverseMode;
                 if (typeof toggleFn === 'function') {
-                    const toggled = await toggleFn();
+                    const togglePromise = toggleFn();
+                    unlockConverseSpeechFromGesture();
+                    const toggled = await togglePromise;
                     if (toggled === false && window.JarvisSpeechInput && !window.JarvisSpeechInput.getState().supported) {
                         showTemporaryMessage('Voice input is unavailable on this device.');
                     }
+                } else {
+                    unlockConverseSpeechFromGesture();
                 }
             } catch (err) {
                 const errStr = String(err?.message || err || '').toLowerCase();
@@ -11818,9 +11821,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         function playVoiceCue(kind = 'start') {
             try {
                 if (getVoicePreferences().soundEffects === false) return;
-                const Ctx = window.AudioContext || window.webkitAudioContext;
-                if (!Ctx) return;
-                const ctx = new Ctx();
+                const ctx = window.JarvisSpeechInput?.getConverseAudioSession?.()?.getAudioContext?.();
+                if (!ctx || ctx.state !== 'running' || typeof ctx.createOscillator !== 'function') return;
                 const osc = ctx.createOscillator();
                 const gain = ctx.createGain();
                 osc.type = 'sine';
@@ -11831,7 +11833,10 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 gain.connect(ctx.destination);
                 osc.start();
                 osc.stop(ctx.currentTime + 0.1);
-                osc.onended = () => { try { ctx.close?.(); } catch (_) {} };
+                osc.onended = () => {
+                    try { osc.disconnect?.(); } catch (_) {}
+                    try { gain.disconnect?.(); } catch (_) {}
+                };
             } catch (_) {}
         }
 
@@ -12315,7 +12320,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 inThinking: false,
                 tagBuffer: ''
             };
-            setConverseUiState('speaking', 'stream_start');
         }
 
         function feedStreamingConverseDelta(deltaText, turnId) {

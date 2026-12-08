@@ -3707,13 +3707,12 @@ async function handler(req, res) {
                     })
                     : undefined;
                 const isDeepOrReasoning = routingTier === 'deep' || isReasoningQuery || options?.forceReasoning === true;
+                const isThinkingGemini = supportsGeminiThinking(model);
                 const geminiStreamTimeoutMs = options.tokenProfile.complexity === 'deep'
                     ? clampInt(lengthPolicy?.timeoutMs, 20000, STREAM_MODEL_FETCH_TIMEOUT_MS, 20000)
-                    : (hasImages || (isDeepOrReasoning && supportsGeminiThinking(model)))
-                    ? clampInt(lengthPolicy?.timeoutMs, 10_000, STREAM_MODEL_FETCH_TIMEOUT_MS, 12_000)
-                    : (supportsGeminiThinking(model)
-                        ? clampInt(lengthPolicy?.timeoutMs, 8_000, STREAM_MODEL_FETCH_TIMEOUT_MS, 9_000)
-                        : clampInt(lengthPolicy?.timeoutMs, STREAM_MODEL_FETCH_TIMEOUT_MS, 1000, STREAM_MODEL_FETCH_TIMEOUT_MS));
+                    : (hasImages || isDeepOrReasoning)
+                    ? clampInt(lengthPolicy?.timeoutMs, 12_000, STREAM_MODEL_FETCH_TIMEOUT_MS, 15_000)
+                    : clampInt(lengthPolicy?.timeoutMs, isThinkingGemini ? 12_000 : 11_000, STREAM_MODEL_FETCH_TIMEOUT_MS, 14_000);
                 const result = await streamGeminiModel({
                     apiKey: geminiApiKey,
                     model,
@@ -3740,10 +3739,14 @@ async function handler(req, res) {
                 if (result.status === 401 || result.status === 403) {
                     break;
                 }
-                if (geminiModelMisses < 2 && (result.status === 404 || result.status === 410)) {
+                const isPreviewGeminiUnavailable = !hasImages && allowTwoGeminiStreamAttempts
+                    && /^(?:gemini-4-hydrogen|gemini-3\.8-flash|gemini-3\.7-flash)$/i.test(model)
+                    && result.status === 503;
+                if (geminiModelMisses < 2 && (result.status === 404 || result.status === 410 || isPreviewGeminiUnavailable)) {
                     geminiModelMisses++;
                     geminiAttempts = Math.max(0, geminiAttempts - 1);
                     attemptsRemaining++;
+                    allowGenerationAttempts(3 + geminiModelMisses);
                 }
                 if (currentModelDeltasEmitted && typeof options?.onReset === 'function') {
                     options.onReset();

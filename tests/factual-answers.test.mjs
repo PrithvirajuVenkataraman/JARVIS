@@ -1384,3 +1384,54 @@ test('audit fixes: latest router/cache, corroboration penalty, safety-guard fiel
     const res = await cachedResearchSearch('unique audit test query', undefined, async () => [{ title: 'OK', url: 'https://example.com' }]);
     assert.equal(res[0].title, 'OK');
 });
+
+test('deep streaming cascades past preview 503 unavailability on Gemini 4 Hydrogen and 3.8 Flash to healthy Gemini 3.6 Flash before Groq failover', async () => {
+    const { __test: chatApi } = await import('../api/chat-groq.js');
+    chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+    const original = globalThis.fetch;
+    const saved = {
+        GROQ_API_KEY: process.env.GROQ_API_KEY,
+        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER
+    };
+    process.env.GROQ_API_KEY = 'test-groq';
+    process.env.GEMINI_API_KEY = 'test-gemini';
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
+    const calledUrls = [];
+    try {
+        globalThis.fetch = async (input) => {
+            const url = String(input);
+            calledUrls.push(url);
+            if (url.includes('gemini-4-hydrogen') || url.includes('gemini-3.8-flash')) {
+                return Response.json({ error: { message: 'Model temporarily unavailable' } }, { status: 503 });
+            }
+            if (url.includes('gemini-3.6-flash')) {
+                return new Response('data: {"candidates":[{"content":{"parts":[{"text":"Cascaded inside Gemini."}]},"finishReason":"STOP"}]}\n\n', {
+                    headers: { 'content-type': 'text/event-stream' }
+                });
+            }
+            assert.fail(`Unexpected fallback past available Gemini 3.6 Flash: ${url}`);
+        };
+        const res = await chatApi.streamModelWithFallback(
+            'Compare TCP and UDP architecture trade-offs',
+            {},
+            () => {},
+            'auto',
+            undefined,
+            { tier: 'deep', forceReasoning: true }
+        );
+        assert.equal(res.ok, true);
+        assert.equal(res.provider, 'gemini');
+        assert.equal(res.modelUsed, 'gemini-3.6-flash');
+        assert.ok(calledUrls.some(u => u.includes('gemini-4-hydrogen')));
+        assert.ok(calledUrls.some(u => u.includes('gemini-3.8-flash')));
+        assert.ok(calledUrls.every(u => u.includes('generativelanguage.googleapis.com')));
+    } finally {
+        chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+        globalThis.fetch = original;
+        for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    }
+});
