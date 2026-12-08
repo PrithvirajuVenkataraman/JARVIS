@@ -1,9 +1,23 @@
 const SEEN_KEY = 'jarvis_permission_intro_v1';
 const PREF_KEY = 'jarvis_permission_preferences_v1';
-const names = ['microphone', 'camera', 'geolocation'];
-const labels = { microphone: 'Microphone', camera: 'Camera', geolocation: 'Location' };
+const names = ['geolocation', 'microphone', 'camera'];
+const labels = { geolocation: 'Location', microphone: 'Microphone', camera: 'Camera' };
+const PERMISSION_QUERY_TIMEOUT_MS = 250;
 let generation = 0;
 let installed = false;
+
+async function queryBrowserPermission(nav, name) {
+    if (!nav?.permissions?.query) return 'prompt';
+    try {
+        const res = await Promise.race([
+            nav.permissions.query({ name }),
+            new Promise(resolve => setTimeout(() => resolve({ state: 'prompt' }), PERMISSION_QUERY_TIMEOUT_MS))
+        ]);
+        return String(res?.state || 'prompt').toLowerCase();
+    } catch {
+        return 'prompt';
+    }
+}
 
 export function getPermissionChoices() {
     const defaults = { microphone: true, camera: true, geolocation: true };
@@ -36,14 +50,9 @@ export async function getEffectivePermission(name, nav = globalThis.navigator) {
     }
     const available = name === 'geolocation' ? Boolean(nav?.geolocation) : Boolean(nav?.mediaDevices?.getUserMedia);
     if (!available) return { allowed: false, state: 'unavailable' };
-    try {
-        const res = await nav.permissions.query({ name });
-        const state = String(res?.state || 'prompt').toLowerCase();
-        if (state === 'denied') return { allowed: false, state: 'denied' };
-        return { allowed: true, state };
-    } catch {
-        return { allowed: true, state: 'prompt' };
-    }
+    const state = await queryBrowserPermission(nav, name);
+    if (state === 'denied') return { allowed: false, state: 'denied' };
+    return { allowed: true, state };
 }
 
 export async function permissionStates(nav = navigator) {
@@ -51,37 +60,37 @@ export async function permissionStates(nav = navigator) {
     const entries = await Promise.all(names.map(async name => {
         if (choices[name] === false) return [name, 'denied'];
         if (name === 'geolocation' ? !nav.geolocation : !nav.mediaDevices?.getUserMedia) return [name, 'unavailable'];
-        try { return [name, (await nav.permissions.query({ name })).state]; }
-        catch { return [name, 'prompt']; }
+        return [name, await queryBrowserPermission(nav, name)];
     }));
     return Object.fromEntries(entries);
 }
 
 export async function requestPermissions({ nav = navigator, onState = () => {}, active = () => true, allowed = null, initialStates = null } = {}) {
     const states = initialStates ? { ...initialStates } : await permissionStates(nav);
-    for (const name of names) {
-        if (!active()) break;
+
+    const promptOne = async name => {
+        if (!active()) return;
         if (allowed && allowed[name] === false) {
             setPermissionChoice(name, false);
             states[name] = 'denied';
             onState(name, 'denied');
-            continue;
+            return;
         }
         if (allowed && allowed[name] === true) {
             setPermissionChoice(name, true);
         }
         if (states[name] === 'unavailable' || states[name] === 'granted') {
             onState(name, states[name]);
-            continue;
+            return;
         }
         if (states[name] === 'denied' && !allowed?.[name]) {
             onState(name, states[name]);
-            continue;
+            return;
         }
         onState(name, 'waiting');
         try {
             if (name === 'geolocation') {
-                await new Promise((resolve, reject) => nav.geolocation.getCurrentPosition(resolve, reject, { timeout: 8000, maximumAge: 0 }));
+                await new Promise((resolve, reject) => nav.geolocation.getCurrentPosition(resolve, reject, { timeout: 8000, maximumAge: 30000 }));
             } else {
                 const stream = await nav.mediaDevices.getUserMedia(name === 'microphone' ? { audio: true } : { video: true });
                 // Also release a stream that resolves after the setup was dismissed.
@@ -91,10 +100,17 @@ export async function requestPermissions({ nav = navigator, onState = () => {}, 
         } catch (error) {
             states[name] = error?.name === 'NotAllowedError' || error?.code === 1 ? 'denied' : 'unavailable';
             if (name === 'geolocation' && error?.code !== 1) {
-                try { states[name] = (await nav.permissions.query({ name })).state === 'granted' ? 'granted' : 'unavailable'; } catch { /* No claim that a timed-out fix granted permission. */ }
+                const polled = await queryBrowserPermission(nav, name);
+                states[name] = polled === 'granted' ? 'granted' : 'unavailable';
             }
         }
         if (active()) onState(name, states[name]);
+    };
+
+    // Initiate Location and Microphone within the initial click gesture before optional Camera.
+    await Promise.all([promptOne('geolocation'), promptOne('microphone')]);
+    if (active()) {
+        await promptOne('camera');
     }
     return states;
 }
@@ -110,9 +126,9 @@ export async function show() {
     modal.id = 'startup-permissions-modal'; modal.className = 'permissions-modal-backdrop';
     modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true'); modal.setAttribute('aria-labelledby', 'permission-title');
     modal.innerHTML = `<section class="permissions-modal-panel"><button type="button" class="permission-close" data-dialog-close aria-label="Close">×</button>
-        <h2 id="permission-title">Enable device features</h2><p>Allow or turn off voice microphone, camera media, and device location. One click applies all enabled permissions.</p>
+        <h2 id="permission-title">Allow location &amp; microphone</h2><p>Grant device location and microphone access first for voice chat and local answers (plus optional camera access).</p>
         <div class="permission-rows">${names.map(name => {
-            const desc = ({ microphone: 'Voice typing & converse mode', camera: 'Camera capture for visual questions', geolocation: 'Device location & local weather' })[name];
+            const desc = ({ geolocation: 'Device location & local weather', microphone: 'Voice typing & converse mode', camera: 'Camera capture for visual questions' })[name];
             const isChecked = choices[name] !== false && states[name] !== 'denied';
             return `<div class="permission-row"><div><strong>${labels[name]}</strong><span>${desc}</span></div><div class="permission-row-controls"><span data-permission="${name}"></span><label class="permission-switch"><input type="checkbox" role="switch" data-permission-toggle="${name}" aria-label="Allow ${labels[name]}" ${isChecked ? 'checked' : ''}><span class="permission-switch-track" aria-hidden="true"></span></label></div></div>`;
         }).join('')}</div>
@@ -168,9 +184,11 @@ export function install() {
     installed = true;
     window.addEventListener('pagehide', () => { generation++; document.getElementById('startup-permissions-modal')?.remove(); });
     let seen = false; try { seen = localStorage.getItem(SEEN_KEY) === 'true'; } catch { /* session only */ }
-    if (!seen) setTimeout(async () => {
-        const states = await permissionStates();
-        if (names.every(name => states[name] === 'granted')) remember();
-        else if (!document.querySelector('[role="dialog"]:not([aria-hidden="true"])')) void show();
-    }, 700);
+    if (!seen) {
+        queueMicrotask(async () => {
+            const states = await permissionStates();
+            if (names.every(name => states[name] === 'granted')) remember();
+            else if (!document.querySelector('[role="dialog"]:not([aria-hidden="true"])')) void show();
+        });
+    }
 }

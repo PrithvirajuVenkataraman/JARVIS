@@ -102,11 +102,12 @@ document.addEventListener = function (type, listener, options) {
         queueMicrotask(() => typeof listener === 'function' ? listener.call(document, new Event(type)) : listener.handleEvent(new Event(type)));
     } else addDocumentListener.call(document, type, listener, options);
 };
+installDialogController();
+JarvisPermissions.install();
 try { await loadClassic(legacyUrl); }
 finally { document.addEventListener = addDocumentListener; }
 JarvisPersistence.installPersistenceLifecycle();
 JarvisPerformance.installPerformanceObservers();
-installDialogController();
 installComposerAccessibility();
 JarvisComposerTools.install();
 window.JarvisPersonPhotos = JarvisPersonPhotos;
@@ -114,7 +115,6 @@ JarvisPersonPhotos.install();
 JarvisSlashCommands.install();
 JarvisCapabilities.installCapabilityVisibility();
 installRequestPreferences();
-JarvisPermissions.install();
 JarvisPaste.install();
 JarvisLocation.install();
 JarvisRecall.install();
