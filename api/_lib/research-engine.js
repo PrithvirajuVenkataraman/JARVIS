@@ -450,8 +450,23 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 forceLive: options.forceLive === true,
                 onDiagnostic: diagnostic
             };
+            const beforeCount = sources.size;
             const batch = await bounded(signal => dependencies.search(candidate, { ...config, signal }), Math.min(RESEARCH_LIMITS.PROVIDER_MS + 150, retrievalLeft()), scope.signal);
-            if (!scope.signal.aborted) for (const item of batch || []) retain(item);
+            if (!scope.signal.aborted) {
+                for (const item of batch || []) retain(item);
+                if (sources.size > beforeCount) {
+                    const previewUrls = rankResearchEvidence(plan, [...sources.values()], 8)
+                        .slice(0, 6)
+                        .map(c => ({ title: c.title, domain: c.domain || '', url: c.url }));
+                    if (previewUrls.length) {
+                        status('searching', 'Scanning discovered sources…', {
+                            round: rounds,
+                            sourceCount: sources.size,
+                            readingUrls: previewUrls
+                        });
+                    }
+                }
+            }
         } catch { warnings.add('provider_unavailable'); }
     };
     const readPages = async () => {

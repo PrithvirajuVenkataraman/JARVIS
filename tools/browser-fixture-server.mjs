@@ -66,6 +66,13 @@ The exact answer is $\frac{\pi\ln 2}{8}$.`;
         res.on('close', () => clearTimeout(timer));
         return;
     }
+    if (url.pathname === '/api/favicon') {
+        const domain = String(url.searchParams.get('domain') || 'S').replace(/^www\./i, '');
+        const letter = (domain.charAt(0) || 'S').replace(/[^a-z0-9]/i, '').toUpperCase() || 'S';
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="16" fill="#0284c7"/><text x="50%" y="54%" font-family="system-ui,sans-serif" font-size="18" font-weight="700" fill="#ffffff" dominant-baseline="central" text-anchor="middle">${letter}</text></svg>`;
+        res.writeHead(200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=60' });
+        return res.end(svg);
+    }
     if (url.pathname.startsWith('/api/')) { res.writeHead(503, { 'content-type': 'application/json' }); return res.end('{"success":false,"error":{"code":"fixture_unavailable"}}'); }
     if (vite && url.pathname === '/converse-vad-worklet.js') {
         const contents = await readFile(resolve('app/converse-vad-worklet.js'));

@@ -648,7 +648,17 @@ test('live web search renders animated circular source logos continuously and ho
                         };
                         sendEvent('meta', { provider: 'groq', modelUsed: 'test-model' });
                         sendEvent('status', { state: 'SEARCHING', label: 'SEARCHING' });
-                        await new Promise(r => setTimeout(r, 150));
+                        await new Promise(r => setTimeout(r, 250));
+                        sendEvent('status', {
+                            state: 'SEARCHING',
+                            stage: 'reading',
+                            label: 'Reading relevant source pages…',
+                            readingUrls: [
+                                { title: 'Reuters Brief', domain: 'reuters.com', url: 'https://www.reuters.com/world/test' },
+                                { title: 'BBC Coverage', domain: 'bbc.com', url: 'https://www.bbc.com/news/test' }
+                            ]
+                        });
+                        await new Promise(r => setTimeout(r, 320));
                         sendEvent('sources', {
                             sources: [
                                 { id: 1, domain: 'example.com', title: 'Example Reference One', url: 'https://example.com/1' },
@@ -683,12 +693,18 @@ test('live web search renders animated circular source logos continuously and ho
     await page.locator('#text-input').fill('Explain JavaScript async generators');
     await page.locator('#text-input').press('Enter');
 
-    // Stage 1: Animated circular logos strip renders immediately without expanded source text cards
+    // Stage 1a: Initial animated placeholder circles must render crisp inline SVG icons (never blank circles)
     const logosStrip = page.locator('.research-source-logos-strip.is-animating').first();
     await expect(logosStrip).toBeVisible();
     await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
+    await expect(page.locator('.research-source-logo-orb.is-placeholder svg.research-source-logo-svg')).toHaveCount(5);
     await expect(page.locator('.research-source-logo-orb').first()).toBeVisible();
     expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoWave');
+    await expect(page.locator('.research-source-card')).toHaveCount(0);
+
+    // Stage 1b: As soon as readingUrls stream in during SEARCHING, real domain favicon logos replace placeholder icons before sources/done arrive
+    await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=reuters.com"]').first()).toBeVisible({ timeout: 2000 });
+    await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=bbc.com"]').first()).toBeVisible();
     await expect(page.locator('.research-source-card')).toHaveCount(0);
 
     // Stage 2: Once sources + first text token arrive, logos-only strip stays active during ~1s (T-1s) hold
@@ -720,7 +736,17 @@ test('bounded live research renders animated circular source logos through SEARC
                             controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
                         };
                         sendEvent('status', { state: 'SEARCHING', message: 'Searching web sources...' });
-                        await new Promise(r => setTimeout(r, 150));
+                        await new Promise(r => setTimeout(r, 250));
+                        sendEvent('status', {
+                            state: 'SEARCHING',
+                            status: 'reading',
+                            message: 'Reading relevant source pages…',
+                            readingUrls: [
+                                { title: 'MDN Caching', domain: 'developer.mozilla.org', url: 'https://developer.mozilla.org/cache' },
+                                { title: 'Web Dev Cache', domain: 'web.dev', url: 'https://web.dev/http-cache' }
+                            ]
+                        });
+                        await new Promise(r => setTimeout(r, 320));
                         sendEvent('sources', { sources, provenance: 'web_grounded' });
                         await new Promise(r => setTimeout(r, 250));
                         sendEvent('token', { delta: 'Bounded research synthesis ' });
@@ -751,7 +777,9 @@ test('bounded live research renders animated circular source logos through SEARC
 
     await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
     await expect(page.locator('.research-source-logos-strip.is-animating').first()).toBeVisible();
+    await expect(page.locator('.research-source-logo-orb.is-placeholder svg.research-source-logo-svg')).toHaveCount(5);
     expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoWave');
+    await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=developer.mozilla.org"]').first()).toBeVisible({ timeout: 2000 });
     await expect(page.locator('.research-source-card')).toHaveCount(0);
 
     // Wait for expanded clickable source pills after T-1s hold + completion
