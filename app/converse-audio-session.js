@@ -12,13 +12,23 @@ import {
  */
 export function createConverseAudioSession(options = {}) {
     const workletUrl = options.workletUrl || '/converse-vad-worklet.js';
-    const acquireMicrophone = options.acquireMicrophone || (() => navigator.mediaDevices.getUserMedia({
-        audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
+    const acquireMicrophone = options.acquireMicrophone || (async () => {
+        try {
+            return await navigator.mediaDevices.getUserMedia({
+                audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true
+                }
+            });
+        } catch (err) {
+            const name = err?.name || '';
+            if (name === 'OverconstrainedError' || name === 'NotSupportedError' || name === 'ConstraintNotSatisfiedError') {
+                return await navigator.mediaDevices.getUserMedia({ audio: true });
+            }
+            throw err;
         }
-    }));
+    });
 
     const vadConfig = { ...CONVERSE_VAD_DEFAULTS, ...(options.vad || {}) };
     const onSpeechStart = options.onSpeechStart || (() => {});
@@ -49,6 +59,8 @@ export function createConverseAudioSession(options = {}) {
     let contextCleanupFns = [];
     let globalCleanupFns = [];
     let recoveryAttempts = 0;
+    let workletStallRecoveries = 0;
+    let workletDisabled = false;
     let recoveryInFlight = null;
     let recoverySeq = 0;
     let lastTelemetryAt = 0;
@@ -330,6 +342,7 @@ export function createConverseAudioSession(options = {}) {
         const WorkletCtor = options.AudioWorkletNode
             || (typeof AudioWorkletNode !== 'undefined' ? AudioWorkletNode : null);
         const canTryWorklet = options.forceRecorderFallback !== true
+            && !workletDisabled
             && Boolean(ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function' && WorkletCtor);
 
         if (canTryWorklet) {
@@ -357,6 +370,7 @@ export function createConverseAudioSession(options = {}) {
                     if (!msg || typeof msg !== 'object') return;
                     if (msg.type === 'telemetry') {
                         lastTelemetryAt = Date.now();
+                        workletStallRecoveries = 0;
                         framesProcessed = msg.framesProcessed || framesProcessed + 1;
                         onTelemetry(msg);
                     } else if (msg.type === 'speech-start') {
@@ -385,6 +399,7 @@ export function createConverseAudioSession(options = {}) {
 
         recorderFallback = createMediaRecorderFallback({
             ...vadConfig,
+            getVadConfig: () => vadConfig,
             stream,
             audioContext: ctx,
             analyserNode,
@@ -501,6 +516,14 @@ export function createConverseAudioSession(options = {}) {
                     }
                 }
 
+                if (reason === 'worklet_stalled' && pipelineMode === 'worklet' && !workletDisabled) {
+                    workletStallRecoveries += 1;
+                    if (workletStallRecoveries >= 2) {
+                        workletDisabled = true;
+                        await buildAudioPipeline(mediaStream, ctx, tokenAtStart);
+                    }
+                }
+                lastTelemetryAt = Date.now();
                 recoveryAttempts = 0;
                 if (pipelineMode === 'worklet' && workletNode) {
                     workletNode.port.postMessage({ type: 'gate', open: gateOpen });
@@ -532,6 +555,8 @@ export function createConverseAudioSession(options = {}) {
         active = true;
         gateOpen = activateOpts.startOpen !== false;
         recoveryAttempts = 0;
+        workletStallRecoveries = 0;
+        workletDisabled = false;
         framesProcessed = 0;
 
         configurePlatformAudioSession();
@@ -592,6 +617,7 @@ export function createConverseAudioSession(options = {}) {
 
     function setGate(open, opts = {}) {
         gateOpen = Boolean(open);
+        if (gateOpen) lastTelemetryAt = Date.now();
         const suppressMs = Number(opts.echoSuppressionMs ?? 0);
         if (pipelineMode === 'worklet' && workletNode) {
             try {

@@ -221,7 +221,8 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         const frameInt16 = this.scratchInt16;
 
         for (let i = 0; i < this.samplesPerFrame; i++) {
-            const raw = this.frameFloat[i];
+            const rawSample = this.frameFloat[i];
+            const raw = Number.isFinite(rawSample) ? rawSample : 0;
             // 1st-order DC & sub-bass hum high-pass filter
             const hp = raw - this.hpPrevX + 0.992 * this.hpPrevY;
             this.hpPrevX = raw;
@@ -239,7 +240,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             frameInt16[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
         }
 
-        const rms = Math.sqrt(sumSq / this.samplesPerFrame);
+        const rms = Number.isFinite(sumSq) ? Math.sqrt(Math.max(0, sumSq) / this.samplesPerFrame) : 0;
 
         // Software gate closed: discard everything silently to enforce half-duplex isolation
         if (!this.gateOpen) {
@@ -375,12 +376,14 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             const idx1 = Math.min(idx0 + 1, sampleCount - 1);
             const frac = this.resamplePhase - idx0;
 
-            let s0 = ch0[idx0];
-            let s1 = ch0[idx1];
+            let s0 = Number.isFinite(ch0[idx0]) ? ch0[idx0] : 0;
+            let s1 = Number.isFinite(ch0[idx1]) ? ch0[idx1] : 0;
             if (channels > 1) {
                 for (let c = 1; c < channels; c++) {
-                    s0 += input[c][idx0] || 0;
-                    s1 += input[c][idx1] || 0;
+                    const c0 = input[c][idx0];
+                    const c1 = input[c][idx1];
+                    if (Number.isFinite(c0)) s0 += c0;
+                    if (Number.isFinite(c1)) s1 += c1;
                 }
                 s0 /= channels;
                 s1 /= channels;

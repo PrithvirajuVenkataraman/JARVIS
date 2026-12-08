@@ -7489,6 +7489,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             try {
                 window.JarvisSpeechInput?.stop?.({ disableConverse: true, releaseStream: true, cancelled: true });
             } catch (_) {}
+            try {
+                document.getElementById('converse-speech-unlock')?.remove?.();
+            } catch (_) {}
             const compShell = document.getElementById('input-bar-inner');
             if (compShell) compShell.classList.remove('is-voice-active', 'is-processing');
             updateLiveConverseOverlay('idle');
@@ -7951,7 +7954,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             activeConverseSpeechUtterance = null;
             activeConverseUtterances.clear();
             try {
-                window.speechSynthesis?.cancel?.();
+                if (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending || window.speechSynthesis.paused)) {
+                    globalThis.__jarvisLastSpeechCancelAt = Date.now();
+                    window.speechSynthesis.cancel();
+                }
             } catch (e) {}
             if (reason !== 'new_stream') {
                 const continueConverse = window.JarvisSpeechInput?.getState?.().converseEnabled === true;
@@ -11971,7 +11977,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         function createConverseUtterance(spokenText, index, total, turnTelemetry = null) {
             const utterance = new SpeechSynthesisUtterance(spokenText);
             const text = String(spokenText || '').trim();
-            const lang = 'en-US';
+            const lang = window.JarvisSpeechInput?.getState?.()?.language || 'en-US';
             utterance.lang = lang;
             const voice = getBestVoiceForLanguage(lang);
             if (voice) {
@@ -12224,6 +12230,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                         utterance.volume = 0.75;
                         window.speechSynthesis?.speak?.(utterance);
                         prompt.remove();
+                        void window.JarvisSpeechInput?.resumeFromGesture?.();
                         setConverseUiState('listening', 'speech_unlocked');
                     } catch (error) {
                         setConverseUiState('recovering', 'speech_unlock_failed');
@@ -12288,7 +12295,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 isPlaying: false,
                 completed: false,
                 inThinking: false,
-                tagBuffer: ''
+                tagBuffer: '',
+                startTimeoutCount: 0
             };
         }
 
@@ -12487,17 +12495,26 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 clearTimeout(segmentWatchdog);
                 activeConverseUtterances.delete(utterance);
                 if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
-                try { window.speechSynthesis?.cancel?.(); } catch (_) {}
+                try {
+                    if (window.speechSynthesis?.speaking || window.speechSynthesis?.pending) {
+                        globalThis.__jarvisLastSpeechCancelAt = Date.now();
+                        window.speechSynthesis.cancel();
+                    }
+                } catch (_) {}
                 streamingConverseSpeech.isPlaying = false;
-                if (streamingConverseSpeech.completed) {
+                streamingConverseSpeech.startTimeoutCount = (streamingConverseSpeech.startTimeoutCount || 0) + 1;
+                if (streamingConverseSpeech.completed || streamingConverseSpeech.startTimeoutCount >= 2) {
                     streamingConverseSpeech.queue = [];
                     streamingConverseSpeech.rawBuffer = '';
+                    streamingConverseSpeech.completed = true;
+                    showConverseSpeechUnlockPrompt();
                 }
                 processStreamingSpeechQueue();
             }, 1800);
 
             utterance.onstart = () => {
                 utteranceStarted = true;
+                if (streamingConverseSpeech) streamingConverseSpeech.startTimeoutCount = 0;
                 if (startWatchdog) clearTimeout(startWatchdog);
             };
 
@@ -12541,21 +12558,35 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     } catch (_) {}
                 }, 3500);
             }
-            try {
-                if (window.speechSynthesis.paused) {
-                    try { window.speechSynthesis.resume(); } catch (_) {}
+            const triggerSpeak = () => {
+                if (segmentDone || !streamingConverseSpeech?.active || activeConverseSpeechUtterance !== utterance) return;
+                try {
+                    if (window.speechSynthesis.paused) {
+                        try { window.speechSynthesis.resume(); } catch (_) {}
+                    }
+                    globalThis.__jarvisWarmupSpeaking = false;
+                    globalThis.__jarvisWarmupStuck = false;
+                    window.speechSynthesis.speak(utterance);
+                } catch (err) {
+                    if (segmentDone) return;
+                    segmentDone = true;
+                    if (startWatchdog) clearTimeout(startWatchdog);
+                    clearTimeout(segmentWatchdog);
+                    activeConverseUtterances.delete(utterance);
+                    if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
+                    streamingConverseSpeech.isPlaying = false;
+                    processStreamingSpeechQueue();
                 }
-                globalThis.__jarvisWarmupSpeaking = false;
-                globalThis.__jarvisWarmupStuck = false;
-                window.speechSynthesis.speak(utterance);
+            };
+            try {
+                const sinceCancelMs = Date.now() - Number(globalThis.__jarvisLastSpeechCancelAt || 0);
+                if (sinceCancelMs >= 0 && sinceCancelMs < 45) {
+                    setTimeout(triggerSpeak, 45 - sinceCancelMs);
+                } else {
+                    triggerSpeak();
+                }
             } catch (err) {
-                if (segmentDone) return;
-                segmentDone = true;
-                if (startWatchdog) clearTimeout(startWatchdog);
-                clearTimeout(segmentWatchdog);
-                activeConverseUtterances.delete(utterance);
-                streamingConverseSpeech.isPlaying = false;
-                processStreamingSpeechQueue();
+                triggerSpeak();
             }
         }
 
@@ -12683,21 +12714,34 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     finishSpeechRun(`speech_blocked:${String(event?.error || 'unknown')}`);
                     showConverseSpeechUnlockPrompt();
                 };
-                try {
-                    if (window.speechSynthesis.paused) {
-                        try { window.speechSynthesis.resume(); } catch (_) {}
+                const triggerFallbackSpeak = () => {
+                    if (segDone || speechRun.cancelled || activeConverseSpeechRun !== speechRun || activeConverseSpeechUtterance !== utterance) return;
+                    try {
+                        if (window.speechSynthesis.paused) {
+                            try { window.speechSynthesis.resume(); } catch (_) {}
+                        }
+                        globalThis.__jarvisWarmupSpeaking = false;
+                        globalThis.__jarvisWarmupStuck = false;
+                        window.speechSynthesis.speak(utterance);
+                    } catch (err) {
+                        if (segDone) return;
+                        segDone = true;
+                        if (segStartWatchdog) clearTimeout(segStartWatchdog);
+                        clearTimeout(segWatchdog);
+                        activeConverseUtterances.delete(utterance);
+                        if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
+                        speakNextSegment();
                     }
-                    globalThis.__jarvisWarmupSpeaking = false;
-                    globalThis.__jarvisWarmupStuck = false;
-                    window.speechSynthesis.speak(utterance);
+                };
+                try {
+                    const sinceCancelMs = Date.now() - Number(globalThis.__jarvisLastSpeechCancelAt || 0);
+                    if (sinceCancelMs >= 0 && sinceCancelMs < 45) {
+                        setTimeout(triggerFallbackSpeak, 45 - sinceCancelMs);
+                    } else {
+                        triggerFallbackSpeak();
+                    }
                 } catch (err) {
-                    if (segDone) return;
-                    segDone = true;
-                    if (segStartWatchdog) clearTimeout(segStartWatchdog);
-                    clearTimeout(segWatchdog);
-                    activeConverseUtterances.delete(utterance);
-                    if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
-                    speakNextSegment();
+                    triggerFallbackSpeak();
                 }
             };
             window.JarvisSpeechInput?.pauseForSpeech?.();

@@ -423,15 +423,18 @@ export function createMediaRecorderFallback(options = {}) {
     let discardNextStop = false;
     let disposed = false;
 
+    const readCfg = () => (typeof options.getVadConfig === 'function'
+        ? { ...cfg, ...(options.getVadConfig() || {}) }
+        : cfg);
     const RecorderCtor = options.MediaRecorder || (typeof MediaRecorder !== 'undefined' ? MediaRecorder : null);
-    const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/wav'];
+    const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/wav'];
     const chosenMime = RecorderCtor
         ? (mimeCandidates.find(m => typeof RecorderCtor.isTypeSupported !== 'function' || RecorderCtor.isTypeSupported(m)) || '')
         : '';
 
-    const timeDomainBuf = analyserNode && typeof analyserNode.fftSize === 'number'
-        ? new Float32Array(analyserNode.fftSize)
-        : new Float32Array(2048);
+    const timeDomainSize = analyserNode && typeof analyserNode.fftSize === 'number' ? analyserNode.fftSize : 2048;
+    const timeDomainBuf = new Float32Array(timeDomainSize);
+    let byteDomainBuf = null;
 
     function startIdleCapture() {
         if (disposed || !RecorderCtor || !stream || !stream.active) return;
@@ -466,7 +469,8 @@ export function createMediaRecorderFallback(options = {}) {
             speechStartedAt = 0;
             voicedAccumulatedMs = 0;
 
-            if (!shouldDiscard && recordedChunks.length > 0 && voicedMs >= cfg.minSpeechDurationMs) {
+            const liveCfg = readCfg();
+            if (!shouldDiscard && recordedChunks.length > 0 && voicedMs >= liveCfg.minSpeechDurationMs) {
                 const mime = activeRecorder.mimeType || chosenMime || recordedChunks[0]?.type || 'audio/webm';
                 const blob = new Blob(recordedChunks, { type: mime });
                 if (blob.size >= 256) {
@@ -480,7 +484,12 @@ export function createMediaRecorderFallback(options = {}) {
                 }
             }
             if (!disposed && gateOpen && stream?.active) {
-                startIdleCapture();
+                // Defer slightly so Safari/WebKit audio muxer finishes closing before next MediaRecorder starts
+                setTimeout(() => {
+                    if (!disposed && gateOpen && stream?.active && (!recorder || recorder.state === 'inactive')) {
+                        startIdleCapture();
+                    }
+                }, 15);
             }
         };
 
@@ -498,7 +507,7 @@ export function createMediaRecorderFallback(options = {}) {
                 discardNextStop = true;
                 try { activeRecorder.stop(); } catch { /* ignored */ }
             }
-        }, 12000);
+        }, 2500);
     }
 
     function measureRms() {
@@ -507,24 +516,35 @@ export function createMediaRecorderFallback(options = {}) {
             analyserNode.getFloatTimeDomainData(timeDomainBuf);
             let sum = 0;
             for (let i = 0; i < timeDomainBuf.length; i++) {
-                const v = timeDomainBuf[i];
+                const v = Number.isFinite(timeDomainBuf[i]) ? timeDomainBuf[i] : 0;
                 sum += v * v;
             }
             return Math.sqrt(sum / timeDomainBuf.length);
+        }
+        if (typeof analyserNode.getByteTimeDomainData === 'function') {
+            byteDomainBuf ||= new Uint8Array(timeDomainSize);
+            analyserNode.getByteTimeDomainData(byteDomainBuf);
+            let sum = 0;
+            for (let i = 0; i < byteDomainBuf.length; i++) {
+                const norm = (byteDomainBuf[i] - 128) / 128;
+                sum += norm * norm;
+            }
+            return Math.sqrt(sum / byteDomainBuf.length);
         }
         return 0;
     }
 
     function tickVad() {
         if (disposed) return;
+        const liveCfg = readCfg();
         const rms = gateOpen ? measureRms() : 0;
         const now = Date.now();
         onTelemetry({ rms, noiseFloor: noiseFloorRms, speaking, gateOpen, sampleRate: audioContext?.sampleRate || 48000 });
 
         if (!gateOpen || now < echoSuppressUntil) return;
 
-        const onsetThresh = Math.max(cfg.onsetThresholdMin, noiseFloorRms * cfg.noiseMultiplierOnset + 0.0025);
-        const contThresh = Math.max(cfg.continueThresholdMin, noiseFloorRms * cfg.noiseMultiplierContinue + 0.0015);
+        const onsetThresh = Math.max(liveCfg.onsetThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierOnset + 0.0025);
+        const contThresh = Math.max(liveCfg.continueThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierContinue + 0.0015);
 
         if (!speaking) {
             if (rms >= onsetThresh) {
@@ -553,8 +573,8 @@ export function createMediaRecorderFallback(options = {}) {
         }
         const elapsedMs = now - speechStartedAt;
         const silenceElapsed = now - lastVoicedAt;
-        if (silenceElapsed >= cfg.endOfSpeechSilenceMs || elapsedMs >= cfg.maxUtteranceDurationMs) {
-            discardNextStop = voicedAccumulatedMs < cfg.minSpeechDurationMs;
+        if (silenceElapsed >= liveCfg.endOfSpeechSilenceMs || elapsedMs >= liveCfg.maxUtteranceDurationMs) {
+            discardNextStop = voicedAccumulatedMs < liveCfg.minSpeechDurationMs;
             if (recorder && recorder.state === 'recording') {
                 try { recorder.stop(); } catch { /* ignored */ }
             }
@@ -592,7 +612,7 @@ export function createMediaRecorderFallback(options = {}) {
 
     function flush() {
         if (speaking && recorder && recorder.state === 'recording') {
-            discardNextStop = voicedAccumulatedMs < cfg.minSpeechDurationMs;
+            discardNextStop = voicedAccumulatedMs < readCfg().minSpeechDurationMs;
             try { recorder.stop(); } catch { /* ignored */ }
         }
     }

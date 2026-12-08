@@ -396,3 +396,152 @@ test('ConverseController enforces 429 cooldown and 401/403 auto-mute without inf
         machine.resetToIdle('cleanup');
     }
 });
+
+test('converse-vad-worklet.js survives NaN/Infinity PCM driver glitches without poisoning noise floor', () => {
+    const workletCode = fs.readFileSync('app/converse-vad-worklet.js', 'utf8');
+    let RegisteredCtor = null;
+    class BaseAudioWorkletProcessor {
+        constructor() {
+            this.sent = [];
+            this.port = { onmessage: null, postMessage: msg => this.sent.push(msg) };
+        }
+    }
+    const sandbox = {
+        AudioWorkletProcessor: BaseAudioWorkletProcessor,
+        sampleRate: 48000,
+        registerProcessor: (_n, ctor) => { RegisteredCtor = ctor; },
+        Float32Array,
+        Int16Array
+    };
+    vm.runInNewContext(workletCode, sandbox);
+    const proc = new RegisteredCtor({ processorOptions: { sourceSampleRate: 16000, gateOpen: true, endOfSpeechSilenceMs: 500 } });
+
+    const badBuf = new Float32Array(320);
+    badBuf.fill(Number.NaN);
+    proc.process([[badBuf]]);
+    assert.equal(Number.isFinite(proc.noiseFloorRms), true, 'NaN PCM frames must never poison adaptive noiseFloorRms');
+
+    const speech = synthesizeSpeechSamples(420, 16000, 0.25);
+    const tail = synthesizeNoiseSamples(600, 16000, 0.002);
+    const combined = concatFloat32(speech, tail);
+    for (let off = 0; off + 128 <= combined.length; off += 128) {
+        proc.process([[combined.subarray(off, off + 128)]]);
+    }
+    assert.ok(proc.sent.some(m => m.type === 'speech-segment'), 'speech still recognized cleanly after NaN driver glitch');
+});
+
+test('createMediaRecorderFallback supports getByteTimeDomainData (legacy Safari/WebKit) and dynamic getVadConfig', async () => {
+    const { createMediaRecorderFallback } = await import('../app/converse-audio-pipeline.js');
+    const listeners = {};
+    let currentBytePeak = 128;
+    const analyserNode = {
+        fftSize: 256,
+        getByteTimeDomainData(out) {
+            for (let i = 0; i < out.length; i++) {
+                out[i] = i % 2 === 0 ? currentBytePeak : 128;
+            }
+        }
+    };
+    class FakeMediaRecorder {
+        static isTypeSupported(mime) { return mime === 'audio/mp4'; }
+        constructor(_stream, opts) {
+            this.mimeType = opts?.mimeType || 'audio/mp4';
+            this.state = 'inactive';
+            listeners.instance = this;
+        }
+        start() { this.state = 'recording'; }
+        stop() {
+            this.state = 'inactive';
+            const chunk = new Blob([new Uint8Array(512)], { type: this.mimeType });
+            this.ondataavailable?.({ data: chunk });
+            this.onstop?.();
+        }
+    }
+    const segments = [];
+    let silenceMs = 300;
+    const fb = createMediaRecorderFallback({
+        stream: { active: true },
+        analyserNode,
+        MediaRecorder: FakeMediaRecorder,
+        getVadConfig: () => ({ endOfSpeechSilenceMs: silenceMs, minSpeechDurationMs: 100 }),
+        onSegment: s => segments.push(s)
+    });
+    fb.setGate(true);
+    assert.equal(fb.start(), true);
+    currentBytePeak = 210; // strong voiced input via byte-only analyser
+    await new Promise(r => setTimeout(r, 180));
+    currentBytePeak = 128; // silence -> triggers dynamic 300ms silenceMs cutoff
+    await new Promise(r => setTimeout(r, 420));
+    fb.dispose();
+    assert.equal(segments.length, 1);
+    assert.equal(segments[0].mimeType, 'audio/mp4');
+});
+
+test('ConverseAudioSession falls back to MediaRecorder after repeated worklet stalls and ConverseController recovers from watchdog_timeout', async () => {
+    const machine = createInteractionStateMachine();
+    let workletAttempts = 0;
+    class StallAudioContext {
+        constructor() {
+            this.state = 'running';
+            this.sampleRate = 48000;
+            this.destination = {};
+            this.audioWorklet = { addModule: async () => {} };
+        }
+        addEventListener() {}
+        removeEventListener() {}
+        resume() { return Promise.resolve(); }
+        close() { this.state = 'closed'; return Promise.resolve(); }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createAnalyser() { return { fftSize: 256, connect() {}, disconnect() {}, getFloatTimeDomainData() {} }; }
+        createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+    }
+    class SilentWorkletNode {
+        constructor() {
+            workletAttempts += 1;
+            this.port = { onmessage: null, postMessage() {} };
+        }
+        connect() {}
+        disconnect() {}
+    }
+    class BackupRecorder {
+        static isTypeSupported() { return true; }
+        constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; this.onstop?.(); }
+    }
+
+    const ctrl = createConverseController({
+        stateMachine: machine,
+        AudioContext: StallAudioContext,
+        AudioWorkletNode: SilentWorkletNode,
+        MediaRecorder: BackupRecorder,
+        frameStallMs: 0,
+        acquireMicrophone: async () => ({
+            id: 'resilient_mic',
+            active: true,
+            getAudioTracks: () => [{ readyState: 'live', addEventListener() {}, removeEventListener() {}, stop() {} }],
+            getTracks: () => [{ readyState: 'live', stop() {} }]
+        })
+    });
+
+    try {
+        await ctrl.start();
+        assert.equal(ctrl.getState().pipelineMode, 'worklet');
+        assert.equal(workletAttempts, 1);
+
+        // Simulate 2 worklet stalls -> session automatically downgrades to mediarecorder without dropping mic
+        await ctrl.getAudioSession().verifyAndRepairHealth({ reason: 'worklet_stalled' });
+        await ctrl.getAudioSession().verifyAndRepairHealth({ reason: 'worklet_stalled' });
+        assert.equal(ctrl.getState().pipelineMode, 'mediarecorder');
+
+        // Simulate interaction-state watchdog forcing IDLE -> Converse automatically reopens listening
+        ctrl.pauseForSpeech();
+        machine.transition('GENERATING', { turnId: 'hung_turn' });
+        assert.equal(ctrl.getState().listening, false);
+        machine.resetToIdle('watchdog_timeout');
+        assert.equal(ctrl.getState().listening, true, 'watchdog_timeout must restore LISTENING while Converse is active');
+    } finally {
+        ctrl.stop({ disableConverse: true, cancelled: true });
+        machine.resetToIdle('cleanup');
+    }
+});

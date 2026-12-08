@@ -136,6 +136,20 @@ export function createConverseController(options = {}) {
         return hasMic && hasAudioCtx;
     }
 
+    const machine = getStateMachine();
+    if (machine && typeof machine.subscribe === 'function') {
+        machine.subscribe((nextState, snapshot) => {
+            if (nextState === 'IDLE'
+                && snapshot?.metadata?.reason === 'watchdog_timeout'
+                && converseEnabled
+                && !muted
+                && !recovering) {
+                abortPendingStt('watchdog_timeout');
+                resumeListening({ afterSpeech: false, reason: 'watchdog_recovery' });
+            }
+        });
+    }
+
     function getState() {
         const health = audioSession.getHealthSnapshot();
         const machineState = getStateMachine()?.getState?.() || 'IDLE';
