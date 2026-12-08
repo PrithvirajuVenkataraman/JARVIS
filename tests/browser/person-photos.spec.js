@@ -87,7 +87,7 @@ for (const width of [768, 1024, 1440]) {
     test(`Automatic is centered within its dropdown on a ${width}px laptop/tablet viewport`, async ({ page }, info) => {
         await page.setViewportSize({ width, height: 900 });
         await page.evaluate(() => window.showHelpModal());
-        const select = page.locator('.settings-select'); await expect(select).toBeVisible();
+        const select = page.locator('#model-selector.settings-select'); await expect(select).toBeVisible();
         await expect(select).toHaveValue('auto'); await expect(select).toHaveCSS('text-align-last', 'center');
         const padding = await select.evaluate(element => { const style = getComputedStyle(element); return [style.paddingLeft, style.paddingRight]; });
         expect(padding[0]).toBe(padding[1]);

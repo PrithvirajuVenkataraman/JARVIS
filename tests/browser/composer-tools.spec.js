@@ -131,7 +131,7 @@ test('model routing explains the current preference without promotional badges o
     await expect(page.locator('#help-modal')).toBeVisible();
     await page.evaluate(() => window.switchSettingsView('architecture_info'));
     const routing = page.locator('.settings-routing-card'); await routing.scrollIntoViewIfNeeded();
-    await expect(routing.getByRole('heading', { name: 'Model routing', exact: true })).toBeVisible();
+    await expect(routing.getByRole('heading', { name: 'Model selection', exact: true })).toBeVisible();
     await expect(routing).not.toContainText('No Lock-In');
     await expect(routing).not.toContainText('GPT OSS 120B');
     await expect(routing).toContainText('Automatic');
@@ -249,9 +249,9 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768],
         await page.screenshot({ path: info.outputPath(`composer-${width}.png`) });
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
         await page.evaluate(() => window.showHelpModal());
-        const modelRow = page.locator('.settings-row').filter({ has: page.locator('.settings-select') });
+        const modelRow = page.locator('.settings-row').filter({ has: page.locator('#model-selector') });
         if (width <= 640) {
-            const select = await modelRow.locator('.settings-select').boundingBox();
+            const select = await modelRow.locator('#model-selector').boundingBox();
             const row = await modelRow.boundingBox();
             expect(select.x).toBeGreaterThanOrEqual(row.x);
             expect(select.x + select.width).toBeLessThanOrEqual(row.x + row.width + 1);

@@ -3206,10 +3206,16 @@ async function handler(req, res) {
                     if (result.headers?.get('x-jarvis-local-rejection') === 'true') { attemptsRemaining++; providerCalls[provider]--; }
                     const model = provider === 'gemini' ? /\/models\/([^:]+):/.exec(url)?.[1] : JSON.parse(init.body).model;
                     failures.push({ status: result.status, upstream: await describeUpstreamFailure(result, provider, model) });
-                    if (provider === 'gemini' && geminiModelMisses < 2 && (result.status === 404 || result.status === 410)) {
+                    const isPreviewGeminiUnavailable = provider === 'gemini'
+                        && !hasImages
+                        && allowTwoGeminiAttempts
+                        && /^(?:gemini-4-hydrogen|gemini-3\.8-flash|gemini-3\.7-flash)$/i.test(String(model || ''))
+                        && result.status === 503;
+                    if (provider === 'gemini' && geminiModelMisses < 2 && (result.status === 404 || result.status === 410 || isPreviewGeminiUnavailable)) {
                         geminiModelMisses++;
                         attemptsRemaining++;
                         providerCalls.gemini = Math.max(0, providerCalls.gemini - 1);
+                        allowGenerationAttempts(3 + geminiModelMisses);
                     }
                 }
                 return result;
