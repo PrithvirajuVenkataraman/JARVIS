@@ -698,10 +698,10 @@ export function createSpeechInputController(options = {}) {
         try {
             const raw = globalThis.localStorage?.getItem('jarvis_voice_prefs_v1');
             const parsed = raw ? JSON.parse(raw) : null;
-            if (parsed?.pauseSensitivity === 'fast') return 600;
-            if (parsed?.pauseSensitivity === 'patient') return 1200;
+            if (parsed?.pauseSensitivity === 'fast') return 380;
+            if (parsed?.pauseSensitivity === 'patient') return 950;
         } catch { /* fallback to default */ }
-        return 800;
+        return 500;
     }
     function getConverseController() {
         converse ||= createConverseController({

@@ -6153,51 +6153,30 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
 
         // Jump-to-latest behavior is managed by the unified chat scroll-lock module below.
 
-        function resolveEffectiveDarkMode(mode) {
-            if (mode === 'light') return false;
-            if (mode === 'system') {
-                return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-                    ? window.matchMedia('(prefers-color-scheme: dark)').matches
-                    : true;
-            }
-            return true;
-        }
-
         function getAppTheme() {
-            try {
-                const stored = localStorage.getItem('jarvis_theme_mode');
-                if (stored === 'light' || stored === 'dark' || stored === 'system') return stored;
-            } catch (_) {}
             return 'dark';
         }
 
-        function setAppTheme(theme = 'dark') {
-            const normalized = (theme === 'light' || theme === 'system') ? theme : 'dark';
-            const isDark = resolveEffectiveDarkMode(normalized);
-            darkMode = isDark;
+        function setAppTheme() {
+            darkMode = true;
             const body = document.body;
             if (body) {
-                body.classList.toggle('dark', isDark);
-                body.classList.toggle('light', !isDark);
+                body.classList.add('dark');
+                body.classList.remove('light');
             }
             if (document.documentElement) {
-                document.documentElement.classList.toggle('dark', isDark);
-                document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+                document.documentElement.classList.add('dark');
+                document.documentElement.style.colorScheme = 'dark';
             }
             try {
-                localStorage.setItem('jarvis_theme_mode', normalized);
+                localStorage.removeItem('jarvis_theme_mode');
             } catch (_) {}
-            const themeSelect = document.getElementById('settings-theme-select');
-            if (themeSelect && themeSelect.value !== normalized) {
-                themeSelect.value = normalized;
-            }
             updateComposerPlaceholder();
             globalThis.syncVttUiState?.();
         }
 
         function toggleAppTheme() {
-            const current = getAppTheme();
-            setAppTheme(current === 'light' ? 'dark' : 'light');
+            setAppTheme('dark');
         }
 
         function enforceDarkMode() {
@@ -6205,20 +6184,11 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         }
 
         function enforceLightMode() {
-            setAppTheme('light');
+            setAppTheme('dark');
         }
 
         function initAppTheme() {
-            setAppTheme(getAppTheme());
-            if (!window.__jarvisThemeMediaBound && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-                window.__jarvisThemeMediaBound = true;
-                try {
-                    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-                    mq.addEventListener?.('change', () => {
-                        if (getAppTheme() === 'system') setAppTheme('system');
-                    });
-                } catch (_) {}
-            }
+            setAppTheme('dark');
         }
         window.getAppTheme = getAppTheme;
         window.setAppTheme = setAppTheme;
@@ -12372,10 +12342,16 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
 
             let current = streamingConverseSpeech.rawBuffer;
             let sentenceMatch;
-            const sentenceRegex = (streamingConverseSpeech.enqueuedSegments.length === 0)
-                ? /^([\s\S]*?[.?!;\n,]+(?:\s+|$))([\s\S]*)$/
-                : /^([\s\S]*?[.?!;\n]+(?:\s+|$))([\s\S]*)$/;
-            while (current && (sentenceMatch = current.match(sentenceRegex))) {
+            const matchNextSegment = text => {
+                if (!text) return null;
+                if (streamingConverseSpeech.enqueuedSegments.length === 0) {
+                    const punct = text.match(/^([\s\S]*?[.?!;\n,—]+(?:\s+|$))([\s\S]*)$/);
+                    if (punct) return punct;
+                    return text.match(/^([\s\S]{44,}?\s+)([\s\S]*)$/);
+                }
+                return text.match(/^([\s\S]*?[.?!;\n]+(?:\s+|$))([\s\S]*)$/);
+            };
+            while (current && (sentenceMatch = matchNextSegment(current))) {
                 const sentence = sentenceMatch[1].trim();
                 current = sentenceMatch[2];
                 if (sentence) {

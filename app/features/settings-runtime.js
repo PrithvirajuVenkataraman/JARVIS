@@ -40,7 +40,6 @@ function showHelpModal() {
                 (localStorage.getItem('jarvis_byok_gemini_sealed') || localStorage.getItem('jarvis_byok_gemini') || localStorage.getItem('gemini_api_key'))
             );
 
-            const currentThemeMode = (typeof getAppTheme === 'function' ? getAppTheme() : 'dark') || 'dark';
             const voicePrefs = (typeof getVoicePreferences === 'function' ? getVoicePreferences() : { voiceURI: '', rate: 1.0, pauseSensitivity: 'balanced', soundEffects: true });
             modal.innerHTML = `
                 <div class="help-modal-enhanced">
@@ -64,31 +63,6 @@ function showHelpModal() {
 
                         <!-- Scrollable Modal Body -->
                         <div class="help-modal-body custom-scrollbar">
-                            <!-- Section: APPEARANCE -->
-                            <div class="settings-section-label">APPEARANCE</div>
-                            <div class="settings-group-card">
-                                <div class="settings-row">
-                                    <div class="settings-row-left">
-                                        <div class="settings-icon-badge settings-icon-purple" aria-hidden="true">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                <circle cx="12" cy="12" r="4"></circle>
-                                                <path d="M12 2v2m0 16v2m8.93-14.93-1.41 1.41M4.48 19.52l-1.41 1.41M22 12h-2M4 12H2m17.52 7.52-1.41-1.41M4.48 4.48 3.07 3.07"></path>
-                                            </svg>
-                                        </div>
-                                        <div class="settings-row-text">
-                                            <label id="settings-theme-label" for="settings-theme-select" class="settings-row-title cursor-pointer">Theme</label>
-                                            <p class="settings-row-desc">Choose dark, light, or match your device appearance</p>
-                                        </div>
-                                    </div>
-                                    <div class="settings-row-right">
-                                        <select id="settings-theme-select" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setAppTheme?.(this.value) })} aria-labelledby="settings-theme-label">
-                                            <option value="dark" ${currentThemeMode === 'dark' ? 'selected' : ''}>Dark</option>
-                                            <option value="light" ${currentThemeMode === 'light' ? 'selected' : ''}>Light</option>
-                                            <option value="system" ${currentThemeMode === 'system' ? 'selected' : ''}>Follow system</option>
-                                        </select>
-                                    </div>
-                                </div>
-                            </div>
 
                             <!-- Section 0: AI MODEL & ROUTING -->
                             <div class="settings-section-label">AI MODEL &amp; LIMITS</div>
@@ -203,9 +177,9 @@ function showHelpModal() {
                                     </div>
                                     <div class="settings-row-right">
                                         <select id="settings-converse-pause" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('pauseSensitivity', this.value) })} aria-labelledby="settings-converse-pause-label">
-                                            <option value="fast" ${voicePrefs.pauseSensitivity === 'fast' ? 'selected' : ''}>Fast (0.6s)</option>
-                                            <option value="balanced" ${voicePrefs.pauseSensitivity === 'balanced' ? 'selected' : ''}>Balanced (0.8s)</option>
-                                            <option value="patient" ${voicePrefs.pauseSensitivity === 'patient' ? 'selected' : ''}>Patient (1.2s)</option>
+                                            <option value="fast" ${voicePrefs.pauseSensitivity === 'fast' ? 'selected' : ''}>Fast (0.4s)</option>
+                                            <option value="balanced" ${voicePrefs.pauseSensitivity === 'balanced' ? 'selected' : ''}>Balanced (0.5s)</option>
+                                            <option value="patient" ${voicePrefs.pauseSensitivity === 'patient' ? 'selected' : ''}>Patient (1.0s)</option>
                                         </select>
                                     </div>
                                 </div>
@@ -358,28 +332,6 @@ function showHelpModal() {
                             <!-- Section 3: SAFETY & DATA -->
                             <div class="settings-section-label">SAFETY &amp; DATA</div>
                             <div class="settings-group-card">
-                                <!-- Answer Quality Row -->
-                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-response-quality" ${window.JarvisTrustedUI.bindUiEvent("click", () => { void window.JarvisQuality.load().then(module => module.openQualityDashboard()).catch(() => showTemporaryMessage("Answer quality stats could not open.")); })} aria-label="Answer Quality">
-                                    <div class="settings-row-left">
-                                        <div class="settings-icon-badge settings-icon-emerald" aria-hidden="true">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                <path d="M12 20V10"></path>
-                                                <path d="M18 20V4"></path>
-                                                <path d="M6 20v-4"></path>
-                                            </svg>
-                                        </div>
-                                        <div class="settings-row-text">
-                                            <h3 class="settings-row-title">Answer Quality</h3>
-                                            <p class="settings-row-desc">See your reply ratings and response stats</p>
-                                        </div>
-                                    </div>
-                                    <div class="settings-row-right">
-                                        <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                            <path d="M9 18l6-6-6-6"/>
-                                        </svg>
-                                    </div>
-                                </button>
-
                                 <!-- Privacy & Safety Row -->
                                 <button type="button" class="settings-row settings-row-interactive" id="settings-row-compliance" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('compliance') })} aria-label="Privacy and Safety">
                                     <div class="settings-row-left">

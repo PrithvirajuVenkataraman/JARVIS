@@ -1107,7 +1107,17 @@ async function handler(req, res) {
             if (needsContextClarification && !hadForcedWebMode && !pendingClarification) { preferences.webMode = 'off'; preferences.isWebForced = false; }
             const hasPreloadedHybridEvidence = Boolean(req.body?.hybridLiveGrounded) || (Array.isArray(req.body?.sources) && req.body.sources.length > 0);
             const hasRequestImages = Array.isArray(images) && images.length > 0;
-            const llmRoute = (!isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
+            const skipVoiceLlmRouter = isVoiceConverse
+                && !hadForcedWebMode
+                && !pendingClarification
+                && !isAttachmentGrounding
+                && !hasRequestImages
+                && !needsContextClarification
+                && req.body?.tier !== 'deep'
+                && req.body?.forceReasoning !== true
+                && intent !== 'deep_reasoning'
+                && !/\b(?:compare|versus|vs\.?|prove|derive|architect|debug)\b/i.test(routingMessage);
+            const llmRoute = (!skipVoiceLlmRouter && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(routingMessage || sanitizedMessage, {
                     context,
                     attachments: grounding?.attachments,
@@ -1380,6 +1390,7 @@ async function handler(req, res) {
                     liveSourcesEmpty: Boolean(req.body?.liveSourcesEmpty),
                     isContinuation: Boolean(request.value.isContinuation),
                     continuationPreviousText: request.value.continuationPreviousText || '',
+                    voiceMode: isVoiceConverse,
                     customGroqKey,
                     customGeminiKey
                 });
@@ -2370,6 +2381,7 @@ async function handler(req, res) {
                 forceReasoning: options?.forceReasoning,
                 userSelectedModel: selectedModel,
                 minimalThinking,
+                voiceMode: Boolean(options?.voiceMode),
                 customGroqKey,
                 customGeminiKey,
                 prepareGroqContext: buildGroqEntityContextPreparer({
@@ -3535,9 +3547,14 @@ async function handler(req, res) {
         const failures = [];
         const isExplicitGeminiStream = isGoogleChatModel(userSelectedModel);
         const isExplicitGroqStream = Boolean(userSelectedModel && !isExplicitGeminiStream && userSelectedModel !== 'auto');
-        const isSimpleFastChatStream = !analytical && routingTier !== 'deep' && (llmComplexityTier ? routingTier === 'instant' :
+        const isFastVoiceConverseStream = options?.voiceMode === true
+            && !analytical
+            && routingTier !== 'deep'
+            && !options?.forceReasoning
+            && !isReasoningQuery;
+        const isSimpleFastChatStream = isFastVoiceConverseStream || (!analytical && routingTier !== 'deep' && (llmComplexityTier ? routingTier === 'instant' :
             ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
-            (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg)));
+            (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg))));
         const hasGroq = getAllGroqApiKeys(options?.customGroqKey).length > 0;
         const hasGemini = Boolean(options?.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
         const docAttachCountStream = Array.isArray(options?.grounding?.attachments) ? options.grounding.attachments.length : (options?.isAttachmentGrounding ? 1 : 0);

@@ -1483,3 +1483,74 @@ test('non-streaming deep chat also cascades past preview 503 unavailability on G
         }
     }
 });
+
+test('Voice Converse streaming prioritizes low-latency Groq and skips blocking LLM router round-trip for straightforward voice queries', async () => {
+    const { default: handler, __test: chatApi } = await import('../api/chat-groq.js');
+    const { EventEmitter } = await import('node:events');
+    const response = () => {
+        const chunks = [];
+        return {
+            statusCode: 200,
+            headers: {},
+            chunks,
+            writableEnded: false,
+            destroyed: false,
+            setHeader(k, v) { this.headers[k] = v; },
+            write(chunk) { chunks.push(chunk); return true; },
+            status(code) { this.statusCode = code; return this; },
+            json(data) { this.data = data; return this; },
+            end() { this.writableEnded = true; return this; }
+        };
+    };
+    chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+    const original = globalThis.fetch;
+    const saved = {
+        GROQ_API_KEY: process.env.GROQ_API_KEY,
+        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER
+    };
+    process.env.GROQ_API_KEY = 'test-groq';
+    process.env.GEMINI_API_KEY = 'test-gemini';
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
+    const calledUrls = [];
+    try {
+        globalThis.fetch = async (input) => {
+            const url = String(input);
+            calledUrls.push(url);
+            if (url.includes('api.groq.com')) {
+                return new Response('data: {"choices":[{"delta":{"content":"Photosynthesis converts light into chemical energy."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+                    headers: { 'content-type': 'text/event-stream' }
+                });
+            }
+            assert.fail(`Expected fast Groq streaming first for direct voice Converse query, got: ${url}`);
+        };
+        const req = Object.assign(new EventEmitter(), {
+            method: 'POST',
+            headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '127.0.0.99' },
+            body: {
+                message: 'Explain how photosynthesis works in simple terms.',
+                stream: true,
+                voiceMode: true,
+                webMode: 'off',
+                preferences: { selectedModel: 'auto' }
+            }
+        });
+        const res = response();
+        await handler(req, res);
+        assert.equal(res.statusCode, 200);
+        // Only 1 upstream HTTP call (direct streaming answer, no blocking LLM router round-trip)
+        assert.equal(calledUrls.length, 1);
+        assert.match(calledUrls[0], /api\.groq\.com/);
+        const payload = res.chunks.flatMap(c => String(c).split('\n').filter(l => l.startsWith('data:')).map(l => JSON.parse(l.slice(5)))).find(row => row.success === true);
+        assert.equal(payload.provider, 'groq');
+        assert.match(payload.response, /Photosynthesis/);
+    } finally {
+        chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+        globalThis.fetch = original;
+        for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    }
+});
