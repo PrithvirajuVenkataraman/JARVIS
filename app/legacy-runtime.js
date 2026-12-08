@@ -7483,6 +7483,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         window.endConverseMode = endConverseMode;
 
         function wireConverseLiveBarControls() {
+            const resumeBtn = document.getElementById('converse-live-resume-btn');
+            if (resumeBtn && resumeBtn.dataset.boundConverse !== '1') {
+                resumeBtn.dataset.boundConverse = '1';
+                resumeBtn.addEventListener('click', () => {
+                    unlockConverseSpeechFromGesture();
+                    void window.JarvisSpeechInput?.resumeFromGesture?.();
+                });
+            }
             const micBtn = document.getElementById('converse-live-mic-btn');
             if (micBtn && micBtn.dataset.boundConverse !== '1') {
                 micBtn.dataset.boundConverse = '1';
@@ -7496,7 +7504,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     stopConverseSpeech('converse_interruption');
                     if (window.JarvisSpeechInput?.getState?.().converseEnabled) {
                         window.JarvisInteractionState?.transition?.('LISTENING');
-                        window.JarvisSpeechInput?.resumeListening?.();
+                        window.JarvisSpeechInput?.resumeListening?.({ afterSpeech: true, reason: 'user_interrupt' });
                         updateLiveConverseOverlay('listening');
                     }
                     toggleSendButton();
@@ -7547,19 +7555,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 stopConverseSpeech('manual');
             }
 
+            const syncChoices = window.JarvisPermissions?.getPermissionChoices?.();
+            if (syncChoices && syncChoices.microphone === false) {
+                showTemporaryMessage('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
+                updateLiveConverseOverlay('idle');
+                toggleSendButton();
+                return;
+            }
+
             unlockConverseSpeechFromGesture();
-            updateLiveConverseOverlay('listening');
+            updateLiveConverseOverlay('initializing');
 
             try {
-                if (window.JarvisPermissions?.getEffectivePermission) {
-                    const micPerm = await window.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
-                    if (micPerm && !micPerm.allowed && (micPerm.state === 'disabled_by_user' || micPerm.state === 'denied')) {
-                        showTemporaryMessage('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
-                        updateLiveConverseOverlay('idle');
-                        toggleSendButton();
-                        return;
-                    }
-                }
                 const toggleFn = typeof window.JarvisSpeechInput?.toggleConverse === 'function' ? () => window.JarvisSpeechInput.toggleConverse() : window.toggleConverseMode;
                 if (typeof toggleFn === 'function') {
                     const toggled = await toggleFn();
@@ -7594,14 +7601,20 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         if (!globalThis.InteractionState) {
             globalThis.InteractionState = Object.freeze({
+                OFF: 'OFF',
                 IDLE: 'IDLE',
+                INITIALIZING: 'INITIALIZING',
                 LISTENING: 'LISTENING',
                 TRANSCRIBING: 'TRANSCRIBING',
                 SUBMITTING: 'SUBMITTING',
+                ROUTING: 'ROUTING',
+                ANALYZING: 'ANALYZING',
                 THINKING: 'THINKING',
                 SEARCHING: 'SEARCHING',
                 GENERATING: 'GENERATING',
                 SPEAKING: 'SPEAKING',
+                MUTED: 'MUTED',
+                RECOVERING: 'RECOVERING',
                 INTERRUPTED: 'INTERRUPTED',
                 CANCELLED: 'CANCELLED',
                 ERROR: 'ERROR'
@@ -7627,8 +7640,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     watchdogTimer = null;
                 }
             };
-            const isBusy = () => ['TRANSCRIBING', 'SUBMITTING', 'ROUTING', 'ANALYZING', 'THINKING', 'SEARCHING', 'GENERATING', 'SPEAKING'].includes(stateRecord.state);
-            const isProcessing = () => ['TRANSCRIBING', 'SUBMITTING', 'ROUTING', 'ANALYZING', 'THINKING', 'SEARCHING', 'GENERATING'].includes(stateRecord.state);
+            const isBusy = () => ['INITIALIZING', 'TRANSCRIBING', 'SUBMITTING', 'ROUTING', 'ANALYZING', 'THINKING', 'SEARCHING', 'GENERATING', 'SPEAKING', 'RECOVERING'].includes(stateRecord.state);
+            const isProcessing = () => ['TRANSCRIBING', 'SUBMITTING', 'ROUTING', 'ANALYZING', 'THINKING', 'SEARCHING', 'GENERATING', 'SPEAKING'].includes(stateRecord.state);
             const isListening = () => stateRecord.state === 'LISTENING';
             const isSpeaking = () => stateRecord.state === 'SPEAKING';
             const isCurrentRequest = reqId => !reqId || !stateRecord.requestId || stateRecord.requestId === reqId;
@@ -7757,7 +7770,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (compShell) {
                 compShell.classList.toggle('is-processing', Boolean(isProc));
             }
-            if (!isProc || ['IDLE', 'GENERATING', 'SPEAKING', 'INTERRUPTED', 'CANCELLED', 'ERROR'].includes(state)) {
+            if (!isProc || ['OFF', 'IDLE', 'LISTENING', 'MUTED', 'RECOVERING', 'GENERATING', 'SPEAKING', 'INTERRUPTED', 'CANCELLED', 'ERROR'].includes(state)) {
                 hideThinkingIndicator();
             } else if (state === 'SEARCHING') {
                 showThinkingIndicator('SEARCHING');
@@ -7806,8 +7819,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (assistantProcessingDepth === 0) {
                 window.__lastThinkingPhaseStartedAt = null;
             }
+            const stateActive = Boolean(isConverseSpeechActive() || window.JarvisInteractionState?.isProcessing?.());
+            const active = assistantProcessingDepth > 0 || stateActive;
             window.dispatchEvent(new CustomEvent('jarvis:assistant-processing', {
-                detail: { active: assistantProcessingDepth > 0, depth: assistantProcessingDepth }
+                detail: { active, depth: assistantProcessingDepth }
             }));
             toggleSendButton();
         }
@@ -7815,8 +7830,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function resetAssistantProcessingState() {
             assistantProcessingDepth = 0;
             window.__lastThinkingPhaseStartedAt = null;
+            const stateActive = Boolean(isConverseSpeechActive() || window.JarvisInteractionState?.isProcessing?.());
             window.dispatchEvent(new CustomEvent('jarvis:assistant-processing', {
-                detail: { active: false, depth: 0 }
+                detail: { active: stateActive, depth: 0 }
             }));
             toggleSendButton();
         }
@@ -7919,10 +7935,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             try {
                 window.speechSynthesis?.cancel?.();
             } catch (e) {}
-            setConverseUiState('listening', reason);
-            const continueConverse = window.JarvisSpeechInput?.getState?.().converseEnabled === true;
-            if (window.JarvisInteractionState?.getState?.() === 'SPEAKING') {
-                window.JarvisInteractionState?.transition?.(continueConverse ? 'LISTENING' : 'IDLE');
+            if (reason !== 'new_stream') {
+                const continueConverse = window.JarvisSpeechInput?.getState?.().converseEnabled === true;
+                const stillGenerating = Boolean(activeRequestController || isAssistantProcessing());
+                if (stillGenerating) {
+                    setConverseUiState('thinking', reason);
+                } else {
+                    setConverseUiState(continueConverse ? 'listening' : 'idle', reason);
+                    if (window.JarvisInteractionState?.getState?.() === 'SPEAKING') {
+                        window.JarvisInteractionState?.transition?.(continueConverse ? 'LISTENING' : 'IDLE');
+                    }
+                }
             }
         }
 
@@ -8094,8 +8117,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             resetAssistantProcessingState();
             if (reason !== 'watchdog_timeout') {
-                if (keepConverseBar && reason === 'converse_interruption') {
-                    window.JarvisInteractionState?.transition?.('LISTENING');
+                if (keepConverseBar) {
+                    const nextConverseState = postStopSpeechState.muted ? 'MUTED' : 'LISTENING';
+                    window.JarvisInteractionState?.transition?.(nextConverseState, { metadata: { mode: 'converse', reason } });
+                    if (!postStopSpeechState.muted) {
+                        window.JarvisSpeechInput?.resumeListening?.({ afterSpeech: hadSpeech, reason });
+                    }
                 } else {
                     window.JarvisInteractionState?.resetToIdle?.(reason);
                 }
@@ -11859,6 +11886,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const stateLabel = document.getElementById('converse-live-state-label');
             const statusText = document.getElementById('converse-live-status-text');
             const transcriptEl = document.getElementById('converse-live-transcript');
+            const resumeBtn = document.getElementById('converse-live-resume-btn');
             const micBtn = document.getElementById('converse-live-mic-btn');
             const micLabel = document.getElementById('converse-live-mic-label');
             const interruptBtn = document.getElementById('converse-live-interrupt-btn');
@@ -11872,8 +11900,9 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     transcriptEl.textContent = '';
                     transcriptEl.classList.remove('is-interim');
                 }
+                if (resumeBtn) resumeBtn.classList.add('hidden');
                 if (micBtn) {
-                    micBtn.classList.remove('is-muted');
+                    micBtn.classList.remove('is-muted', 'hidden');
                     micBtn.setAttribute('aria-pressed', 'false');
                 }
                 if (micLabel) micLabel.textContent = 'Mute';
@@ -11898,23 +11927,35 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 langSelect.value = speechState.language;
             }
 
-            const resolvedState = (state === 'speaking' || isConverseSpeechActive()) ? 'speaking'
+            const resolvedState = (state === 'recovering' || speechState.recovering) ? 'recovering'
+                : (state === 'speaking' || isConverseSpeechActive()) ? 'speaking'
                 : (state === 'thinking' || state === 'submitting' || state === 'responding' || speechState.processing) ? 'thinking'
                 : (state === 'muted' || speechState.muted) ? 'muted'
+                : (state === 'initializing') ? 'initializing'
                 : 'listening';
 
             if (orb) {
-                orb.classList.remove('is-listening', 'is-thinking', 'is-speaking', 'is-muted');
+                orb.classList.remove('is-listening', 'is-thinking', 'is-speaking', 'is-muted', 'is-recovering', 'is-initializing');
                 orb.classList.add(`is-${resolvedState}`);
             }
-            const labelMap = { speaking: '', thinking: '', muted: 'Muted', listening: '' };
+            const labelMap = {
+                recovering: 'Audio paused',
+                initializing: '',
+                speaking: '',
+                thinking: '',
+                muted: 'Muted',
+                listening: ''
+            };
             const labelText = labelMap[resolvedState] || '';
             if (stateLabel) stateLabel.textContent = labelText;
             if (statusText) statusText.textContent = labelText;
 
+            const isRecovering = resolvedState === 'recovering';
             const isMuted = resolvedState === 'muted';
+            if (resumeBtn) resumeBtn.classList.toggle('hidden', !isRecovering);
             if (micBtn) {
                 micBtn.classList.toggle('is-muted', isMuted);
+                micBtn.classList.toggle('hidden', isRecovering);
                 micBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
             }
             if (micLabel) micLabel.textContent = isMuted ? 'Unmute' : 'Mute';
@@ -12239,15 +12280,18 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                             window.speechSynthesis.cancel();
                         }
                     } catch (_) {}
-                    setConverseUiState('listening', 'speech_finished');
-                    const continueConverse = window.JarvisSpeechInput?.getState?.().converseEnabled === true;
+                    const speechInput = window.JarvisSpeechInput;
+                    const continueConverse = speechInput?.getState?.().converseEnabled === true;
+                    setConverseUiState(continueConverse ? 'listening' : 'idle', 'speech_finished');
                     window.JarvisInteractionState?.transition?.(continueConverse ? 'LISTENING' : 'IDLE');
-                    setTimeout(() => {
-                        const speechInput = window.JarvisSpeechInput;
-                        if (speechInput?.resumeListening) speechInput.resumeListening();
-                        else speechInput?.setProcessing?.(false);
-                        toggleSendButton();
-                    }, 200);
+                    if (continueConverse) {
+                        if (speechInput?.resumeListening) {
+                            speechInput.resumeListening({ afterSpeech: true, reason: 'speech_finished' });
+                        } else {
+                            speechInput?.setProcessing?.(false);
+                        }
+                    }
+                    toggleSendButton();
                 }
                 return;
             }
@@ -12421,16 +12465,19 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                         window.speechSynthesis.cancel();
                     }
                 } catch (_) {}
-                setConverseUiState('listening', reason || 'speech_finished');
-                const continueConverse = window.JarvisSpeechInput?.getState?.().converseEnabled === true;
+                const speechInput = window.JarvisSpeechInput;
+                const continueConverse = speechInput?.getState?.().converseEnabled === true;
+                setConverseUiState(continueConverse ? 'listening' : 'idle', reason || 'speech_finished');
                 window.JarvisInteractionState?.transition?.(continueConverse ? 'LISTENING' : 'IDLE');
                 logLatencyTrace('speech_end', { source: 'converse', segments: speechRun.total });
-                setTimeout(() => {
-                    const speechInput = window.JarvisSpeechInput;
-                    if (speechInput?.resumeListening) speechInput.resumeListening();
-                    else speechInput?.setProcessing?.(false);
-                    toggleSendButton();
-                }, 200);
+                if (continueConverse) {
+                    if (speechInput?.resumeListening) {
+                        speechInput.resumeListening({ afterSpeech: true, reason: reason || 'speech_finished' });
+                    } else {
+                        speechInput?.setProcessing?.(false);
+                    }
+                }
+                toggleSendButton();
             };
             const speakNextSegment = () => {
                 if (speechRun.cancelled || activeConverseSpeechRun !== speechRun) return;
@@ -14355,76 +14402,80 @@ async function sendTextInput(submission = {}) {
             if (window.JarvisSpeechInput?.prepareSubmit && !await window.JarvisSpeechInput.prepareSubmit()) return;
             const isConverseSubmission = submission?.source === 'converse';
             const isVoice = submission?.source === 'vtt' || isConverseSubmission;
-            const compShell = document.getElementById('input-bar-inner');
-            if (compShell) {
-                compShell.classList.toggle('is-voice-active', isConverseSubmission);
-                compShell.classList.toggle('is-processing', isConverseSubmission);
-            }
-            if (isConverseSubmission) {
-                window.JarvisSpeechInput?.setProcessing?.(true);
-                if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('thinking');
-            } else {
-                window.JarvisSpeechInput?.stop?.({ disableConverse: true, releaseStream: true });
-                if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('idle');
-            }
+            const input = document.getElementById('text-input');
             const sendTrace = {
                 requestId: window.JarvisInteractionState?.createRequestId?.('send') || `send_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
                 submittedAt: performance.now()
             };
-            logLatencyTrace('chat_submit', {
-                requestId: sendTrace.requestId,
-                source: String(submission?.source || 'text')
-            });
-            closeComposerActionsMenu();
-            closeSlashCommandPicker();
-            const input = document.getElementById('text-input');
-            if (!input && submission?.text === undefined) return;
-            const inputSource = String(submission?.source || input?.dataset?.inputSource || 'text');
-            const rawTextInput = submission?.text !== undefined ? submission.text : (input?.value || '');
-            const text = normalizeUserQuery(rawTextInput);
-            const hasText = hasSearchableContent(text);
-            const pendingAttachments = window.JarvisAttachments?.getPendingAttachments?.() || [];
-            if (submission?.isRetry === true && activeRequestController) {
-                try { activeRequestController.abort('retry'); } catch (_) {}
-                clearActiveRequest(activeRequestController);
-                resetAssistantProcessingState();
-            } else if (activeRequestController?.signal?.aborted) {
-                clearActiveRequest(activeRequestController);
-            }
-            if (submission?.isRetry !== true && (activeRequestController || isAssistantProcessing())) {
+            let enteredInnerFinally = false;
+
+            try {
+                if (!input && submission?.text === undefined) return;
+                const inputSource = String(submission?.source || input?.dataset?.inputSource || 'text');
+                const rawTextInput = submission?.text !== undefined ? submission.text : (input?.value || '');
+                const text = normalizeUserQuery(rawTextInput);
+                const hasText = hasSearchableContent(text);
+                const pendingAttachments = window.JarvisAttachments?.getPendingAttachments?.() || [];
+
+                if (submission?.isRetry === true && activeRequestController) {
+                    try { activeRequestController.abort('retry'); } catch (_) {}
+                    clearActiveRequest(activeRequestController);
+                    resetAssistantProcessingState();
+                } else if (activeRequestController?.signal?.aborted) {
+                    clearActiveRequest(activeRequestController);
+                }
+                if (submission?.isRetry !== true && (activeRequestController || isAssistantProcessing())) {
+                    if (!hasText && !pendingAttachments.length) {
+                        stopActiveGeneration();
+                        return;
+                    }
+                    stopActiveGeneration('superseded');
+                }
                 if (!hasText && !pendingAttachments.length) {
-                    stopActiveGeneration();
-                    return;
-                }
-                stopActiveGeneration('superseded');
-            }
-            if (!hasText && !pendingAttachments.length) {
-                if (input) {
-                    input.value = '';
-                    input.style.height = '';
-                    autoResizeComposerTextarea();
-                }
-                toggleSendButton();
-                return;
-            }
-            if (hasText || pendingAttachments.length) {
-                const promptSnapshot = !submission.isRetry && !pendingAttachments.length && submission?.text === undefined
-                    ? window.JarvisChatMotion?.capturePrompt(input, text) : null;
-                dismissMobileKeyboardAfterSubmit(input);
-                if (hasText && handleLocalVoiceCommand(text, inputSource)) {
                     if (input) {
                         input.value = '';
-                        delete input.dataset.inputSource;
                         input.style.height = '';
                         autoResizeComposerTextarea();
                     }
-                    if (isConverseSubmission && window.JarvisSpeechInput?.getState?.().converseEnabled) {
-                        window.JarvisSpeechInput?.setProcessing?.(false);
-                    }
-                    globalThis.resetSpeechInputCommittedText?.();
                     toggleSendButton();
                     return;
                 }
+
+                const compShell = document.getElementById('input-bar-inner');
+                if (compShell) {
+                    compShell.classList.toggle('is-voice-active', isConverseSubmission);
+                    compShell.classList.toggle('is-processing', isConverseSubmission);
+                }
+                if (isConverseSubmission) {
+                    window.JarvisSpeechInput?.setProcessing?.(true);
+                    if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('thinking');
+                } else {
+                    window.JarvisSpeechInput?.stop?.({ disableConverse: true, releaseStream: true });
+                    if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('idle');
+                }
+
+                logLatencyTrace('chat_submit', {
+                    requestId: sendTrace.requestId,
+                    source: String(submission?.source || 'text')
+                });
+                closeComposerActionsMenu();
+                closeSlashCommandPicker();
+
+                if (hasText || pendingAttachments.length) {
+                    const promptSnapshot = !submission.isRetry && !pendingAttachments.length && submission?.text === undefined
+                        ? window.JarvisChatMotion?.capturePrompt(input, text) : null;
+                    dismissMobileKeyboardAfterSubmit(input);
+                    if (hasText && handleLocalVoiceCommand(text, inputSource)) {
+                        if (input) {
+                            input.value = '';
+                            delete input.dataset.inputSource;
+                            input.style.height = '';
+                            autoResizeComposerTextarea();
+                        }
+                        globalThis.resetSpeechInputCommittedText?.();
+                        toggleSendButton();
+                        return;
+                    }
 
                 if (window.JarvisUnifiedMemory?.FEATURE_UNIFIED_MEMORY) {
                     processUnifiedMemoryTurn(text, inputSource === 'voice' || inputSource === 'vtt');
@@ -14454,16 +14505,12 @@ async function sendTextInput(submission = {}) {
                     fingerprint === lastSubmissionFingerprint &&
                     (now - lastSubmissionTimestamp) < 800
                 ) {
-                    // Ignore rapid duplicate submit (double Enter/click).
-                    input.value = '';
-                    delete input.dataset.inputSource;
-                    input.style.height = '';
-                    autoResizeComposerTextarea();
-                    if (isConverseSubmission && window.JarvisSpeechInput?.getState?.().converseEnabled) {
-                        window.JarvisSpeechInput?.setProcessing?.(false);
-                        if (!isConverseSpeechActive()) {
-                            window.JarvisSpeechInput?.resumeListening?.();
-                        }
+                    // Ignore rapid duplicate submit (double Enter/click); outer finally handles recovery.
+                    if (input) {
+                        input.value = '';
+                        delete input.dataset.inputSource;
+                        input.style.height = '';
+                        autoResizeComposerTextarea();
                     }
                     globalThis.resetSpeechInputCommittedText?.();
                     toggleSendButton();
@@ -15147,6 +15194,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                     if (typeof hideSynthesizingBlinker === 'function') {
                         hideSynthesizingBlinker();
                     }
+                    enteredInnerFinally = true;
                     const postSpeechState = window.JarvisSpeechInput?.getState?.() || {};
                     const keepConverseAlive = Boolean(isConverseSubmission && postSpeechState.converseEnabled);
                     const compShell = document.getElementById('input-bar-inner');
@@ -15157,13 +15205,18 @@ Answer the user directly and conversationally based on the quoted context.`;
                     if (typeof document !== 'undefined' && document.body) {
                         document.body.classList.remove('is-processing');
                     }
-                    window.JarvisSpeechInput?.setProcessing?.(false);
                     if (keepConverseAlive) {
                         if (isConverseSpeechActive() || window.JarvisInteractionState?.getState?.() === 'SPEAKING') {
                             if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('speaking');
+                        } else if (postSpeechState.recovering) {
+                            window.JarvisInteractionState?.transition?.('RECOVERING');
+                            if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('recovering');
+                        } else if (postSpeechState.muted) {
+                            window.JarvisInteractionState?.transition?.('MUTED');
+                            if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('muted');
                         } else {
                             window.JarvisInteractionState?.transition?.('LISTENING');
-                            window.JarvisSpeechInput?.resumeListening?.();
+                            window.JarvisSpeechInput?.resumeListening?.({ reason: 'send_complete' });
                             if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('listening');
                         }
                     } else if (window.JarvisInteractionState?.getState?.() !== 'SPEAKING') {
@@ -15171,6 +15224,33 @@ Answer the user directly and conversationally based on the quoted context.`;
                     }
                     endAssistantProcessing();
                     resetPrimaryActionButtonWhenIdle();
+                }
+            }
+            } finally {
+                if (!enteredInnerFinally && isConverseSubmission) {
+                    const postSpeechState = window.JarvisSpeechInput?.getState?.() || {};
+                    const compShell = document.getElementById('input-bar-inner');
+                    if (compShell) {
+                        compShell.classList.toggle('is-voice-active', Boolean(postSpeechState.converseEnabled));
+                        compShell.classList.remove('is-processing');
+                    }
+                    if (typeof document !== 'undefined' && document.body) {
+                        document.body.classList.remove('is-processing');
+                    }
+                    if (postSpeechState.converseEnabled && !isConverseSpeechActive() && window.JarvisInteractionState?.getState?.() !== 'SPEAKING') {
+                        if (postSpeechState.recovering) {
+                            window.JarvisInteractionState?.transition?.('RECOVERING');
+                            if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('recovering');
+                        } else if (postSpeechState.muted) {
+                            window.JarvisInteractionState?.transition?.('MUTED');
+                            if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('muted');
+                        } else {
+                            window.JarvisInteractionState?.transition?.('LISTENING');
+                            window.JarvisSpeechInput?.resumeListening?.({ reason: 'early_return_recovery' });
+                            if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay('listening');
+                        }
+                    }
+                    toggleSendButton();
                 }
             }
         }

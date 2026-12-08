@@ -83,7 +83,9 @@ export const server = http.createServer(async (nodeReq, nodeRes) => {
             return;
         }
         if (preview) await handleStaticRequest(nodeRes, requestUrl.pathname, resolve(rootDir, 'dist'));
-        else {
+        else if (requestUrl.pathname === '/converse-vad-worklet.js') {
+            await handleStaticRequest(nodeRes, '/app/converse-vad-worklet.js', rootDir);
+        } else {
             const vite = await devMiddleware();
             vite.middlewares(nodeReq, nodeRes, () => sendText(nodeRes, 404, 'Not found'));
         }

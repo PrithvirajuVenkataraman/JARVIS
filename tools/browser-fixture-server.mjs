@@ -67,6 +67,11 @@ The exact answer is $\frac{\pi\ln 2}{8}$.`;
         return;
     }
     if (url.pathname.startsWith('/api/')) { res.writeHead(503, { 'content-type': 'application/json' }); return res.end('{"success":false,"error":{"code":"fixture_unavailable"}}'); }
+    if (vite && url.pathname === '/converse-vad-worklet.js') {
+        const contents = await readFile(resolve('app/converse-vad-worklet.js'));
+        res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' });
+        return res.end(contents);
+    }
     if (vite) return vite.middlewares(req, res, () => { res.writeHead(404); res.end(); });
     const path = resolve(directory, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
     if (!path.startsWith(directory + sep)) { res.writeHead(403); return res.end(); }

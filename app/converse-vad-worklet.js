@@ -1,0 +1,404 @@
+/* global AudioWorkletProcessor, sampleRate, registerProcessor */
+/**
+ * JARVIS Converse Mode AudioWorklet Processor.
+ * Runs continuous 16 kHz mono PCM framing, adaptive noise-floor tracking,
+ * rolling pre-speech ring buffering, hysteresis VAD, and software gating
+ * off the main UI thread.
+ */
+
+const FRAME_MS = 20;
+const TARGET_SAMPLE_RATE = 16000;
+const SAMPLES_PER_FRAME = (TARGET_SAMPLE_RATE * FRAME_MS) / 1000; // 320
+
+class ConverseVadProcessor extends AudioWorkletProcessor {
+    constructor(options = {}) {
+        super();
+        const opts = options?.processorOptions || {};
+        this.targetSampleRate = TARGET_SAMPLE_RATE;
+        this.samplesPerFrame = SAMPLES_PER_FRAME;
+        this.sourceSampleRate = Number(opts.sourceSampleRate || (typeof sampleRate === 'number' ? sampleRate : 48000)) || 48000;
+
+        this.preSpeechFramesCount = Math.max(1, Math.round((Number(opts.preSpeechBufferMs ?? 300)) / FRAME_MS));
+        this.minSpeechFrames = Math.max(1, Math.round((Number(opts.minSpeechDurationMs ?? 250)) / FRAME_MS));
+        this.endSilenceFrames = Math.max(1, Math.round((Number(opts.endOfSpeechSilenceMs ?? 800)) / FRAME_MS));
+        this.maxUtteranceFrames = Math.max(25, Math.round((Number(opts.maxUtteranceDurationMs ?? 60000)) / FRAME_MS));
+        this.defaultEchoSuppressionFrames = Math.max(0, Math.round((Number(opts.postTtsEchoSuppressionMs ?? 220)) / FRAME_MS));
+        this.minOnsetFrames = Math.max(2, Number(opts.minOnsetFrames ?? 3));
+
+        this.onsetThresholdMin = Number(opts.onsetThresholdMin ?? 0.0085);
+        this.continueThresholdMin = Number(opts.continueThresholdMin ?? 0.0055);
+        this.noiseMultiplierOnset = Number(opts.noiseMultiplierOnset ?? 2.8);
+        this.noiseMultiplierContinue = Number(opts.noiseMultiplierContinue ?? 1.9);
+
+        // Pre-allocated resampling & framing state
+        this.frameFloat = new Float32Array(this.samplesPerFrame);
+        this.scratchInt16 = new Int16Array(this.samplesPerFrame);
+        this.frameWriteIndex = 0;
+        this.resamplePhase = 0;
+        this.prevFiltered = 0;
+        this.hpPrevX = 0;
+        this.hpPrevY = 0;
+
+        // Pre-allocated circular ring buffer for pre-speech context
+        this.preSpeechRing = [];
+        for (let i = 0; i < this.preSpeechFramesCount; i++) {
+            this.preSpeechRing.push(new Int16Array(this.samplesPerFrame));
+        }
+        this.preSpeechWriteIdx = 0;
+        this.preSpeechFilled = 0;
+
+        // Active utterance state (stores reusable fixed-size Int16Array frames)
+        this.tentativeFrames = [];
+        this.utteranceFrames = [];
+        this.vadState = 'idle'; // 'idle' | 'tentative' | 'speaking'
+        this.tentativeVoicedFrames = 0;
+        this.tentativeTotalFrames = 0;
+        this.utteranceVoicedFrames = 0;
+        this.silenceFrames = 0;
+        this.utteranceEnergySum = 0;
+        this.utterancePeak = 0;
+
+        // Adaptive noise floor
+        this.noiseFloorRms = 0.003;
+        this.noiseWarmupFrames = 0;
+
+        // Software gating & lifecycle
+        this.gateOpen = opts.gateOpen === true;
+        this.echoSuppressRemaining = 0;
+        this.disposed = false;
+        this.telemetryFrameCounter = 0;
+        this.totalFramesProcessed = 0;
+
+        this.port.onmessage = event => {
+            const msg = event?.data;
+            if (!msg || typeof msg !== 'object') return;
+            if (msg.type === 'gate') {
+                const nextOpen = msg.open === true;
+                const suppressMs = Number(msg.echoSuppressionMs ?? 0);
+                this.gateOpen = nextOpen;
+                if (!nextOpen) {
+                    this.resetUtteranceState(true);
+                    this.echoSuppressRemaining = 0;
+                } else {
+                    this.resetUtteranceState(false);
+                    this.echoSuppressRemaining = suppressMs > 0
+                        ? Math.max(0, Math.round(suppressMs / FRAME_MS))
+                        : 0;
+                }
+            } else if (msg.type === 'config') {
+                if (Number.isFinite(msg.preSpeechBufferMs)) {
+                    this.preSpeechFramesCount = Math.max(1, Math.round(msg.preSpeechBufferMs / FRAME_MS));
+                }
+                if (Number.isFinite(msg.minSpeechDurationMs)) {
+                    this.minSpeechFrames = Math.max(1, Math.round(msg.minSpeechDurationMs / FRAME_MS));
+                }
+                if (Number.isFinite(msg.endOfSpeechSilenceMs)) {
+                    this.endSilenceFrames = Math.max(1, Math.round(msg.endOfSpeechSilenceMs / FRAME_MS));
+                }
+                if (Number.isFinite(msg.maxUtteranceDurationMs)) {
+                    this.maxUtteranceFrames = Math.max(25, Math.round(msg.maxUtteranceDurationMs / FRAME_MS));
+                }
+                if (Number.isFinite(msg.postTtsEchoSuppressionMs)) {
+                    this.defaultEchoSuppressionFrames = Math.max(0, Math.round(msg.postTtsEchoSuppressionMs / FRAME_MS));
+                }
+                if (Number.isFinite(msg.onsetThresholdMin)) {
+                    this.onsetThresholdMin = msg.onsetThresholdMin;
+                }
+            } else if (msg.type === 'flush') {
+                if (this.vadState === 'speaking' && this.utteranceVoicedFrames >= this.minSpeechFrames) {
+                    this.commitUtterance('manual_flush');
+                } else {
+                    this.resetUtteranceState(true);
+                }
+            } else if (msg.type === 'reset-noise') {
+                this.noiseFloorRms = 0.003;
+                this.noiseWarmupFrames = 0;
+            } else if (msg.type === 'dispose') {
+                this.disposed = true;
+                this.resetUtteranceState(false);
+            }
+        };
+    }
+
+    resetUtteranceState(notifyCancelled = false) {
+        const hadPendingSpeech = this.vadState === 'speaking';
+        this.vadState = 'idle';
+        this.tentativeFrames.length = 0;
+        this.utteranceFrames.length = 0;
+        this.tentativeVoicedFrames = 0;
+        this.tentativeTotalFrames = 0;
+        this.utteranceVoicedFrames = 0;
+        this.silenceFrames = 0;
+        this.utteranceEnergySum = 0;
+        this.utterancePeak = 0;
+        if (!this.gateOpen) {
+            this.preSpeechFilled = 0;
+            this.preSpeechWriteIdx = 0;
+        }
+        if (notifyCancelled && hadPendingSpeech) {
+            this.port.postMessage({ type: 'speech-cancelled' });
+        }
+    }
+
+    pushPreSpeechFrame(int16Frame) {
+        this.preSpeechRing[this.preSpeechWriteIdx].set(int16Frame);
+        this.preSpeechWriteIdx = (this.preSpeechWriteIdx + 1) % this.preSpeechFramesCount;
+        if (this.preSpeechFilled < this.preSpeechFramesCount) {
+            this.preSpeechFilled++;
+        }
+    }
+
+    promoteToSpeaking() {
+        const ringCount = this.preSpeechFilled;
+        const startIdx = (this.preSpeechWriteIdx - ringCount + this.preSpeechFramesCount) % this.preSpeechFramesCount;
+        for (let i = 0; i < ringCount; i++) {
+            const copy = new Int16Array(this.samplesPerFrame);
+            copy.set(this.preSpeechRing[(startIdx + i) % this.preSpeechFramesCount]);
+            this.utteranceFrames.push(copy);
+        }
+        for (let i = 0; i < this.tentativeFrames.length; i++) {
+            this.utteranceFrames.push(this.tentativeFrames[i]);
+        }
+        this.utteranceVoicedFrames = this.tentativeVoicedFrames;
+        this.silenceFrames = 0;
+        this.tentativeFrames.length = 0;
+        this.tentativeVoicedFrames = 0;
+        this.tentativeTotalFrames = 0;
+        this.vadState = 'speaking';
+        this.preSpeechFilled = 0;
+        this.port.postMessage({
+            type: 'speech-start',
+            noiseFloor: this.noiseFloorRms
+        });
+    }
+
+    commitUtterance(reason = 'silence') {
+        const frameCount = this.utteranceFrames.length;
+        const voicedFrames = this.utteranceVoicedFrames;
+        const durationMs = frameCount * FRAME_MS;
+        const voicedMs = voicedFrames * FRAME_MS;
+        const meanRms = frameCount > 0 ? this.utteranceEnergySum / frameCount : 0;
+        const peak = this.utterancePeak;
+
+        if (voicedFrames < this.minSpeechFrames || frameCount === 0 || peak < 0.008) {
+            this.resetUtteranceState(false);
+            this.port.postMessage({
+                type: 'speech-rejected',
+                reason: 'below_min_duration',
+                durationMs,
+                voicedMs
+            });
+            return;
+        }
+
+        const totalSamples = frameCount * this.samplesPerFrame;
+        const pcm16 = new Int16Array(totalSamples);
+        for (let i = 0; i < frameCount; i++) {
+            pcm16.set(this.utteranceFrames[i], i * this.samplesPerFrame);
+        }
+
+        this.resetUtteranceState(false);
+        this.port.postMessage({
+            type: 'speech-segment',
+            pcm16,
+            sampleRate: this.targetSampleRate,
+            durationMs,
+            voicedMs,
+            meanRms,
+            peak,
+            noiseFloor: this.noiseFloorRms,
+            reason
+        }, [pcm16.buffer]);
+    }
+
+    processFrame20ms() {
+        this.totalFramesProcessed++;
+
+        let sumSq = 0;
+        let peak = 0;
+        let zeroCrossings = 0;
+        let prevSign = 0;
+        const frameInt16 = this.scratchInt16;
+
+        for (let i = 0; i < this.samplesPerFrame; i++) {
+            const raw = this.frameFloat[i];
+            // 1st-order DC & sub-bass hum high-pass filter
+            const hp = raw - this.hpPrevX + 0.992 * this.hpPrevY;
+            this.hpPrevX = raw;
+            this.hpPrevY = hp;
+
+            const clamped = Math.max(-1, Math.min(1, hp));
+            sumSq += clamped * clamped;
+            const abs = clamped < 0 ? -clamped : clamped;
+            if (abs > peak) peak = abs;
+
+            const sign = clamped >= 0 ? 1 : -1;
+            if (i > 0 && sign !== prevSign) zeroCrossings++;
+            prevSign = sign;
+
+            frameInt16[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+        }
+
+        const rms = Math.sqrt(sumSq / this.samplesPerFrame);
+
+        // Software gate closed: discard everything silently to enforce half-duplex isolation
+        if (!this.gateOpen) {
+            this.telemetryFrameCounter++;
+            if (this.telemetryFrameCounter >= 4) {
+                this.telemetryFrameCounter = 0;
+                this.port.postMessage({
+                    type: 'telemetry',
+                    rms: 0,
+                    noiseFloor: this.noiseFloorRms,
+                    speaking: false,
+                    gateOpen: false,
+                    framesProcessed: this.totalFramesProcessed
+                });
+            }
+            return;
+        }
+
+        // Post-TTS echo suppression window: adapt background floor but suppress speech onset
+        if (this.echoSuppressRemaining > 0) {
+            this.echoSuppressRemaining--;
+            this.pushPreSpeechFrame(frameInt16);
+            this.telemetryFrameCounter++;
+            if (this.telemetryFrameCounter >= 4) {
+                this.telemetryFrameCounter = 0;
+                this.port.postMessage({
+                    type: 'telemetry',
+                    rms,
+                    noiseFloor: this.noiseFloorRms,
+                    speaking: false,
+                    gateOpen: true,
+                    framesProcessed: this.totalFramesProcessed
+                });
+            }
+            return;
+        }
+
+        const onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025);
+        const continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015);
+        // Reject ultra-high static clicks/hiss bursts or flat DC (<3 or >150 ZC per 20ms @ 16kHz -> <75Hz or >3750Hz pure hiss)
+        const plausibleSpeechZcr = zeroCrossings >= 2 && zeroCrossings <= 155;
+
+        const isOnsetVoiced = rms >= onsetThreshold && plausibleSpeechZcr;
+        const isContinueVoiced = rms >= continueThreshold && (zeroCrossings >= 2 || rms >= onsetThreshold);
+
+        if (this.vadState === 'idle') {
+            // Track adaptive noise floor smoothly while background only
+            if (!isOnsetVoiced) {
+                if (this.noiseWarmupFrames < 8) {
+                    this.noiseWarmupFrames++;
+                    this.noiseFloorRms = this.noiseFloorRms * 0.7 + rms * 0.3;
+                } else {
+                    const alpha = rms > this.noiseFloorRms ? 0.015 : 0.08;
+                    this.noiseFloorRms += alpha * (rms - this.noiseFloorRms);
+                }
+                this.noiseFloorRms = Math.max(0.0012, Math.min(0.08, this.noiseFloorRms));
+                this.pushPreSpeechFrame(frameInt16);
+            } else {
+                this.vadState = 'tentative';
+                this.tentativeFrames.length = 0;
+                this.tentativeFrames.push(new Int16Array(frameInt16));
+                this.tentativeVoicedFrames = 1;
+                this.tentativeTotalFrames = 1;
+                this.utteranceEnergySum = rms;
+                this.utterancePeak = peak;
+            }
+        } else if (this.vadState === 'tentative') {
+            this.tentativeFrames.push(new Int16Array(frameInt16));
+            this.tentativeTotalFrames++;
+            this.utteranceEnergySum += rms;
+            if (peak > this.utterancePeak) this.utterancePeak = peak;
+
+            if (isContinueVoiced || isOnsetVoiced) {
+                this.tentativeVoicedFrames++;
+            }
+
+            if (this.tentativeVoicedFrames >= this.minOnsetFrames) {
+                this.promoteToSpeaking();
+            } else if (this.tentativeTotalFrames >= 7) {
+                // Transient click / keyboard tap / cough <60ms rejected cleanly
+                for (let i = 0; i < this.tentativeFrames.length; i++) {
+                    this.pushPreSpeechFrame(this.tentativeFrames[i]);
+                }
+                this.resetUtteranceState(false);
+            }
+        } else if (this.vadState === 'speaking') {
+            this.utteranceFrames.push(new Int16Array(frameInt16));
+            this.utteranceEnergySum += rms;
+            if (peak > this.utterancePeak) this.utterancePeak = peak;
+
+            if (isContinueVoiced) {
+                this.utteranceVoicedFrames++;
+                this.silenceFrames = 0;
+            } else {
+                this.silenceFrames++;
+            }
+
+            if (this.utteranceFrames.length >= this.maxUtteranceFrames) {
+                this.commitUtterance('max_duration');
+            } else if (this.silenceFrames >= this.endSilenceFrames) {
+                this.commitUtterance('silence');
+            }
+        }
+
+        this.telemetryFrameCounter++;
+        if (this.telemetryFrameCounter >= 4) {
+            this.telemetryFrameCounter = 0;
+            this.port.postMessage({
+                type: 'telemetry',
+                rms,
+                noiseFloor: this.noiseFloorRms,
+                speaking: this.vadState === 'speaking',
+                gateOpen: true,
+                framesProcessed: this.totalFramesProcessed
+            });
+        }
+    }
+
+    process(inputs) {
+        if (this.disposed) return false;
+        const input = inputs?.[0];
+        if (!input || input.length === 0) return true;
+
+        const ch0 = input[0];
+        if (!ch0 || ch0.length === 0) return true;
+
+        const channels = input.length;
+        const step = this.sourceSampleRate / this.targetSampleRate;
+        const sampleCount = ch0.length;
+
+        while (this.resamplePhase < sampleCount) {
+            const idx0 = Math.floor(this.resamplePhase);
+            const idx1 = Math.min(idx0 + 1, sampleCount - 1);
+            const frac = this.resamplePhase - idx0;
+
+            let s0 = ch0[idx0];
+            let s1 = ch0[idx1];
+            if (channels > 1) {
+                for (let c = 1; c < channels; c++) {
+                    s0 += input[c][idx0] || 0;
+                    s1 += input[c][idx1] || 0;
+                }
+                s0 /= channels;
+                s1 /= channels;
+            }
+
+            const sample = s0 + (s1 - s0) * frac;
+            this.frameFloat[this.frameWriteIndex++] = sample;
+
+            if (this.frameWriteIndex >= this.samplesPerFrame) {
+                this.frameWriteIndex = 0;
+                this.processFrame20ms();
+            }
+
+            this.resamplePhase += step;
+        }
+        this.resamplePhase -= sampleCount;
+        return true;
+    }
+}
+
+registerProcessor('converse-vad-processor', ConverseVadProcessor);

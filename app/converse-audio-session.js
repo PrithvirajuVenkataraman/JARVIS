@@ -1,0 +1,683 @@
+import {
+    CONVERSE_VAD_DEFAULTS,
+    createMediaRecorderFallback,
+    encodePcm16ToWav,
+    validateSpeechSegment
+} from './converse-audio-pipeline.js';
+
+/**
+ * Dedicated Persistent Audio Session Manager for JARVIS Converse Mode.
+ * Owns a single long-lived MediaStream, AudioContext, and AudioWorklet (or MediaRecorder fallback)
+ * across all turns until Converse Mode is disabled or the page unloads.
+ */
+export function createConverseAudioSession(options = {}) {
+    const workletUrl = options.workletUrl || '/converse-vad-worklet.js';
+    const acquireMicrophone = options.acquireMicrophone || (() => navigator.mediaDevices.getUserMedia({
+        audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+        }
+    }));
+
+    const vadConfig = { ...CONVERSE_VAD_DEFAULTS, ...(options.vad || {}) };
+    const onSpeechStart = options.onSpeechStart || (() => {});
+    const onSpeechSegment = options.onSpeechSegment || (() => {});
+    const onSpeechRejected = options.onSpeechRejected || (() => {});
+    const onTelemetry = options.onTelemetry || (() => {});
+    const onRecoveryRequired = options.onRecoveryRequired || (() => {});
+    const onRecovered = options.onRecovered || (() => {});
+    const onStreamChanged = options.onStreamChanged || (() => {});
+    const onOffline = options.onOffline || (() => {});
+    const onOnline = options.onOnline || (() => {});
+
+    let active = false;
+    let sessionToken = 0;
+    let audioContext = null;
+    let mediaStream = null;
+    let sourceNode = null;
+    let analyserNode = null;
+    let workletNode = null;
+    let silentSinkNode = null;
+    let recorderFallback = null;
+    let pipelineMode = 'none'; // 'worklet' | 'mediarecorder' | 'none'
+    let gateOpen = false;
+    let previousAudioSessionType = null;
+    let audioSessionConfigured = false;
+
+    let trackCleanupFns = [];
+    let contextCleanupFns = [];
+    let globalCleanupFns = [];
+    let recoveryAttempts = 0;
+    let recoveryInFlight = null;
+    let recoverySeq = 0;
+    let lastTelemetryAt = 0;
+    let framesProcessed = 0;
+    let stallTimer = null;
+
+    // Lifecycle counters for observability and multi-turn reuse verification
+    let acquisitionCount = 0;
+    let audioContextCreations = 0;
+    let activeStreamId = null;
+
+    function getAudioContextConstructor() {
+        return options.AudioContext
+            || (typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null)
+            || (typeof globalThis !== 'undefined' ? (globalThis.AudioContext || globalThis.webkitAudioContext) : null);
+    }
+
+    function configurePlatformAudioSession() {
+        try {
+            const nav = options.navigatorRef || (typeof navigator !== 'undefined' ? navigator : null);
+            if (nav?.audioSession && 'type' in nav.audioSession) {
+                if (!audioSessionConfigured) {
+                    previousAudioSessionType = nav.audioSession.type || 'auto';
+                    audioSessionConfigured = true;
+                }
+                nav.audioSession.type = 'play-and-record';
+            }
+        } catch { /* ignored */ }
+    }
+
+    function restorePlatformAudioSession() {
+        if (!audioSessionConfigured) return;
+        try {
+            const nav = options.navigatorRef || (typeof navigator !== 'undefined' ? navigator : null);
+            if (nav?.audioSession && 'type' in nav.audioSession) {
+                nav.audioSession.type = previousAudioSessionType || 'auto';
+            }
+        } catch { /* ignored */ }
+        audioSessionConfigured = false;
+        previousAudioSessionType = null;
+    }
+
+    function ensureAudioContextFromGesture() {
+        const Ctor = getAudioContextConstructor();
+        if (!Ctor) return null;
+        if (!audioContext || audioContext.state === 'closed') {
+            clearContextListeners();
+            audioContext = new Ctor({ latencyHint: 'interactive' });
+            audioContextCreations += 1;
+            bindAudioContextListeners(audioContext);
+        }
+        if (audioContext.state === 'suspended' || audioContext.state === 'interrupted') {
+            try {
+                const res = audioContext.resume?.();
+                if (res && typeof res.catch === 'function') res.catch(() => {});
+            } catch { /* ignored */ }
+        }
+        return audioContext;
+    }
+
+    function clearTrackListeners() {
+        while (trackCleanupFns.length) {
+            try { trackCleanupFns.pop()(); } catch { /* ignored */ }
+        }
+    }
+
+    function clearContextListeners() {
+        while (contextCleanupFns.length) {
+            try { contextCleanupFns.pop()(); } catch { /* ignored */ }
+        }
+    }
+
+    function clearGlobalListeners() {
+        while (globalCleanupFns.length) {
+            try { globalCleanupFns.pop()(); } catch { /* ignored */ }
+        }
+    }
+
+    function stopStallMonitor() {
+        if (stallTimer) {
+            clearInterval(stallTimer);
+            stallTimer = null;
+        }
+    }
+
+    function startStallMonitor() {
+        stopStallMonitor();
+        const stallThresholdMs = Number(options.frameStallMs ?? 3000);
+        if (stallThresholdMs <= 0) return;
+        stallTimer = setInterval(() => {
+            if (!active || !gateOpen || pipelineMode !== 'worklet') return;
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            if (!audioContext || audioContext.state !== 'running') return;
+            if (lastTelemetryAt > 0 && Date.now() - lastTelemetryAt > stallThresholdMs) {
+                void handleHealthIssue('worklet_stalled');
+            }
+        }, Math.max(800, Math.round(stallThresholdMs / 2)));
+        if (typeof stallTimer.unref === 'function') stallTimer.unref();
+    }
+
+    function bindAudioContextListeners(ctx) {
+        if (!ctx || typeof ctx.addEventListener !== 'function') return;
+        const onStateChange = () => {
+            if (!active || audioContext !== ctx) return;
+            if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+                if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+                    void handleHealthIssue(`audiocontext_${ctx.state}`);
+                }
+            }
+        };
+        ctx.addEventListener('statechange', onStateChange);
+        contextCleanupFns.push(() => {
+            try { ctx.removeEventListener('statechange', onStateChange); } catch { /* ignored */ }
+        });
+    }
+
+    function bindStreamAndTrackListeners(stream) {
+        clearTrackListeners();
+        if (!stream) return;
+        const tracks = stream.getAudioTracks ? stream.getAudioTracks() : [];
+        for (const track of tracks) {
+            const onEnded = () => {
+                if (!active || mediaStream !== stream) return;
+                void handleHealthIssue('track_ended');
+            };
+            const onMute = () => {
+                if (!active || mediaStream !== stream) return;
+                if (track.readyState === 'ended') {
+                    void handleHealthIssue('track_ended');
+                }
+            };
+            const onUnmute = () => {
+                if (!active || mediaStream !== stream) return;
+                if (gateOpen && audioContext?.state === 'running') {
+                    recoveryAttempts = 0;
+                    onRecovered({ reason: 'track_unmuted' });
+                }
+            };
+            track.addEventListener?.('ended', onEnded);
+            track.addEventListener?.('mute', onMute);
+            track.addEventListener?.('unmute', onUnmute);
+            trackCleanupFns.push(() => {
+                track.removeEventListener?.('ended', onEnded);
+                track.removeEventListener?.('mute', onMute);
+                track.removeEventListener?.('unmute', onUnmute);
+            });
+        }
+    }
+
+    function bindGlobalLifecycleListeners() {
+        clearGlobalListeners();
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+            const onVisibility = () => {
+                if (!active) return;
+                if (document.visibilityState === 'visible') {
+                    void verifyAndRepairHealth({ reason: 'visibility_resume', fromVisibility: true });
+                }
+            };
+            document.addEventListener('visibilitychange', onVisibility);
+            globalCleanupFns.push(() => document.removeEventListener('visibilitychange', onVisibility));
+        }
+
+        const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
+        if (md && typeof md.addEventListener === 'function') {
+            const onDeviceChange = () => {
+                if (!active) return;
+                void verifyAndRepairHealth({ reason: 'devicechange' });
+            };
+            md.addEventListener('devicechange', onDeviceChange);
+            globalCleanupFns.push(() => md.removeEventListener('devicechange', onDeviceChange));
+        }
+
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            const onPageHide = () => {
+                teardown('pagehide');
+            };
+            const onWindowOffline = () => {
+                if (active) onOffline();
+            };
+            const onWindowOnline = () => {
+                if (active) onOnline();
+            };
+            window.addEventListener('pagehide', onPageHide);
+            window.addEventListener('beforeunload', onPageHide);
+            window.addEventListener('offline', onWindowOffline);
+            window.addEventListener('online', onWindowOnline);
+            globalCleanupFns.push(() => {
+                window.removeEventListener('pagehide', onPageHide);
+                window.removeEventListener('beforeunload', onPageHide);
+                window.removeEventListener('offline', onWindowOffline);
+                window.removeEventListener('online', onWindowOnline);
+            });
+        }
+    }
+
+    function disconnectProcessingNodes() {
+        if (recorderFallback) {
+            try { recorderFallback.dispose(); } catch { /* ignored */ }
+            recorderFallback = null;
+        }
+        if (workletNode) {
+            try { workletNode.port?.postMessage({ type: 'dispose' }); } catch { /* ignored */ }
+            try { workletNode.disconnect(); } catch { /* ignored */ }
+            workletNode = null;
+        }
+        if (analyserNode) {
+            try { analyserNode.disconnect(); } catch { /* ignored */ }
+            analyserNode = null;
+        }
+        if (sourceNode) {
+            try { sourceNode.disconnect(); } catch { /* ignored */ }
+            sourceNode = null;
+        }
+        if (silentSinkNode) {
+            try { silentSinkNode.disconnect(); } catch { /* ignored */ }
+            silentSinkNode = null;
+        }
+        pipelineMode = 'none';
+    }
+
+    function handleCompletedSegment(segment) {
+        if (!active || !gateOpen) return;
+        const validation = validateSpeechSegment(segment, vadConfig);
+        if (!validation.valid) {
+            onSpeechRejected({ reason: validation.reason, durationMs: validation.durationMs });
+            return;
+        }
+
+        let payloadBlob = segment.blob || null;
+        let mimeType = segment.mimeType || 'audio/wav';
+        if (segment.pcm16 && !payloadBlob) {
+            const encoded = encodePcm16ToWav(segment.pcm16, segment.sampleRate || 16000);
+            payloadBlob = encoded.blob;
+            mimeType = encoded.mimeType;
+            onSpeechSegment({
+                blob: payloadBlob,
+                wavBytes: encoded.bytes,
+                mimeType,
+                durationMs: encoded.durationMs,
+                voicedMs: validation.voicedMs,
+                peak: validation.peak,
+                rms: validation.rms
+            });
+            return;
+        }
+
+        onSpeechSegment({
+            blob: payloadBlob,
+            mimeType,
+            durationMs: validation.durationMs,
+            voicedMs: validation.voicedMs
+        });
+    }
+
+    async function buildAudioPipeline(stream, ctx, expectedToken) {
+        if (!active || expectedToken !== sessionToken) return false;
+        disconnectProcessingNodes();
+
+        if (!ctx || typeof ctx.createMediaStreamSource !== 'function') {
+            throw new Error('Web Audio API is unavailable for Converse capture.');
+        }
+
+        sourceNode = ctx.createMediaStreamSource(stream);
+        analyserNode = typeof ctx.createAnalyser === 'function' ? ctx.createAnalyser() : null;
+        if (analyserNode) {
+            analyserNode.fftSize = 1024;
+            analyserNode.smoothingTimeConstant = 0.25;
+            sourceNode.connect(analyserNode);
+        }
+
+        // Silent zero-gain sink keeps Web Audio graph clocked cleanly in Chrome/Safari without speaker feedback.
+        if (typeof ctx.createGain === 'function' && ctx.destination) {
+            silentSinkNode = ctx.createGain();
+            silentSinkNode.gain.value = 0;
+            if (analyserNode) analyserNode.connect(silentSinkNode);
+            silentSinkNode.connect(ctx.destination);
+        }
+
+        const WorkletCtor = options.AudioWorkletNode
+            || (typeof AudioWorkletNode !== 'undefined' ? AudioWorkletNode : null);
+        const canTryWorklet = options.forceRecorderFallback !== true
+            && Boolean(ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function' && WorkletCtor);
+
+        if (canTryWorklet) {
+            try {
+                if (!ctx.__jarvisConverseWorkletLoaded) {
+                    await ctx.audioWorklet.addModule(workletUrl);
+                    ctx.__jarvisConverseWorkletLoaded = true;
+                }
+                if (!active || expectedToken !== sessionToken) return false;
+
+                workletNode = new WorkletCtor(ctx, 'converse-vad-processor', {
+                    numberOfInputs: 1,
+                    numberOfOutputs: 1,
+                    channelCount: 1,
+                    processorOptions: {
+                        sourceSampleRate: ctx.sampleRate || 48000,
+                        gateOpen,
+                        ...vadConfig
+                    }
+                });
+
+                workletNode.port.onmessage = event => {
+                    if (!active || expectedToken !== sessionToken) return;
+                    const msg = event?.data;
+                    if (!msg || typeof msg !== 'object') return;
+                    if (msg.type === 'telemetry') {
+                        lastTelemetryAt = Date.now();
+                        framesProcessed = msg.framesProcessed || framesProcessed + 1;
+                        onTelemetry(msg);
+                    } else if (msg.type === 'speech-start') {
+                        if (gateOpen) onSpeechStart(msg);
+                    } else if (msg.type === 'speech-segment') {
+                        handleCompletedSegment(msg);
+                    } else if (msg.type === 'speech-rejected') {
+                        onSpeechRejected(msg);
+                    }
+                };
+
+                sourceNode.connect(workletNode);
+                if (silentSinkNode) workletNode.connect(silentSinkNode);
+                pipelineMode = 'worklet';
+                lastTelemetryAt = Date.now();
+                startStallMonitor();
+                return true;
+            } catch (workletErr) {
+                console.warn('[ConverseAudioSession] AudioWorklet init failed, using MediaRecorder fallback:', workletErr?.message || workletErr);
+                if (workletNode) {
+                    try { workletNode.disconnect(); } catch { /* ignored */ }
+                    workletNode = null;
+                }
+            }
+        }
+
+        recorderFallback = createMediaRecorderFallback({
+            ...vadConfig,
+            stream,
+            audioContext: ctx,
+            analyserNode,
+            MediaRecorder: options.MediaRecorder,
+            onSpeechStart: info => {
+                if (active && expectedToken === sessionToken && gateOpen) onSpeechStart(info);
+            },
+            onSegment: segment => {
+                if (active && expectedToken === sessionToken) handleCompletedSegment(segment);
+            },
+            onTelemetry: info => {
+                if (!active || expectedToken !== sessionToken) return;
+                lastTelemetryAt = Date.now();
+                framesProcessed += 1;
+                onTelemetry(info);
+            },
+            onError: err => {
+                if (active && expectedToken === sessionToken) {
+                    void handleHealthIssue(err?.code || 'recorder_error');
+                }
+            }
+        });
+
+        const started = recorderFallback.start();
+        if (!started) {
+            throw new Error('Neither AudioWorklet nor MediaRecorder fallback is supported in this browser.');
+        }
+        recorderFallback.setGate(gateOpen);
+        pipelineMode = 'mediarecorder';
+        lastTelemetryAt = Date.now();
+        return true;
+    }
+
+    async function handleHealthIssue(reason) {
+        if (!active) return false;
+        return verifyAndRepairHealth({ reason });
+    }
+
+    async function verifyAndRepairHealth({ reason = 'health_check', fromGesture = false, fromVisibility = false } = {}) {
+        if (!active) return false;
+        if (recoveryInFlight) return recoveryInFlight;
+
+        const tokenAtStart = sessionToken;
+        const myRecoverySeq = ++recoverySeq;
+        let settled = false;
+        const task = (async () => {
+            try {
+                configurePlatformAudioSession();
+                const ctx = audioContext && audioContext.state !== 'closed'
+                    ? audioContext
+                    : (fromGesture ? ensureAudioContextFromGesture() : null);
+
+                if (!ctx) {
+                    onRecoveryRequired({
+                        reason: 'audiocontext_unavailable',
+                        message: 'Tap to resume voice session.'
+                    });
+                    return false;
+                }
+
+                if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+                    try {
+                        await Promise.race([
+                            ctx.resume(),
+                            new Promise((_, reject) => setTimeout(() => reject(new Error('resume_timeout')), 1200))
+                        ]);
+                    } catch { /* ignored */ }
+                }
+
+                if (!active || tokenAtStart !== sessionToken) return false;
+
+                if (ctx.state !== 'running') {
+                    onRecoveryRequired({
+                        reason: reason || `audiocontext_${ctx.state}`,
+                        message: 'Audio paused by your browser. Tap to Resume voice.'
+                    });
+                    return false;
+                }
+
+                const tracks = mediaStream?.getAudioTracks?.() || [];
+                const hasLiveTrack = Boolean(mediaStream?.active && tracks.some(t => t.readyState === 'live'));
+
+                if (!hasLiveTrack) {
+                    if (!fromGesture && !fromVisibility && recoveryAttempts >= 2) {
+                        onRecoveryRequired({
+                            reason: reason || 'microphone_lost',
+                            message: 'Microphone disconnected. Tap to Resume voice.'
+                        });
+                        return false;
+                    }
+                    recoveryAttempts += 1;
+                    try {
+                        const freshStream = await acquireMicrophone();
+                        if (!active || tokenAtStart !== sessionToken) {
+                            freshStream?.getTracks?.().forEach(t => t.stop());
+                            return false;
+                        }
+                        if (mediaStream && mediaStream !== freshStream) {
+                            clearTrackListeners();
+                            try { mediaStream.getTracks().forEach(t => t.stop()); } catch { /* ignored */ }
+                        }
+                        mediaStream = freshStream;
+                        acquisitionCount += 1;
+                        activeStreamId = freshStream.id || `stream_${acquisitionCount}`;
+                        bindStreamAndTrackListeners(freshStream);
+                        onStreamChanged(freshStream);
+                        await buildAudioPipeline(freshStream, ctx, tokenAtStart);
+                    } catch (err) {
+                        onRecoveryRequired({
+                            reason: err?.name || reason || 'mic_reacquire_failed',
+                            message: 'Microphone needs attention. Tap to Resume voice.'
+                        });
+                        return false;
+                    }
+                }
+
+                recoveryAttempts = 0;
+                if (pipelineMode === 'worklet' && workletNode) {
+                    workletNode.port.postMessage({ type: 'gate', open: gateOpen });
+                } else if (pipelineMode === 'mediarecorder' && recorderFallback) {
+                    recorderFallback.setGate(gateOpen);
+                }
+                onRecovered({ reason });
+                return true;
+            } finally {
+                settled = true;
+                if (recoverySeq === myRecoverySeq) {
+                    recoveryInFlight = null;
+                }
+            }
+        })();
+
+        if (!settled) {
+            recoveryInFlight = task;
+        }
+        return task;
+    }
+
+    /**
+     * Initiates microphone acquisition and AudioContext activation synchronously
+     * within the initial user gesture call stack.
+     */
+    function activateFromGesture(activateOpts = {}) {
+        const myToken = ++sessionToken;
+        active = true;
+        gateOpen = activateOpts.startOpen !== false;
+        recoveryAttempts = 0;
+        framesProcessed = 0;
+
+        configurePlatformAudioSession();
+        const ctx = ensureAudioContextFromGesture();
+        let micPromise;
+        try {
+            micPromise = Promise.resolve(acquireMicrophone());
+        } catch (syncErr) {
+            micPromise = Promise.reject(syncErr);
+        }
+        bindGlobalLifecycleListeners();
+
+        return (async () => {
+            try {
+                if (!ctx) {
+                    throw Object.assign(new Error('Web Audio API unavailable.'), { name: 'NotSupportedError' });
+                }
+                const stream = await micPromise;
+                if (!active || myToken !== sessionToken) {
+                    try { stream?.getTracks?.().forEach(t => t.stop()); } catch { /* ignored */ }
+                    return { ok: false, cancelled: true };
+                }
+
+                mediaStream = stream;
+                acquisitionCount += 1;
+                activeStreamId = stream?.id || `stream_${acquisitionCount}`;
+                bindStreamAndTrackListeners(stream);
+                onStreamChanged(stream);
+
+                if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+                    try { await ctx.resume(); } catch { /* ignored */ }
+                }
+
+                await buildAudioPipeline(stream, ctx, myToken);
+                if (!active || myToken !== sessionToken) return { ok: false, cancelled: true };
+
+                if (ctx.state !== 'running') {
+                    onRecoveryRequired({
+                        reason: `audiocontext_${ctx.state}`,
+                        message: 'Audio requires activation. Tap to Resume voice.'
+                    });
+                }
+
+                return {
+                    ok: true,
+                    mode: pipelineMode,
+                    audioContextState: ctx.state,
+                    streamId: activeStreamId
+                };
+            } catch (err) {
+                if (active && myToken === sessionToken) {
+                    teardown('activation_failed');
+                }
+                return { ok: false, error: err };
+            }
+        })();
+    }
+
+    function setGate(open, opts = {}) {
+        gateOpen = Boolean(open);
+        const suppressMs = Number(opts.echoSuppressionMs ?? 0);
+        if (pipelineMode === 'worklet' && workletNode) {
+            try {
+                workletNode.port.postMessage({
+                    type: 'gate',
+                    open: gateOpen,
+                    echoSuppressionMs: suppressMs
+                });
+            } catch { /* ignored */ }
+        } else if (pipelineMode === 'mediarecorder' && recorderFallback) {
+            recorderFallback.setGate(gateOpen, { echoSuppressionMs: suppressMs });
+        }
+    }
+
+    function flushSpeech() {
+        if (pipelineMode === 'worklet' && workletNode) {
+            try { workletNode.port.postMessage({ type: 'flush' }); } catch { /* ignored */ }
+        } else if (pipelineMode === 'mediarecorder' && recorderFallback) {
+            recorderFallback.flush();
+        }
+    }
+
+    function resumeFromGesture() {
+        if (!active) return Promise.resolve(false);
+        configurePlatformAudioSession();
+        ensureAudioContextFromGesture();
+        return verifyAndRepairHealth({ reason: 'user_gesture_resume', fromGesture: true });
+    }
+
+    function teardown(reason = 'manual') {
+        sessionToken += 1;
+        active = false;
+        gateOpen = false;
+        recoveryInFlight = null;
+        stopStallMonitor();
+        clearTrackListeners();
+        clearContextListeners();
+        clearGlobalListeners();
+        disconnectProcessingNodes();
+
+        if (mediaStream) {
+            try { mediaStream.getTracks().forEach(t => t.stop()); } catch { /* ignored */ }
+            mediaStream = null;
+            activeStreamId = null;
+            onStreamChanged(null);
+        }
+
+        if (audioContext) {
+            try { audioContext.close?.(); } catch { /* ignored */ }
+            audioContext = null;
+        }
+
+        restorePlatformAudioSession();
+        return reason;
+    }
+
+    function getHealthSnapshot() {
+        const tracks = mediaStream?.getAudioTracks?.() || [];
+        const primaryTrack = tracks[0] || null;
+        return {
+            active,
+            gateOpen,
+            pipelineMode,
+            streamActive: Boolean(mediaStream?.active),
+            streamId: activeStreamId,
+            trackReadyState: primaryTrack?.readyState || 'none',
+            trackMuted: Boolean(primaryTrack?.muted),
+            audioContextState: audioContext?.state || 'none',
+            acquisitionCount,
+            audioContextCreations,
+            framesProcessed,
+            recoveryAttempts
+        };
+    }
+
+    return {
+        activateFromGesture,
+        setGate,
+        flushSpeech,
+        verifyAndRepairHealth,
+        resumeFromGesture,
+        teardown,
+        isActive: () => active,
+        isGateOpen: () => gateOpen,
+        getStream: () => mediaStream,
+        getAudioContext: () => audioContext,
+        getHealthSnapshot
+    };
+}

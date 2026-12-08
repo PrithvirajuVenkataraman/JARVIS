@@ -2076,24 +2076,125 @@ test('Full Entity Name Speech Readout & Query Understanding', async () => {
 
 
 
-test('Free-for-life Converse Mode controller wiring, live bar states, and VTT separation', async () => {
+function createFakeWorkletEnvironment() {
+    const workletNodes = [];
+    const streams = [];
+    const sttRequests = [];
+    let audioCtxCount = 0;
+
+    class FakeTrack {
+        constructor() {
+            this.enabled = true;
+            this.readyState = 'live';
+            this.muted = false;
+            this.listeners = new Map();
+        }
+        addEventListener(type, fn) {
+            if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+            this.listeners.get(type).add(fn);
+        }
+        removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
+        emit(type) { for (const fn of (this.listeners.get(type) || [])) fn({ type }); }
+        stop() { this.readyState = 'ended'; }
+    }
+
+    class FakeAudioContext {
+        constructor() {
+            audioCtxCount += 1;
+            this.state = 'running';
+            this.sampleRate = 48000;
+            this.destination = {};
+            this.listeners = new Map();
+            this.audioWorklet = {
+                addModule: async url => { this.loadedModule = url; }
+            };
+        }
+        addEventListener(type, fn) {
+            if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+            this.listeners.get(type).add(fn);
+        }
+        removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
+        emitStateChange(next) {
+            this.state = next;
+            for (const fn of (this.listeners.get('statechange') || [])) fn({ type: 'statechange' });
+        }
+        resume() {
+            if (this.state !== 'closed') this.state = 'running';
+            return Promise.resolve();
+        }
+        close() { this.state = 'closed'; return Promise.resolve(); }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createAnalyser() {
+            return { fftSize: 1024, smoothingTimeConstant: 0.25, connect() {}, disconnect() {}, getFloatTimeDomainData(a) { return a; } };
+        }
+        createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+    }
+
+    class FakeAudioWorkletNode {
+        constructor(_ctx, name, opts) {
+            this.name = name;
+            this.opts = opts;
+            this.messagesToWorklet = [];
+            this.port = {
+                onmessage: null,
+                postMessage: msg => { this.messagesToWorklet.push(msg); }
+            };
+            workletNodes.push(this);
+        }
+        connect() {}
+        disconnect() {}
+        emitSpeechSegment(durationMs = 450, amplitude = 0.25) {
+            const len = Math.round((16000 * durationMs) / 1000);
+            const pcm16 = new Int16Array(len);
+            for (let i = 0; i < len; i++) {
+                pcm16[i] = Math.round(amplitude * 32767 * (Math.sin(i * 0.11) + 0.4 * Math.sin(i * 0.29)));
+            }
+            this.port.onmessage?.({
+                data: {
+                    type: 'speech-segment',
+                    pcm16,
+                    sampleRate: 16000,
+                    durationMs,
+                    voicedMs: durationMs,
+                    peak: amplitude,
+                    reason: 'silence'
+                }
+            });
+        }
+    }
+
+    return {
+        workletNodes,
+        streams,
+        sttRequests,
+        getAudioCtxCount: () => audioCtxCount,
+        FakeAudioContext,
+        FakeAudioWorkletNode,
+        acquireMicrophone: async () => {
+            const track = new FakeTrack();
+            const stream = {
+                id: 'stream_' + (streams.length + 1),
+                active: true,
+                track,
+                getTracks: () => [track],
+                getAudioTracks: () => [track]
+            };
+            streams.push(stream);
+            return stream;
+        }
+    };
+}
+
+test('Converse Mode activates persistent AudioWorklet session without SpeechRecognition restart loops and stays separate from VTT', async () => {
     const makeEl = (id, tagName = 'div') => {
         const classes = new Set();
         const attrs = {};
         return {
-            id,
-            tagName: tagName.toUpperCase(),
-            value: '',
-            textContent: '',
-            innerHTML: '',
-            dataset: {},
-            style: {},
-            children: [],
+            id, tagName: tagName.toUpperCase(), value: '', textContent: '', innerHTML: '', dataset: {}, style: {}, children: [],
             addEventListener: () => {},
             setAttribute(k, v) { attrs[k] = String(v); },
             getAttribute(k) { return attrs[k] ?? null; },
-            focus() {},
-            setSelectionRange() {},
+            focus() {}, setSelectionRange() {},
             appendChild(c) { this.children.push(c); return c; },
             classList: {
                 add: (...c) => c.forEach(x => classes.add(x)),
@@ -2114,17 +2215,34 @@ test('Free-for-life Converse Mode controller wiring, live bar states, and VTT se
         'input-bar-inner': makeEl('input-bar-inner'),
         'input-bar-container': makeEl('input-bar-container')
     };
-    globalThis.document = {
-        body: makeEl('body'),
-        documentElement: makeEl('html'),
-        getElementById: id => elements[id] || null,
-        createElement: tag => makeEl('', tag),
-        addEventListener: () => {}
-    };
+
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    const prevFetch = globalThis.fetch;
+    const prevAudioCtx = globalThis.AudioContext;
+    const prevWorkletNode = globalThis.AudioWorkletNode;
+    const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+    const env = createFakeWorkletEnvironment();
+    let recognitionInstances = 0;
+    class DictationOnlyRecognition {
+        constructor() { recognitionInstances += 1; }
+        start() {} stop() {} abort() {}
+    }
 
     const overlayCalls = [];
     let toggleSendCalled = 0;
     const submitted = [];
+
+    globalThis.document = {
+        body: makeEl('body'),
+        documentElement: makeEl('html'),
+        visibilityState: 'visible',
+        getElementById: id => elements[id] || null,
+        createElement: tag => makeEl('', tag),
+        addEventListener: () => {},
+        removeEventListener: () => {}
+    };
     globalThis.updateLiveConverseOverlay = (...args) => overlayCalls.push(args);
     globalThis.toggleSendButton = () => { toggleSendCalled++; };
     globalThis.updateComposerPlaceholder = () => {};
@@ -2133,412 +2251,204 @@ test('Free-for-life Converse Mode controller wiring, live bar states, and VTT se
     globalThis.autoResizeComposerTextarea = () => {};
     globalThis.handleComposerInput = () => {};
 
-    class ConverseMockRecognition {
-        static instances = [];
-        constructor() {
-            ConverseMockRecognition.instances.push(this);
-            this.lang = 'en-US';
-            this.onstart = null;
-            this.onresult = null;
-            this.onerror = null;
-            this.onend = null;
-        }
-        start() { queueMicrotask(() => this.onstart?.()); }
-        stop() { this.onend?.(); }
-        abort() { this.onend?.(); }
-    }
-
-    globalThis.SpeechRecognition = ConverseMockRecognition;
+    globalThis.AudioContext = env.FakeAudioContext;
+    globalThis.AudioWorkletNode = env.FakeAudioWorkletNode;
+    globalThis.fetch = async (url, init) => {
+        env.sttRequests.push({ url, body: JSON.parse(init.body) });
+        return Response.json({ success: true, text: 'hello converse world.' });
+    };
+    const navObj = { mediaDevices: { getUserMedia: env.acquireMicrophone } };
     globalThis.window = {
         isSecureContext: true,
         location: { hostname: 'app.example.com' },
-        SpeechRecognition: ConverseMockRecognition,
-        navigator: {
-            mediaDevices: {
-                getUserMedia: async () => ({
-                    active: true,
-                    getTracks: () => [{ enabled: true, readyState: 'live', stop() {} }],
-                    getAudioTracks: () => [{ enabled: true, readyState: 'live', stop() {} }]
-                })
-            }
-        },
-        addEventListener: () => {}
+        AudioContext: env.FakeAudioContext,
+        AudioWorkletNode: env.FakeAudioWorkletNode,
+        navigator: navObj,
+        addEventListener: () => {},
+        removeEventListener: () => {}
     };
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: globalThis.window.navigator });
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: navObj });
 
-    const controller = installSpeechInputUI({
-        Recognition: ConverseMockRecognition,
-        completeTimeoutMs: 20,
-        normalTimeoutMs: 25,
-        incompleteTimeoutMs: 30,
-        onSubmit: async ({ text, source }) => submitted.push({ text, source })
-    });
-
-    const enabled = await globalThis.toggleConverseMode();
-    assert.equal(enabled, true, 'toggleConverseMode starts live Converse session');
-    assert.equal(controller.getState().converseEnabled, true, 'converseEnabled becomes true');
-    assert.ok(overlayCalls.some(c => c[0] === 'listening'), 'live bar receives listening state');
-    assert.ok(toggleSendCalled > 0, 'toggleSendButton called on state transitions');
-
-    const rec = ConverseMockRecognition.instances.at(-1);
-    const interimItem = [{ transcript: 'testing live bar', confidence: 0.9 }];
-    interimItem.isFinal = false;
-    rec.onresult?.({ resultIndex: 0, results: [interimItem] });
-    assert.ok(
-        overlayCalls.some(c => c[0] === 'listening' && String(c[1] || '').toLowerCase() === 'testing live bar' && c[2] === true),
-        'interim converse speech updates live bar transcript'
-    );
-
-    const finalItem = [{ transcript: 'hello converse world.', confidence: 0.95 }];
-    finalItem.isFinal = true;
-    rec.onresult?.({ resultIndex: 0, results: [finalItem] });
-    await new Promise(resolve => setTimeout(resolve, 750));
-    assert.ok(
-        submitted.some(s => s.source === 'converse' && s.text.toLowerCase().includes('hello converse world')),
-        'final converse utterance submits with source=converse'
-    );
-
-    const disabled = await globalThis.toggleConverseMode();
-    assert.equal(disabled, false, 'second toggleConverseMode stops Converse cleanly');
-    assert.equal(controller.getState().converseEnabled, false, 'converseEnabled becomes false');
-    assert.ok(overlayCalls.some(c => c[0] === 'idle'), 'live bar receives idle on exit');
-});
-
-test('Converse setProcessing detaches stopped recognition, Mute respects pause, and rapid empty ends halt loops', async () => {
-    const prevMediaRecorder = globalThis.MediaRecorder;
-    delete globalThis.MediaRecorder;
     try {
-        const errors = [];
-        const states = [];
-        const stoppedRecs = [];
-        class AuditRecognition {
-            static instances = [];
-            constructor() {
-                AuditRecognition.instances.push(this);
-                this.onstart = null;
-                this.onresult = null;
-                this.onerror = null;
-                this.onend = null;
-            }
-            start() { queueMicrotask(() => this.onstart?.()); }
-            stop() { stoppedRecs.push(this); }
-            abort() { stoppedRecs.push(this); }
-        }
-
-        const ctrl = createSpeechInputController({
-            Recognition: AuditRecognition,
-            onState: s => states.push(s),
-            onError: msg => errors.push(msg)
+        const controller = installSpeechInputUI({
+            Recognition: DictationOnlyRecognition,
+            onSubmit: async ({ text, source }) => submitted.push({ text, source })
         });
 
-        await ctrl.toggleConverse();
-        const rec1 = AuditRecognition.instances.at(-1);
+        const enabled = await globalThis.toggleConverseMode();
+        assert.equal(enabled, true, 'toggleConverseMode starts live Converse session');
+        assert.equal(controller.getState().converseEnabled, true);
+        assert.equal(controller.getState().pipelineMode, 'worklet');
+        assert.equal(recognitionInstances, 0, 'Converse Mode never instantiates SpeechRecognition');
+        assert.ok(toggleSendCalled > 0, 'toggleSendButton called on state transitions');
 
-        // 1. Async error on rec1 after setProcessing(true) must NOT fall back or abort Converse
-        ctrl.setProcessing(true);
-        rec1.onerror?.({ error: 'aborted' });
-        rec1.onerror?.({ error: 'network' });
-        assert.equal(ctrl.getState().converseEnabled, true, 'async onerror after setProcessing(true) does not disable Converse');
-        assert.equal(errors.length, 0, 'no false errors emitted when stopped recognition fires async error');
-        ctrl.setProcessing(false);
-        await new Promise(r => setTimeout(r, 240));
+        env.workletNodes.at(-1).emitSpeechSegment(480, 0.3);
+        await new Promise(resolve => setTimeout(resolve, 40));
 
-        // 2. Explicit mute keeps Converse muted even across resumeListening() without unmute
-        ctrl.stop({ keepStream: true, mute: true });
-        assert.equal(ctrl.getState().muted, true, 'explicit mute sets muted=true');
-        assert.equal(ctrl.resumeListening(), false, 'plain resumeListening does not unmute user-muted mic');
-        assert.equal(ctrl.resumeListening({ unmute: true }), true, 'resumeListening({ unmute: true }) restores listening');
-        assert.equal(ctrl.getState().muted, false, 'unmuting clears muted flag');
+        assert.equal(env.sttRequests.length, 1, 'uploads WAV segment to /api/stt');
+        assert.equal(env.sttRequests[0].body.mimeType, 'audio/wav');
+        assert.ok(
+            submitted.some(item => item.source === 'converse' && item.text.toLowerCase().includes('hello converse world')),
+            'final converse utterance submits with source=converse'
+        );
+        assert.equal(env.streams.length, 1, 'persistent mic stream stays single-owner');
+        assert.equal(env.streams[0].track.readyState, 'live', 'mic track stays live after turn submission');
 
-        // 3. Rapid empty onend cycles stop infinite restarts cleanly when no Whisper fallback is present
-        for (let i = 0; i < 4; i++) {
-            const currentRec = AuditRecognition.instances.at(-1);
-            currentRec?.onend?.();
-            await new Promise(r => setTimeout(r, 175));
-        }
-        assert.equal(ctrl.getState().converseEnabled, false, 'rapid empty restarts stop instead of looping forever');
-        assert.ok(errors.length >= 1, 'reports actionable error when recognition repeatedly drops');
+        const disabled = await globalThis.toggleConverseMode();
+        assert.equal(disabled, false, 'second toggleConverseMode stops Converse cleanly');
+        assert.equal(controller.getState().converseEnabled, false);
+        assert.equal(env.streams[0].track.readyState, 'ended', 'mic track stops only on explicit disable');
+        assert.ok(overlayCalls.some(c => c[0] === 'idle'), 'live bar receives idle on exit');
     } finally {
-        if (prevMediaRecorder !== undefined) {
-            globalThis.MediaRecorder = prevMediaRecorder;
-        }
+        globalThis.document = prevDocument;
+        globalThis.window = prevWindow;
+        globalThis.fetch = prevFetch;
+        if (prevAudioCtx === undefined) delete globalThis.AudioContext; else globalThis.AudioContext = prevAudioCtx;
+        if (prevWorkletNode === undefined) delete globalThis.AudioWorkletNode; else globalThis.AudioWorkletNode = prevWorkletNode;
+        if (prevNavigatorDesc) Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc);
     }
 });
 
-test('Converse submits spoken turn even when recognition ends naturally right after speech', async () => {
-    const submitted = [];
-    class MobileRec {
-        static instances = [];
-        constructor() {
-            MobileRec.instances.push(this);
-            this.onstart = null;
-            this.onresult = null;
-            this.onerror = null;
-            this.onend = null;
-        }
-        start() { queueMicrotask(() => this.onstart?.()); }
-        stop() {}
-        abort() {}
-    }
-
-    const ctrl = createSpeechInputController({
-        Recognition: MobileRec,
-        completeTimeoutMs: 120,
-        normalTimeoutMs: 260,
-        incompleteTimeoutMs: 360,
-        onFinal: (text, meta) => submitted.push({ text, meta })
-    });
-
-    await ctrl.toggleConverse();
-    const firstRec = MobileRec.instances.at(-1);
-    const item = [{ transcript: 'what is the capital of Japan', confidence: 0.96 }];
-    item.isFinal = true;
-    firstRec.onresult?.({ resultIndex: 0, results: [item] });
-    // Simulate Android/iOS Safari firing onend naturally 40ms later, triggering auto-restart before adaptiveTurnTimer fires
-    await new Promise(r => setTimeout(r, 40));
-    firstRec.onend?.();
-    await new Promise(r => setTimeout(r, 420));
-
-    assert.equal(submitted.length, 1, 'spoken turn still submits after natural recognition restart');
-    assert.equal(submitted[0].meta.source, 'converse');
-    assert.match(submitted[0].text.toLowerCase(), /capital of japan/);
-    ctrl.stop({ disableConverse: true, cancelled: true });
-});
-
-test('Converse stays active and transcribes Turn 2 and Turn 3 cleanly after Turn 1 completes', async () => {
-    const submitted = [];
-    class MultiTurnRec {
-        static instances = [];
-        constructor() {
-            MultiTurnRec.instances.push(this);
-            this.onstart = null;
-            this.onresult = null;
-            this.onerror = null;
-            this.onend = null;
-        }
-        start() { queueMicrotask(() => this.onstart?.()); }
-        stop() {}
-        abort() {}
-    }
-
-    const ctrl = createSpeechInputController({
-        Recognition: MultiTurnRec,
-        completeTimeoutMs: 60,
-        normalTimeoutMs: 80,
-        incompleteTimeoutMs: 100,
-        onFinal: (text, meta) => submitted.push({ text, meta })
-    });
-
-    await ctrl.toggleConverse();
-    for (const phrase of ['first voice question.', 'second voice question.', 'third voice question.']) {
-        const rec = MultiTurnRec.instances.at(-1);
-        const res = [{ transcript: phrase, confidence: 0.95 }];
-        res.isFinal = true;
-        rec.onresult?.({ resultIndex: 0, results: [res] });
-        await new Promise(r => setTimeout(r, 110));
-        ctrl.setProcessing(true);
-        await new Promise(r => setTimeout(r, 20));
-        ctrl.setProcessing(false);
-        assert.equal(ctrl.resumeListening(), true, 'resumeListening re-arms after turn');
-        await new Promise(r => setTimeout(r, 30));
-    }
-
-    assert.equal(submitted.length, 3, 'all three consecutive Converse turns submit');
-    assert.deepEqual(submitted.map(s => s.text.toLowerCase()), ['first voice question.', 'second voice question.', 'third voice question.']);
-    ctrl.stop({ disableConverse: true, cancelled: true });
-});
-
-test('Converse recovers from post-TTS audio-capture and start throws, pauseForSpeech keeps Converse alive, and onend clears stale recognition', async () => {
-    const prevMediaRecorder = globalThis.MediaRecorder;
-    delete globalThis.MediaRecorder;
+test('Converse software gating, Mute/Unmute persistence, and post-TTS resume protect against overlap without mic reacquisition', async () => {
+    const env = createFakeWorkletEnvironment();
+    const { createInteractionStateMachine } = await import('../app/interaction-state.js');
+    const machine = createInteractionStateMachine({ watchdogMs: 80 });
     const prevSpeechActive = globalThis.isConverseSpeechActive;
     let fakeSpeaking = false;
     globalThis.isConverseSpeechActive = () => fakeSpeaking;
+
+    const errors = [];
+    const submitted = [];
+    const ctrl = createSpeechInputController({
+        Recognition: null,
+        stateMachine: machine,
+        acquireMicrophone: env.acquireMicrophone,
+        AudioContext: env.FakeAudioContext,
+        AudioWorkletNode: env.FakeAudioWorkletNode,
+        fetch: async (_url, _init) => {
+            env.sttRequests.push(1);
+            return Response.json({ success: true, text: 'gated valid question.' });
+        },
+        onFinal: (text, meta) => submitted.push({ text, meta }),
+        onError: msg => errors.push(msg)
+    });
+
     try {
-        const submitted = [];
-        const errors = [];
-        let throwOnNextStart = false;
+        assert.equal(await ctrl.toggleConverse(), true);
+        const worklet = env.workletNodes.at(-1);
 
-        class RecoveryRec {
-            static instances = [];
-            constructor() {
-                RecoveryRec.instances.push(this);
-                this.onstart = null;
-                this.onresult = null;
-                this.onerror = null;
-                this.onend = null;
-            }
-            start() {
-                if (throwOnNextStart) {
-                    throwOnNextStart = false;
-                    const err = new Error('recognition still tearing down');
-                    err.name = 'InvalidStateError';
-                    throw err;
-                }
-                queueMicrotask(() => this.onstart?.());
-            }
-            stop() {}
-            abort() {}
-        }
-
-        const ctrl = createSpeechInputController({
-            Recognition: RecoveryRec,
-            completeTimeoutMs: 50,
-            normalTimeoutMs: 70,
-            incompleteTimeoutMs: 90,
-            onFinal: (text, meta) => submitted.push({ text, meta }),
-            onError: msg => errors.push(msg)
-        });
-
-        await ctrl.toggleConverse();
-        const rec1 = RecoveryRec.instances.at(-1);
-        const turn1 = [{ transcript: 'turn one hello.', confidence: 0.96 }];
-        turn1.isFinal = true;
-        rec1.onresult?.({ resultIndex: 0, results: [turn1] });
-        await new Promise(r => setTimeout(r, 90));
-
-        // 1. During processing + onend race, stale browserRecognition must clear
-        ctrl.setProcessing(true);
+        // 1. Speech while SPEAKING / pauseForSpeech must be gated out cleanly
+        ctrl.pauseForSpeech();
         fakeSpeaking = true;
-        rec1.onend?.();
-        assert.equal(ctrl.getState().listening, false, 'listening clears when recognition ends mid-processing/TTS');
+        machine.transition('SPEAKING');
+        assert.equal(machine.isProcessing(), true, 'SPEAKING must stay active processing state');
+        worklet.emitSpeechSegment(450, 0.3);
+        await new Promise(r => setTimeout(r, 30));
+        assert.equal(env.sttRequests.length, 0, 'software gate discards segments captured during SPEAKING');
 
-        // 2. pauseForSpeech() keeps Converse alive while silencing mic
-        const paused = ctrl.pauseForSpeech?.();
-        assert.equal(paused, true, 'pauseForSpeech returns true in active Converse');
-        assert.equal(ctrl.getState().converseEnabled, true, 'pauseForSpeech keeps Converse enabled');
-        assert.equal(ctrl.getState().listening, false, 'pauseForSpeech stops active listening');
-
-        // 3. After TTS finishes, transient audio-capture within resume window retries instead of disabling Converse
+        // 2. Mute closes gate, keeps persistent stream, blocks plain resumeListening
         fakeSpeaking = false;
-        ctrl.setProcessing(false);
-        assert.equal(ctrl.resumeListening(), true, 'resumeListening re-arms after TTS');
-        const rec2 = RecoveryRec.instances.at(-1);
-        rec2.onerror?.({ error: 'audio-capture' });
-        assert.equal(ctrl.getState().converseEnabled, true, 'transient audio-capture right after resume does NOT kill Converse');
-        assert.equal(errors.length, 0, 'transient post-TTS audio-capture does not emit fatal error');
-        await new Promise(r => setTimeout(r, 300));
+        ctrl.stop({ keepStream: true, mute: true });
+        assert.equal(ctrl.getState().muted, true);
+        assert.equal(env.streams[0].track.readyState, 'live', 'mute keeps mic stream warm');
+        assert.equal(ctrl.resumeListening(), false, 'plain resumeListening respects user mute');
+        worklet.emitSpeechSegment(450, 0.3);
+        await new Promise(r => setTimeout(r, 30));
+        assert.equal(env.sttRequests.length, 0, 'muted state never uploads audio to /api/stt');
 
-        const rec3 = RecoveryRec.instances.at(-1);
-        assert.notEqual(rec3, rec2, 'transient audio-capture schedules clean retry recognition');
-        const turn2 = [{ transcript: 'turn two working.', confidence: 0.95 }];
-        turn2.isFinal = true;
-        rec3.onresult?.({ resultIndex: 0, results: [turn2] });
-        await new Promise(r => setTimeout(r, 90));
-
-        // 4. Synchronous InvalidStateError on start() retries cleanly before Turn 3
-        ctrl.setProcessing(true);
-        fakeSpeaking = true;
-        ctrl.pauseForSpeech?.();
-        fakeSpeaking = false;
-        ctrl.setProcessing(false);
-        throwOnNextStart = true;
-        assert.equal(ctrl.resumeListening(), true, 'resumeListening handles start throw via retry');
-        await new Promise(r => setTimeout(r, 240));
-        const rec4 = RecoveryRec.instances.at(-1);
-        const turn3 = [{ transcript: 'turn three recovered.', confidence: 0.95 }];
-        turn3.isFinal = true;
-        rec4.onresult?.({ resultIndex: 0, results: [turn3] });
-        await new Promise(r => setTimeout(r, 90));
-
-        assert.deepEqual(
-            submitted.map(s => s.text.toLowerCase()),
-            ['turn one hello.', 'turn two working.', 'turn three recovered.'],
-            'all 3 Converse turns submit smoothly across audio-capture & InvalidStateError recovery'
-        );
-        ctrl.stop({ disableConverse: true, cancelled: true });
+        // 3. Unmute opens gate without re-acquiring microphone
+        assert.equal(ctrl.resumeListening({ unmute: true }), true);
+        assert.equal(ctrl.getState().muted, false);
+        assert.equal(ctrl.getState().listening, true);
+        worklet.emitSpeechSegment(450, 0.3);
+        await new Promise(r => setTimeout(r, 30));
+        assert.equal(env.sttRequests.length, 1);
+        assert.equal(submitted.length, 1);
+        assert.equal(env.streams.length, 1);
+        assert.equal(env.getAudioCtxCount(), 1);
+        assert.equal(errors.length, 0);
     } finally {
-        if (prevMediaRecorder !== undefined) globalThis.MediaRecorder = prevMediaRecorder;
+        ctrl.stop({ disableConverse: true, cancelled: true });
+        machine.resetToIdle('cleanup');
         if (prevSpeechActive !== undefined) globalThis.isConverseSpeechActive = prevSpeechActive;
         else delete globalThis.isConverseSpeechActive;
     }
 });
 
-test('Converse sustains unlimited consecutive turns with repeated phrases, transient network errors, and passive LISTENING stay-alive', async () => {
+test('Converse sustains 10+ consecutive turns with repeated phrases, single mic/AudioContext ownership, and passive LISTENING stay-alive', async () => {
+    const env = createFakeWorkletEnvironment();
     const { createInteractionStateMachine } = await import('../app/interaction-state.js');
     const machine = createInteractionStateMachine({ watchdogMs: 60 });
-    machine.transition('LISTENING', { metadata: { mode: 'converse' } });
-    await new Promise(r => setTimeout(r, 120));
-    assert.equal(machine.getState(), 'LISTENING', 'LISTENING state stays alive past passive watchdog window');
-
-    const prevMediaRecorder = globalThis.MediaRecorder;
-    delete globalThis.MediaRecorder;
     const prevSpeechActive = globalThis.isConverseSpeechActive;
     let fakeSpeaking = false;
     globalThis.isConverseSpeechActive = () => fakeSpeaking;
 
+    const phrases = [
+        'turn 1 question.',
+        'turn 2 follow up.',
+        'tell me more.',
+        'tell me more.',
+        'turn 5 switch topic.',
+        'turn 6 detail.',
+        'turn 7 verify.',
+        'turn 8 check.',
+        'turn 9 clarify.',
+        'turn 10 final.'
+    ];
+    let sttCallIndex = 0;
+    const submitted = [];
+    const errors = [];
+
+    const ctrl = createSpeechInputController({
+        Recognition: null,
+        stateMachine: machine,
+        acquireMicrophone: env.acquireMicrophone,
+        AudioContext: env.FakeAudioContext,
+        AudioWorkletNode: env.FakeAudioWorkletNode,
+        fetch: async () => {
+            const idx = sttCallIndex++;
+            // Simulate a transient 502 on Turn 3 that retries transparently inside ConverseController
+            if (idx === 2) {
+                return new Response(JSON.stringify({ success: false }), { status: 502 });
+            }
+            const phraseIdx = idx > 2 ? idx - 1 : idx;
+            return Response.json({ success: true, text: phrases[phraseIdx] });
+        },
+        onFinal: (text, meta) => submitted.push({ text, meta }),
+        onError: msg => errors.push(msg)
+    });
+
     try {
-        const submitted = [];
-        const errors = [];
-        class UnlimitedRec {
-            static instances = [];
-            constructor() {
-                UnlimitedRec.instances.push(this);
-                this.onstart = null;
-                this.onresult = null;
-                this.onerror = null;
-                this.onend = null;
-            }
-            start() { queueMicrotask(() => this.onstart?.()); }
-            stop() {}
-            abort() {}
-        }
+        assert.equal(await ctrl.toggleConverse(), true);
+        // Passive LISTENING stays alive beyond watchdogMs (60ms)
+        await new Promise(r => setTimeout(r, 110));
+        assert.equal(machine.getState(), 'LISTENING');
+        assert.equal(ctrl.getState().listening, true);
 
-        const ctrl = createSpeechInputController({
-            Recognition: UnlimitedRec,
-            completeTimeoutMs: 40,
-            normalTimeoutMs: 55,
-            incompleteTimeoutMs: 75,
-            onFinal: (text, meta) => submitted.push({ text, meta }),
-            onError: msg => errors.push(msg)
-        });
-
-        await ctrl.toggleConverse();
-        const phrases = [
-            'turn 1 question.',
-            'turn 2 follow up.',
-            'tell me more.',
-            'tell me more.',
-            'turn 5 switch topic.',
-            'turn 6 detail.',
-            'turn 7 verify.',
-            'turn 8 final check.'
-        ];
-
+        const worklet = env.workletNodes.at(-1);
         for (let i = 0; i < phrases.length; i++) {
-            const phrase = phrases[i];
-            if (i === 2) {
-                UnlimitedRec.instances.at(-1).onerror?.({ error: 'network' });
-                await new Promise(r => setTimeout(r, 290));
-            }
-            if (i === 5) {
-                UnlimitedRec.instances.at(-1).onerror?.({ error: 'audio-capture' });
-                await new Promise(r => setTimeout(r, 290));
-            }
-            const rec = UnlimitedRec.instances.at(-1);
-            const item = [{ transcript: phrase, confidence: 0.96 }];
-            item.isFinal = true;
-            rec.onresult?.({ resultIndex: 0, results: [item] });
-            await new Promise(r => setTimeout(r, 75));
-
+            worklet.emitSpeechSegment(400, 0.25);
+            await new Promise(r => setTimeout(r, i === 2 ? 210 : 30));
             ctrl.setProcessing(true);
             fakeSpeaking = true;
-            ctrl.pauseForSpeech?.();
-            await new Promise(r => setTimeout(r, 15));
+            ctrl.pauseForSpeech();
+            machine.transition('SPEAKING');
+            await new Promise(r => setTimeout(r, 10));
             fakeSpeaking = false;
+            machine.transition('LISTENING');
             ctrl.setProcessing(false);
-            assert.equal(ctrl.resumeListening(), true, `resumeListening succeeds on turn ${i + 1}`);
-            await new Promise(r => setTimeout(r, 25));
+            assert.equal(ctrl.resumeListening({ afterSpeech: true }), true, `Turn ${i + 1} resumes listening cleanly`);
         }
 
-        assert.equal(errors.length, 0, 'zero fatal errors across 8 turns + transient recovery');
+        assert.equal(errors.length, 0, 'zero errors across 10 consecutive turns with transient retry');
         assert.deepEqual(submitted.map(s => s.text.toLowerCase()), phrases);
-        assert.equal(ctrl.getState().converseEnabled, true);
-        assert.equal(ctrl.getState().listening, true);
-        ctrl.stop({ disableConverse: true, cancelled: true });
+        assert.equal(env.streams.length, 1, 'microphone acquired once across all 10 turns');
+        assert.equal(env.getAudioCtxCount(), 1, 'AudioContext created once across all 10 turns');
+        assert.equal(env.streams[0].track.readyState, 'live');
     } finally {
+        ctrl.stop({ disableConverse: true, cancelled: true });
+        assert.equal(env.streams[0].track.readyState, 'ended');
         machine.resetToIdle('cleanup');
-        if (prevMediaRecorder !== undefined) globalThis.MediaRecorder = prevMediaRecorder;
         if (prevSpeechActive !== undefined) globalThis.isConverseSpeechActive = prevSpeechActive;
         else delete globalThis.isConverseSpeechActive;
     }

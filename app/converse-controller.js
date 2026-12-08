@@ -1,0 +1,614 @@
+import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
+import { blobToBase64, CONVERSE_VAD_DEFAULTS } from './converse-audio-pipeline.js';
+import { createConverseAudioSession } from './converse-audio-session.js';
+
+const DEFAULT_STT_TIMEOUT_MS = 18000;
+const TRANSIENT_STT_STATUSES = new Set([500, 502, 504]);
+
+/**
+ * Single authoritative Converse Mode controller.
+ * Replaces SpeechRecognition restart loops with a persistent Web Audio session,
+ * adaptive VAD segmentation, validated /api/stt uploads, and state-machine ownership.
+ */
+export function createConverseController(options = {}) {
+    const callbacks = {
+        onInterim: options.onInterim || (() => {}),
+        onFinal: options.onFinal || (() => {}),
+        onState: options.onState || (() => {}),
+        onError: options.onError || (() => {}),
+        onCaptureStream: options.onCaptureStream || (() => {}),
+        onTelemetry: options.onTelemetry || (() => {})
+    };
+
+    const getStateMachine = () => options.stateMachine || globalThis.JarvisInteractionState || null;
+    const cleanTranscript = options.cleanTranscript || (text => String(text || '').trim());
+    const hasSpeechContent = options.isGenuineSpeech || (text => Boolean(String(text || '').trim()));
+    const fetchImpl = options.fetch || globalThis.fetch;
+
+    let language = options.language || 'en-US';
+    let converseEnabled = false;
+    let muted = false;
+    let recovering = false;
+    let recoveryMessage = '';
+    let sttTranscribing = false;
+    let sttAbortController = null;
+    let rateLimitCooldownUntil = 0;
+    let cooldownTimer = null;
+    let localSessionSeq = 0;
+    let localTurnSeq = 0;
+    let lastSpeechEndedAt = 0;
+    let lastResumptionLatencyMs = null;
+    let lastSttLatencyMs = null;
+    let lastErrorMessage = '';
+
+    const postTtsEchoSuppressionMs = Number(
+        options.vad?.postTtsEchoSuppressionMs ?? CONVERSE_VAD_DEFAULTS.postTtsEchoSuppressionMs
+    );
+
+    const audioSession = options.audioSession || createConverseAudioSession({
+        workletUrl: options.workletUrl,
+        acquireMicrophone: options.acquireMicrophone,
+        AudioContext: options.AudioContext,
+        AudioWorkletNode: options.AudioWorkletNode,
+        MediaRecorder: options.MediaRecorder,
+        navigatorRef: options.navigatorRef,
+        forceRecorderFallback: options.forceRecorderFallback,
+        frameStallMs: options.frameStallMs,
+        vad: options.vad,
+        onStreamChanged: stream => {
+            callbacks.onCaptureStream(stream);
+        },
+        onSpeechStart: info => {
+            if (!converseEnabled || muted || recovering) return;
+            callbacks.onTelemetry({ event: 'speech_start', ...info });
+            emitState();
+        },
+        onSpeechSegment: segment => {
+            void handleSpeechSegment(segment);
+        },
+        onSpeechRejected: info => {
+            callbacks.onTelemetry({ event: 'speech_rejected', ...info });
+        },
+        onTelemetry: info => {
+            callbacks.onTelemetry({ event: 'audio_level', ...info });
+        },
+        onRecoveryRequired: info => {
+            if (!converseEnabled) return;
+            recovering = true;
+            recoveryMessage = info?.message || 'Tap to Resume voice session.';
+            audioSession.setGate(false);
+            transitionMachine('RECOVERING', {
+                metadata: { mode: 'converse', reason: info?.reason || 'audio_recovery_required' }
+            });
+            emitState();
+        },
+        onRecovered: info => {
+            if (!converseEnabled) return;
+            const wasRecovering = recovering;
+            recovering = false;
+            recoveryMessage = '';
+            if (wasRecovering && !muted && !sttTranscribing && !isAssistantBusyOrSpeaking()) {
+                transitionMachine('LISTENING', {
+                    metadata: { mode: 'converse', reason: info?.reason || 'recovered' }
+                });
+                openListeningGate();
+            }
+            emitState();
+        },
+        onOffline: () => {
+            if (!converseEnabled) return;
+            callbacks.onError('Network connection lost. Waiting to reconnect...');
+            emitState();
+        },
+        onOnline: () => {
+            if (!converseEnabled) return;
+            void audioSession.verifyAndRepairHealth({ reason: 'network_online' });
+        }
+    });
+
+    function isSpeechActive() {
+        return Boolean(globalThis.isConverseSpeechActive?.());
+    }
+
+    function isAssistantBusyOrSpeaking() {
+        if (isSpeechActive()) return true;
+        const machine = getStateMachine();
+        if (!machine?.getState) return false;
+        const s = machine.getState();
+        return ['TRANSCRIBING', 'SUBMITTING', 'ROUTING', 'ANALYZING', 'THINKING', 'SEARCHING', 'GENERATING', 'SPEAKING'].includes(s);
+    }
+
+    function transitionMachine(nextState, context = {}) {
+        const machine = getStateMachine();
+        if (!machine?.transition) return nextState;
+        return machine.transition(nextState, context);
+    }
+
+    function isSupported() {
+        if (typeof options.supported === 'boolean') return options.supported;
+        const nav = options.navigatorRef || (typeof navigator !== 'undefined' ? navigator : null);
+        const hasMic = Boolean(options.acquireMicrophone || nav?.mediaDevices?.getUserMedia);
+        const hasAudioCtx = Boolean(
+            options.AudioContext
+            || (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext))
+            || (typeof globalThis !== 'undefined' && (globalThis.AudioContext || globalThis.webkitAudioContext))
+        );
+        return hasMic && hasAudioCtx;
+    }
+
+    function getState() {
+        const health = audioSession.getHealthSnapshot();
+        const machineState = getStateMachine()?.getState?.() || 'IDLE';
+        const processing = sttTranscribing || isAssistantBusyOrSpeaking();
+        const listening = Boolean(
+            converseEnabled
+            && !muted
+            && !recovering
+            && !processing
+            && audioSession.isActive()
+            && audioSession.isGateOpen()
+        );
+        return {
+            supported: isSupported(),
+            mode: converseEnabled ? 'converse' : 'idle',
+            converseEnabled,
+            muted,
+            recovering,
+            recoveryMessage,
+            listening,
+            processing,
+            transcribing: sttTranscribing,
+            transcriptionPhase: sttTranscribing ? 'transcribing' : 'idle',
+            finishing: false,
+            interruptible: Boolean(converseEnabled && processing),
+            language,
+            state: converseEnabled ? (recovering ? 'RECOVERING' : (muted ? 'MUTED' : (sttTranscribing ? 'TRANSCRIBING' : machineState))) : 'OFF',
+            pipelineMode: health.pipelineMode,
+            audioHealth: health,
+            lastResumptionLatencyMs,
+            lastSttLatencyMs,
+            lastErrorMessage
+        };
+    }
+
+    function emitState() {
+        callbacks.onState(getState());
+    }
+
+    function clearCooldownTimer() {
+        if (cooldownTimer) {
+            clearTimeout(cooldownTimer);
+            cooldownTimer = null;
+        }
+    }
+
+    function openListeningGate({ echoSuppressionMs = 0 } = {}) {
+        if (!converseEnabled || muted || recovering) return false;
+        if (sttTranscribing || isAssistantBusyOrSpeaking()) return false;
+        const now = Date.now();
+        if (rateLimitCooldownUntil > now) {
+            clearCooldownTimer();
+            const delay = rateLimitCooldownUntil - now;
+            cooldownTimer = setTimeout(() => {
+                cooldownTimer = null;
+                if (converseEnabled && !muted && !recovering && !sttTranscribing && !isAssistantBusyOrSpeaking()) {
+                    openListeningGate({ echoSuppressionMs });
+                }
+            }, delay);
+            return false;
+        }
+        audioSession.setGate(true, { echoSuppressionMs });
+        if (lastSpeechEndedAt > 0) {
+            lastResumptionLatencyMs = Math.max(0, Math.round(performance.now() - lastSpeechEndedAt));
+            lastSpeechEndedAt = 0;
+        }
+        emitState();
+        return true;
+    }
+
+    function abortPendingStt(reason = 'cancelled') {
+        if (sttAbortController) {
+            try { sttAbortController.abort(reason); } catch { /* ignored */ }
+            sttAbortController = null;
+        }
+        sttTranscribing = false;
+    }
+
+    async function transcribeSegment(wavBlob, mimeType, mySession, myTurn) {
+        const base64Audio = await blobToBase64(wavBlob);
+        if (!base64Audio || !converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq) {
+            return { aborted: true };
+        }
+
+        const payload = serializeRequestPayload({
+            audioBase64: base64Audio,
+            mimeType,
+            language,
+            model: options.model || 'whisper-large-v3-turbo'
+        });
+
+        const sttTimeoutMs = Math.max(1000, Number(options.transcriptionTimeoutMs) || DEFAULT_STT_TIMEOUT_MS);
+        const maxRetries = Math.max(0, Number(options.maxSttRetries ?? 1));
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq) {
+                return { aborted: true };
+            }
+
+            const reqController = new AbortController();
+            sttAbortController = reqController;
+            const unregister = getStateMachine()?.registerTurnController?.(reqController);
+            const hasAny = typeof AbortSignal?.any === 'function' && typeof AbortSignal?.timeout === 'function';
+            const fallbackTimer = hasAny ? null : setTimeout(() => reqController.abort('timeout'), sttTimeoutMs);
+            const signal = hasAny
+                ? AbortSignal.any([reqController.signal, AbortSignal.timeout(sttTimeoutMs)])
+                : reqController.signal;
+
+            const startedAt = performance.now();
+            try {
+                const res = await fetchImpl('/api/stt', {
+                    method: 'POST',
+                    signal,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: payload
+                });
+                const latencyMs = Math.round(performance.now() - startedAt);
+                lastSttLatencyMs = latencyMs;
+                const data = await res.json().catch(() => ({}));
+
+                if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || reqController.signal.aborted) {
+                    return { aborted: true };
+                }
+
+                if (res.ok && data?.success) {
+                    return { ok: true, text: String(data.text || ''), latencyMs };
+                }
+
+                if (attempt < maxRetries && TRANSIENT_STT_STATUSES.has(res.status)) {
+                    await new Promise(resolve => setTimeout(resolve, 150));
+                    continue;
+                }
+
+                return {
+                    ok: false,
+                    status: res.status,
+                    code: data?.error?.code || 'transcription_failed',
+                    message: data?.error?.message || 'Voice transcription could not complete.'
+                };
+            } catch (err) {
+                if (reqController.signal.aborted && reasonIsCancel(err, reqController.signal.reason)) {
+                    return { aborted: true };
+                }
+                if (isPayloadTooLarge(err)) {
+                    return {
+                        ok: false,
+                        status: 413,
+                        code: 'audio_too_large',
+                        message: 'That voice utterance was too large to transcribe. Please try a shorter phrase.'
+                    };
+                }
+                if (attempt < maxRetries) {
+                    await new Promise(resolve => setTimeout(resolve, 150));
+                    continue;
+                }
+                return {
+                    ok: false,
+                    status: err?.name === 'TimeoutError' ? 504 : 0,
+                    code: err?.name === 'TimeoutError' ? 'timeout' : 'network_error',
+                    message: err?.name === 'TimeoutError'
+                        ? 'Voice transcription timed out.'
+                        : 'Network issue during voice transcription.'
+                };
+            } finally {
+                if (fallbackTimer) clearTimeout(fallbackTimer);
+                unregister?.();
+                if (sttAbortController === reqController) sttAbortController = null;
+            }
+        }
+        return { ok: false, code: 'transcription_failed', message: 'Voice transcription failed.' };
+    }
+
+    function reasonIsCancel(err, reason) {
+        if (reason === 'timeout' || err?.name === 'TimeoutError') return false;
+        return err?.name === 'AbortError' || Boolean(reason);
+    }
+
+    async function handleSpeechSegment(segment) {
+        if (!converseEnabled || muted || recovering) return;
+        if (sttTranscribing || isAssistantBusyOrSpeaking()) return;
+        if (!segment?.blob || segment.blob.size === 0) return;
+
+        const mySession = localSessionSeq;
+        const myTurn = ++localTurnSeq;
+        getStateMachine()?.beginTurn?.();
+
+        audioSession.setGate(false);
+        sttTranscribing = true;
+        transitionMachine('TRANSCRIBING', {
+            turnId: `converse_${mySession}_${myTurn}`,
+            metadata: { mode: 'converse', durationMs: segment.durationMs }
+        });
+        emitState();
+
+        try {
+            const result = await transcribeSegment(segment.blob, segment.mimeType || 'audio/wav', mySession, myTurn);
+            if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || result.aborted) {
+                return;
+            }
+
+            sttTranscribing = false;
+
+            if (!result.ok) {
+                lastErrorMessage = result.message || 'Transcription failed.';
+                if (result.status === 429) {
+                    rateLimitCooldownUntil = Date.now() + 2500;
+                    callbacks.onError(lastErrorMessage);
+                } else if (result.status === 401 || result.status === 403 || result.code === 'api_key_missing') {
+                    muted = true;
+                    callbacks.onError(lastErrorMessage);
+                    transitionMachine('MUTED', { metadata: { mode: 'converse', reason: result.code } });
+                    emitState();
+                    return;
+                } else {
+                    callbacks.onError(lastErrorMessage);
+                }
+
+                if (converseEnabled && !muted && !recovering && !isAssistantBusyOrSpeaking()) {
+                    transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'stt_recovery' } });
+                    openListeningGate({ echoSuppressionMs: 150 });
+                } else {
+                    emitState();
+                }
+                return;
+            }
+
+            const cleaned = cleanTranscript(result.text);
+            if (!cleaned || !hasSpeechContent(cleaned)) {
+                if (converseEnabled && !muted && !recovering && !isAssistantBusyOrSpeaking()) {
+                    transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'empty_transcript' } });
+                    openListeningGate();
+                } else {
+                    emitState();
+                }
+                return;
+            }
+
+            lastErrorMessage = '';
+            transitionMachine('SUBMITTING', {
+                turnId: `converse_${mySession}_${myTurn}`,
+                metadata: { mode: 'converse', sttLatencyMs: result.latencyMs }
+            });
+            emitState();
+
+            await callbacks.onFinal(cleaned, {
+                sessionId: mySession,
+                turnToken: myTurn,
+                source: 'converse',
+                autoSubmit: true,
+                converseEnabled: true,
+                settled: true,
+                sttLatencyMs: result.latencyMs
+            });
+        } catch (err) {
+            if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq) return;
+            sttTranscribing = false;
+            lastErrorMessage = err?.message || 'Voice turn failed.';
+            callbacks.onError(lastErrorMessage);
+            if (!muted && !recovering && !isAssistantBusyOrSpeaking()) {
+                transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'stt_exception' } });
+                openListeningGate();
+            } else {
+                emitState();
+            }
+        }
+    }
+
+    function isMicPermissionBlockedSync() {
+        const choices = globalThis.JarvisPermissions?.getPermissionChoices?.();
+        return Boolean(choices && choices.microphone === false);
+    }
+
+    function start(_startOpts = {}) {
+        if (typeof window !== 'undefined' && window.isSecureContext === false
+            && window.location?.hostname !== 'localhost'
+            && window.location?.hostname !== '127.0.0.1') {
+            callbacks.onError('Microphone access requires HTTPS or localhost.');
+            return Promise.resolve(false);
+        }
+
+        if (isMicPermissionBlockedSync()) {
+            converseEnabled = false;
+            muted = false;
+            emitState();
+            callbacks.onError('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
+            return Promise.resolve(false);
+        }
+
+        if (!isSupported()) {
+            converseEnabled = false;
+            muted = false;
+            emitState();
+            callbacks.onError('Voice mode is unavailable in this browser.');
+            return Promise.resolve(false);
+        }
+
+        // If already active, unmute / resume synchronously rather than tearing down stream
+        if (converseEnabled && audioSession.isActive()) {
+            return resumeFromGesture().then(ok => ok);
+        }
+
+        const mySession = ++localSessionSeq;
+        converseEnabled = true;
+        muted = false;
+        recovering = false;
+        recoveryMessage = '';
+        lastErrorMessage = '';
+        rateLimitCooldownUntil = 0;
+
+        getStateMachine()?.startSession?.({ mode: 'converse', sessionToken: mySession });
+        const activationPromise = audioSession.activateFromGesture({ startOpen: true });
+        emitState();
+
+        return activationPromise.then(result => {
+            if (!converseEnabled || mySession !== localSessionSeq) {
+                return false;
+            }
+            if (!result?.ok) {
+                converseEnabled = false;
+                muted = false;
+                recovering = false;
+                getStateMachine()?.endSession?.('activation_failed');
+                const errName = result?.error?.name || '';
+                const msg = (errName === 'NotAllowedError' || errName === 'PermissionDeniedError')
+                    ? 'Microphone permission was denied. Allow microphone access in your browser settings.'
+                    : (errName === 'NotFoundError' || errName === 'DevicesNotFoundError' || errName === 'NotReadableError')
+                        ? 'No working microphone was found.'
+                        : (result?.error?.message || 'Could not start voice mode.');
+                lastErrorMessage = msg;
+                callbacks.onError(msg);
+                emitState();
+                return false;
+            }
+
+            if (!recovering && !muted && !sttTranscribing && !isAssistantBusyOrSpeaking()) {
+                transitionMachine('LISTENING', {
+                    metadata: { mode: 'converse', pipelineMode: result.mode }
+                });
+                openListeningGate();
+            }
+            emitState();
+            return true;
+        });
+    }
+
+    function toggleConverse(opts = {}) {
+        if (converseEnabled) {
+            stop({ disableConverse: true, cancelled: true, reason: 'manual_toggle' });
+            return Promise.resolve(false);
+        }
+        return start({ ...opts, converse: true });
+    }
+
+    function pauseForSpeech() {
+        if (!converseEnabled) return;
+        audioSession.setGate(false);
+        lastSpeechEndedAt = performance.now();
+        emitState();
+    }
+
+    function resumeListening(opts = {}) {
+        if (!converseEnabled) return false;
+        if (opts.unmute) {
+            muted = false;
+        }
+        if (muted || recovering) {
+            emitState();
+            return false;
+        }
+        if (!opts.ignoreProcessing && (sttTranscribing || isAssistantBusyOrSpeaking())) {
+            emitState();
+            return false;
+        }
+
+        const machine = getStateMachine();
+        const curState = machine?.getState?.();
+        if (curState !== 'LISTENING') {
+            transitionMachine('LISTENING', {
+                metadata: { mode: 'converse', reason: opts.reason || 'resume_listening' }
+            });
+        }
+
+        const suppressMs = opts.afterSpeech ? postTtsEchoSuppressionMs : Number(opts.echoSuppressionMs || 0);
+        const opened = openListeningGate({ echoSuppressionMs: suppressMs });
+        void audioSession.verifyAndRepairHealth({ reason: opts.reason || 'post_turn_health' });
+        return opened;
+    }
+
+    async function resumeFromGesture() {
+        if (!converseEnabled) return false;
+        muted = false;
+        recovering = false;
+        recoveryMessage = '';
+        const healthy = await audioSession.resumeFromGesture();
+        if (!converseEnabled) return false;
+        if (healthy && !sttTranscribing && !isAssistantBusyOrSpeaking()) {
+            transitionMachine('LISTENING', {
+                metadata: { mode: 'converse', reason: 'gesture_resume' }
+            });
+            openListeningGate({ echoSuppressionMs: 150 });
+        }
+        emitState();
+        return healthy;
+    }
+
+    function setProcessing(flag) {
+        if (!converseEnabled) return;
+        if (flag) {
+            audioSession.setGate(false);
+            emitState();
+            return;
+        }
+        // Only unlock listening if neither STT nor assistant response nor TTS is active
+        if (!muted && !recovering && !sttTranscribing && !isAssistantBusyOrSpeaking()) {
+            resumeListening({ reason: 'processing_cleared', afterSpeech: lastSpeechEndedAt > 0 });
+        } else {
+            emitState();
+        }
+    }
+
+    function stop(stopOpts = {}) {
+        const shouldDisable = Boolean(
+            stopOpts.disableConverse
+            || stopOpts.cancelled
+            || stopOpts.releaseStream
+        );
+
+        if (!shouldDisable && stopOpts.mute && converseEnabled) {
+            muted = true;
+            abortPendingStt('muted');
+            audioSession.setGate(false);
+            transitionMachine('MUTED', { metadata: { mode: 'converse', reason: 'muted' } });
+            emitState();
+            return;
+        }
+
+        if (!converseEnabled && !audioSession.isActive()) {
+            return;
+        }
+
+        localSessionSeq += 1;
+        localTurnSeq += 1;
+        clearCooldownTimer();
+        abortPendingStt(stopOpts.reason || 'converse_disabled');
+        converseEnabled = false;
+        muted = false;
+        recovering = false;
+        recoveryMessage = '';
+        lastSpeechEndedAt = 0;
+        audioSession.teardown(stopOpts.reason || 'converse_disabled');
+        getStateMachine()?.endSession?.(stopOpts.reason || 'converse_disabled');
+        emitState();
+    }
+
+    function setLanguage(lang) {
+        language = String(lang || 'en-US').trim() || 'en-US';
+        emitState();
+        return language;
+    }
+
+    return {
+        getState,
+        isSupported,
+        start,
+        toggleConverse,
+        pauseForSpeech,
+        resumeListening,
+        resumeFromGesture,
+        setProcessing,
+        stop,
+        cancel: () => stop({ disableConverse: true, cancelled: true, reason: 'cancelled' }),
+        setLanguage,
+        prepareSubmit: () => Promise.resolve(true),
+        getAudioSession: () => audioSession
+    };
+}

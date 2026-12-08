@@ -443,6 +443,62 @@ test('editing while Send waits cancels that submission and preserves the correct
 });
 
 
+
+async function installRealAudioConverseDriver(page, sttResponses = []) {
+    let sttIdx = 0;
+    const sttPayloads = [];
+    await page.route('**/api/stt', async route => {
+        const body = route.request().postDataJSON();
+        sttPayloads.push(body);
+        const text = sttResponses[Math.min(sttIdx++, Math.max(0, sttResponses.length - 1))] || 'converse voice turn';
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ success: true, text, language: 'en', latencyMs: 12 })
+        });
+    });
+    await page.evaluate(() => {
+        const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
+        const origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        const driverCtx = new Ctx();
+        const dest = driverCtx.createMediaStreamDestination();
+        // Low ambient floor so AudioWorklet stays alive cleanly
+        const keepAliveGain = driverCtx.createGain();
+        keepAliveGain.gain.value = 0.0001;
+        const keepOsc = driverCtx.createOscillator();
+        keepOsc.frequency.value = 120;
+        keepOsc.connect(keepAliveGain).connect(dest);
+        keepOsc.start();
+        window.__fixtureAudio = { context: driverCtx, destination: dest };
+        window.__converseDriver = {
+            ctx: driverCtx,
+            dest,
+            async playSpeech(durationMs = 450, amplitude = 0.32) {
+                if (driverCtx.state === 'suspended') await driverCtx.resume();
+                const length = Math.round(driverCtx.sampleRate * (durationMs / 1000));
+                const buf = driverCtx.createBuffer(1, length, driverCtx.sampleRate);
+                const ch = buf.getChannelData(0);
+                for (let i = 0; i < length; i++) {
+                    const t = i / driverCtx.sampleRate;
+                    const env = 0.55 + 0.45 * Math.sin(2 * Math.PI * 4.1 * t);
+                    const f0 = 140 + 16 * Math.sin(2 * Math.PI * 1.5 * t);
+                    ch[i] = amplitude * env * (0.55 * Math.sin(2 * Math.PI * f0 * t) + 0.3 * Math.sin(2 * Math.PI * f0 * 3.1 * t) + 0.15 * Math.sin(i * 1.7));
+                }
+                const src = driverCtx.createBufferSource();
+                src.buffer = buf;
+                src.connect(dest);
+                src.start();
+            }
+        };
+        navigator.mediaDevices.getUserMedia = async (...args) => {
+            window.__micRequests += 1;
+            if (window.__converseDriver) return window.__converseDriver.dest.stream;
+            return origGetUserMedia(...args);
+        };
+    });
+    return sttPayloads;
+}
+
 test('primary action button morphs between Converse and Send on typing and runs hands-free voice turns', async ({ page }) => {
     const sendBtn = page.locator('#send-message-btn');
     const input = page.locator('#text-input');
@@ -465,6 +521,9 @@ test('primary action button morphs between Converse and Send on typing and runs 
     await expect(sendBtn).toHaveAttribute('aria-label', 'Use Voice mode');
     await expect(sendBtn).toBeEnabled();
 
+    const phrases = ['hello converse mode', 'ask a second converse question', 'ask a third converse question'];
+    const sttPayloads = await installRealAudioConverseDriver(page, phrases);
+
     // Clicking Converse when empty starts free-for-life Voice mode & shows inline live bar
     await sendBtn.click();
     await expect(sendBtn).toHaveAttribute('aria-label', 'End Voice mode');
@@ -475,6 +534,7 @@ test('primary action button morphs between Converse and Send on typing and runs 
     await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
     await expect(sendBtn).toHaveClass(/is-converse-active/);
     expect(await page.evaluate(() => getComputedStyle(document.getElementById('send-message-btn'), '::before').animationName)).toBe('converse-btn-blink');
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
 
     // Composer stays visible so typing during active Converse morphs button to Send
     await expect(input).toBeVisible();
@@ -492,21 +552,21 @@ test('primary action button morphs between Converse and Send on typing and runs 
         if (synth) {
             synth.speak = u => {
                 window.__spokenTexts.push(u.text);
+                u.onstart?.({ type: 'start' });
                 setTimeout(() => u.onend?.({ type: 'end' }), 35);
             };
         }
     });
     await expect(page.locator('#converse-live-end-btn')).toHaveCount(0);
 
-    for (const spokenPhrase of ['hello converse mode', 'ask a second converse question', 'ask a third converse question']) {
+    for (let i = 0; i < phrases.length; i++) {
         const streamReqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
-        await page.evaluate(text => {
-            const rec = window.__recognitions.at(-1);
-            rec.emit(text, true);
-        }, spokenPhrase);
+        await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
 
         const streamReq = await streamReqPromise;
         expect(streamReq.postDataJSON().voiceMode).toBe(true);
+        expect(sttPayloads.length).toBeGreaterThanOrEqual(i + 1);
+        expect(sttPayloads[i].mimeType).toBe('audio/wav');
         await expect(page.locator('#request-status')).toHaveText('Response finished.');
         await expect.poll(() => page.evaluate(() => window.__spokenTexts.some(t => t.trim().length > 0))).toBe(true);
         await expect.poll(() => page.evaluate(() => {
@@ -514,6 +574,8 @@ test('primary action button morphs between Converse and Send on typing and runs 
             return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
         })).toBe(true);
     }
+    expect(await page.evaluate(() => window.__micRequests)).toBe(1);
+    expect(await page.evaluate(() => window.__recognitions.length)).toBe(0);
 
     // Mute and Unmute controls work reliably in #converse-live-bar without Listening text
     await page.locator('#converse-live-mic-btn').click();
@@ -534,9 +596,11 @@ test('primary action button morphs between Converse and Send on typing and runs 
 });
 
 test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and completes Turn 2', async ({ page }) => {
+    await installRealAudioConverseDriver(page, ['first question with silent tts', 'second turn after watchdog recovery']);
     const sendBtn = page.locator('#send-message-btn');
     await sendBtn.click();
     await expect(sendBtn).toHaveClass(/is-converse-active/);
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
 
     // First turn uses a silently hung TTS (never fires onstart/onend; speaking remains false)
     await page.evaluate(() => {
@@ -544,15 +608,12 @@ test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and comp
         if (window.speechSynthesis) {
             window.speechSynthesis.speak = () => {
                 window.__ttsCalls += 1;
-                // Intentionally never fire onstart or onend to simulate blocked browser TTS
             };
         }
     });
 
     const req1Promise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
-    await page.evaluate(() => {
-        window.__recognitions.at(-1).emit('first question with silent tts', true);
-    });
+    await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
     await req1Promise;
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
     await expect.poll(() => page.evaluate(() => window.__ttsCalls)).toBeGreaterThan(0);
@@ -565,9 +626,7 @@ test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and comp
 
     // Now Turn 2 speech must submit and receive a normal response
     const req2Promise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
-    await page.evaluate(() => {
-        window.__recognitions.at(-1).emit('second turn after watchdog recovery', true);
-    });
+    await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
     const req2 = await req2Promise;
     expect(req2.postDataJSON().voiceMode).toBe(true);
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
@@ -767,9 +826,19 @@ test('Think mode streams interactive Chain of Thought card, finishes with toggle
 
 test('Converse supports unlimited consecutive voice turns including repeated phrases across 6 turns', async ({ page }) => {
     test.setTimeout(60000);
+    const turns = [
+        'converse turn one hello',
+        'converse turn two follow up',
+        'tell me more about that',
+        'tell me more about that',
+        'converse turn five question',
+        'converse turn six wrap up'
+    ];
+    await installRealAudioConverseDriver(page, turns);
     const sendBtn = page.locator('#send-message-btn');
     await sendBtn.click();
     await expect(sendBtn).toHaveClass(/is-converse-active/);
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
 
     await page.evaluate(() => {
         window.__unlimitedTurnsSpoken = 0;
@@ -782,20 +851,9 @@ test('Converse supports unlimited consecutive voice turns including repeated phr
         }
     });
 
-    const turns = [
-        'converse turn one hello',
-        'converse turn two follow up',
-        'tell me more about that',
-        'tell me more about that',
-        'converse turn five question',
-        'converse turn six wrap up'
-    ];
-
     for (let i = 0; i < turns.length; i++) {
         const reqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
-        await page.evaluate(text => {
-            window.__recognitions.at(-1).emit(text, true);
-        }, turns[i]);
+        await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
         const req = await reqPromise;
         expect(req.postDataJSON().voiceMode).toBe(true);
         await expect(page.locator('#request-status')).toHaveText('Response finished.');
@@ -806,6 +864,7 @@ test('Converse supports unlimited consecutive voice turns including repeated phr
         })).toBe(true);
     }
 
+    expect(await page.evaluate(() => window.__micRequests)).toBe(1);
     expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(6);
     await sendBtn.click();
     await expect(sendBtn).not.toHaveClass(/is-converse-active/);

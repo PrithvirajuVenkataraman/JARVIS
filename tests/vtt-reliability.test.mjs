@@ -171,13 +171,60 @@ test('oversized audio is rejected locally without a Vercel request', async () =>
     finally { recorder.cancel(); }
 }));
 
-test('Whisper preserves hands-free Converse submission while dictation stays manual', async () => recorderEnvironment(async env => {
-    const results = [], controller = createSpeechInputController({ Recognition: null, onFinal: (text, event) => results.push({ text, ...event }) });
+test('Converse MediaRecorder fallback preserves persistent stream across turns while dictation stays manual', async () => recorderEnvironment(async env => {
+    const prevAudioContext = globalThis.AudioContext;
+    const prevMediaRecorder = globalThis.MediaRecorder;
+    let signalLevel = 0;
+    globalThis.MediaRecorder = class ConverseFakeRecorder {
+        static isTypeSupported(type) { return type === 'audio/webm'; }
+        constructor(value) { this.stream = value; this.mimeType = 'audio/webm'; this.state = 'inactive'; env.recordings.push(this); }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; queueMicrotask(() => { this.ondataavailable?.({ data: new Blob([new Uint8Array(512).fill(42)]) }); this.onstop?.(); }); }
+    };
+    globalThis.AudioContext = class FakeAudioContext {
+        constructor() { this.state = 'running'; this.sampleRate = 48000; this.destination = {}; }
+        resume() { this.state = 'running'; return Promise.resolve(); }
+        close() { this.state = 'closed'; return Promise.resolve(); }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createAnalyser() {
+            return {
+                fftSize: 1024,
+                smoothingTimeConstant: 0.25,
+                connect() {},
+                disconnect() {},
+                getFloatTimeDomainData(arr) {
+                    for (let i = 0; i < arr.length; i++) arr[i] = signalLevel * Math.sin(i * 0.2);
+                    return arr;
+                }
+            };
+        }
+        createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+    };
+    const results = [];
+    const controller = createSpeechInputController({
+        Recognition: null,
+        onFinal: (text, event) => results.push({ text, ...event })
+    });
     try {
-        await controller.toggleConverse(); env.recordings[0].stop(); await tick();
-        assert.equal(results.length, 1); assert.equal(results[0].source, 'converse'); assert.equal(results[0].autoSubmit, true);
-        assert.equal(env.tracks[0].track.readyState, 'ended');
-    } finally { controller.stop({ disableConverse: true, cancelled: true }); }
+        const started = await controller.toggleConverse();
+        assert.equal(started, true);
+        assert.equal(env.recordings.length, 1);
+        signalLevel = 0.25;
+        await new Promise(r => setTimeout(r, 340));
+        signalLevel = 0;
+        await new Promise(r => setTimeout(r, 920));
+        assert.equal(results.length, 1);
+        assert.equal(results[0].source, 'converse');
+        assert.equal(results[0].autoSubmit, true);
+        assert.equal(env.tracks[0].track.readyState, 'live', 'persistent microphone stream stays live across Converse turns');
+        assert.equal(env.tracks.length, 1, 'Converse never reacquires microphone between turns');
+    } finally {
+        controller.stop({ disableConverse: true, cancelled: true });
+        assert.equal(env.tracks[0].track.readyState, 'ended', 'microphone track stops only on explicit Converse teardown');
+        if (prevAudioContext === undefined) delete globalThis.AudioContext;
+        else globalThis.AudioContext = prevAudioContext;
+        globalThis.MediaRecorder = prevMediaRecorder;
+    }
 }));
 
 test('a failed fallback terminates cleanly instead of cycling back to failed browser recognition', async () => recorderEnvironment(async env => {

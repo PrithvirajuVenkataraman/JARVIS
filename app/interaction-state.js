@@ -4,7 +4,9 @@
  */
 
 export const InteractionState = Object.freeze({
+    OFF: 'OFF',
     IDLE: 'IDLE',
+    INITIALIZING: 'INITIALIZING',
     LISTENING: 'LISTENING',
     TRANSCRIBING: 'TRANSCRIBING',
     SUBMITTING: 'SUBMITTING',
@@ -14,6 +16,8 @@ export const InteractionState = Object.freeze({
     SEARCHING: 'SEARCHING',
     GENERATING: 'GENERATING',
     SPEAKING: 'SPEAKING',
+    MUTED: 'MUTED',
+    RECOVERING: 'RECOVERING',
     INTERRUPTED: 'INTERRUPTED',
     CANCELLED: 'CANCELLED',
     ERROR: 'ERROR'
@@ -21,6 +25,8 @@ export const InteractionState = Object.freeze({
 
 export function getInteractionStateLabel(state) {
     switch (state) {
+        case InteractionState.INITIALIZING:
+            return 'Starting voice...';
         case InteractionState.LISTENING:
             return 'Listening...';
         case InteractionState.TRANSCRIBING:
@@ -35,13 +41,18 @@ export function getInteractionStateLabel(state) {
             return 'Generating...';
         case InteractionState.SPEAKING:
             return 'Speaking...';
+        case InteractionState.MUTED:
+            return 'Muted';
+        case InteractionState.RECOVERING:
+            return 'Tap to Resume';
         default:
             return '';
     }
 }
 
 const DEFAULT_STATE_WATCHDOG_MS = 35000;
-const SPEAKING_WATCHDOG_MS = 25000;
+const INITIALIZING_WATCHDOG_MS = 15000;
+const SPEAKING_WATCHDOG_MS = 30000;
 const ANALYZING_WATCHDOG_MS = 120000;
 
 export function createInteractionStateMachine(options = {}) {
@@ -51,17 +62,33 @@ export function createInteractionStateMachine(options = {}) {
     const listeners = new Set();
     let watchdogTimer = null;
     let requestSequence = 0;
+    let sessionToken = 0;
+    let turnSequence = 0;
+    const activeTurnControllers = new Set();
 
     const stateRecord = {
         state: InteractionState.IDLE,
         previousState: null,
         requestId: null,
         turnId: null,
+        sessionToken: 0,
+        turnToken: 0,
         startedAt: null,
         updatedAt: Date.now(),
         metadata: {},
         error: null
     };
+
+    const PASSIVE_STATES = new Set([
+        InteractionState.OFF,
+        InteractionState.IDLE,
+        InteractionState.LISTENING,
+        InteractionState.MUTED,
+        InteractionState.RECOVERING,
+        InteractionState.CANCELLED,
+        InteractionState.INTERRUPTED,
+        InteractionState.ERROR
+    ]);
 
     function clearWatchdog() {
         if (watchdogTimer) {
@@ -72,14 +99,16 @@ export function createInteractionStateMachine(options = {}) {
 
     function scheduleWatchdog(currentState, reqId, overrideMs = null) {
         clearWatchdog();
-        // IDLE, LISTENING, INTERRUPTED, CANCELLED do not auto-timeout into IDLE during passive pauses
-        if ([InteractionState.IDLE, InteractionState.LISTENING, InteractionState.CANCELLED, InteractionState.INTERRUPTED].includes(currentState)) {
+        // Passive / waiting states must never auto-timeout into IDLE during user pauses
+        if (PASSIVE_STATES.has(currentState)) {
             return;
         }
 
         let timeout = watchdogMs;
         if (typeof overrideMs === 'number' && overrideMs > 0) {
             timeout = overrideMs;
+        } else if (currentState === InteractionState.INITIALIZING) {
+            timeout = customWatchdogMs || INITIALIZING_WATCHDOG_MS;
         } else if (currentState === InteractionState.SPEAKING) {
             timeout = customWatchdogMs || SPEAKING_WATCHDOG_MS;
         } else if (currentState === InteractionState.ANALYZING) {
@@ -101,13 +130,28 @@ export function createInteractionStateMachine(options = {}) {
         if (reqId && stateRecord.requestId && reqId !== stateRecord.requestId) {
             return;
         }
-        if ([InteractionState.IDLE, InteractionState.CANCELLED, InteractionState.INTERRUPTED].includes(stateRecord.state)) {
+        if (PASSIVE_STATES.has(stateRecord.state)) {
             return;
         }
         scheduleWatchdog(stateRecord.state, stateRecord.requestId, extendMs);
     }
 
     function isBusy() {
+        return [
+            InteractionState.INITIALIZING,
+            InteractionState.TRANSCRIBING,
+            InteractionState.SUBMITTING,
+            InteractionState.ROUTING,
+            InteractionState.ANALYZING,
+            InteractionState.THINKING,
+            InteractionState.SEARCHING,
+            InteractionState.GENERATING,
+            InteractionState.SPEAKING,
+            InteractionState.RECOVERING
+        ].includes(stateRecord.state);
+    }
+
+    function isProcessing() {
         return [
             InteractionState.TRANSCRIBING,
             InteractionState.SUBMITTING,
@@ -120,24 +164,61 @@ export function createInteractionStateMachine(options = {}) {
         ].includes(stateRecord.state);
     }
 
-    function isProcessing() {
-        return [
-            InteractionState.TRANSCRIBING,
-            InteractionState.SUBMITTING,
-            InteractionState.ROUTING,
-            InteractionState.ANALYZING,
-            InteractionState.THINKING,
-            InteractionState.SEARCHING,
-            InteractionState.GENERATING
-        ].includes(stateRecord.state);
-    }
-
     function isListening() {
         return stateRecord.state === InteractionState.LISTENING;
     }
 
     function isSpeaking() {
         return stateRecord.state === InteractionState.SPEAKING;
+    }
+
+    function isMuted() {
+        return stateRecord.state === InteractionState.MUTED;
+    }
+
+    function isRecovering() {
+        return stateRecord.state === InteractionState.RECOVERING;
+    }
+
+    function isConverseActive() {
+        return sessionToken > 0 && stateRecord.state !== InteractionState.OFF && stateRecord.state !== InteractionState.IDLE;
+    }
+
+    function abortActiveTurns(reason = 'cancelled') {
+        for (const ctrl of [...activeTurnControllers]) {
+            try { ctrl.abort(reason); } catch { /* ignored */ }
+            activeTurnControllers.delete(ctrl);
+        }
+    }
+
+    function startSession(metadata = {}) {
+        abortActiveTurns('new_session');
+        sessionToken += 1;
+        stateRecord.sessionToken = sessionToken;
+        stateRecord.turnToken = 0;
+        transition(InteractionState.INITIALIZING, { metadata: { ...metadata, sessionToken } });
+        return sessionToken;
+    }
+
+    function endSession(reason = 'session_ended') {
+        sessionToken += 1;
+        stateRecord.sessionToken = sessionToken;
+        stateRecord.turnToken = 0;
+        abortActiveTurns(reason);
+        clearWatchdog();
+        return transition(InteractionState.OFF, { metadata: { reason } });
+    }
+
+    function beginTurn() {
+        abortActiveTurns('superseded_turn');
+        turnSequence += 1;
+        stateRecord.turnToken = turnSequence;
+        return turnSequence;
+    }
+
+    function registerTurnController(controller) {
+        if (controller) activeTurnControllers.add(controller);
+        return () => activeTurnControllers.delete(controller);
     }
 
     function isCurrentRequest(reqId) {
@@ -162,13 +243,13 @@ export function createInteractionStateMachine(options = {}) {
         // Assign or inherit requestId / turnId
         if (context.requestId) {
             stateRecord.requestId = context.requestId;
-        } else if (nextState === InteractionState.IDLE) {
+        } else if (nextState === InteractionState.IDLE || nextState === InteractionState.OFF) {
             stateRecord.requestId = null;
         }
 
         if (context.turnId !== undefined) {
             stateRecord.turnId = context.turnId;
-        } else if (nextState === InteractionState.IDLE) {
+        } else if (nextState === InteractionState.IDLE || nextState === InteractionState.OFF) {
             stateRecord.turnId = null;
         }
 
@@ -178,10 +259,10 @@ export function createInteractionStateMachine(options = {}) {
         stateRecord.error = context.error || null;
         stateRecord.metadata = { ...(context.metadata || {}) };
 
-        if (!stateRecord.startedAt || prev === InteractionState.IDLE) {
+        if (!stateRecord.startedAt || prev === InteractionState.IDLE || prev === InteractionState.OFF) {
             stateRecord.startedAt = now;
         }
-        if (nextState === InteractionState.IDLE) {
+        if (nextState === InteractionState.IDLE || nextState === InteractionState.OFF) {
             stateRecord.startedAt = null;
         }
 
@@ -222,7 +303,7 @@ export function createInteractionStateMachine(options = {}) {
                         depth: isProcessing() ? 1 : 0
                     }
                 }));
-            } catch (_) {}
+            } catch { /* ignored */ }
         }
 
         return nextState;
@@ -238,7 +319,7 @@ export function createInteractionStateMachine(options = {}) {
             eventTarget.addEventListener('jarvis:progress', () => {
                 touch();
             });
-        } catch (_) {}
+        } catch { /* ignored */ }
     }
 
     function resetToIdle(reason = 'manual_reset') {
@@ -265,6 +346,8 @@ export function createInteractionStateMachine(options = {}) {
             previousState: stateRecord.previousState,
             requestId: stateRecord.requestId,
             turnId: stateRecord.turnId,
+            sessionToken: stateRecord.sessionToken,
+            turnToken: stateRecord.turnToken,
             startedAt: stateRecord.startedAt,
             updatedAt: stateRecord.updatedAt,
             metadata: { ...stateRecord.metadata },
@@ -272,7 +355,9 @@ export function createInteractionStateMachine(options = {}) {
             isBusy: isBusy(),
             isProcessing: isProcessing(),
             isListening: isListening(),
-            isSpeaking: isSpeaking()
+            isSpeaking: isSpeaking(),
+            isMuted: isMuted(),
+            isRecovering: isRecovering()
         };
     }
 
@@ -287,10 +372,22 @@ export function createInteractionStateMachine(options = {}) {
         getRequestId() {
             return stateRecord.requestId;
         },
+        getSessionToken: () => sessionToken,
+        isCurrentSession: token => token === sessionToken,
+        getTurnToken: () => stateRecord.turnToken,
+        isCurrentTurn: token => token === stateRecord.turnToken,
+        startSession,
+        endSession,
+        beginTurn,
+        registerTurnController,
+        abortActiveTurns,
         isBusy,
         isProcessing,
         isListening,
         isSpeaking,
+        isMuted,
+        isRecovering,
+        isConverseActive,
         isCurrentRequest,
         createRequestId,
         transition,

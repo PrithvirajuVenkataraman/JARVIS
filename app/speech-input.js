@@ -1,6 +1,7 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
 import { createDictationController, createDictationDraft } from './dictation-session.js';
 import { createDictationWaveform } from './dictation-waveform.js';
+import { createConverseController } from './converse-controller.js';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -60,14 +61,6 @@ export function evaluateTurnCompleteness(transcript = '', options = {}) {
         reason: 'standard_pause'
     };
 }
-
-const ERROR_MESSAGES = {
-    'not-allowed': 'Microphone permission was denied. Allow microphone access in your browser settings.',
-    'service-not-allowed': 'Speech recognition is blocked by browser policy. Language support depends on your browser and device; try English or another language.',
-    'audio-capture': 'No working microphone was found.',
-    network: 'Speech recognition could not reach the recognition service. Language support depends on your browser and device; try English or another language.',
-    'no-speech': 'No speech was detected. If this repeats, try English or another language.'
-};
 
 export function cleanSpeechFillers(text = '') {
     let s = String(text || '').replace(/^[ \t]+|[ \t]+$/g, '');
@@ -701,913 +694,72 @@ export function createSpeechInputController(options = {}) {
         }
         return false;
     }
-    async function ensureMicPermission() {
-        if (isMicBlockedSync()) return false;
-        if (!globalThis.JarvisPermissions?.getEffectivePermission) return true;
-        const perm = await globalThis.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
-        if (perm && !perm.allowed && perm.state === 'disabled_by_user') {
-            options.onError?.('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
-            return false;
-        }
-        return true;
+    function getConverseController() {
+        converse ||= createConverseController({
+            ...options,
+            cleanTranscript: cleanPostStopTranscript,
+            isGenuineSpeech,
+            normalizeLanguage: normalizeVoiceInputLanguage
+        });
+        return converse;
     }
     const controller = {
         getState: () => current().getState(),
         cancelDictation: () => dictation.cancelActive(),
         setLanguage: value => current().setLanguage(value),
         toggleDictation(settings) {
-            if (converseActive) { converse.stop({ disableConverse: true, cancelled: true }); converseActive = false; }
+            if (converseActive) { converse?.stop({ disableConverse: true, cancelled: true }); converseActive = false; }
             if (dictation.getState().mode !== 'dictation' && isMicBlockedSync()) return Promise.resolve(false);
             return dictation.toggleDictation(settings);
         },
         start(settings = {}) {
             if (settings.converse || converseActive) {
-                return (async () => {
-                    if (!(await ensureMicPermission())) return false;
-                    dictation.stop({ cancelled: true });
-                    converse ||= createLegacyConverseController(options);
-                    converseActive = true;
-                    const started = await converse.start({ ...settings, converse: true });
-                    if (!started && !converse.getState().converseEnabled) converseActive = false;
+                if (isMicBlockedSync()) return Promise.resolve(false);
+                dictation.stop({ cancelled: true });
+                const activeConverse = getConverseController();
+                converseActive = true;
+                const startPromise = activeConverse.start({ ...settings, converse: true });
+                if (!globalThis.JarvisPermissions?.getPermissionChoices && globalThis.JarvisPermissions?.getEffectivePermission) {
+                    void globalThis.JarvisPermissions.getEffectivePermission('microphone').then(perm => {
+                        if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
+                            activeConverse.stop({ disableConverse: true, cancelled: true, reason: perm.state });
+                            converseActive = false;
+                            options.onError?.('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
+                        }
+                    }).catch(() => {});
+                }
+                return Promise.resolve(startPromise).then(started => {
+                    if (!started && !activeConverse.getState().converseEnabled) converseActive = false;
                     return started;
-                })();
+                });
             }
             if (isMicBlockedSync()) return Promise.resolve(false);
             return dictation.start();
         },
         async toggleConverse() {
-            if (converseActive) { converse.stop({ disableConverse: true }); converseActive = false; return false; }
-            return await controller.start({ converse: true });
+            if (converseActive) {
+                converse?.stop({ disableConverse: true, cancelled: true });
+                converseActive = false;
+                return false;
+            }
+            return controller.start({ converse: true });
         },
         stop(settings = {}) {
             current().stop(settings);
-            if (settings.disableConverse) converseActive = false;
+            if (settings.disableConverse || settings.cancelled || settings.releaseStream) {
+                if (converseActive && !converse?.getState().converseEnabled) converseActive = false;
+                else if (settings.disableConverse) converseActive = false;
+            }
         },
         setProcessing: value => current().setProcessing(value),
         prepareSubmit: () => converseActive ? Promise.resolve(true) : dictation.prepareSubmit(),
-        pauseForSpeech: () => converseActive ? converse.pauseForSpeech?.() : false,
-        resumeListening: opts => converseActive ? converse.resumeListening(opts) : false,
+        pauseForSpeech: () => converseActive ? converse?.pauseForSpeech?.() : false,
+        resumeListening: opts => converseActive ? converse?.resumeListening?.(opts) : false,
+        resumeFromGesture: () => converseActive ? (converse?.resumeFromGesture?.() ?? Promise.resolve(false)) : Promise.resolve(false),
+        getConverseAudioSession: () => converse?.getAudioSession?.() || null,
         _callbacks: { onInterim: options.onInterim || (() => {}), onFinal: options.onFinal || (() => {}), onState: options.onState || (() => {}), onError: options.onError || (() => {}) }
     };
     return controller;
-}
-
-function createLegacyConverseController(options = {}) {
-    const Recognition = options.Recognition || (typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null);
-    const callbacks = {
-        onInterim: options.onInterim || (() => {}),
-        onFinal: options.onFinal || (() => {}),
-        onState: options.onState || (() => {}),
-        onError: options.onError || (() => {})
-    };
-
-    let mode = 'idle'; // 'idle' | 'dictation' | 'converse'
-    let converseEnabled = false;
-    let processing = false;
-    let language = normalizeVoiceInputLanguage(options.language || 'en-US');
-    let browserRecognition = null;
-    let finishingRecognition = null;
-    let fallbackMode = false;
-    let processingTimer = null;
-    let restartTimer = null;
-    let adaptiveTurnTimer = null;
-    let dictationSilenceTimer = null;
-    let dictationInactivityTimer = null;
-    const dictationSilenceMs = options.dictationSilenceTimeoutMs || 3000;
-    const dictationInactivityMs = options.dictationInactivityTimeoutMs || 8000;
-    const postStopCleanupMs = Number.isFinite(Number(options.postStopCleanupMs))
-        ? Math.max(0, Number(options.postStopCleanupMs))
-        : ((typeof process !== 'undefined' && process.versions?.node) ? 0 : 1200);
-    let accumulatedTranscript = '';
-    let lastLiveCandidate = '';
-    let lastEmittedFinal = '';
-    let explicitlyStopped = false;
-    let converseMuted = false;
-    let consecutiveAbortErrors = 0;
-    let startThrowRetries = 0;
-    let whisperTransientRetries = 0;
-    let quickEndCount = 0;
-    let recognitionStartedAt = 0;
-    let recognitionVersion = 0;
-    let converseTurnEpoch = 0;
-    let lastEmittedAt = 0;
-    let lastResumeAt = 0;
-    let transcribing = false;
-    let whisperTranscribing = false;
-    let postStopTimer = null;
-
-    function finalizePostStopCleanup() {
-        if (postStopTimer) {
-            clearTimeout(postStopTimer);
-            postStopTimer = null;
-        }
-        if (finishingRecognition) {
-            finishingRecognition.onresult = null;
-            finishingRecognition.onend = null;
-            finishingRecognition = null;
-        }
-        const rawPending = accumulatedTranscript || lastLiveCandidate;
-        accumulatedTranscript = '';
-        lastLiveCandidate = '';
-        transcribing = false;
-        const cleanedFinal = cleanPostStopTranscript(rawPending);
-        if (cleanedFinal) {
-            lastEmittedFinal = cleanedFinal;
-            callbacks.onFinal(cleanedFinal, {
-                autoSubmit: false,
-                source: 'vtt',
-                transcriptFinal: true,
-                interrupt: false
-            });
-        } else {
-            lastEmittedFinal = '';
-        }
-        emitState();
-    }
-
-    const whisperRecorder = createWhisperRecorder({
-        onSpeechDetected() {
-            if (dictationInactivityTimer) clearTimeout(dictationInactivityTimer);
-            dictationInactivityTimer = null;
-        },
-        shouldAutoStopOnSilence() {
-            return Boolean(converseEnabled);
-        },
-        onIdleRollover() {
-            if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
-                if (restartTimer) clearTimeout(restartTimer);
-                restartTimer = setTimeout(() => {
-                    if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
-                        void whisperRecorder.start(language);
-                    }
-                }, 80);
-            }
-        },
-        onTranscribed(text) {
-            const clean = cleanPostStopTranscript(text);
-            const now = Date.now();
-            if (!clean || (clean === lastEmittedFinal && (now - lastEmittedAt) < 1500)) {
-                if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
-                    if (restartTimer) clearTimeout(restartTimer);
-                    restartTimer = setTimeout(() => {
-                        if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
-                            resumeListening();
-                        }
-                    }, 250);
-                }
-                return;
-            }
-            whisperTransientRetries = 0;
-            lastEmittedFinal = clean;
-            lastEmittedAt = now;
-            callbacks.onFinal(clean, {
-                autoSubmit: converseEnabled && mode === 'converse',
-                source: converseEnabled && mode === 'converse' ? 'converse' : 'vtt',
-                transcriptFinal: true
-            });
-        },
-        onError(err) {
-            const message = err.code === 'mic_permission_error' ? ERROR_MESSAGES['not-allowed']
-                : err.code === 'transcription_empty' ? 'No speech could be transcribed. Please try again.'
-                : err.code === 'audio_too_large' ? 'This recording is too large. Please record a shorter clip.'
-                : err.code === 'transcription_timeout' ? 'Voice transcription timed out. Please try again.'
-                : err.code === 'unsupported' ? 'Voice input is unavailable in this browser.'
-                : 'Voice transcription is temporarily unavailable. Please try again or type your message.';
-            if (converseEnabled && !explicitlyStopped && err.code === 'transcription_empty') {
-                if (restartTimer) clearTimeout(restartTimer);
-                restartTimer = setTimeout(() => {
-                    if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
-                        resumeListening();
-                    }
-                }, 350);
-                return;
-            }
-            if (converseEnabled && !explicitlyStopped && ['stt_network_error', 'transcription_timeout'].includes(err.code) && whisperTransientRetries < 2) {
-                whisperTransientRetries++;
-                if (restartTimer) clearTimeout(restartTimer);
-                restartTimer = setTimeout(() => {
-                    if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
-                        resumeListening();
-                    }
-                }, 500 * whisperTransientRetries);
-                return;
-            }
-            stop({ disableConverse: true, cancelled: true });
-            callbacks.onError(message);
-        },
-        onState(state) {
-            transcribing = Boolean(state.processing);
-            whisperTranscribing = Boolean(state.processing);
-            if (state.processing && !state.recording && mode === 'dictation') mode = 'idle';
-            emitState();
-        }
-    });
-
-    function initBrowserRecognition() {
-        if (!Recognition) return null;
-        try {
-            const r = new Recognition();
-            const version = ++recognitionVersion;
-            r.continuous = true;
-            r.interimResults = true;
-            r.lang = language || 'en-US';
-            r.maxAlternatives = 1;
-
-            r.onresult = event => {
-                if (version !== recognitionVersion || (converseEnabled && processing)) return;
-                consecutiveAbortErrors = 0;
-                quickEndCount = 0;
-                if (globalThis.__isConverseGreetingSpeaking) {
-                    globalThis.__isConverseGreetingSpeaking = false;
-                    try { globalThis.speechSynthesis?.cancel?.(); } catch (_) {}
-                }
-                const rawSynthSpeaking = Boolean(globalThis.speechSynthesis?.speaking) && !globalThis.__jarvisWarmupSpeaking && !globalThis.__jarvisWarmupStuck;
-                const isSpeaking = Boolean(
-                    rawSynthSpeaking ||
-                    globalThis.isConverseSpeechActive?.()
-                );
-
-                let currentInterim = '';
-                let currentFinal = '';
-                for (let i = event.resultIndex; i < event.results.length; i++) {
-                    const res = event.results[i];
-                    if (res.isFinal) {
-                        currentFinal += res[0].transcript + ' ';
-                    } else {
-                        currentInterim += res[0].transcript;
-                    }
-                }
-
-                const candidateText = (currentFinal || currentInterim).trim().toLowerCase();
-                const activeSpoken = (typeof globalThis.getActiveSpokenText === 'function' ? globalThis.getActiveSpokenText() : '').toLowerCase();
-
-                // Acoustic Echo Guard: If speech synthesis is active and the incoming words match the active spoken text,
-                // ignore it to prevent speaker-to-mic feedback loops.
-                if (isSpeaking && activeSpoken && candidateText) {
-                    const candWords = candidateText.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(w => w.length > 1);
-                    if (candWords.length > 0) {
-                        const matchingWords = candWords.filter(w => activeSpoken.includes(w));
-                        const echoRatio = matchingWords.length / candWords.length;
-                        if (echoRatio >= 0.70) {
-                            return;
-                        }
-                    }
-                }
-
-                if (isSpeaking || processing) {
-                    if (globalThis.speechSynthesis?.speaking) {
-                        try { globalThis.speechSynthesis.cancel(); } catch (_) {}
-                    }
-                    globalThis.stopConverseSpeech?.('barge_in');
-                    globalThis.stopActiveGeneration?.('converse_interruption');
-                    processing = false;
-                    if (adaptiveTurnTimer) {
-                        clearTimeout(adaptiveTurnTimer);
-                        adaptiveTurnTimer = null;
-                    }
-                }
-
-                const isFinishing = finishingRecognition === r;
-
-                if (currentFinal) {
-                    const cleanChunk = cleanSpeechFillers(currentFinal);
-                    if (cleanChunk) {
-                        accumulatedTranscript = mergeTranscriptSegment(accumulatedTranscript, cleanChunk);
-                    }
-                }
-
-                const liveCandidate = currentInterim
-                    ? mergeTranscriptSegment(accumulatedTranscript, currentInterim.trim())
-                    : accumulatedTranscript;
-                lastLiveCandidate = liveCandidate;
-                const cleanedInterim = cleanSpeechFillers(liveCandidate);
-
-                if (cleanedInterim && !isFinishing) {
-                    callbacks.onInterim(cleanedInterim, getState());
-                }
-
-                if (adaptiveTurnTimer) {
-                    clearTimeout(adaptiveTurnTimer);
-                    adaptiveTurnTimer = null;
-                }
-                if (!converseEnabled && mode === 'dictation') {
-                    if (dictationInactivityTimer) {
-                        clearTimeout(dictationInactivityTimer);
-                        dictationInactivityTimer = null;
-                    }
-                    if (dictationSilenceTimer) {
-                        clearTimeout(dictationSilenceTimer);
-                        dictationSilenceTimer = null;
-                    }
-                }
-
-                const evalResult = evaluateTurnCompleteness(liveCandidate, {
-                    completeTimeoutMs: options.completeTimeoutMs || (converseEnabled ? 450 : 800),
-                    normalTimeoutMs: options.normalTimeoutMs || (converseEnabled ? 650 : 1200),
-                    incompleteTimeoutMs: options.incompleteTimeoutMs || (converseEnabled ? 1100 : 1800)
-                });
-
-                if (currentFinal && !converseEnabled && mode === 'dictation' && !options.adaptiveDictation) {
-                    const cleanedFinal = cleanSpeechFillers(accumulatedTranscript || currentFinal);
-                    if (cleanedFinal && cleanedFinal !== lastEmittedFinal) {
-                        lastEmittedFinal = cleanedFinal;
-                        callbacks.onFinal(cleanedFinal, {
-                            autoSubmit: false,
-                            source: 'vtt',
-                            transcriptFinal: true,
-                            interrupt: false
-                        });
-                    }
-                    // Auto-stop on silence: after user finishes speaking, if no new speech arrives within
-                    // dictationSilenceMs (default 3000ms), auto-close recognition so microphone doesn't stay
-                    // active in background listening to ambient room audio.
-                    dictationSilenceTimer = setTimeout(() => {
-                        if (mode === 'dictation' && !explicitlyStopped) {
-                            stop();
-                        }
-                    }, dictationSilenceMs);
-                    return;
-                }
-
-                if (!converseEnabled && mode === 'dictation') {
-                    // Interim silence fallback: if user paused mid-sentence and stopped speaking
-                    dictationSilenceTimer = setTimeout(() => {
-                        if (mode === 'dictation' && !explicitlyStopped) {
-                            stop();
-                        }
-                    }, dictationSilenceMs + 2000);
-                }
-
-                if (converseEnabled) {
-                    const turnEpoch = converseTurnEpoch;
-                    adaptiveTurnTimer = setTimeout(() => {
-                        if (turnEpoch !== converseTurnEpoch || explicitlyStopped || processing || converseMuted) return;
-                        const targetText = accumulatedTranscript || liveCandidate;
-                        const cleanedFinal = cleanSpeechFillers(targetText);
-                        accumulatedTranscript = '';
-                        lastLiveCandidate = '';
-                        quickEndCount = 0;
-                        const now = Date.now();
-                        if (cleanedFinal && !(cleanedFinal === lastEmittedFinal && (now - lastEmittedAt) < 1500)) {
-                            lastEmittedFinal = cleanedFinal;
-                            lastEmittedAt = now;
-                            callbacks.onFinal(cleanedFinal, {
-                                autoSubmit: true,
-                                source: 'converse',
-                                transcriptFinal: true,
-                                interrupt: false
-                            });
-                        }
-                    }, evalResult.recommendedTimeoutMs);
-                }
-            };
-
-            r.onstart = () => {
-                if (version !== recognitionVersion) return;
-                consecutiveAbortErrors = 0;
-                startThrowRetries = 0;
-            };
-
-            r.onerror = event => {
-                if (explicitlyStopped || processing || converseMuted || version !== recognitionVersion) return;
-                if (event.error === 'no-speech') return;
-                if (event.error === 'not-allowed') {
-                    stop({ disableConverse: true, cancelled: true });
-                    callbacks.onError(ERROR_MESSAGES[event.error]);
-                    return;
-                }
-                const withinResumeWindow = (Date.now() - lastResumeAt) < 3000;
-                if (converseEnabled && (event.error === 'aborted' || (event.error === 'network' && consecutiveAbortErrors < 2) || (event.error === 'audio-capture' && (withinResumeWindow || consecutiveAbortErrors < 2)))) {
-                    consecutiveAbortErrors++;
-                    const retryBudget = withinResumeWindow ? 3 : 2;
-                    if (consecutiveAbortErrors < retryBudget && !globalThis.isConverseSpeechActive?.()) {
-                        if (browserRecognition === r) browserRecognition = null;
-                        if (restartTimer) clearTimeout(restartTimer);
-                        restartTimer = setTimeout(() => {
-                            if (!explicitlyStopped && !converseMuted && converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
-                                startBrowserRecognition();
-                            }
-                        }, 240 * consecutiveAbortErrors);
-                        emitState();
-                        return;
-                    }
-                }
-                if ((converseEnabled || mode === 'dictation') && !fallbackMode && whisperRecorder.isSupported()) {
-                    fallbackMode = true;
-                    recognitionVersion++;
-                    r.onend = null;
-                    r.onresult = null;
-                    r.onerror = null;
-                    browserRecognition = null;
-                    try { r.abort?.(); } catch (_) {}
-                    void whisperRecorder.start(language);
-                    return;
-                }
-                if (event.error === 'audio-capture') {
-                    stop({ disableConverse: true, cancelled: true });
-                    callbacks.onError(ERROR_MESSAGES[event.error]);
-                    return;
-                }
-                const msg = ERROR_MESSAGES[event.error] || `Recognition error: ${event.error}`;
-                stop({ disableConverse: true, cancelled: true });
-                callbacks.onError(msg);
-            };
-
-            r.onend = () => {
-                if (finishingRecognition === r) finishingRecognition = null;
-                if (version !== recognitionVersion) return;
-                if (explicitlyStopped || converseMuted || (!converseEnabled && mode !== 'dictation')) {
-                    browserRecognition = null;
-                    emitState();
-                    return;
-                }
-
-                if (converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
-                    const elapsed = recognitionStartedAt ? (Date.now() - recognitionStartedAt) : 1000;
-                    const hasSpokenInSession = Boolean((accumulatedTranscript || lastLiveCandidate || '').trim());
-                    quickEndCount = (!hasSpokenInSession && elapsed < 400) ? (quickEndCount + 1) : 0;
-                    if (browserRecognition === r) browserRecognition = null;
-                    if (quickEndCount >= 4) {
-                        quickEndCount = 0;
-                        if (whisperRecorder.isSupported() && !fallbackMode) {
-                            fallbackMode = true;
-                            void whisperRecorder.start(language);
-                            emitState();
-                            return;
-                        }
-                        stop({ disableConverse: true, cancelled: true });
-                        callbacks.onError('Speech recognition ended unexpectedly. Check microphone or speech settings.');
-                        return;
-                    }
-                    if (restartTimer) clearTimeout(restartTimer);
-                    restartTimer = setTimeout(() => {
-                        if (!explicitlyStopped && !converseMuted && converseEnabled && !processing && !globalThis.isConverseSpeechActive?.()) {
-                            startBrowserRecognition();
-                        }
-                    }, 150);
-                    emitState();
-                } else {
-                    if (browserRecognition === r) browserRecognition = null;
-                    if (mode === 'dictation') {
-                        mode = 'idle';
-                    }
-                    emitState();
-                }
-            };
-
-            return r;
-        } catch {
-            return null;
-        }
-    }
-
-    function startBrowserRecognition() {
-        if (explicitlyStopped && !converseEnabled && mode !== 'dictation') return;
-        if (finishingRecognition) {
-            finishingRecognition.onresult = null;
-            finishingRecognition.onend = null;
-            try { finishingRecognition.abort?.(); } catch (_) {}
-            finishingRecognition = null;
-        }
-        if (browserRecognition) {
-            browserRecognition.onend = null;
-            browserRecognition.onresult = null;
-            browserRecognition.onerror = null;
-            try { browserRecognition.abort(); } catch (_) {}
-            browserRecognition = null;
-        }
-        browserRecognition = initBrowserRecognition();
-        if (browserRecognition) {
-            try {
-                recognitionStartedAt = Date.now();
-                browserRecognition.start();
-            } catch (err) {
-                const isAlreadyStarted = String(err?.message || '').toLowerCase().includes('already started');
-                if (isAlreadyStarted) {
-                    return;
-                }
-                browserRecognition = null;
-                if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.() && startThrowRetries < 2) {
-                    startThrowRetries++;
-                    if (restartTimer) clearTimeout(restartTimer);
-                    restartTimer = setTimeout(() => {
-                        if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
-                            startBrowserRecognition();
-                        }
-                    }, 180 * startThrowRetries);
-                    emitState();
-                    return;
-                }
-                if (whisperRecorder.isSupported() && !fallbackMode) {
-                    fallbackMode = true;
-                    whisperRecorder.start(language);
-                } else {
-                    callbacks.onError(mode === 'converse' ? 'Microphone access is needed for Converse Mode.' : 'Microphone access is needed for voice typing.');
-                }
-            }
-        }
-    }
-
-    function getState() {
-        return {
-            supported: whisperRecorder.isSupported() || Boolean(Recognition),
-            mode,
-            converseEnabled,
-            muted: converseMuted,
-            listening: whisperRecorder.isRecording() || Boolean(browserRecognition),
-            processing: processing || transcribing,
-            transcribing,
-            transcriptionPhase: whisperTranscribing ? 'transcribing' : transcribing ? 'cleanup' : 'idle',
-            finishing: Boolean(finishingRecognition),
-            interruptible: converseEnabled && processing,
-            language
-        };
-    }
-
-    function emitState() {
-        const state = getState();
-        callbacks.onState(state);
-    }
-
-    function setLanguage(lang) {
-        language = normalizeVoiceInputLanguage(lang);
-        if (browserRecognition) browserRecognition.lang = language;
-        emitState();
-        return language;
-    }
-
-    async function toggleDictation(options = {}) {
-        if (typeof window !== 'undefined' && window.isSecureContext === false && window.location?.hostname !== 'localhost' && window.location?.hostname !== '127.0.0.1') {
-            callbacks.onError('Microphone access requires HTTPS or localhost.');
-            return false;
-        }
-        if (mode !== 'dictation' && globalThis.JarvisPermissions?.getEffectivePermission) {
-            const perm = await globalThis.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
-            if (perm && !perm.allowed && perm.state === 'disabled_by_user') {
-                callbacks.onError(ERROR_MESSAGES['not-allowed']);
-                return false;
-            }
-        }
-        if (postStopTimer) finalizePostStopCleanup();
-        if (mode === 'dictation') {
-            stop(options);
-            return false;
-        }
-        stop();
-        explicitlyStopped = false;
-        accumulatedTranscript = '';
-        lastLiveCandidate = '';
-        lastEmittedFinal = '';
-        mode = 'dictation';
-        converseEnabled = false;
-
-        if (dictationSilenceTimer) {
-            clearTimeout(dictationSilenceTimer);
-            dictationSilenceTimer = null;
-        }
-        if (dictationInactivityTimer) {
-            clearTimeout(dictationInactivityTimer);
-            dictationInactivityTimer = null;
-        }
-        dictationInactivityTimer = setTimeout(() => {
-            if (mode === 'dictation' && !explicitlyStopped && !accumulatedTranscript && !lastLiveCandidate) {
-                stop();
-            }
-        }, dictationInactivityMs);
-
-        if (Recognition) {
-            fallbackMode = false;
-            startBrowserRecognition();
-        } else {
-            const started = await whisperRecorder.start(language);
-            if (!started) return false;
-        }
-        emitState();
-        return true;
-    }
-
-    async function start(options = {}) {
-        if (typeof window !== 'undefined' && window.isSecureContext === false && window.location?.hostname !== 'localhost' && window.location?.hostname !== '127.0.0.1') {
-            callbacks.onError('Microphone access requires HTTPS or localhost.');
-            return false;
-        }
-        if (globalThis.JarvisPermissions?.getEffectivePermission) {
-            const perm = await globalThis.JarvisPermissions.getEffectivePermission('microphone').catch(() => null);
-            if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
-                converseEnabled = false;
-                converseMuted = false;
-                mode = 'idle';
-                emitState();
-                callbacks.onError(ERROR_MESSAGES['not-allowed']);
-                return false;
-            }
-        }
-        if (postStopTimer) finalizePostStopCleanup();
-        converseTurnEpoch++;
-        explicitlyStopped = false;
-        converseMuted = false;
-        consecutiveAbortErrors = 0;
-        quickEndCount = 0;
-        accumulatedTranscript = '';
-        lastLiveCandidate = '';
-        lastEmittedFinal = '';
-        if (converseEnabled || options.converse) {
-            mode = 'converse';
-            converseEnabled = true;
-        } else if (mode === 'idle') {
-            mode = 'dictation';
-        }
-
-        // Primary STT: Browser-provided streaming recognition (may use a remote service).
-        // Fallback STT: Serverless MediaRecorder -> /api/stt (Whisper)
-        if (Recognition) {
-            fallbackMode = false;
-            startBrowserRecognition();
-        } else if (whisperRecorder.isSupported()) {
-            fallbackMode = true;
-            const started = await whisperRecorder.start(language);
-            if (!started) {
-                converseEnabled = false;
-                converseMuted = false;
-                mode = 'idle';
-                emitState();
-                return false;
-            }
-        } else {
-            callbacks.onError('Voice input is unavailable on this device.');
-            return false;
-        }
-        if (globalThis.JarvisInteractionState) {
-            globalThis.JarvisInteractionState.transition?.('LISTENING', {
-                metadata: { mode }
-            });
-        }
-        emitState();
-        return true;
-    }
-
-    async function toggleConverse() {
-        if (converseEnabled) {
-            stop({ disableConverse: true });
-            return false;
-        }
-        return await start({ converse: true });
-    }
-
-    function setProcessing(isProc) {
-        const nextProcessing = Boolean(isProc);
-        if (nextProcessing === processing) return;
-        if (adaptiveTurnTimer) {
-            clearTimeout(adaptiveTurnTimer);
-            adaptiveTurnTimer = null;
-        }
-        if (dictationSilenceTimer) {
-            clearTimeout(dictationSilenceTimer);
-            dictationSilenceTimer = null;
-        }
-        if (dictationInactivityTimer) {
-            clearTimeout(dictationInactivityTimer);
-            dictationInactivityTimer = null;
-        }
-        accumulatedTranscript = '';
-        if (processingTimer) {
-            clearTimeout(processingTimer);
-            processingTimer = null;
-        }
-        if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-        }
-        processing = nextProcessing;
-        if (processing) {
-            converseTurnEpoch++;
-            lastEmittedFinal = '';
-            lastEmittedAt = 0;
-            if (globalThis.JarvisInteractionState) {
-                globalThis.JarvisInteractionState.transition?.('TRANSCRIBING');
-            }
-            // Auto-release processing lock after 20s safety threshold to prevent permanent DOM locking
-            processingTimer = setTimeout(() => {
-                setProcessing(false);
-            }, 20000);
-            whisperRecorder.stop({ keepStream: true });
-            if (browserRecognition) {
-                recognitionVersion++;
-                const rec = browserRecognition;
-                browserRecognition = null;
-                rec.onresult = null;
-                rec.onerror = null;
-                rec.onend = null;
-                try { rec.stop(); } catch {}
-            }
-        } else if (converseEnabled && !explicitlyStopped && !converseMuted) {
-            if (restartTimer) clearTimeout(restartTimer);
-            restartTimer = setTimeout(() => {
-                if (converseEnabled && !explicitlyStopped && !converseMuted && !processing && !globalThis.isConverseSpeechActive?.()) {
-                    if (Recognition && !fallbackMode) {
-                        if (!browserRecognition) startBrowserRecognition();
-                    } else {
-                        if (!whisperRecorder.isRecording()) void whisperRecorder.start(language);
-                    }
-                }
-            }, 200);
-        }
-        if (typeof document !== 'undefined' && document.body) {
-            document.body.classList.toggle('is-processing', processing);
-        }
-        emitState();
-    }
-
-    function pauseForSpeech() {
-        if (!converseEnabled || explicitlyStopped) return false;
-        if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-        }
-        if (adaptiveTurnTimer) {
-            clearTimeout(adaptiveTurnTimer);
-            adaptiveTurnTimer = null;
-        }
-        recognitionVersion++;
-        whisperRecorder.stop({ keepStream: true });
-        if (browserRecognition) {
-            const rec = browserRecognition;
-            browserRecognition = null;
-            rec.onresult = null;
-            rec.onerror = null;
-            rec.onend = null;
-            try { rec.stop(); } catch (_) {}
-        }
-        emitState();
-        return true;
-    }
-
-    function resumeListening(resumeOptions = {}) {
-        if (!converseEnabled) return false;
-        if (resumeOptions?.unmute) {
-            converseMuted = false;
-            explicitlyStopped = false;
-        }
-        if (explicitlyStopped || converseMuted) return false;
-        converseTurnEpoch++;
-        quickEndCount = 0;
-        consecutiveAbortErrors = 0;
-        startThrowRetries = 0;
-        whisperTransientRetries = 0;
-        lastEmittedFinal = '';
-        lastEmittedAt = 0;
-        lastResumeAt = Date.now();
-        if (!resumeOptions?.preserveProcessing) {
-            processing = false;
-        }
-        if (adaptiveTurnTimer) {
-            clearTimeout(adaptiveTurnTimer);
-            adaptiveTurnTimer = null;
-        }
-        accumulatedTranscript = '';
-        lastLiveCandidate = '';
-        if (processingTimer) {
-            clearTimeout(processingTimer);
-            processingTimer = null;
-        }
-        if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-        }
-        if (typeof document !== 'undefined' && document.body) {
-            document.body.classList.toggle('is-processing', processing);
-        }
-        if (!processing && !globalThis.isConverseSpeechActive?.()) {
-            if (Recognition && !fallbackMode) {
-                const recentlyStarted = Boolean(browserRecognition) && recognitionStartedAt && (Date.now() - recognitionStartedAt) < 500;
-                if (!recentlyStarted || resumeOptions?.forceRestart) {
-                    startBrowserRecognition();
-                }
-            } else if (!whisperRecorder.isRecording()) {
-                void whisperRecorder.start(language);
-            }
-        }
-        emitState();
-        return true;
-    }
-
-    function stop(options = {}) {
-        const cancelled = Boolean(options.cancelled || options.disableConverse || options.releaseStream);
-        const finishNative = !cancelled && mode === 'dictation' && Boolean(browserRecognition);
-        const rawCleanupDelay = Number(options.postStopCleanupMs);
-        const cleanupDelayMs = Number.isFinite(rawCleanupDelay) ? Math.max(0, rawCleanupDelay) : postStopCleanupMs;
-        const hasPendingSpeech = Boolean((accumulatedTranscript || lastLiveCandidate || '').trim());
-        const shouldDelayCleanup = !cancelled && !options.immediate && !fallbackMode && mode === 'dictation' && cleanupDelayMs > 0 && (hasPendingSpeech || finishNative);
-        converseTurnEpoch++;
-        if (cancelled) recognitionVersion++;
-        if (postStopTimer) {
-            clearTimeout(postStopTimer);
-            postStopTimer = null;
-        }
-        if (cancelled && finishingRecognition) {
-            finishingRecognition.onresult = null;
-            finishingRecognition.onend = null;
-            try { finishingRecognition.abort?.(); } catch (_) {}
-            finishingRecognition = null;
-        }
-        explicitlyStopped = true;
-        if (adaptiveTurnTimer) {
-            clearTimeout(adaptiveTurnTimer);
-            adaptiveTurnTimer = null;
-        }
-        if (dictationSilenceTimer) {
-            clearTimeout(dictationSilenceTimer);
-            dictationSilenceTimer = null;
-        }
-        if (dictationInactivityTimer) {
-            clearTimeout(dictationInactivityTimer);
-            dictationInactivityTimer = null;
-        }
-        if (!cancelled && !shouldDelayCleanup && mode === 'dictation' && (accumulatedTranscript || lastLiveCandidate)) {
-            const pendingText = cleanPostStopTranscript(accumulatedTranscript || lastLiveCandidate);
-            if (pendingText && pendingText !== lastEmittedFinal) {
-                lastEmittedFinal = pendingText;
-                callbacks.onFinal(pendingText, {
-                    autoSubmit: false,
-                    source: 'vtt',
-                    transcriptFinal: true,
-                    interrupt: false
-                });
-            }
-        }
-        if (!finishNative && !shouldDelayCleanup) {
-            accumulatedTranscript = '';
-            lastLiveCandidate = '';
-            lastEmittedFinal = '';
-        }
-        if (processingTimer) {
-            clearTimeout(processingTimer);
-            processingTimer = null;
-        }
-        if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-        }
-        const isMuteOnly = Boolean(options.mute && converseEnabled && !options.disableConverse);
-        if (isMuteOnly) {
-            converseMuted = true;
-        } else if (processing) {
-            processing = false;
-            if (typeof document !== 'undefined' && document.body) {
-                document.body.classList.toggle('is-processing', false);
-            }
-        }
-        if (cancelled) {
-            transcribing = false;
-        }
-        if (options.disableConverse) {
-            converseEnabled = false;
-            converseMuted = false;
-            mode = 'idle';
-        } else if (mode === 'dictation') {
-            mode = 'idle';
-        }
-
-        if (globalThis.JarvisInteractionState) {
-            const current = globalThis.JarvisInteractionState.getState?.();
-            if (current === 'LISTENING' || current === 'TRANSCRIBING') {
-                globalThis.JarvisInteractionState.transition?.(options.cancelled ? 'CANCELLED' : (shouldDelayCleanup ? 'TRANSCRIBING' : 'IDLE'));
-            }
-        }
-
-        const keepStream = options.keepStream === true && !options.disableConverse;
-        if (cancelled) whisperRecorder.cancel();
-        else whisperRecorder.stop({ keepStream });
-
-        if (browserRecognition) {
-            const rec = browserRecognition;
-            browserRecognition = null;
-            if (finishNative) finishingRecognition = rec;
-            try { if (cancelled && rec.abort) rec.abort(); else rec.stop(); } catch { finishingRecognition = null; }
-        }
-        if (shouldDelayCleanup) {
-            transcribing = true;
-            emitState();
-            postStopTimer = setTimeout(() => {
-                finalizePostStopCleanup();
-            }, cleanupDelayMs);
-            return;
-        }
-        emitState();
-    }
-
-    return {
-        getState,
-        setLanguage,
-        start,
-        toggleDictation,
-        toggleConverse,
-        setProcessing,
-        pauseForSpeech,
-        resumeListening,
-        stop,
-        _callbacks: callbacks
-    };
 }
 
 /**
@@ -1870,7 +1022,17 @@ export function installSpeechInputUI(options = {}) {
                 }
             }
 
-            const overlayState = isConverse ? (globalThis.isConverseSpeechActive?.() ? 'speaking' : (isProcessing ? 'thinking' : (state.muted ? 'muted' : 'listening'))) : 'idle';
+            const overlayState = isConverse
+                ? (state.recovering
+                    ? 'recovering'
+                    : (globalThis.isConverseSpeechActive?.()
+                        ? 'speaking'
+                        : (isProcessing
+                            ? 'thinking'
+                            : (state.muted
+                                ? 'muted'
+                                : (state.state === 'INITIALIZING' ? 'initializing' : 'listening')))))
+                : 'idle';
             globalThis.updateLiveConverseOverlay?.(overlayState);
             options.onStateChanged?.(state);
             globalThis.updateComposerPlaceholder?.();
@@ -1946,14 +1108,16 @@ export function installSpeechInputUI(options = {}) {
     globalThis.addEventListener?.('jarvis:assistant-processing', event => {
         const state = controller.getState?.() || {};
         if (!event.detail?.active) {
-            controller.setProcessing(false);
+            if (!state.converseEnabled || (!globalThis.isConverseSpeechActive?.() && !globalThis.JarvisInteractionState?.isBusy?.())) {
+                controller.setProcessing(false);
+            }
         } else if (state.listening || state.converseEnabled) {
             controller.setProcessing(true);
         }
     });
     globalThis.addEventListener?.('jarvis:interaction-state', event => {
         const next = event.detail?.state;
-        if (['IDLE', 'INTERRUPTED', 'CANCELLED', 'ERROR'].includes(next)) {
+        if (['IDLE', 'OFF', 'INTERRUPTED', 'CANCELLED', 'ERROR'].includes(next)) {
             if (controller.getState().processing) {
                 controller.setProcessing(false);
             }

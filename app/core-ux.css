@@ -129,6 +129,8 @@ body:not(.dark) .converse-live-bar { background:rgba(241,245,249,0.92); color:#0
 .converse-live-orb.is-thinking { background:#f59e0b; box-shadow:0 0 0 3px rgba(245,158,11,0.22); }
 .converse-live-orb.is-speaking { background:#10b981; box-shadow:0 0 0 3px rgba(16,185,129,0.25); }
 .converse-live-orb.is-muted { background:#71717a; box-shadow:none; }
+.converse-live-orb.is-recovering { background:#ef4444; box-shadow:0 0 0 3px rgba(239,68,68,0.25); }
+.converse-live-orb.is-initializing { background:#38bdf8; opacity:0.65; }
 .converse-live-state-label { font-weight:600; white-space:nowrap; }
 .converse-live-state-label:empty, .converse-live-transcript:empty { display:none; }
 .converse-live-transcript { color:var(--core-muted,#a1a1aa); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
