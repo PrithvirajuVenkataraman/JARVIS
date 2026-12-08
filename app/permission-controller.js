@@ -36,6 +36,10 @@ export function setPermissionChoice(name, allowed) {
     if (!names.includes(name)) return;
     const current = getPermissionChoices();
     current[name] = Boolean(allowed);
+    if (name === 'geolocation' && !allowed) {
+        globalThis.__jarvisLastResolvedLocation = null;
+        globalThis.__jarvisActiveTurnUserLocation = null;
+    }
     try {
         if (typeof localStorage !== 'undefined') localStorage.setItem(PREF_KEY, JSON.stringify(current));
     } catch { /* storage optional */ }
@@ -90,7 +94,19 @@ export async function requestPermissions({ nav = navigator, onState = () => {}, 
         onState(name, 'waiting');
         try {
             if (name === 'geolocation') {
-                await new Promise((resolve, reject) => nav.geolocation.getCurrentPosition(resolve, reject, { timeout: 15000, maximumAge: 30000 }));
+                const pos = await new Promise((resolve, reject) => nav.geolocation.getCurrentPosition(resolve, reject, { timeout: 15000, maximumAge: 30000 }));
+                const lat = Number(pos?.coords?.latitude);
+                const lon = Number(pos?.coords?.longitude);
+                if (Number.isFinite(lat) && Number.isFinite(lon)) {
+                    globalThis.__jarvisLastResolvedLocation = {
+                        latitude: lat,
+                        longitude: lon,
+                        accuracy: Number(pos?.coords?.accuracy) || null,
+                        approximate: false,
+                        source: 'browser_geolocation',
+                        updatedAt: Date.now()
+                    };
+                }
             } else {
                 const stream = await nav.mediaDevices.getUserMedia(name === 'microphone' ? { audio: true } : { video: true });
                 // Also release a stream that resolves after the setup was dismissed.

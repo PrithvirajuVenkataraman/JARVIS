@@ -23,6 +23,7 @@ import { applyApiSecurity, unsealSecret } from './_lib/security.js';
 import { validateAndRepairCodeAndMath } from './_lib/code-math-validator.js';
 import { inspectPromptSecurity } from './_lib/prompt-guard.js';
 import { inspectInputSafety, inspectOutputSafety, UNIFIED_SAFETY_POLICY_DIRECTIVE } from './_lib/safety-guard.js';
+import { normalizeUserLocation, isLocationDependentQuery, applyLocationToSearchQuery, buildUserLocationDirective } from './_lib/user-location.js';
 import { redactSensitiveData } from './_lib/pii-redactor.js';
 import { scanDlp } from '../app/dlp-engine.js';
 import { exportTraceSpan } from './_lib/telemetry-exporter.js';
@@ -1064,9 +1065,11 @@ async function handler(req, res) {
             preferences.isWebForced = Boolean(preferences.isWebForced || req.body?.isWebForced || req.body?.webMode === 'force' || preferences.webMode === 'force');
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
+            const userLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
+            const locationDirective = buildUserLocationDirective(userLocation);
             const isVoiceConverse = req.body?.voiceMode === true || String(req.body?.source || '').toLowerCase() === 'converse';
             const voiceDirective = isVoiceConverse ? '\nVOICE CONVERSE MODE: Reply in clear, natural spoken sentences without markdown headings, bullet lists, tables, or raw URLs. Keep replies concise (2-4 crisp sentences) unless the user asks for deep detail or code.' : '';
-            const contextDirective = contextReferenceDirective(reference) + voiceDirective; let systemPrompt = buildServerSystemPrompt(preferences, intent);
+            const contextDirective = contextReferenceDirective(reference) + locationDirective + voiceDirective; let systemPrompt = buildServerSystemPrompt(preferences, intent);
             let effectiveMessage = buildGroundedUserMessage(sanitizedMessage, intent, grounding, images);
             request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage, contextDirective);
             const isAttachmentGrounding = isAttachmentGroundingPayload(grounding, intent);
@@ -1118,7 +1121,7 @@ async function handler(req, res) {
                 && intent !== 'deep_reasoning'
                 && !/\b(?:compare|versus|vs\.?|prove|derive|architect|debug)\b/i.test(routingMessage);
             const llmRoute = (!skipVoiceLlmRouter && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
-                ? await routeWithLlm(routingMessage || sanitizedMessage, {
+                ? await routeWithLlm(applyLocationToSearchQuery(routingMessage || sanitizedMessage, userLocation).query, {
                     context,
                     attachments: grounding?.attachments,
                     images,
@@ -1224,7 +1227,7 @@ async function handler(req, res) {
             const mcpToolPlan = (!isInternalSummary && intent !== 'chat_title' && !hasRequestImages && !isAttachmentGrounding && !needsContextClarification)
                 ? await planAndRunMcpToolsForQuery({
                     message: sanitizedMessage,
-                    routingMessage,
+                    routingMessage: applyLocationToSearchQuery(routingMessage, userLocation).query,
                     llmRoute,
                     timeZone: String(req.body?.timeZone || 'UTC').trim() || 'UTC',
                     webMode: preferences?.webMode || req.body?.webMode || 'auto',
@@ -1312,7 +1315,7 @@ async function handler(req, res) {
                 let result;
                 try {
                     result = await factualAnswer(shouldResume || llmRoute?.queryInterpretation ? routingMessage : sanitizedMessage, {
-                        context, preferences, customGroqKey, customGeminiKey,
+                        context, preferences, customGroqKey, customGeminiKey, userLocation,
                         unavailable: evidencePolicy.mode === 'evidence_unavailable',
                         precomputedRoute: llmRoute, timeZone: req.body?.timeZone, skipCache: req.body?.skipCache === true || req.body?.forceLive === true, forceLive: req.body?.forceLive === true, strictNoFallback: preferences?.strictNoFallback === true,
                         originalTask: shouldResume ? pendingClarification.original : llmRoute?.queryInterpretation ? sanitizedMessage : undefined,
@@ -1391,6 +1394,7 @@ async function handler(req, res) {
                     isContinuation: Boolean(request.value.isContinuation),
                     continuationPreviousText: request.value.continuationPreviousText || '',
                     voiceMode: isVoiceConverse,
+                    userLocation,
                     customGroqKey,
                     customGeminiKey
                 });
@@ -1438,14 +1442,16 @@ async function handler(req, res) {
                     sources: mcpToolPlan.sources,
                     ragText: mcpToolPlan.ragText || mcpToolPlan.contextNote || ''
                 };
-            } else if (preferences?.webMode !== 'off' && (preferences?.isWebForced === true || (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding))) {
+            } else if (preferences?.webMode !== 'off' && (preferences?.isWebForced === true || (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding) || (userLocation && isLocationDependentQuery(routingMessage) && !isAttachmentGrounding))) {
                 const searchStart = Date.now();
                 const mediaQuery = await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey });
+                const locSearchTarget = applyLocationToSearchQuery(mediaQuery || effectiveMessage, userLocation).query;
+                const locRoutingTarget = applyLocationToSearchQuery(routingMessage, userLocation).query;
                 const isParallelHybridPreload = Boolean(evidencePolicy?.hybrid || routeDecision?.semanticBucket === 'PARALLEL_HYBRID');
                 preloadedLiveRag = isParallelHybridPreload
                     ? await prepareParallelHybridContext({
-                        effectiveMessage,
-                        routingMessage,
+                        effectiveMessage: locSearchTarget || effectiveMessage,
+                        routingMessage: locRoutingTarget || routingMessage,
                         contextBlock,
                         grounding,
                         images,
@@ -1455,9 +1461,9 @@ async function handler(req, res) {
                         selectedModel: preferences?.selectedModel || null,
                         customGroqKey,
                         customGeminiKey,
-                        mediaQuery
+                        mediaQuery: locSearchTarget || mediaQuery
                     })
-                    : await buildLiveRagContext(mediaQuery || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries);
+                    : await buildLiveRagContext(locSearchTarget || mediaQuery || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries);
                 timing.searchMs = Date.now() - searchStart;
             }
 
@@ -2208,6 +2214,7 @@ async function handler(req, res) {
             selectedModel,
             isContinuation = false,
             continuationPreviousText = '',
+            userLocation = null,
             customGroqKey = '',
             customGeminiKey = ''
         } = options;
@@ -2247,6 +2254,7 @@ async function handler(req, res) {
                 routeDecision.strategy === 'search' ||
                 routeDecision.strategy === 'live_first' ||
                 Boolean(options?.forceLiveSearch) ||
+                (Boolean(userLocation) && isLocationDependentQuery(options?.routingMessage || effectiveMessage)) ||
                 (routeDecision.webEligible && (
                     isTimeSensitiveInfoRequest(effectiveMessage) ||
                     isMutableEntityFactQuery(effectiveMessage) ||
@@ -2274,11 +2282,13 @@ async function handler(req, res) {
             const mediaQuery = (hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent))
                 ? await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey })
                 : effectiveMessage;
+            const streamSearchTarget = applyLocationToSearchQuery(mediaQuery || effectiveMessage, userLocation).query;
+            const streamRoutingTarget = applyLocationToSearchQuery(options?.routingMessage || effectiveMessage, userLocation).query;
             const useParallelHybrid = Boolean(options?.hybridLiveGrounded || options?.routeDecision?.semanticBucket === 'PARALLEL_HYBRID');
             liveRag = useParallelHybrid
                 ? await prepareParallelHybridContext({
-                    effectiveMessage,
-                    routingMessage: options?.routingMessage || effectiveMessage,
+                    effectiveMessage: streamSearchTarget || effectiveMessage,
+                    routingMessage: streamRoutingTarget || options?.routingMessage || effectiveMessage,
                     contextBlock,
                     grounding,
                     images,
@@ -2288,9 +2298,9 @@ async function handler(req, res) {
                     selectedModel,
                     customGroqKey,
                     customGeminiKey,
-                    mediaQuery
+                    mediaQuery: streamSearchTarget || mediaQuery
                 })
-                : await buildLiveRagContext(mediaQuery || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries);
+                : await buildLiveRagContext(streamSearchTarget || mediaQuery || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries);
             timing.searchMs = Date.now() - searchStartedAt;
             if (Array.isArray(liveRag.sources) && liveRag.sources.length > 0) {
                 writeSse(res, 'sources', { sources: liveRag.sources });
@@ -4831,12 +4841,14 @@ async function handler(req, res) {
     }
 
     async function buildLiveRagContext(message, req, contextTurns = [], precomputedQueries = null) {
-        const query = resolveContextualLiveQuery(message, contextTurns);
+        const userLocation = normalizeUserLocation(req?.body?.userLocation || req?.body?.location);
+        const groundQuery = value => applyLocationToSearchQuery(value, userLocation).query;
+        const query = groundQuery(resolveContextualLiveQuery(message, contextTurns));
         if (!isFactSearchConfigured()) return { ragText: '', sources: [] };
         const routerQueries = Array.isArray(precomputedQueries)
             ? precomputedQueries.map(q => String(q || '').trim()).filter(Boolean)
             : [];
-        const queries = [...new Set([...routerQueries, ...buildChatLiveSearchQueries(query, contextTurns)])].slice(0, 4);
+        const queries = [...new Set([...routerQueries, ...buildChatLiveSearchQueries(query, contextTurns)].map(groundQuery))].slice(0, 4);
         const allResults = [];
         const seenUrls = new Set();
 

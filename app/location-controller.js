@@ -34,7 +34,18 @@ export async function resolveDeviceLocation({ nav = navigator, fetchFn = fetch, 
         finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
     }
     if (signal?.aborted) throw aborted();
-    return { latitude, longitude, place, accuracy: Number(position.coords.accuracy) || null };
+    const resolved = { latitude, longitude, place, accuracy: Number(position.coords.accuracy) || null };
+    globalThis.__jarvisLastResolvedLocation = {
+        latitude,
+        longitude,
+        label: place,
+        place,
+        accuracy: resolved.accuracy,
+        approximate: false,
+        source: 'browser_geolocation',
+        updatedAt: Date.now()
+    };
+    return resolved;
 }
 
 export function formatLocation(value) {

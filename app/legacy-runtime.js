@@ -300,6 +300,7 @@ function isPersonalHealthStatement(text) {
 }
 
 function isCurrentLocationIntentText(text) {
+    if (/\b(?:near|around|close\s+to|based\s+on|using|from|in|at|for)\s+(?:(?:my|our)\s+(?:(?:current|exact)\s+)?(?:location|position|coordinates?|area|city|town)|current\s+location|where\s+i(?:'m|\s+am))\b/i.test(String(text || ''))) return false;
     if (window.JarvisLocationSuite?.isCurrentLocationIntent) {
         return window.JarvisLocationSuite.isCurrentLocationIntent(text);
     }
@@ -5359,7 +5360,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             hybridLiveGrounded: Boolean(requestOptions?.hybridLiveGrounded),
             liveSourcesEmpty: Boolean(requestOptions?.liveSourcesEmpty),
             routingMessage: String(requestOptions?.routingMessage || requestOptions?.displayUserMessage || '').trim() || undefined,
-            displayUserMessage: String(requestOptions?.displayUserMessage || '').trim() || undefined
+            displayUserMessage: String(requestOptions?.displayUserMessage || '').trim() || undefined,
+            userLocation: requestOptions?.userLocation || globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined
         };
         requestPayload = await window.JarvisApi.prepareRequestPayload(requestPayload, { signal: controller.signal });
         for (const image of requestPayload.images || []) {
@@ -15344,6 +15346,12 @@ Answer the user directly and conversationally based on the quoted context.`;
                             sendTrace.routeEndedAt = performance.now();
                             return;
                         }
+                        globalThis.__jarvisActiveTurnUserLocation = null;
+                        if (typeof isLocationDependentQueryText === 'function' && isLocationDependentQueryText(queryForRoute)) {
+                            globalThis.__jarvisActiveTurnUserLocation = await resolveBestEffortUserLocation({ allowPrompt: true }).catch(() => null);
+                        } else if (typeof getCachedUserLocationSnapshot === 'function') {
+                            globalThis.__jarvisActiveTurnUserLocation = getCachedUserLocationSnapshot();
+                        }
                         const autoTodayWebSearch = !completionCheck?.completed && typeof hasExplicitTodayWebSearchCue === 'function' && hasExplicitTodayWebSearchCue(queryForRoute);
                         const effectiveWebForced = !completionCheck?.completed && (isWebForced || autoTodayWebSearch);
                         const activeHistoryTurns = getActiveResearchContext(queryForRoute);
@@ -15421,6 +15429,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                     if (typeof resetCapabilityPillsUi === 'function') {
                         resetCapabilityPillsUi();
                     }
+                    globalThis.__jarvisActiveTurnUserLocation = null;
                     hideThinkingIndicator();
                     if (typeof hideSynthesizingBlinker === 'function') {
                         hideSynthesizingBlinker();
@@ -15541,42 +15550,120 @@ function hasExplicitFuelLocation(text) {
     return false;
 }
 
-let cachedCurrentLocationLabel = '';
-let cachedCurrentLocationAt = 0;
+function isLocationDependentQueryText(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return false;
+    const t = raw.toLowerCase();
+    if (/\b(?:in|from|inside|within)\s+(?:the|this|my)\s+(?:code|document|file|function|class|book|script|loop|thread|game|project|repo|git|array|database|text|message|snippet)\b/i.test(t)) {
+        return false;
+    }
+    const hasExplicitPlace = /\b(?:in|at|for|near)\s+(?!me\b|my\b|here\b|this\b|our\b|the\b|today\b|tomorrow\b|tonight\b|now\b)[A-Za-z][A-Za-z\s.'-]{1,40}\b/i.test(raw);
+    if (hasExplicitPlace && !/\b(?:near\s+me|around\s+me|around\s+here|close\s+to\s+me|my\s+(?:current\s+|exact\s+)?(?:location|area|city|town|region|neighbou?rhood)|where\s+(?:am\s+i|i\s+am))\b/i.test(t)) return false;
+    if (/\b(?:near\s+me|nearby|near\s+by|around\s+me|around\s+here|close\s+to\s+me|closest(?:\s+to\s+me)?|nearest(?:\s+to\s+me)?|walking\s+distance|within\s+\d+\s*(?:km|kilometers?|miles?|mi|m)\s+(?:of\s+me|from\s+here))\b/i.test(t)) {
+        return true;
+    }
+    if (/\b(?:where\s+am\s+i|where\s+are\s+we|my\s+(?:current\s+|exact\s+)?location|current\s+location|my\s+area|my\s+city|my\s+town|my\s+region|my\s+neighborhood|my\s+neighbourhood|where\s+i(?:'m|\s+am)|where\s+we(?:'re|\s+are)|in\s+my\s+area|for\s+my\s+location|around\s+my\s+(?:location|area|place))\b/i.test(t)) {
+        return true;
+    }
+    if (/\b(?:local\s+(?:weather|news|time|events?|traffic|restaurants?|cafes?|coffee|shops?|hospitals?|clinics?|alerts?|aqi|air\s+quality|updates?))\b/i.test(t)) {
+        return true;
+    }
+    if (!hasExplicitPlace && /\b(?:weather|forecast|temperature|rain|snow|aqi|air\s+quality|humidity|sunset|sunrise|uv\s+index|pollen|traffic|petrol|diesel|fuel\s+price)\b/i.test(t)
+        && /\b(?:here|outside|today|now|tonight|right\s+now|currently|this\s+(?:morning|afternoon|evening|week|weekend))\b/i.test(t)) {
+        return true;
+    }
+    return false;
+}
+
+function getCachedUserLocationSnapshot() {
+    if (window.JarvisPermissions?.getPermissionChoices?.()?.geolocation === false) return null;
+    const cacheTtlMs = (window.APP_CONFIG || APP_CONFIG)?.timeouts?.geolocationCacheMs || 300000;
+    const cached = globalThis.__jarvisLastResolvedLocation;
+    if (!cached || typeof cached !== 'object') return null;
+    if ((Date.now() - Number(cached.updatedAt || 0)) >= cacheTtlMs) return null;
+    if (cached.latitude == null || cached.longitude == null || !Number.isFinite(Number(cached.latitude)) || !Number.isFinite(Number(cached.longitude))) return null;
+    if (Math.abs(Number(cached.latitude)) > 90 || Math.abs(Number(cached.longitude)) > 180) return null;
+    return { ...cached };
+}
+
+async function resolveBestEffortUserLocation({ allowPrompt = false, forceFresh = false } = {}) {
+    if (window.JarvisPermissions?.getPermissionChoices?.()?.geolocation === false) {
+        return null;
+    }
+    const permState = await getGeolocationPermissionState().catch(() => 'prompt');
+    if (permState === 'denied') {
+        globalThis.__jarvisLastResolvedLocation = null;
+        return null;
+    }
+    if (!allowPrompt && permState !== 'granted') return null;
+    const cached = forceFresh ? null : getCachedUserLocationSnapshot();
+    if (cached?.label) return cached;
+    try {
+        const position = cached ? { coords: cached, ipFallback: cached.approximate, ipCity: cached.city, ipRegion: cached.state, ipCountry: cached.country } : await getCurrentPositionAsync({
+            enableHighAccuracy: true,
+            timeout: Math.max(3000, Number((window.APP_CONFIG || APP_CONFIG)?.timeouts?.geolocationMs || 4500)),
+            maximumAge: (window.APP_CONFIG || APP_CONFIG)?.timeouts?.geolocationCacheMs || 300000
+        });
+        const lat = Number(position?.coords?.latitude);
+        const lon = Number(position?.coords?.longitude);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+
+        let city = String(position?.ipCity || '').trim();
+        let state = String(position?.ipRegion || '').trim();
+        let country = String(position?.ipCountry || '').trim();
+        let label = [city, state, country].filter(Boolean).join(', ').trim();
+
+        const reverseEndpoint = (window.APP_CONFIG || APP_CONFIG)?.externalUrls?.nominatimReverse;
+        if (!label && reverseEndpoint) {
+            try {
+                const reverseUrl = new URL(reverseEndpoint, window.location.origin);
+                reverseUrl.searchParams.set('lat', String(lat));
+                reverseUrl.searchParams.set('lon', String(lon));
+                reverseUrl.searchParams.set('format', 'json');
+                const reverseResponse = await fetch(reverseUrl.toString(), {
+                    signal: createTimeoutSignal(3000)
+                });
+                if (reverseResponse.ok) {
+                    const reverseData = await reverseResponse.json();
+                    const addr = reverseData?.address || {};
+                    city = addr.city || addr.town || addr.municipality || addr.county || addr.village || addr.hamlet || addr.suburb || '';
+                    state = addr.state || '';
+                    country = addr.country || '';
+                    label = [...new Set([city, state, country].filter(Boolean))].join(', ').trim();
+                }
+            } catch (_) {}
+        }
+
+        if (!label) {
+            label = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+        }
+        const resolved = {
+            latitude: lat,
+            longitude: lon,
+            accuracy: Number(position?.coords?.accuracy) || null,
+            city,
+            state,
+            country,
+            label,
+            approximate: Boolean(position?.ipFallback || position?.isApproximate),
+            source: position?.ipFallback ? 'ip_lookup' : 'browser_geolocation',
+            updatedAt: Date.now()
+        };
+        if (window.JarvisPermissions?.getPermissionChoices?.()?.geolocation === false) return null;
+        globalThis.__jarvisLastResolvedLocation = resolved;
+        return resolved;
+    } catch (error) {
+        if (error?.code === 1) {
+            globalThis.__jarvisLastResolvedLocation = null;
+            return null;
+        }
+        return getCachedUserLocationSnapshot();
+    }
+}
 
 async function resolveCurrentLocationLabel() {
-    const cacheTtlMs = (window.APP_CONFIG || APP_CONFIG).timeouts.geolocationCacheMs;
-    if (cachedCurrentLocationLabel && (Date.now() - cachedCurrentLocationAt) < cacheTtlMs) {
-        return cachedCurrentLocationLabel;
-    }
-    try {
-        const position = await getCurrentPositionAsync({
-            enableHighAccuracy: false,
-            timeout: (window.APP_CONFIG || APP_CONFIG).timeouts.geolocationMs,
-            maximumAge: (window.APP_CONFIG || APP_CONFIG).timeouts.geolocationCacheMs
-        });
-        const lat = position.coords.latitude;
-        const lon = position.coords.longitude;
-        const reverseResponse = await fetch(
-            `${(window.APP_CONFIG || APP_CONFIG).externalUrls.nominatimReverse}?lat=${lat}&lon=${lon}&format=json`,
-            { headers: { 'User-Agent': 'JARVISAssistant/1.0' } }
-        );
-        if (!reverseResponse.ok) return '';
-        const reverseData = await reverseResponse.json();
-        const addr = reverseData?.address || {};
-        const city = addr.city || addr.town || addr.municipality || addr.county || addr.village || addr.hamlet || '';
-        const state = addr.state || '';
-        const country = addr.country || '';
-        const parts = [city, state, country].filter(Boolean);
-        const label = parts.join(', ').trim();
-        if (label) {
-            cachedCurrentLocationLabel = label;
-            cachedCurrentLocationAt = Date.now();
-        }
-        return label;
-    } catch (_) {
-        return '';
-    }
+    const loc = await resolveBestEffortUserLocation({ allowPrompt: true });
+    return loc?.label || '';
 }
 
 async function enrichFuelQueryWithLocation(text) {
@@ -15818,6 +15905,7 @@ async function fetchLiveSearchJson(query, options = {}) {
                 dateFilter: options.dateFilter || undefined,
                 allowDeepCrawl: options.allowDeepCrawl !== undefined ? Boolean(options.allowDeepCrawl) : true,
                 skipAutoDeepCrawl: Boolean(options.skipAutoDeepCrawl),
+                userLocation: options.userLocation || globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined,
                 timeoutMs: searchTimeout
             })
         });
@@ -16110,7 +16198,11 @@ function isPlaceRelativeTouristQuery(text) {
 
 async function handlePlaceRelativeTouristQuery(userText, boundPlace = '') {
     if (!isPlaceRelativeTouristQuery(userText)) return false;
-    const location = String(boundPlace || '').trim() || extractTravelLocationOrFallback(userText);
+    let location = String(boundPlace || '').trim() || extractTravelLocationOrFallback(userText);
+    if ((!location || isInvalidLocationCandidate(location)) && isLocationDependentQueryText(userText)) {
+        const autoLoc = await resolveBestEffortUserLocation({ allowPrompt: true }).catch(() => null);
+        if (autoLoc?.label) location = autoLoc.label;
+    }
     if (!location || isInvalidLocationCandidate(location)) {
         addChatMessage('Which place should I use for nearby tourist suggestions? Example: "nearby beaches near Goa".', false);
         saveToHistory(userText, 'Which place should I use for nearby tourist suggestions?');
@@ -22350,6 +22442,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                     maxResults: 8,
                     selectedModel: model && model !== 'auto' ? model : undefined,
+                    userLocation: globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined,
                     skipCache: shouldBypassSearchCache,
                     forceLive: shouldBypassSearchCache
                 }, { signal, timeoutMs, onEvent });
@@ -22397,7 +22490,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     intent: isWebForced ? 'deep_reasoning' : 'chat',
                     voiceMode: Boolean(activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled),
                     webMode: isWebForced ? 'force' : 'auto',
-                    isWebForced
+                    isWebForced,
+                    userLocation: globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined
                 }, {
                     signal,
                     assistantMessageId,
@@ -22684,6 +22778,7 @@ async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) 
                 mode: 'rag',
                 answer: false,
                 limit: 8,
+                userLocation: globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined,
                 timeZone, skipCache: Boolean(options?.skipCache || options?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)), forceLive: true,
                 selectedModel: selectedModel && selectedModel !== 'auto' ? selectedModel : undefined
             })
@@ -25930,6 +26025,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                         });
                     });
                 } catch (err) {
+                    if (err?.code === 1) throw err;
                     // Layer 2: Network-based GPS with fast 1.0s timeout
                     try {
                         return await new Promise((resolve, reject) => {
@@ -25939,11 +26035,32 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                                 maximumAge: 120000
                             });
                         });
-                    } catch (_) {}
+                    } catch (fallbackError) {
+                        if (fallbackError?.code === 1) throw fallbackError;
+                    }
                 }
             }
 
-            // Layer 3: Instant Online IP Geolocation Fallback (fast 2.0s timeout)
+            // Layer 3: Device IP Geolocation Fallback (multiple providers via JarvisLocationSuite or ipapi)
+            try {
+                const suite = globalThis.JarvisLocationSuite || {};
+                if (typeof suite.fetchApproximateLocationByIp === 'function') {
+                    const ipLoc = await suite.fetchApproximateLocationByIp();
+                    if (ipLoc && Number.isFinite(ipLoc.latitude) && Number.isFinite(ipLoc.longitude)) {
+                        return {
+                            coords: {
+                                latitude: ipLoc.latitude,
+                                longitude: ipLoc.longitude,
+                                accuracy: ipLoc.accuracy || 5000
+                            },
+                            ipFallback: true,
+                            ipCity: ipLoc.city || '',
+                            ipRegion: ipLoc.region || '',
+                            ipCountry: ipLoc.country || ''
+                        };
+                    }
+                }
+            } catch (_) {}
             try {
                 const ipRes = await fetch('https://ipapi.co/json/', { signal: createTimeoutSignal(2000) });
                 if (ipRes.ok) {

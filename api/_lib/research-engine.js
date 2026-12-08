@@ -11,6 +11,7 @@ import { classifySearchIntent } from './query-rewriter.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants, repairQueryFromEvidence } from './query-spelling.js';
 import { resolveEntityVisuals } from './visual-answer-engine.js';
 import { UNIFIED_SAFETY_POLICY_DIRECTIVE, isBlockedSafetyDomain, sanitizeRetrievedSnippetSafety } from './safety-guard.js';
+import { normalizeUserLocation, applyLocationToSearchQuery } from './user-location.js';
 
 const cache = new Map();
 const inFlight = new Map();
@@ -368,6 +369,9 @@ Return JSON: {"facts":[{"id":"f1","requirementId":"r1","value":"exact self-conta
 When a query asks 2 or 3 distinct questions, extract complete facts covering EVERY question separately and map each fact to its matching requirementId — NEVER stop with a one-liner on only the first question. Whenever a query or sub-question concerns a named person (except purely asking to identify an anonymous office holder), FIRST extract 2 to 4 concise factual sentences introducing who the person is, their background, and their notable work, EXPLICITLY extract their verified vital status if reported in the sources (state clearly if they have passed away/died—including date/year—or are currently living/active), AND THEN extract all verified latest news, current activities, and ongoing projects with dates. Whenever a query or sub-question concerns a company or organization, extract what it does and key background, EXPLICITLY extract its verified corporate/market status from the sources (whether private or publicly traded, whether it recently went public via IPO—including date, ticker/exchange, and how much was raised or its valuation if reported—or was acquired/shut down), AND extract latest news and ongoing developments. For ALL other subjects, products, AI models, software, drugs, policies, incidents, events, places, and topics ("each and everything"), extract a comprehensive end-to-end overview rather than a brief 1-2 sentence summary: provide 6 to 14 distinct, non-repetitive complete factual sentences spread across ALL requirements and multiple retrieved sources covering: (1) core identity, what it is, or what happened, (2) origins, causes, background, career, or timeline, (3) current real-world status and lifecycle state (active, released, upcoming, completed, retired/discontinued, approved, resolved, current pricing/version/valuation/scale), AND (4) aftermath, recent announcements, or every major latest update/news with dates. For comparisons across 2 or more subjects, extract balanced per-subject facts on the same attributes AND keep every subject strictly isolated: bind albums, songs, films, awards, roles, dates, and specs ONLY to the subject explicitly named alongside them in that source passage — never transfer works or credits from one subject to another. NEVER omit verified facts just because a secondary sub-detail is missing: always populate facts with every verified statement supported by the excerpts even if gaps is non-empty. For names or values, extract the actual requested entity/value plus clear supporting context. Each value must be wholly inside its quote and each entire quote must occur character-for-character in the cited [N] source excerpt (never use "..." ellipses or skip middle words inside a quote). Do not add connective claims, affiliations, businesses, awards, dates, figures or anecdotes from memory. A relevant headline, long snippet, retrieved URL or repeated assistant claim is not proof. Never invent facts to meet a requested count. Distinguish examples from an exhaustive list. Missing dates remain unknown; never replace them with the current year. State missing evidence in gaps, including for explanatory questions. The application renders only passage-supported facts; free-form answer prose is not published.`;
 
 export async function runResearch(query, options = {}, dependencies = {}) {
+    const userLocation = normalizeUserLocation(options.userLocation);
+    const groundQuery = value => applyLocationToSearchQuery(value, userLocation).query;
+    query = groundQuery(query);
     const start = Date.now();
     allowGenerationAttempts(8);
     const totalMs = Math.min(RESEARCH_LIMITS.TOTAL_MS, Math.max(100, Number(options.timeoutMs) || RESEARCH_LIMITS.TOTAL_MS));
@@ -436,6 +440,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         ...requirements.filter(requirement => (validation?.missingRequirementIds || requirements.map(r => r.id)).includes(requirement.id)).map(queryForRequirement)
     ]).filter(candidate => !searched.has(candidate) && (assessSourceRelevance(plan.query, { title: candidate }).relevant || researchTerms(plan.query).some(term => researchTerms(candidate).includes(term)))).slice(0, splitResearchQuestions(plan.query).length >= 2 ? 3 : 2);
     const gather = async candidate => {
+        candidate = groundQuery(candidate);
         if (scope.signal.aborted || retrievalLeft() < 100 || searched.size >= RESEARCH_LIMITS.MAX_QUERIES || searched.has(candidate)) return;
         searched.add(candidate);
         try {
@@ -517,6 +522,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const prompt = JSON.stringify({
             asOf,
             question: plan.query,
+            userLocation: userLocation || undefined,
             originalTask: typeof options.originalTask === 'string' ? options.originalTask.slice(0, 8000) : undefined,
             conversationHistory: conversationHistory.length ? conversationHistory : undefined,
             requirements,
@@ -553,7 +559,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (dependencies.plan) {
             plan = await bounded(signal => dependencies.plan(query, context, { signal }), Math.min(500, timeLeft()), scope.signal).catch(() => plan);
         } else if (pre?.source === 'llm_router') {
-            const rawPreQuery = clean(normalizeQueryCompoundSplits(pre.standaloneQuery || plan.query)) || plan.query;
+            const rawPreQuery = groundQuery(clean(normalizeQueryCompoundSplits(pre.standaloneQuery || plan.query))) || plan.query;
             const preParts = splitResearchQuestions(rawPreQuery);
             const resolvedPreQuery = (splitResearchQuestions(query).length < 2 && preParts.length >= 2) ? preParts[0] : rawPreQuery;
             plan = {
@@ -587,6 +593,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     queries: unique([...(planned.queries || []), ...(plan.queries || [])]).slice(0, 6)
                 };
             }
+        }
+        if (userLocation) {
+            plan = { ...plan, query: groundQuery(plan.query), queries: unique((plan.queries || []).map(groundQuery)) };
         }
         plan = pre?.source === 'llm_router' && pre.strategy !== 'clarify'
             ? { ...plan, ambiguous: false }

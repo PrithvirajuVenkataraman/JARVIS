@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
+import { normalizeUserLocation, applyLocationToSearchQuery } from '../api/_lib/user-location.js';
+import { factualAnswer } from '../api/_lib/factual-answer.js';
+import { runResearch } from '../api/_lib/research-engine.js';
+import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
+import { isCurrentLocationIntent } from '../app/location-suite.js';
+
+const location = { latitude: 12.9716, longitude: 77.5946, city: 'Bengaluru', state: 'Karnataka', country: 'India' };
+
+test('questions using the current location continue to the API rather than becoming coordinate-only replies', () => {
+    for (const query of ['Coffee shops around my location', 'Local news for my current location', 'Weather near my location']) {
+        assert.equal(isCurrentLocationIntent(query), false, query);
+    }
+    assert.equal(isCurrentLocationIntent('Where am I?'), true);
+    assert.equal(isCurrentLocationIntent('What is my current location?'), true);
+});
+
+test('location normalization preserves missing coordinates across API handoffs and accepts zero coordinates', () => {
+    const labelOnly = normalizeUserLocation({ label: 'London', latitude: null, longitude: null });
+    assert.equal(normalizeUserLocation(labelOnly).latitude, null);
+    assert.equal(normalizeUserLocation(labelOnly).longitude, null);
+    assert.equal(normalizeUserLocation(labelOnly).accuracy, null);
+    assert.equal(normalizeUserLocation({ latitude: '', longitude: '77' }), null);
+    assert.equal(normalizeUserLocation({ latitude: 0, longitude: 0 }).latitude, 0);
+    assert.equal(normalizeUserLocation({ latitude: 91, longitude: 77 }), null);
+});
+
+test('location search grounding is stable across repeated chat, search and research handoffs', () => {
+    for (const query of ['local news', 'Best coffee shops near me', 'Weather here today']) {
+        const first = applyLocationToSearchQuery(query, location).query;
+        assert.match(first, /Bengaluru, Karnataka/);
+        assert.equal(applyLocationToSearchQuery(first, location).query, first);
+    }
+    for (const query of ['What is 2 + 2?', 'Weather in London today', 'local news in Paris', 'nearest airport in Tokyo']) {
+        assert.equal(applyLocationToSearchQuery(query, location).query, query);
+    }
+});
+
+test('evidence-based chat forwards device location into research and grounds router-generated search queries', async () => {
+    resetTokenBudgetState();
+    const queries = [];
+    const result = await factualAnswer('Coffee shops near me', {
+        userLocation: location,
+        precomputedRoute: { source: 'llm_router', standaloneQuery: 'Coffee shops near me', searchQueries: ['coffee near me opening hours'], strategy: 'live_web' }
+    }, (query, options) => {
+        assert.deepEqual(options.userLocation, location);
+        return runResearch(query, { ...options, answer: false, timeoutMs: 1200 }, {
+            search: async candidate => {
+                queries.push(candidate);
+                return [{ title: 'Coffee shops in Bengaluru, Karnataka', url: 'https://example.org/bengaluru-coffee', snippet: 'Bengaluru coffee shops include local cafes in Karnataka.', pageFetched: true, fullArticleText: 'Bengaluru coffee shops include local cafes in Karnataka.' }];
+            },
+            extract: async () => null
+        });
+    });
+    assert.ok(queries.length > 0);
+    assert.ok(queries.every(query => !/near me/i.test(query)), queries.join('\n'));
+    assert.ok(queries.every(query => /Bengaluru/i.test(query)), queries.join('\n'));
+    assert.match(result.research.plan.query, /Bengaluru/);
+});
+
+const runtime = readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+function locationRuntime({ permission = 'granted', cached = null, geolocation, fetchFn = async () => { throw new Error('Offline'); }, approximate = null } = {}) {
+    const context = {
+        console, Date, URL, Number, Math, AbortSignal, AbortController, setTimeout, clearTimeout,
+        APP_CONFIG: { timeouts: { geolocationCacheMs: 300000 }, externalUrls: { nominatimReverse: 'https://example.org/reverse' } },
+        navigator: { geolocation }, fetch: fetchFn,
+        __jarvisLastResolvedLocation: cached,
+        window: { location: { origin: 'https://example.org' }, JarvisPermissions: {
+            getPermissionChoices: () => ({ geolocation: permission !== 'disabled_by_user' }),
+            getEffectivePermission: async () => ({ state: permission, allowed: !['denied', 'disabled_by_user'].includes(permission) })
+        } },
+        JarvisLocationSuite: { fetchApproximateLocationByIp: async () => approximate }
+    };
+    context.window.APP_CONFIG = context.APP_CONFIG;
+    vm.createContext(context);
+    for (const name of ['getGeolocationPermissionState', 'getCachedUserLocationSnapshot', 'resolveBestEffortUserLocation', 'getCurrentPositionAsync', 'createTimeoutSignal']) {
+        const match = new RegExp(`(?:^|\\n)([ \\t]*)(?:async )?function ${name}\\(`).exec(runtime);
+        assert.ok(match, name);
+        const start = match.index + (runtime[match.index] === '\n' ? 1 : 0);
+        const end = runtime.indexOf(`\n${match[1]}}`, start);
+        vm.runInContext(runtime.slice(start, end + match[1].length + 2), context);
+    }
+    return context;
+}
+
+test('coordinates obtained during permission setup are reused even when reverse geocoding fails', async () => {
+    let gpsCalls = 0, nameCalls = 0;
+    const context = locationRuntime({
+        cached: { ...location, updatedAt: Date.now(), label: '', city: '', state: '', country: '' },
+        geolocation: { getCurrentPosition() { gpsCalls++; } },
+        fetchFn: async () => { nameCalls++; throw new Error('Offline'); }
+    });
+    const resolved = await context.resolveBestEffortUserLocation({ allowPrompt: true });
+    assert.equal(gpsCalls, 0);
+    assert.equal(nameCalls, 1);
+    assert.equal(resolved.latitude, location.latitude);
+    assert.equal(resolved.label, '12.9716, 77.5946');
+});
+
+test('location cache cannot bypass a disabled or denied location permission', async () => {
+    for (const permission of ['disabled_by_user', 'denied']) {
+        const context = locationRuntime({ permission, cached: { ...location, label: 'Bengaluru', updatedAt: Date.now() },
+            geolocation: { getCurrentPosition() { assert.fail('Must not request location'); } },
+            fetchFn: async () => assert.fail('Must not request network location') });
+        assert.equal(await context.resolveBestEffortUserLocation({ allowPrompt: true }), null);
+    }
+});
+
+test('device failure retries browser network positioning before using approximate IP location', async () => {
+    let gpsCalls = 0;
+    const context = locationRuntime({
+        geolocation: { getCurrentPosition(_ok, fail) { gpsCalls++; fail({ code: 2 }); } },
+        approximate: { ...location, region: location.state, accuracy: 5000 }
+    });
+    const resolved = await context.resolveBestEffortUserLocation({ allowPrompt: true });
+    assert.equal(gpsCalls, 2);
+    assert.equal(resolved.latitude, location.latitude);
+    assert.equal(resolved.approximate, true);
+    assert.equal(resolved.source, 'ip_lookup');
+});
+
+test('declining the browser permission prompt stops location lookup without network fallback', async () => {
+    let gpsCalls = 0;
+    const context = locationRuntime({ permission: 'prompt',
+        geolocation: { getCurrentPosition(_ok, fail) { gpsCalls++; fail({ code: 1 }); } },
+        fetchFn: async () => assert.fail('Must not request IP location after denial') });
+    context.JarvisLocationSuite.fetchApproximateLocationByIp = async () => assert.fail('Must not bypass browser denial');
+    assert.equal(await context.resolveBestEffortUserLocation({ allowPrompt: true }), null);
+    assert.equal(gpsCalls, 1);
+});
+
+test('denial during the browser network retry also stops approximate IP lookup', async () => {
+    let gpsCalls = 0;
+    const context = locationRuntime({
+        geolocation: { getCurrentPosition(_ok, fail) { fail({ code: ++gpsCalls === 1 ? 2 : 1 }); } },
+        fetchFn: async () => assert.fail('Must not request IP location after denial')
+    });
+    context.JarvisLocationSuite.fetchApproximateLocationByIp = async () => assert.fail('Must not bypass browser denial');
+    assert.equal(await context.resolveBestEffortUserLocation({ allowPrompt: true }), null);
+    assert.equal(gpsCalls, 2);
+});

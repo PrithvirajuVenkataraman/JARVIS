@@ -500,3 +500,125 @@ test('record a throttled loading baseline without making production latency clai
     await info.attach('throttled-baseline', { body: JSON.stringify(measurements), contentType: 'application/json' });
     expect(measurements.readyMs).toBeGreaterThan(0);
 });
+
+test.describe('automatic location grounding across chat and live web search', () => {
+test.use({ serviceWorkers: 'block' });
+
+test('detects device GPS/browser location automatically for near-me chat and live web search queries', async ({ page }) => {
+    const chatPayloads = [];
+    const searchPayloads = [];
+    await page.route('**/api/chat-groq', async route => {
+        if (route.request().method() === 'POST') chatPayloads.push(route.request().postDataJSON());
+        await route.continue();
+    });
+    await page.route('**/api/search', async route => {
+        if (route.request().method() === 'POST') searchPayloads.push(route.request().postDataJSON());
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+                success: true,
+                query: 'Best coffee shops near Bengaluru, Karnataka',
+                answer: 'Top coffee shops in Bengaluru include Third Wave Coffee and Blue Tokai.',
+                sources: [{ title: 'Bengaluru Coffee Guide', url: 'https://example.org/bengaluru-coffee', domain: 'example.org', description: 'Local coffee guide' }],
+                results: [{ title: 'Bengaluru Coffee Guide', url: 'https://example.org/bengaluru-coffee', domain: 'example.org', description: 'Local coffee guide' }]
+            })
+        });
+    });
+
+    await page.evaluate(() => {
+        const nativeFetch = window.fetch;
+        window.__geoCalls = 0;
+        window.fetch = (input, options) => {
+            const url = String(input instanceof Request ? input.url : input);
+            if (url.includes('reverse')) {
+                return Promise.resolve(Response.json({
+                    address: { city: 'Bengaluru', state: 'Karnataka', country: 'India' }
+                }));
+            }
+            return nativeFetch(input, options);
+        };
+        if (navigator.permissions?.query) {
+            const origQuery = navigator.permissions.query.bind(navigator.permissions);
+            navigator.permissions.query = descriptor => descriptor?.name === 'geolocation'
+                ? Promise.resolve({ state: 'granted', onchange: null, addEventListener() {}, removeEventListener() {} })
+                : origQuery(descriptor);
+        }
+        navigator.geolocation.getCurrentPosition = success => {
+            window.__geoCalls += 1;
+            success({ coords: { latitude: 12.9716, longitude: 77.5946, accuracy: 18 } });
+        };
+    });
+
+    // Non-location query must NOT trigger device geolocation lookups
+    await page.locator('#text-input').fill('What is 2 + 2?');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
+
+    // Location-dependent chat query resolves GPS + sends userLocation to /api/chat-groq
+    await page.locator('#text-input').fill('What are the best coffee shops near me?');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    expect(await page.evaluate(() => window.__geoCalls)).toBeGreaterThanOrEqual(1);
+    const locationChat = chatPayloads.at(-1);
+    expect(locationChat?.userLocation?.latitude).toBeCloseTo(12.9716, 3);
+    expect(locationChat?.userLocation?.longitude).toBeCloseTo(77.5946, 3);
+    expect(locationChat?.userLocation?.label).toContain('Bengaluru');
+
+    // Toggle Live Web Search and ask a location-dependent query -> sends userLocation to /api/search
+    await page.locator('#composer-plus-btn').click();
+    await page.locator('#web-search-toggle-btn').click();
+    await page.locator('#text-input').fill('Local news near my location');
+    await page.locator('#text-input').press('Enter');
+    await expect.poll(() => searchPayloads.length).toBeGreaterThanOrEqual(1);
+    const locationSearch = searchPayloads.at(-1);
+    expect(locationSearch?.userLocation?.latitude).toBeCloseTo(12.9716, 3);
+    expect(locationSearch?.userLocation?.longitude).toBeCloseTo(77.5946, 3);
+    expect(locationSearch?.userLocation?.label).toContain('Bengaluru');
+});
+
+for (const scenario of ['reverse lookup unavailable', 'device positioning unavailable', 'location disabled']) {
+test(`location handoff handles ${scenario}`, async ({ page }) => {
+    const payloads = [];
+    await page.route('**/api/chat-groq', async route => {
+        if (route.request().method() === 'POST') payloads.push(route.request().postDataJSON());
+        await route.continue();
+    });
+    await page.evaluate(mode => {
+        window.__geoCalls = 0;
+        if (mode === 'location disabled') {
+            localStorage.setItem('jarvis_permission_preferences_v1', JSON.stringify({ geolocation: false }));
+            window.__jarvisLastResolvedLocation = { latitude: 12.9716, longitude: 77.5946, label: 'Bengaluru', updatedAt: Date.now() };
+        }
+        navigator.permissions.query = async () => ({ state: 'granted' });
+        navigator.geolocation.getCurrentPosition = (success, fail) => {
+            window.__geoCalls++;
+            if (mode === 'device positioning unavailable') fail({ code: 2 });
+            else success({ coords: { latitude: 12.9716, longitude: 77.5946, accuracy: 18 } });
+        };
+        const nativeFetch = window.fetch;
+        window.fetch = (input, options) => {
+            const url = String(input instanceof Request ? input.url : input);
+            if (url.includes('reverse')) return Promise.reject(new TypeError('Offline'));
+            if (url.includes('freeipapi')) return Promise.resolve(Response.json({ latitude: 12.9716, longitude: 77.5946, cityName: 'Bengaluru', regionName: 'Karnataka', countryName: 'India' }));
+            return nativeFetch(input, options);
+        };
+    }, scenario);
+    await page.locator('#text-input').fill('What are the best coffee shops near me?');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    const payload = payloads.at(-1);
+    expect(payload).toBeTruthy();
+    if (scenario === 'location disabled') {
+        expect(payload.userLocation).toBeUndefined();
+        expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
+    } else {
+        expect(payload.userLocation.latitude).toBeCloseTo(12.9716, 3);
+        expect(payload.userLocation.longitude).toBeCloseTo(77.5946, 3);
+        expect(payload.userLocation.approximate).toBe(scenario === 'device positioning unavailable');
+        expect(payload.userLocation.label).toContain(scenario === 'device positioning unavailable' ? 'Bengaluru' : '12.9716');
+    }
+});
+}
+});

@@ -1554,3 +1554,130 @@ test('Voice Converse streaming prioritizes low-latency Groq and skips blocking L
         }
     }
 });
+
+test('Location grounding: normalizes device coordinates, rewrites near-me queries, and injects USER LOCATION CONTEXT into chat and search APIs', async () => {
+    const {
+        normalizeUserLocation,
+        isLocationDependentQuery,
+        applyLocationToSearchQuery,
+        buildUserLocationDirective
+    } = await import('../api/_lib/user-location.js');
+
+    const normalized = normalizeUserLocation({
+        lat: 12.9716123,
+        lon: 77.5945627,
+        city: 'Bengaluru',
+        state: 'Karnataka',
+        country: 'India',
+        accuracy: 18.4,
+        source: 'browser_geolocation'
+    });
+    assert.equal(normalized.latitude, 12.97161);
+    assert.equal(normalized.longitude, 77.59456);
+    assert.equal(normalized.label, 'Bengaluru, Karnataka, India');
+    assert.equal(normalized.accuracy, 18);
+
+    assert.equal(isLocationDependentQuery('Best coffee shops near me'), true);
+    assert.equal(isLocationDependentQuery('local news'), true);
+    assert.equal(isLocationDependentQuery('Find restaurants near me in the code'), false);
+    assert.equal(isLocationDependentQuery('What is 2 + 2?'), false);
+
+    const rewritten = applyLocationToSearchQuery('Best coffee shops near me', normalized);
+    assert.equal(rewritten.grounded, true);
+    assert.equal(rewritten.place, 'Bengaluru, Karnataka');
+    assert.equal(rewritten.query, 'Best coffee shops near Bengaluru, Karnataka');
+
+    const directive = buildUserLocationDirective(normalized);
+    assert.match(directive, /USER LOCATION CONTEXT/);
+    assert.match(directive, /Bengaluru, Karnataka, India/);
+    assert.match(directive, /12\.97161/);
+
+    const { default: searchHandler } = await import('../api/search.js');
+    const { default: chatHandler, __test: chatApi } = await import('../api/chat-groq.js');
+    const { EventEmitter } = await import('node:events');
+    const mockRes = () => {
+        const chunks = [];
+        return {
+            statusCode: 200,
+            headers: {},
+            chunks,
+            writableEnded: false,
+            destroyed: false,
+            setHeader(k, v) { this.headers[k] = v; },
+            write(chunk) { chunks.push(chunk); return true; },
+            status(code) { this.statusCode = code; return this; },
+            json(data) { this.data = data; return this; },
+            end() { this.writableEnded = true; return this; }
+        };
+    };
+
+    const searchReq = Object.assign(new EventEmitter(), {
+        method: 'POST',
+        headers: { host: 'localhost', 'content-type': 'application/json' },
+        socket: { remoteAddress: '127.0.0.98' },
+        body: {
+            query: 'Best coffee shops near me',
+            mode: 'classify',
+            userLocation: normalized
+        }
+    });
+    const searchRes = mockRes();
+    await searchHandler(searchReq, searchRes);
+    assert.equal(searchRes.statusCode, 200);
+    assert.equal(searchRes.data.query, 'Best coffee shops near Bengaluru, Karnataka');
+    assert.equal(searchRes.data.originalQuery, 'Best coffee shops near me');
+
+    chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+    const originalFetch = globalThis.fetch;
+    const saved = {
+        GROQ_API_KEY: process.env.GROQ_API_KEY,
+        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER
+    };
+    process.env.GROQ_API_KEY = 'test-groq-loc';
+    delete process.env.GEMINI_API_KEY;
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'groq';
+    let capturedSystemPrompt = '';
+    try {
+        globalThis.fetch = async (input, init = {}) => {
+            const url = String(input);
+            if (url.includes('api.groq.com')) {
+                const payload = JSON.parse(String(init.body || '{}'));
+                capturedSystemPrompt = (payload.messages || [])
+                    .filter(m => m.role === 'system')
+                    .map(m => String(m.content || ''))
+                    .join('\n');
+                return new Response(JSON.stringify({
+                    choices: [{ message: { content: 'In Bengaluru, Karnataka, Third Wave Coffee and Blue Tokai are nearby.' } }]
+                }), { headers: { 'content-type': 'application/json' } });
+            }
+            return Response.json({ success: true, results: [], sources: [], answer: '' });
+        };
+
+        const chatReq = Object.assign(new EventEmitter(), {
+            method: 'POST',
+            headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '127.0.0.98' },
+            body: {
+                message: 'What are the best coffee shops near me?',
+                stream: false,
+                webMode: 'off',
+                userLocation: normalized,
+                preferences: { selectedModel: 'auto' }
+            }
+        });
+        const chatRes = mockRes();
+        await chatHandler(chatReq, chatRes);
+        assert.equal(chatRes.statusCode, 200);
+        assert.match(capturedSystemPrompt, /USER LOCATION CONTEXT/);
+        assert.match(capturedSystemPrompt, /Bengaluru, Karnataka, India/);
+        assert.match(chatRes.data.response, /Bengaluru/);
+    } finally {
+        chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+        globalThis.fetch = originalFetch;
+        for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    }
+});

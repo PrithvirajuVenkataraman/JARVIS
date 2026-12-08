@@ -27,6 +27,7 @@ import { evaluateDeepCorroboration, isEarlyExitEnabled } from '../app/search/cor
 import { getCircuitBreakerDebugState } from '../app/search/circuitBreaker.mjs';
 import { scanDlp } from '../app/dlp-engine.js';
 import { inspectInputSafety, filterSearchResultsSafety, isBlockedSafetyDomain } from './_lib/safety-guard.js';
+import { normalizeUserLocation, applyLocationToSearchQuery } from './_lib/user-location.js';
 import { classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt } from './_lib/query-rewriter.js';
 import { crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure } from './_lib/article-extractor.js';
 import { runResearch, cachedResearchSearch } from './_lib/research-engine.js';
@@ -604,6 +605,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             context: contextTurns,
             precomputedRoute,
             timeZone: req.body?.timeZone,
+            userLocation: normalizeUserLocation(req.body?.userLocation || req.body?.location),
             skipCache: req.body?.skipCache === true,
             forceLive: req.body?.forceLive === true,
             selectedModel: req.body?.selectedModel,
@@ -833,8 +835,10 @@ async function handler(req, res) {
         }
         const dlpCheck = applySearchDlpGuard(res, rawQ);
         if (dlpCheck.blocked) return;
+        const userLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
+        const groundedStreamQuery = applyLocationToSearchQuery(dlpCheck.text, userLocation).query;
         const limit = clampInt(req.body?.limit || req.body?.maxResults, 8, 1, 20);
-        return handleStreamingWebRag(req, res, { rawQuery: dlpCheck.text, limit, customGeminiKey: customGemini, customGroqKey: customGroq });
+        return handleStreamingWebRag(req, res, { rawQuery: groundedStreamQuery || dlpCheck.text, limit, customGeminiKey: customGemini, customGroqKey: customGroq });
     }
 
     if (req.body?.task === 'web_fetch' || req.body?.action === 'web_fetch') {
@@ -893,16 +897,18 @@ async function handler(req, res) {
     }
     const dlpCheck = applySearchDlpGuard(res, rawInputQuery);
     if (dlpCheck.blocked) return;
+    const searchUserLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
     const originalQuery = dlpCheck.text;
+    const groundedInputQuery = applyLocationToSearchQuery(originalQuery, searchUserLocation).query || originalQuery;
     const contextTurns = Array.isArray(req.body?.context) ? req.body.context : (Array.isArray(req.body?.turns) ? req.body.turns : []);
     const incomingThreadState = req.body?.threadState || req.body?.ledger || null;
     const requestedMode = normalizeSearchMode(req.body?.mode || req.body?.searchMode || '');
-    let resolvedQuery = originalQuery;
-    if (requestedMode !== 'rag' && contextTurns.length > 0 && needsContextualReformulation(originalQuery, contextTurns)) {
-        resolvedQuery = await reformulateQueryWithGroq(originalQuery, contextTurns, { timeoutMs: 250, threadState: incomingThreadState });
+    let resolvedQuery = groundedInputQuery;
+    if (requestedMode !== 'rag' && contextTurns.length > 0 && needsContextualReformulation(groundedInputQuery, contextTurns)) {
+        resolvedQuery = await reformulateQueryWithGroq(groundedInputQuery, contextTurns, { timeoutMs: 250, threadState: incomingThreadState });
     }
-    const rewrite = requestedMode === 'rag' ? { query: originalQuery } : buildSearchQueryRewrite(resolvedQuery, contextTurns, incomingThreadState);
-    const query = rewrite.query || resolvedQuery;
+    const rewrite = requestedMode === 'rag' ? { query: groundedInputQuery } : buildSearchQueryRewrite(resolvedQuery, contextTurns, incomingThreadState);
+    const query = applyLocationToSearchQuery(rewrite.query || resolvedQuery, searchUserLocation).query || rewrite.query || resolvedQuery;
     if (!query) {
         return res.status(400).json({
             success: false,
@@ -923,10 +929,11 @@ async function handler(req, res) {
                     answer: req.body?.answer !== false,
                     context: contextTurns,
                     timeZone: req.body?.timeZone,
-            skipCache: req.body?.skipCache === true,
-            forceLive: req.body?.forceLive === true,
+                    userLocation: searchUserLocation,
+                    skipCache: req.body?.skipCache === true,
+                    forceLive: req.body?.forceLive === true,
                     selectedModel: req.body?.selectedModel,
-            preferences: req.body?.preferences,
+                    preferences: req.body?.preferences,
                     timeoutMs: Math.min(Number(req.body?.timeoutMs) || RESEARCH_LIMITS.TOTAL_MS, RESEARCH_LIMITS.TOTAL_MS),
                     customGeminiKey: customGemini,
                     customGroqKey: customGroq,

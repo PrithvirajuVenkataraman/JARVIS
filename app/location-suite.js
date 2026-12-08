@@ -184,6 +184,11 @@ export function isCurrentLocationIntent(text) {
         return false;
     }
 
+    // A location used as the reference for another question is not a request for coordinates.
+    if (/\b(?:near|around|close\s+to|based\s+on|using|from|in|at|for)\s+(?:(?:my|our)\s+(?:(?:current|exact)\s+)?(?:location|position|coordinates?|area|city|town)|current\s+location|where\s+i(?:'m|\s+am))\b/i.test(t)) {
+        return false;
+    }
+
     // 4. Guard against 3rd-party entity inquiries (asking about other entities/places, not self)
     const isFirstPerson = /\b(?:i|we|me|us|my|our|mine|ours|here|this\s+place)\b/i.test(t);
     if (!isFirstPerson) {
