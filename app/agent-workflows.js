@@ -75,7 +75,7 @@ export function isMultimodalFollowup(text, grounding = null) {
     if (VISION_FOLLOWUP_PATTERN.test(raw) || ATTACH_FOLLOWUP_PATTERN.test(raw)) return true;
 
     const kind = String(grounding?.kind || '').toLowerCase();
-    if (kind !== 'attachment' && kind !== 'vision') return false;
+    if (kind !== 'attachment' && kind !== 'vision' && kind !== 'image' && !grounding?.hasImages) return false;
 
     if (DOC_REFERENCE_PATTERN.test(raw)) return true;
     if (/\b(?:above|previous|earlier|same)\b/i.test(raw) && DOC_IMPROVE_PATTERN.test(raw)) return true;
@@ -98,27 +98,33 @@ export function classifyMultimodalFollowup(text) {
 }
 
 export function buildMultimodalFollowupPrompt(text, grounding) {
-    const kind = String(grounding?.kind || 'multimodal');
+    const kind = String(grounding?.kind || 'multimodal').toLowerCase();
     const documentText = String(grounding?.selectedText || '').trim().slice(0, 500000);
     const priorNote = String(grounding?.summary || grounding?.sourceAnswer || '').trim().slice(0, 1800);
     const action = classifyMultimodalFollowup(text);
-    const isAttachment = kind === 'attachment';
+    const isImageContext = kind === 'image' || kind === 'vision' || grounding?.hasImages === true;
+    const isAttachment = kind === 'attachment' && !isImageContext;
+    const hasDistinctDocText = Boolean(documentText && documentText !== priorNote);
     return {
         action,
         prompt: [
-            isAttachment
-                ? 'Continue from the previously attached document. Use that document as the primary source of truth.'
-                : `Continue from the previous ${kind} context.`,
-            documentText
-                ? `${isAttachment ? 'Attached document content' : 'Grounded context'}:\n${documentText}`
+            isImageContext
+                ? 'Continue from the image already shared in this conversation. Resolve pronouns like "it" or "this photo" directly to that image; never ask the user to upload or provide the image again.'
+                : isAttachment
+                    ? 'Continue from the previously attached document. Use that document as the primary source of truth.'
+                    : `Continue from the previous ${kind} context.`,
+            hasDistinctDocText
+                ? `${isImageContext ? 'Extracted image text' : (isAttachment ? 'Attached document content' : 'Grounded context')}:\n${documentText}`
                 : '',
-            priorNote && priorNote !== documentText
-                ? `Previous assistant note:\n${priorNote}`
+            priorNote
+                ? `${isImageContext ? 'Previous visual description' : (isAttachment && !hasDistinctDocText ? 'Attached document content' : 'Previous assistant note')}:\n${priorNote}`
                 : '',
             `User follow-up: ${String(text || '').trim()}`,
-            isAttachment
-                ? 'Answer specifically about this document. Do not give generic resume/document advice that ignores the provided content. Cite concrete details from the document when relevant.'
-                : 'Answer using the grounded context first. If the context is insufficient, say what is missing.'
+            isImageContext
+                ? 'Respond in context of that image. If the request asks to edit, enhance, retouch, crop, or generate a modified image, clearly state that JARVIS can inspect images but cannot directly edit or generate modified images, and offer relevant visual observations if useful without trailing offers.'
+                : isAttachment
+                    ? 'Answer specifically about this document. Do not give generic resume/document advice that ignores the provided content. Cite concrete details from the document when relevant.'
+                    : 'Answer using the grounded context first. If the context is insufficient, say what is missing.'
         ].filter(Boolean).join('\n\n')
     };
 }

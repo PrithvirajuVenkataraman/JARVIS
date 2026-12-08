@@ -132,3 +132,30 @@ test('temporary capability failures preserve tools and drafts and recover on rec
     await request;
     await expect.poll(() => page.evaluate(() => window.JarvisCapabilities.isAvailable('images'))).toBe(true);
 });
+
+test('image follow-ups keep the shared photo attached and preserve honest edit boundaries', async ({ page }) => {
+    const requests = [];
+    await page.route('**/api/chat-groq', route => {
+        const body = route.request().postDataJSON();
+        if (!body?.stream) return route.fulfill({ json: { success: true, response: 'Outdoor photo' } });
+        requests.push(body);
+        const text = requests.length === 1
+            ? 'Two people are standing in a covered outdoor space wearing t-shirts.'
+            : 'I can inspect that photo we discussed, though JARVIS cannot directly edit or enhance image pixels.';
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: delta\ndata: ${JSON.stringify({ text })}\n\nevent: done\ndata: ${JSON.stringify({ success: true, response: text, modelUsed: 'gemini-3.5-flash-lite', provider: 'gemini' })}\n\n` });
+    });
+    await page.locator('#composer-file-input').setInputFiles({ name: 'outdoor-photo.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+    await page.locator('#send-message-btn').click();
+    await expect(page.locator('.assistant-message-text').last()).toContainText('covered outdoor space');
+
+    const input = page.locator('#text-input');
+    await input.fill('Can you enhance it?');
+    await input.press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('cannot directly edit or enhance image pixels');
+
+    expect(requests).toHaveLength(2);
+    expect(requests[1].routingMessage).toBe('Can you enhance it?');
+    expect(Array.isArray(requests[1].images) && requests[1].images.length).toBe(1);
+    expect(requests[1].grounding?.hasImages).toBe(true);
+    expect(requests[1].message).not.toMatch(/previously attached document/i);
+});

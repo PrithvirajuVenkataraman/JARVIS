@@ -5341,7 +5341,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 if (direct && Array.isArray(direct)) {
                     return direct;
                 }
-                if (requestOptions?.skipSessionImages === true || requestOptions?.grounding?.kind === 'attachment') {
+                if (requestOptions?.skipSessionImages === true || (requestOptions?.grounding?.kind === 'attachment' && requestOptions?.grounding?.hasImages !== true)) {
                     return undefined;
                 }
                 const activeSession = window.JarvisAttachments?.getActiveSessionImages?.();
@@ -12541,6 +12541,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (!summary && !documentText) return;
             lastMultimodalGrounding = {
                 kind,
+                hasImages: Boolean(payload.hasImages || kind === 'image' || kind === 'vision'),
                 summary: summary.slice(0, summaryLimit),
                 selectedText: (documentText || summary).slice(0, documentLimit),
                 sourceAnswer: String(payload.sourceAnswer || summary).slice(0, summaryLimit),
@@ -12678,12 +12679,19 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 saveToHistory(userText, reply);
                 return true;
             }
+            const groundingHasImages = Boolean(grounding.hasImages || grounding.kind === 'image' || grounding.kind === 'vision');
+            const resolvedGroundingKind = grounding.kind === 'attachment' ? 'attachment' : (groundingHasImages ? grounding.kind : 'selection');
+            const sessionImages = groundingHasImages ? (window.JarvisAttachments?.getActiveSessionImages?.() || []) : [];
             if (follow.action === 'verify') {
                 showThinkingIndicator('Verifying...');
                 const result = await askGeminiAI(groundedFollowPrompt, {
                     intent: 'selection_custom',
+                    routingMessage: userText,
+                    displayUserMessage: userText,
+                    images: sessionImages.length ? sessionImages : undefined,
                     grounding: {
-                        kind: grounding.kind === 'attachment' ? 'attachment' : 'selection',
+                        kind: resolvedGroundingKind,
+                        hasImages: groundingHasImages,
                         selectedText: grounding.selectedText,
                         sourceAnswer: grounding.sourceAnswer || grounding.summary,
                         originalRequest: userText,
@@ -12700,17 +12708,21 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 });
                 return true;
             }
-            showThinkingIndicator(grounding.kind === 'attachment' ? 'Using the attached document...' : 'Continuing from context...');
+            showThinkingIndicator(groundingHasImages ? 'Checking the image context...' : (grounding.kind === 'attachment' ? 'Using the attached document...' : 'Continuing from context...'));
             const result = await askGeminiAI(groundedFollowPrompt, {
                 intent: 'selection_custom',
+                routingMessage: userText,
+                displayUserMessage: userText,
+                images: sessionImages.length ? sessionImages : undefined,
                 grounding: {
-                    kind: grounding.kind === 'attachment' ? 'attachment' : 'selection',
+                    kind: resolvedGroundingKind,
+                    hasImages: groundingHasImages,
                     selectedText: grounding.selectedText,
                     sourceAnswer: grounding.selectedText || grounding.sourceAnswer || grounding.summary,
                     originalRequest: userText,
                     customInstruction: [
                         groundedFollowPrompt,
-                        grounding.kind === 'attachment'
+                        grounding.kind === 'attachment' && !groundingHasImages
                             ? 'This is a follow-up about the attached document already provided. Answer specifically from that document. Do not give generic advice that ignores it.'
                             : ''
                     ].filter(Boolean).join('\n')
@@ -12723,6 +12735,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (answer) {
                 rememberMultimodalGrounding({
                     kind: grounding.kind,
+                    hasImages: groundingHasImages,
                     summary: answer,
                     selectedText: grounding.selectedText,
                     sourceAnswer: answer
@@ -14967,12 +14980,14 @@ async function sendTextInput(submission = {}) {
                                 existingAssistantMessageId: result?.assistantMessageId || null,
                                 sources: liveSearchSources.length > 0 ? liveSearchSources : null
                             });
+                            const hasDocText = Boolean(String(attachmentContext?.grounding?.selectedText || attachmentContext?.combinedText || '').trim());
                             rememberMultimodalGrounding({
-                                kind: 'attachment',
+                                kind: hasImageAttachments && !hasDocText ? 'image' : 'attachment',
+                                hasImages: Boolean(hasImageAttachments),
                                 summary: answer,
                                 selectedText: attachmentContext?.grounding?.selectedText ||
                                     attachmentContext?.combinedText ||
-                                    answer,
+                                    (hasImageAttachments ? '' : answer),
                                 sourceAnswer: answer
                             });
                         } else {

@@ -73,3 +73,37 @@ test('JSON and streaming opinion follow-ups receive their real context, voice an
         for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
     }
 });
+
+test('image capability boundaries and follow-up continuity prevent false edit offers and image loss', async () => {
+    const { validateRoutingDecision } = await import('../api/_lib/llm-router.js');
+    const { isMultimodalFollowup, buildMultimodalFollowupPrompt } = await import('../app/agent-workflows.js');
+
+    for (const intent of ['chat', 'fast_simple']) {
+        const prompt = chat.buildServerSystemPrompt({}, intent);
+        assert.match(prompt, /cannot (?:generate, )?edit|never offer edits/i);
+        assert.match(prompt, /end cleanly/i);
+        assert.ok(prompt.length < (intent === 'fast_simple' ? 800 : 4600));
+    }
+
+    const visionMsg = chat.buildGroundedUserMessage('Analyze the attached file (photo.png).', 'selection_custom', { kind: 'attachment' }, [{ name: 'photo.png', mimeType: 'image/png', base64: 'a'.repeat(80) }]);
+    assert.match(visionMsg, /cannot directly edit or generate modified images/i);
+    assert.match(visionMsg, /without asking trailing follow-up questions or offering unsupported image edits/i);
+    assert.doesNotMatch(visionMsg, /proactively suggest 2-3 logical next steps/i);
+
+    assert.equal(isMultimodalFollowup('Can you enhance it?', { kind: 'image', hasImages: true, summary: 'Two people standing outdoors.' }), true);
+    const follow = buildMultimodalFollowupPrompt('Can you enhance it?', { kind: 'image', hasImages: true, summary: 'Two people standing outdoors.', selectedText: 'Two people standing outdoors.' });
+    assert.doesNotMatch(follow.prompt, /previously attached document/i);
+    assert.match(follow.prompt, /Previous visual description:/);
+    assert.match(follow.prompt, /never ask the user to upload or provide the image again/i);
+
+    const coerced = validateRoutingDecision({
+        intent: 'image_edit',
+        strategy: 'clarify',
+        clarification: 'Please provide the image you want enhanced.',
+        standaloneQuery: 'enhance it'
+    }, 'Can you enhance it?', {
+        images: [{ name: 'photo.png', mimeType: 'image/png', base64: 'a'.repeat(80) }]
+    });
+    assert.equal(coerced.valid, true);
+    assert.equal(coerced.decision.strategy, 'vision_qa');
+});
