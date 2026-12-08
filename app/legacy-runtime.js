@@ -11742,7 +11742,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }
             if (key === 'pauseSensitivity') {
                 next.pauseSensitivity = (value === 'fast' || value === 'patient') ? value : 'balanced';
-                const ms = next.pauseSensitivity === 'fast' ? 600 : (next.pauseSensitivity === 'patient' ? 1200 : 800);
+                const ms = next.pauseSensitivity === 'fast' ? 380 : (next.pauseSensitivity === 'patient' ? 950 : 500);
                 window.JarvisSpeechInput?.setConverseVadConfig?.({ endOfSpeechSilenceMs: ms });
             }
             if (key === 'soundEffects') {
