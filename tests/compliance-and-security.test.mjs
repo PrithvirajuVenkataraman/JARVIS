@@ -1081,7 +1081,7 @@ console.log('\n--- Section 4: Frontend UI Markup & Client Architecture ---');
     // BYOK row in Section 0
     assert.ok(indexHtml.includes('id="settings-row-byok"'), 'index.html must contain #settings-row-byok');
     assert.ok(indexHtml.includes('id="byok-status-badge"'), 'index.html must contain #byok-status-badge');
-    assert.ok(indexHtml.includes('API Keys (BYOK)'), 'index.html must display BYOK title');
+    assert.ok(indexHtml.includes('Personal API Keys'), 'index.html must display Personal API Keys title');
 
     // BYOK Sub-view panel
     assert.ok(indexHtml.includes('id="settings-view-byok"'), 'index.html must contain #settings-view-byok panel');

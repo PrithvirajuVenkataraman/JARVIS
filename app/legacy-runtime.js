@@ -6153,24 +6153,51 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
 
         // Jump-to-latest behavior is managed by the unified chat scroll-lock module below.
 
+        function resolveEffectiveDarkMode(mode) {
+            if (mode === 'light') return false;
+            if (mode === 'system') {
+                return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+                    ? window.matchMedia('(prefers-color-scheme: dark)').matches
+                    : true;
+            }
+            return true;
+        }
+
         function getAppTheme() {
+            try {
+                const stored = localStorage.getItem('jarvis_theme_mode');
+                if (stored === 'light' || stored === 'dark' || stored === 'system') return stored;
+            } catch (_) {}
             return 'dark';
         }
 
-        function setAppTheme(_theme) {
-            darkMode = true;
+        function setAppTheme(theme = 'dark') {
+            const normalized = (theme === 'light' || theme === 'system') ? theme : 'dark';
+            const isDark = resolveEffectiveDarkMode(normalized);
+            darkMode = isDark;
             const body = document.body;
-            body.classList.add('dark');
-            body.classList.remove('light');
+            if (body) {
+                body.classList.toggle('dark', isDark);
+                body.classList.toggle('light', !isDark);
+            }
+            if (document.documentElement) {
+                document.documentElement.classList.toggle('dark', isDark);
+                document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+            }
             try {
-                localStorage.setItem('jarvis_theme_mode', 'dark');
+                localStorage.setItem('jarvis_theme_mode', normalized);
             } catch (_) {}
+            const themeSelect = document.getElementById('settings-theme-select');
+            if (themeSelect && themeSelect.value !== normalized) {
+                themeSelect.value = normalized;
+            }
             updateComposerPlaceholder();
             globalThis.syncVttUiState?.();
         }
 
         function toggleAppTheme() {
-            setAppTheme('dark');
+            const current = getAppTheme();
+            setAppTheme(current === 'light' ? 'dark' : 'light');
         }
 
         function enforceDarkMode() {
@@ -6178,12 +6205,23 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         }
 
         function enforceLightMode() {
-            setAppTheme('dark');
+            setAppTheme('light');
         }
 
         function initAppTheme() {
-            setAppTheme('dark');
+            setAppTheme(getAppTheme());
+            if (!window.__jarvisThemeMediaBound && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+                window.__jarvisThemeMediaBound = true;
+                try {
+                    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+                    mq.addEventListener?.('change', () => {
+                        if (getAppTheme() === 'system') setAppTheme('system');
+                    });
+                } catch (_) {}
+            }
         }
+        window.getAppTheme = getAppTheme;
+        window.setAppTheme = setAppTheme;
 
         function toggleHeaderModelDropdown() {}
         function selectModelFromHeader(modelKey) {
@@ -6628,7 +6666,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 barEl.style.width = `${widthPct}%`;
             }
             if (persistEl) {
-                persistEl.textContent = health.persisted ? 'Persistent (Protected)' : 'Best-Effort';
+                persistEl.textContent = health.persisted ? 'Protected' : 'Standard';
                 persistEl.className = health.persisted
                     ? 'text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium'
                     : 'text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium';
@@ -6640,11 +6678,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const memCount = window.JarvisUnifiedMemory?.unifiedMemoryStore?.getAll?.().length || 0;
                 const ruleCount = window.JarvisSelfImprovingMemory?.getAllPreferences?.().length || 0;
                 const quotaLine = health.estimateSupported
-                    ? `Origin Storage: <strong>${formatStorageBytes(health.usageBytes)}</strong> / ${formatStorageBytes(health.quotaBytes)} (${health.percentUsed}%)`
-                    : `Local Hot-Cache: <strong>${formatStorageBytes(health.localStorageBytes)}</strong> / 5.00 MB (${health.localStoragePercent}%)`;
+                    ? `Device Storage Used: <strong>${formatStorageBytes(health.usageBytes)}</strong> / ${formatStorageBytes(health.quotaBytes)} (${health.percentUsed}%)`
+                    : `Browser Storage Used: <strong>${formatStorageBytes(health.localStorageBytes)}</strong> / 5.00 MB (${health.localStoragePercent}%)`;
                 statsEl.innerHTML = [
                     `<div>${quotaLine}</div>`,
-                    `<div>IndexedDB Durable Chats: <strong>${Math.max(health.durableSessionCount, getVisibleChatSessions().length)}</strong> &middot; Hot-Cache Keys: <strong>${health.localStorageKeys}</strong> &middot; Memories: <strong>${memCount}</strong> &middot; Learned Rules: <strong>${ruleCount}</strong></div>`
+                    `<div>Saved Chats: <strong>${Math.max(health.durableSessionCount, getVisibleChatSessions().length)}</strong> &middot; Saved Settings: <strong>${health.localStorageKeys}</strong> &middot; Memories: <strong>${memCount}</strong> &middot; Learned Preferences: <strong>${ruleCount}</strong></div>`
                 ].join('');
             }
         }
@@ -6864,11 +6902,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const isEnforced = policyMode === 'enforced';
 
             if (badgeEl) {
-                badgeEl.textContent = isEnforced ? 'Enforced by organization' : 'Personal (User-controlled)';
+                badgeEl.textContent = isEnforced ? 'Managed by organization' : 'Personal';
                 badgeEl.className = isEnforced ? 'compliance-badge enforced' : 'compliance-badge personal';
             }
             if (statusPill) {
-                statusPill.textContent = isEnforced ? 'Enforced Policy' : 'DLP Active';
+                statusPill.textContent = isEnforced ? 'Managed' : 'Protection On';
             }
 
             if (piiToggle) {
@@ -6886,9 +6924,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             if (telemetryStatusEl) {
                 if (complianceInfo.exporterConfigured) {
-                    telemetryStatusEl.innerHTML = '<span class="compliance-status-dot green"></span> <span>OTel / Langfuse Exporter: Configured</span>';
+                    telemetryStatusEl.innerHTML = '<span class="compliance-status-dot green"></span> <span>Diagnostics sharing: Connected</span>';
                 } else {
-                    telemetryStatusEl.innerHTML = '<span class="compliance-status-dot neutral"></span> <span>OTel / Langfuse Exporter: Not configured</span>';
+                    telemetryStatusEl.innerHTML = '<span class="compliance-status-dot neutral"></span> <span>Diagnostics sharing: Off (Private to your device)</span>';
                 }
             }
 
@@ -6897,7 +6935,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     ? window.JarvisObservability.getRecentAuditEvents(10)
                     : [];
                 if (!events.length) {
-                    auditListEl.innerHTML = '<div class="compliance-audit-empty text-center text-xs text-neutral-400 py-4">No recent DLP or feedback events recorded in this session.</div>';
+                    auditListEl.innerHTML = '<div class="compliance-audit-empty text-center text-xs text-neutral-400 py-4">No recent privacy checks or feedback recorded in this visit.</div>';
                 } else {
                     auditListEl.innerHTML = events.map(ev => {
                         const timeStr = ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString() : '';
@@ -7100,13 +7138,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!tierBadge) return;
             const hasSealed = Boolean(localStorage.getItem('jarvis_byok_groq_sealed') || localStorage.getItem('jarvis_byok_gemini_sealed'));
             if (hasSealed) {
-                tierBadge.textContent = 'BYOK Active (Asymmetric Sealed Box)';
+                tierBadge.textContent = 'Personal Keys Active (Encrypted)';
                 tierBadge.className = 'compliance-badge personal';
             } else if (hasCustomKeys) {
-                tierBadge.textContent = 'BYOK Active (Legacy Plaintext)';
+                tierBadge.textContent = 'Personal Keys Active';
                 tierBadge.className = 'compliance-badge personal';
             } else {
-                tierBadge.textContent = 'Platform Default Keys';
+                tierBadge.textContent = 'Built-in Shared Limits';
                 tierBadge.className = 'compliance-badge enforced';
             }
         }
@@ -7137,7 +7175,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             if (showNotification && typeof showTemporaryMessage === 'function') {
                 if (groqVal || geminiVal) {
-                    showTemporaryMessage('API key encrypted with RSA-OAEP and sealed successfully.');
+                    showTemporaryMessage('Personal API key encrypted and saved on this device.');
                 } else {
                     showTemporaryMessage('Credentials updated.');
                 }
@@ -7165,7 +7203,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             loadByokSettings();
 
             if (typeof showTemporaryMessage === 'function') {
-                showTemporaryMessage('API keys reset to platform defaults.');
+                showTemporaryMessage('Personal keys removed. Switched back to built-in access.');
             }
         }
 
@@ -7183,7 +7221,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 localStorage.getItem('gemini_api_key')
             );
             const hasByok = hasSealed || hasLegacy;
-            badgeEl.textContent = hasSealed ? 'Sealed Active' : (hasLegacy ? 'Custom Active' : 'Platform');
+            badgeEl.textContent = (hasSealed || hasLegacy) ? 'Using custom key' : 'Built-in';
             badgeEl.classList.toggle('configured', hasByok);
         }
 
@@ -9713,7 +9751,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 utterance.lang = lang;
                 const voice = typeof getBestVoiceForLanguage === 'function' ? getBestVoiceForLanguage(lang) : null;
                 if (voice) utterance.voice = voice;
-                utterance.rate = 1.0;
+                utterance.rate = getVoicePreferences().rate || 1.0;
                 utterance.pitch = 1.0;
 
                 let watchdog = setTimeout(() => {
@@ -11702,6 +11740,107 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 .replace(/\[Metro\]/g, '\u{1F687}');
         }
 
+        const VOICE_PREFS_KEY = 'jarvis_voice_prefs_v1';
+        function getVoicePreferences() {
+            const defaults = { voiceURI: '', rate: 1.0, pauseSensitivity: 'balanced', soundEffects: true };
+            try {
+                const raw = localStorage.getItem(VOICE_PREFS_KEY);
+                if (!raw) return defaults;
+                const parsed = JSON.parse(raw);
+                const rate = Number(parsed?.rate);
+                const pause = (parsed?.pauseSensitivity === 'fast' || parsed?.pauseSensitivity === 'patient') ? parsed.pauseSensitivity : 'balanced';
+                return {
+                    voiceURI: typeof parsed?.voiceURI === 'string' ? parsed.voiceURI : '',
+                    rate: Number.isFinite(rate) && rate >= 0.7 && rate <= 1.6 ? rate : 1.0,
+                    pauseSensitivity: pause,
+                    soundEffects: parsed?.soundEffects !== false
+                };
+            } catch {
+                return defaults;
+            }
+        }
+
+        function setVoicePreference(key, value) {
+            const next = { ...getVoicePreferences() };
+            if (key === 'voiceURI') next.voiceURI = String(value || '');
+            if (key === 'rate') {
+                const n = Number(value);
+                next.rate = Number.isFinite(n) && n >= 0.7 && n <= 1.6 ? n : 1.0;
+            }
+            if (key === 'pauseSensitivity') {
+                next.pauseSensitivity = (value === 'fast' || value === 'patient') ? value : 'balanced';
+                const ms = next.pauseSensitivity === 'fast' ? 600 : (next.pauseSensitivity === 'patient' ? 1200 : 800);
+                window.JarvisSpeechInput?.setConverseVadConfig?.({ endOfSpeechSilenceMs: ms });
+            }
+            if (key === 'soundEffects') {
+                next.soundEffects = Boolean(value);
+            }
+            try {
+                localStorage.setItem(VOICE_PREFS_KEY, JSON.stringify(next));
+            } catch (_) {}
+            return next;
+        }
+
+        function previewSelectedVoice() {
+            if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+                showTemporaryMessage?.('Voice preview is not supported in this browser.');
+                return;
+            }
+            try { window.speechSynthesis.cancel(); } catch (_) {}
+            const prefs = getVoicePreferences();
+            const sample = new SpeechSynthesisUtterance('Hello, I am JARVIS. Ready to help.');
+            sample.lang = 'en-US';
+            sample.rate = prefs.rate;
+            const voice = typeof getBestVoiceForLanguage === 'function' ? getBestVoiceForLanguage('en-US') : null;
+            if (voice) sample.voice = voice;
+            try { window.speechSynthesis.speak(sample); } catch (_) {}
+        }
+
+        function populateSettingsVoiceSelect() {
+            const select = document.getElementById('settings-voice-select');
+            if (!select) return;
+            const prefs = getVoicePreferences();
+            const voices = refreshAvailableVoices();
+            const englishVoices = voices.filter(v => /^en/i.test(String(v.lang || '')));
+            const list = (englishVoices.length ? englishVoices : voices).slice(0, 40);
+            const currentVal = prefs.voiceURI || '';
+            select.innerHTML = [
+                '<option value="">Auto (Recommended)</option>',
+                ...list.map(v => {
+                    const uri = escapeHtml(String(v.voiceURI || v.name || ''));
+                    const label = escapeHtml(`${v.name} (${v.lang})`);
+                    return `<option value="${uri}" ${currentVal === String(v.voiceURI || v.name || '') ? 'selected' : ''}>${label}</option>`;
+                })
+            ].join('');
+            select.value = currentVal;
+        }
+
+        function playVoiceCue(kind = 'start') {
+            try {
+                if (getVoicePreferences().soundEffects === false) return;
+                const Ctx = window.AudioContext || window.webkitAudioContext;
+                if (!Ctx) return;
+                const ctx = new Ctx();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(kind === 'stop' ? 440 : 587.33, ctx.currentTime);
+                gain.gain.setValueAtTime(0.04, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + 0.1);
+                osc.onended = () => { try { ctx.close?.(); } catch (_) {} };
+            } catch (_) {}
+        }
+
+        window.getVoicePreferences = getVoicePreferences;
+        window.setVoicePreference = setVoicePreference;
+        window.previewSelectedVoice = previewSelectedVoice;
+        window.populateSettingsVoiceSelect = populateSettingsVoiceSelect;
+        window.playVoiceCue = playVoiceCue;
+
         let cachedVoicesList = [];
         function refreshAvailableVoices() {
             if (!('speechSynthesis' in window)) return [];
@@ -11716,7 +11855,10 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
 
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
             refreshAvailableVoices();
-            window.speechSynthesis.onvoiceschanged = refreshAvailableVoices;
+            window.speechSynthesis.onvoiceschanged = () => {
+                refreshAvailableVoices();
+                populateSettingsVoiceSelect();
+            };
         }
 
         function sanitizeTextForConverseSpeech(text, isFull = false) {
@@ -11825,6 +11967,12 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const voices = refreshAvailableVoices();
             if (!voices.length) return null;
 
+            const preferredUri = getVoicePreferences().voiceURI;
+            if (preferredUri) {
+                const chosen = voices.find(v => String(v.voiceURI || v.name || '') === preferredUri);
+                if (chosen) return chosen;
+            }
+
             const normalized = String(lang || 'en-US').toLowerCase().replace('_', '-');
             const prefix = normalized.split('-')[0];
 
@@ -11857,7 +12005,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const question = /\?$/.test(text);
             const emphasis = /!$/.test(text) || /\b(important|key|remember|careful|exactly)\b/i.test(text);
             const finalSegment = index >= total - 1;
-            utterance.rate = question ? 1.02 : (emphasis ? 0.96 : 0.98);
+            const userRate = getVoicePreferences().rate || 1.0;
+            utterance.rate = Math.min(1.8, Math.max(0.65, userRate * (question ? 1.02 : (emphasis ? 0.96 : 0.98))));
             utterance.pitch = question ? 1.06 : (emphasis ? 1.03 : (finalSegment ? 0.98 : 1.00));
             utterance.volume = 1;
 
@@ -11872,6 +12021,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             return utterance;
         }
 
+        let prevConverseCueState = 'idle';
         const converseStateTracker = globalThis.JarvisConverseState?.createConverseStateTracker
             ? globalThis.JarvisConverseState.createConverseStateTracker('listening')
             : null;
@@ -12073,6 +12223,9 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             if (input && !input.value) {
                 updateComposerPlaceholder();
             }
+            if (snapshot.state === 'listening' && prevConverseCueState === 'idle') playVoiceCue?.('start');
+            else if (snapshot.state === 'ended' && prevConverseCueState !== 'idle') playVoiceCue?.('stop');
+            prevConverseCueState = (snapshot.state === 'ended' || snapshot.state === 'idle') ? 'idle' : snapshot.state;
             updateLiveConverseOverlay(snapshot.state);
             toggleSendButton();
             logLatencyTrace('converse_state', { state: snapshot.state, reason: snapshot.reason });
@@ -22873,9 +23026,9 @@ function promptClearAllDataConfirmation() {
     const memoryCount = Object.keys(memoryStore || {}).filter(key => key !== 'name').length;
     const historyCount = Array.isArray(conversationHistory) ? conversationHistory.length : 0;
     showCustomConfirmDialog({
-        title: 'Delete all local chat history and saved data?',
-        message: 'This will permanently remove your stored conversations, learned memory items, and locally cached sessions from this browser. This action cannot be undone.',
-        confirmText: 'Delete All Data',
+        title: 'Remove all saved chats and device data?',
+        message: 'This permanently deletes your chat history, saved memories, and preferences from this browser. This cannot be undone.',
+        confirmText: 'Remove Saved Data',
         cancelText: 'Cancel',
         isDestructive: true,
         stats: [
@@ -30139,7 +30292,8 @@ function handleChatSessionMenuAction(action) {
     closeChatSessionMenu();
 }
 
-function exportCurrentChat() {
+function exportCurrentChat(format = 'markdown') {
+    const normalizedFormat = String(format || 'markdown').toLowerCase();
     const session = (typeof getActiveChatSession === 'function' ? getActiveChatSession() : null) || {
         title: 'JARVIS Conversation',
         messages: []
@@ -30158,34 +30312,71 @@ function exportCurrentChat() {
         return;
     }
 
-    let fileContent = '';
-    let mimeType = 'text/markdown;charset=utf-8';
-    let fileExtension = 'md';
+    const safeTitle = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'chat';
+    const exporter = globalThis.JarvisDocumentExporter;
 
+    const buildTranscriptHtml = () => messages.map(msg => {
+        const speakerLabel = msg.role === 'user' ? 'You' : 'JARVIS';
+        const rawText = String(msg.text || '').trim();
+        const bodyHtml = typeof formatMarkdownMessage === 'function'
+            ? formatMarkdownMessage(rawText)
+            : `<p>${escapeHtml(rawText).replace(/\n/g, '<br>')}</p>`;
+        return `<div style="margin-bottom:18px;padding-bottom:14px;border-bottom:1px solid #e2e8f0;"><div style="font-weight:700;font-size:10.5pt;color:#475569;margin-bottom:6px;">${speakerLabel}</div><div>${bodyHtml}</div></div>`;
+    }).join('\n');
 
-        const mdLines = [
-            `# ${title}`,
-            `*Exported from JARVIS on ${new Date().toLocaleString()}*`,
-            '',
-            '---',
+    if (normalizedFormat === 'pdf' && exporter?.generatePdfHtml && exporter?.openPrintDialog) {
+        const htmlDoc = exporter.generatePdfHtml(title, '', buildTranscriptHtml(), { model: 'JARVIS' });
+        exporter.openPrintDialog(title, htmlDoc);
+        showTemporaryMessage('Print dialog opened — choose "Save as PDF".');
+        return;
+    }
+
+    if ((normalizedFormat === 'docx' || normalizedFormat === 'doc' || normalizedFormat === 'word') && exporter?.generateWordDoc) {
+        const wordDoc = exporter.generateWordDoc(title, '', buildTranscriptHtml(), { model: 'JARVIS' });
+        const filename = `jarvis-${safeTitle}-${dateStr}.doc`;
+        triggerBlobDownload(new Blob([wordDoc], { type: 'application/msword;charset=utf-8' }), filename);
+        showTemporaryMessage('Conversation exported as Word document.');
+        return;
+    }
+
+    if (normalizedFormat === 'txt' || normalizedFormat === 'text') {
+        const txtLines = [
+            title,
+            `Exported on ${new Date().toLocaleString()}`,
+            '========================================',
             ''
         ];
         for (const msg of messages) {
-            const speaker = msg.role === 'user' ? '### 👤 You' : '### 🤖 JARVIS';
-            mdLines.push(speaker);
-            mdLines.push('');
-            mdLines.push(String(msg.text || '').trim());
-            mdLines.push('');
-            mdLines.push('---');
-            mdLines.push('');
+            const speaker = msg.role === 'user' ? 'You:' : 'JARVIS:';
+            txtLines.push(speaker);
+            txtLines.push(String(msg.text || '').trim());
+            txtLines.push('');
         }
-        fileContent = mdLines.join('\n').trim();
+        const filename = `jarvis-${safeTitle}-${dateStr}.txt`;
+        triggerBlobDownload(new Blob([txtLines.join('\n').trim()], { type: 'text/plain;charset=utf-8' }), filename);
+        showTemporaryMessage('Conversation exported as TXT');
+        return;
+    }
 
-    const safeTitle = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'chat';
-    const filename = `jarvis-${safeTitle}-${dateStr}.${fileExtension}`;
-    const blob = new Blob([fileContent], { type: mimeType });
-    triggerBlobDownload(blob, filename);
-    showTemporaryMessage(`Conversation exported as ${fileExtension.toUpperCase()}`);
+    const mdLines = [
+        `# ${title}`,
+        `*Exported from JARVIS on ${new Date().toLocaleString()}*`,
+        '',
+        '---',
+        ''
+    ];
+    for (const msg of messages) {
+        const speaker = msg.role === 'user' ? '### You' : '### JARVIS';
+        mdLines.push(speaker);
+        mdLines.push('');
+        mdLines.push(String(msg.text || '').trim());
+        mdLines.push('');
+        mdLines.push('---');
+        mdLines.push('');
+    }
+    const filename = `jarvis-${safeTitle}-${dateStr}.md`;
+    triggerBlobDownload(new Blob([mdLines.join('\n').trim()], { type: 'text/markdown;charset=utf-8' }), filename);
+    showTemporaryMessage('Conversation exported as MD');
 }
 
 

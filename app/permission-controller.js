@@ -90,7 +90,7 @@ export async function requestPermissions({ nav = navigator, onState = () => {}, 
         onState(name, 'waiting');
         try {
             if (name === 'geolocation') {
-                await new Promise((resolve, reject) => nav.geolocation.getCurrentPosition(resolve, reject, { timeout: 8000, maximumAge: 30000 }));
+                await new Promise((resolve, reject) => nav.geolocation.getCurrentPosition(resolve, reject, { timeout: 15000, maximumAge: 30000 }));
             } else {
                 const stream = await nav.mediaDevices.getUserMedia(name === 'microphone' ? { audio: true } : { video: true });
                 // Also release a stream that resolves after the setup was dismissed.
@@ -115,8 +115,9 @@ export async function requestPermissions({ nav = navigator, onState = () => {}, 
     return states;
 }
 
-function remember() { try { localStorage.setItem(SEEN_KEY, 'true'); } catch { /* Setup remains optional. */ } }
-export function close() { generation++; remember(); document.getElementById('startup-permissions-modal')?.remove(); }
+function remember(value = 'true') { try { localStorage.setItem(SEEN_KEY, value); } catch { /* Setup remains optional. */ } }
+export function close() { generation++; remember('true'); document.getElementById('startup-permissions-modal')?.remove(); }
+export function closeAfterEnable() { generation++; remember('enabled'); document.getElementById('startup-permissions-modal')?.remove(); }
 
 export async function show() {
     if (document.getElementById('startup-permissions-modal')) return;
@@ -168,12 +169,12 @@ export async function show() {
         button.disabled = true; button.textContent = 'Waiting for your browser…';
         const results = await requestPermissions({ onState: update, active: () => generation === id, allowed: selected, initialStates: states });
         if (generation !== id) return;
-        remember();
+        remember('enabled');
         const enabledNames = names.filter(name => selected[name]);
         modal.querySelector('.permission-result').textContent = enabledNames.length > 0 && enabledNames.every(name => results[name] === 'granted')
             ? 'Permissions enabled.'
             : 'Setup complete. Features follow your selected permissions and browser settings.';
-        button.textContent = 'Done'; button.disabled = false; button.onclick = close;
+        button.textContent = 'Done'; button.disabled = false; button.onclick = closeAfterEnable;
         modal.querySelector('.permission-later').hidden = true;
     };
     document.body.append(modal); modal.querySelector('.permission-enable').focus();
@@ -183,11 +184,12 @@ export function install() {
     if (installed) return;
     installed = true;
     window.addEventListener('pagehide', () => { generation++; document.getElementById('startup-permissions-modal')?.remove(); });
-    let seen = false; try { seen = localStorage.getItem(SEEN_KEY) === 'true'; } catch { /* session only */ }
-    if (!seen) {
+    let seen = ''; try { seen = localStorage.getItem(SEEN_KEY) || ''; } catch { /* session only */ }
+    if (seen !== 'true') {
         queueMicrotask(async () => {
             const states = await permissionStates();
-            if (names.every(name => states[name] === 'granted')) remember();
+            const coreGranted = ['geolocation', 'microphone'].every(name => states[name] === 'granted' || states[name] === 'unavailable');
+            if (coreGranted) remember(seen === 'enabled' ? 'enabled' : 'true');
             else if (!document.querySelector('[role="dialog"]:not([aria-hidden="true"])')) void show();
         });
     }

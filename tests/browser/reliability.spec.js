@@ -339,6 +339,49 @@ test('first-visit setup asks for no hardware access before its primary action an
     await fresh.close();
 });
 
+test('re-opening after enabling permissions prompts again if browser reset them to prompt, and Settings uses plain wording with Theme & Voice', async ({ context, page }) => {
+    await page.evaluate(() => localStorage.setItem('jarvis_permission_intro_v1', 'enabled'));
+    const revisit = await context.newPage();
+    await revisit.addInitScript(() => {
+        navigator.permissions.query = async () => ({ state: 'prompt' });
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => {} }] }) }
+        });
+        navigator.geolocation.getCurrentPosition = (ok) => ok({ coords: { latitude: 12.97, longitude: 77.59, accuracy: 20 } });
+    });
+    await revisit.goto('/');
+    await expect(revisit.locator('#startup-permissions-modal')).toBeVisible();
+    await revisit.getByRole('button', { name: 'Enable permissions', exact: true }).click();
+    await expect(revisit.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
+    await revisit.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(revisit.locator('#startup-permissions-modal')).toHaveCount(0);
+
+    await revisit.locator('#chat-sidebar-toggle').click();
+    await revisit.getByRole('button', { name: 'Settings' }).click();
+    await expect(revisit.locator('#help-modal')).toBeVisible();
+    await expect(revisit.locator('#workspace-durability-status-pill')).toHaveText('Saved on device');
+    await expect(revisit.locator('#byok-status-badge')).toHaveText('Built-in');
+    await expect(revisit.locator('#compliance-policy-status-pill')).toHaveText('Protection On');
+    await expect(revisit.locator('#settings-row-response-quality')).toContainText('Answer Quality');
+
+    // Appearance switcher applies light mode cleanly
+    await revisit.locator('#settings-theme-select').selectOption('light');
+    await expect(revisit.locator('body')).toHaveClass(/light/);
+    await expect(revisit.locator('body')).not.toHaveClass(/dark/);
+
+    // Voice & Audio settings persist rate and pause sensitivity
+    await revisit.locator('#settings-voice-rate').selectOption('1.3');
+    await revisit.locator('#settings-converse-pause').selectOption('patient');
+    const savedPrefs = await revisit.evaluate(() => window.getVoicePreferences?.());
+    expect(savedPrefs?.rate).toBe(1.3);
+    expect(savedPrefs?.pauseSensitivity).toBe('patient');
+
+    // Keep test isolation clean back to dark mode
+    await revisit.locator('#settings-theme-select').selectOption('dark');
+    await revisit.close();
+});
+
 test('where am I renders only the device location and coordinates without extra lookups', async ({ page }, info) => {
     // Intercept at fetch so service-worker routing differences cannot reach real geocoders.
     await page.evaluate(() => {

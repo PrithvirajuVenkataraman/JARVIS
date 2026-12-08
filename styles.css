@@ -5221,10 +5221,32 @@ button:hover {
 
 .settings-export-buttons {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
     width: auto;
     flex-shrink: 0;
+}
+
+body:not(.dark) .help-modal-enhanced .settings-section-label {
+    color: #64748b;
+}
+
+body:not(.dark) .help-modal-enhanced .settings-group-card {
+    background: rgba(248, 250, 252, 0.92);
+    border-color: rgba(15, 23, 42, 0.1);
+}
+
+body:not(.dark) .help-modal-enhanced .settings-row-desc {
+    color: #475569;
+}
+
+body:not(.dark) .help-modal-enhanced .settings-chip-btn,
+body:not(.dark) .help-modal-enhanced .settings-action-btn {
+    background: rgba(15, 23, 42, 0.06);
+    border-color: rgba(15, 23, 42, 0.15);
+    color: #0f172a;
 }
 
 .settings-chip-btn {

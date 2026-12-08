@@ -694,9 +694,19 @@ export function createSpeechInputController(options = {}) {
         }
         return false;
     }
+    function readSavedPauseMs() {
+        try {
+            const raw = globalThis.localStorage?.getItem('jarvis_voice_prefs_v1');
+            const parsed = raw ? JSON.parse(raw) : null;
+            if (parsed?.pauseSensitivity === 'fast') return 600;
+            if (parsed?.pauseSensitivity === 'patient') return 1200;
+        } catch { /* fallback to default */ }
+        return 800;
+    }
     function getConverseController() {
         converse ||= createConverseController({
             ...options,
+            vad: { ...(options.vad || {}), endOfSpeechSilenceMs: readSavedPauseMs() },
             cleanTranscript: cleanPostStopTranscript,
             isGenuineSpeech,
             normalizeLanguage: normalizeVoiceInputLanguage
@@ -757,6 +767,7 @@ export function createSpeechInputController(options = {}) {
         resumeListening: opts => converseActive ? converse?.resumeListening?.(opts) : false,
         resumeFromGesture: () => converseActive ? (converse?.resumeFromGesture?.() ?? Promise.resolve(false)) : Promise.resolve(false),
         getConverseAudioSession: () => converse?.getAudioSession?.() || null,
+        setConverseVadConfig: partial => converse?.setVadConfig?.(partial) || null,
         _callbacks: { onInterim: options.onInterim || (() => {}), onFinal: options.onFinal || (() => {}), onState: options.onState || (() => {}), onError: options.onError || (() => {}) }
     };
     return controller;

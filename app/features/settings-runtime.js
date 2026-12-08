@@ -40,6 +40,8 @@ function showHelpModal() {
                 (localStorage.getItem('jarvis_byok_gemini_sealed') || localStorage.getItem('jarvis_byok_gemini') || localStorage.getItem('gemini_api_key'))
             );
 
+            const currentThemeMode = (typeof getAppTheme === 'function' ? getAppTheme() : 'dark') || 'dark';
+            const voicePrefs = (typeof getVoicePreferences === 'function' ? getVoicePreferences() : { voiceURI: '', rate: 1.0, pauseSensitivity: 'balanced', soundEffects: true });
             modal.innerHTML = `
                 <div class="help-modal-enhanced">
                     <!-- Main Settings View -->
@@ -62,8 +64,34 @@ function showHelpModal() {
 
                         <!-- Scrollable Modal Body -->
                         <div class="help-modal-body custom-scrollbar">
+                            <!-- Section: APPEARANCE -->
+                            <div class="settings-section-label">APPEARANCE</div>
+                            <div class="settings-group-card">
+                                <div class="settings-row">
+                                    <div class="settings-row-left">
+                                        <div class="settings-icon-badge settings-icon-purple" aria-hidden="true">
+                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <circle cx="12" cy="12" r="4"></circle>
+                                                <path d="M12 2v2m0 16v2m8.93-14.93-1.41 1.41M4.48 19.52l-1.41 1.41M22 12h-2M4 12H2m17.52 7.52-1.41-1.41M4.48 4.48 3.07 3.07"></path>
+                                            </svg>
+                                        </div>
+                                        <div class="settings-row-text">
+                                            <label id="settings-theme-label" for="settings-theme-select" class="settings-row-title cursor-pointer">Theme</label>
+                                            <p class="settings-row-desc">Choose dark, light, or match your device appearance</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <select id="settings-theme-select" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setAppTheme?.(this.value) })} aria-labelledby="settings-theme-label">
+                                            <option value="dark" ${currentThemeMode === 'dark' ? 'selected' : ''}>Dark</option>
+                                            <option value="light" ${currentThemeMode === 'light' ? 'selected' : ''}>Light</option>
+                                            <option value="system" ${currentThemeMode === 'system' ? 'selected' : ''}>Follow system</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+
                             <!-- Section 0: AI MODEL & ROUTING -->
-                            <div class="settings-section-label">AI MODEL &amp; ROUTING</div>
+                            <div class="settings-section-label">AI MODEL &amp; LIMITS</div>
                             <div class="settings-group-card">
                                 <!-- Model Selector Row -->
                                 <div class="settings-row">
@@ -75,7 +103,7 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <label id="settings-model-label" for="model-selector" class="settings-row-title cursor-pointer">Default AI Model</label>
-                                            <p class="settings-row-desc">Automatically selects the best Gemini or Groq model for each task</p>
+                                            <p class="settings-row-desc">Automatically picks the best available model for each question</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -86,8 +114,8 @@ function showHelpModal() {
                                     </div>
                                 </div>
 
-                                <!-- Bring Your Own Key (BYOK) Row -->
-                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-byok" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('byok') })} aria-label="API Keys (BYOK)">
+                                <!-- Personal API Keys Row -->
+                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-byok" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('byok') })} aria-label="Personal API Keys">
                                     <div class="settings-row-left">
                                         <div class="settings-icon-badge settings-icon-amber" aria-hidden="true">
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -97,17 +125,121 @@ function showHelpModal() {
                                             </svg>
                                         </div>
                                         <div class="settings-row-text">
-                                            <h3 class="settings-row-title">API Keys (BYOK)</h3>
-                                            <p class="settings-row-desc">Bring your own Groq &amp; Gemini keys for high rate limits</p>
+                                            <h3 class="settings-row-title">Personal API Keys</h3>
+                                            <p class="settings-row-desc">Add your own free Groq or Gemini keys for higher daily limits</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
-                                        <span id="byok-status-badge" class="settings-row-status ${hasByok ? 'configured' : ''}">${hasByok ? 'Custom Active' : 'Platform'}</span>
+                                        <span id="byok-status-badge" class="settings-row-status ${hasByok ? 'configured' : ''}">${hasByok ? 'Using custom key' : 'Built-in'}</span>
                                         <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                             <path d="M9 18l6-6-6-6"/>
                                         </svg>
                                     </div>
                                 </button>
+                            </div>
+
+                            <!-- Section: VOICE & AUDIO -->
+                            <div class="settings-section-label">VOICE &amp; AUDIO</div>
+                            <div class="settings-group-card">
+                                <div class="settings-row">
+                                    <div class="settings-row-left">
+                                        <div class="settings-icon-badge settings-icon-cyan" aria-hidden="true">
+                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                                                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                                                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                                            </svg>
+                                        </div>
+                                        <div class="settings-row-text">
+                                            <label id="settings-voice-label" for="settings-voice-select" class="settings-row-title cursor-pointer">Spoken Voice</label>
+                                            <p class="settings-row-desc">Pick the voice used for Read Aloud and Voice mode</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row-right flex items-center gap-2">
+                                        <select id="settings-voice-select" class="settings-select" style="max-width: 155px;" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('voiceURI', this.value) })} aria-labelledby="settings-voice-label">
+                                            <option value="">Auto (Recommended)</option>
+                                        </select>
+                                        <button type="button" id="btn-preview-voice" class="settings-chip-btn" style="min-width: auto; height: 34px; padding: 0 10px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { window.previewSelectedVoice?.() })}>Preview</button>
+                                    </div>
+                                </div>
+
+                                <div class="settings-row">
+                                    <div class="settings-row-left">
+                                        <div class="settings-icon-badge settings-icon-purple" aria-hidden="true">
+                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <circle cx="12" cy="12" r="10"></circle>
+                                                <polyline points="12 6 12 12 16 14"></polyline>
+                                            </svg>
+                                        </div>
+                                        <div class="settings-row-text">
+                                            <label id="settings-voice-rate-label" for="settings-voice-rate" class="settings-row-title cursor-pointer">Speaking Speed</label>
+                                            <p class="settings-row-desc">Adjust how fast JARVIS speaks replies</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <select id="settings-voice-rate" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('rate', this.value) })} aria-labelledby="settings-voice-rate-label">
+                                            <option value="0.85" ${Math.abs(voicePrefs.rate - 0.85) < 0.05 ? 'selected' : ''}>0.85x (Slower)</option>
+                                            <option value="1" ${Math.abs(voicePrefs.rate - 1.0) < 0.05 ? 'selected' : ''}>1.0x (Normal)</option>
+                                            <option value="1.15" ${Math.abs(voicePrefs.rate - 1.15) < 0.05 ? 'selected' : ''}>1.15x</option>
+                                            <option value="1.3" ${Math.abs(voicePrefs.rate - 1.3) < 0.05 ? 'selected' : ''}>1.3x (Faster)</option>
+                                            <option value="1.5" ${Math.abs(voicePrefs.rate - 1.5) < 0.05 ? 'selected' : ''}>1.5x</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div class="settings-row">
+                                    <div class="settings-row-left">
+                                        <div class="settings-icon-badge settings-icon-emerald" aria-hidden="true">
+                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+                                                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                                                <line x1="12" y1="19" x2="12" y2="22"></line>
+                                            </svg>
+                                        </div>
+                                        <div class="settings-row-text">
+                                            <label id="settings-converse-pause-label" for="settings-converse-pause" class="settings-row-title cursor-pointer">Voice Pause Timing</label>
+                                            <p class="settings-row-desc">How quickly Voice mode sends after you finish speaking</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <select id="settings-converse-pause" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('pauseSensitivity', this.value) })} aria-labelledby="settings-converse-pause-label">
+                                            <option value="fast" ${voicePrefs.pauseSensitivity === 'fast' ? 'selected' : ''}>Fast (0.6s)</option>
+                                            <option value="balanced" ${voicePrefs.pauseSensitivity === 'balanced' ? 'selected' : ''}>Balanced (0.8s)</option>
+                                            <option value="patient" ${voicePrefs.pauseSensitivity === 'patient' ? 'selected' : ''}>Patient (1.2s)</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div class="settings-row settings-row-clickable" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { if(!event.target.closest('.settings-switch') && !event.target.closest('label')){ document.getElementById('settings-sound-effects-toggle')?.click(); } })}>
+                                    <div class="settings-row-left">
+                                        <div class="settings-icon-badge settings-icon-amber" aria-hidden="true">
+                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M9 18V5l12-2v13"></path>
+                                                <circle cx="6" cy="18" r="3"></circle>
+                                                <circle cx="18" cy="16" r="3"></circle>
+                                            </svg>
+                                        </div>
+                                        <div class="settings-row-text">
+                                            <label id="settings-sound-effects-label" for="settings-sound-effects-toggle" class="settings-row-title cursor-pointer">Sound Chimes</label>
+                                            <p class="settings-row-desc">Play a soft chime when Voice mode starts or stops</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <label class="settings-switch">
+                                            <input
+                                                type="checkbox"
+                                                id="settings-sound-effects-toggle"
+                                                class="settings-switch-input"
+                                                role="switch"
+                                                aria-labelledby="settings-sound-effects-label"
+                                                aria-checked="${voicePrefs.soundEffects ? 'true' : 'false'}"
+                                                ${voicePrefs.soundEffects ? 'checked' : ''}
+                                                ${window.JarvisTrustedUI.bindUiEvent("keydown", function(event) { if(event.key==='Enter'){event.preventDefault();this.click();} })}
+                                                ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('soundEffects', this.checked); this.setAttribute('aria-checked', String(this.checked)); })}>
+                                            <span class="settings-switch-slider" aria-hidden="true"></span>
+                                        </label>
+                                    </div>
+                                </div>
                             </div>
 
                             <!-- Section 1: PERSONALIZATION & BEHAVIOR -->
@@ -123,7 +255,7 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">Custom Instructions</h3>
-                                            <p class="settings-row-desc">Shape how JARVIS responds, sets tone, or formats answers.</p>
+                                            <p class="settings-row-desc">Tell JARVIS your preferred tone, detail level, or answer style.</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -146,7 +278,7 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <label id="settings-personalization-label" for="settings-personalization-toggle" class="settings-row-title cursor-pointer">Personalized Experience</label>
-                                            <p class="settings-row-desc">Use and learn from previous conversations</p>
+                                            <p class="settings-row-desc">Remember helpful facts and preferences from your chats</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -177,7 +309,7 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">Saved Memories</h3>
-                                            <p class="settings-row-desc">View, search, and manage learned facts and rules</p>
+                                            <p class="settings-row-desc">View, edit, or delete facts JARVIS remembers about you</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -192,7 +324,7 @@ function showHelpModal() {
                             <div class="settings-section-label">TOOLS &amp; ARCHIVES</div>
                             <div class="settings-group-card">
                                 <!-- Export Conversation Row -->
-                                <div class="settings-row">
+                                <div class="settings-row" style="flex-wrap: wrap; gap: 10px;">
                                     <div class="settings-row-left">
                                         <div class="settings-icon-badge settings-icon-emerald" aria-hidden="true">
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -203,16 +335,21 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">Export Conversation</h3>
-                                            <p class="settings-row-desc">Save active conversation as Markdown</p>
+                                            <p class="settings-row-desc">Save this chat as PDF, Word, Markdown, or plain text</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right settings-export-buttons">
-                                        <button type="button" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('markdown') })}>
-                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                                                <polyline points="14 2 14 8 20 8"/>
-                                            </svg>
+                                        <button type="button" class="settings-chip-btn" style="min-width: 68px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('pdf') })}>
+                                            <span>PDF</span>
+                                        </button>
+                                        <button type="button" class="settings-chip-btn" style="min-width: 72px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('docx') })}>
+                                            <span>Word</span>
+                                        </button>
+                                        <button type="button" class="settings-chip-btn" style="min-width: 92px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('markdown') })}>
                                             <span>Markdown</span>
+                                        </button>
+                                        <button type="button" class="settings-chip-btn" style="min-width: 68px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('txt') })}>
+                                            <span>Text</span>
                                         </button>
                                     </div>
                                 </div>
@@ -221,9 +358,30 @@ function showHelpModal() {
                             <!-- Section 3: SAFETY & DATA -->
                             <div class="settings-section-label">SAFETY &amp; DATA</div>
                             <div class="settings-group-card">
-                                <!-- Compliance & Observability Row -->
-                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-response-quality" ${window.JarvisTrustedUI.bindUiEvent("click", () => { void window.JarvisQuality.load().then(module => module.openQualityDashboard()).catch(() => showTemporaryMessage("Response quality could not open.")); })}>Response quality</button>
-                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-compliance" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('compliance') })} aria-label="Compliance & Observability">
+                                <!-- Answer Quality Row -->
+                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-response-quality" ${window.JarvisTrustedUI.bindUiEvent("click", () => { void window.JarvisQuality.load().then(module => module.openQualityDashboard()).catch(() => showTemporaryMessage("Answer quality stats could not open.")); })} aria-label="Answer Quality">
+                                    <div class="settings-row-left">
+                                        <div class="settings-icon-badge settings-icon-emerald" aria-hidden="true">
+                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M12 20V10"></path>
+                                                <path d="M18 20V4"></path>
+                                                <path d="M6 20v-4"></path>
+                                            </svg>
+                                        </div>
+                                        <div class="settings-row-text">
+                                            <h3 class="settings-row-title">Answer Quality</h3>
+                                            <p class="settings-row-desc">See your reply ratings and response stats</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M9 18l6-6-6-6"/>
+                                        </svg>
+                                    </div>
+                                </button>
+
+                                <!-- Privacy & Safety Row -->
+                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-compliance" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('compliance') })} aria-label="Privacy and Safety">
                                     <div class="settings-row-left">
                                         <div class="settings-icon-badge settings-icon-cyan" aria-hidden="true">
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -231,20 +389,20 @@ function showHelpModal() {
                                             </svg>
                                         </div>
                                         <div class="settings-row-text">
-                                            <h3 class="settings-row-title">Sensitive information &amp; activity</h3>
-                                            <p class="settings-row-desc">Protect sensitive information and review local activity.</p>
+                                            <h3 class="settings-row-title">Privacy &amp; Safety</h3>
+                                            <p class="settings-row-desc">Hide private details automatically and check activity</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
-                                        <span id="compliance-policy-status-pill" class="settings-row-status configured">DLP Active</span>
+                                        <span id="compliance-policy-status-pill" class="settings-row-status configured">Protection On</span>
                                         <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                             <path d="M9 18l6-6-6-6"/>
                                         </svg>
                                     </div>
                                 </button>
 
-                                <!-- Workspace Backup & Storage Health Row -->
-                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-workspace-durability" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('workspace_durability') })} aria-label="Workspace Backup & Storage Health">
+                                <!-- Storage & Backups Row -->
+                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-workspace-durability" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('workspace_durability') })} aria-label="Storage and Backups">
                                     <div class="settings-row-left">
                                         <div class="settings-icon-badge settings-icon-emerald" aria-hidden="true">
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -254,12 +412,12 @@ function showHelpModal() {
                                             </svg>
                                         </div>
                                         <div class="settings-row-text">
-                                            <h3 class="settings-row-title">Backup &amp; storage</h3>
-                                            <p class="settings-row-desc">Back up or restore your chats.</p>
+                                            <h3 class="settings-row-title">Storage &amp; Backups</h3>
+                                            <p class="settings-row-desc">Back up your chats or transfer them to another device</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
-                                        <span id="workspace-durability-status-pill" class="settings-row-status configured">IndexedDB</span>
+                                        <span id="workspace-durability-status-pill" class="settings-row-status configured">Saved on device</span>
                                         <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                             <path d="M9 18l6-6-6-6"/>
                                         </svg>
@@ -275,8 +433,8 @@ function showHelpModal() {
                                             </svg>
                                         </div>
                                         <div class="settings-row-text">
-                                            <h3 class="settings-row-title">Privacy &amp; data</h3>
-                                            <p class="settings-row-desc">Stored locally on this device</p>
+                                            <h3 class="settings-row-title">Saved Chats &amp; History</h3>
+                                            <p class="settings-row-desc">Kept privately in this browser only</p>
                                             <div id="privacy-data-summary" class="settings-privacy-summary">
                                                 ${typeof buildPrivacyDataSummaryHtml === 'function' ? buildPrivacyDataSummaryHtml() : ''}
                                             </div>
@@ -288,17 +446,16 @@ function showHelpModal() {
                                                 <polyline points="3 6 5 6 21 6"/>
                                                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
                                             </svg>
-                                            <span>Clear All Data</span>
+                                            <span>Remove Saved Data</span>
                                         </button>
                                     </div>
                                 </div>
                             </div>
 
-                            <!-- Section 4: ABOUT & SYSTEM ARCHITECTURE -->
+                            <!-- Section 4: ABOUT -->
                             <div class="settings-section-label">ABOUT</div>
                             <div class="settings-group-card">
-                                <!-- Important Info & Tradeoffs Row -->
-                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-architecture-info" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('architecture_info') })} aria-label="Important Info &amp; Architecture">
+                                <button type="button" class="settings-row settings-row-interactive" id="settings-row-architecture-info" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('architecture_info') })} aria-label="About JARVIS">
                                     <div class="settings-row-left">
                                         <div class="settings-icon-badge settings-icon-cyan" aria-hidden="true">
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -309,11 +466,10 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">About JARVIS</h3>
-                                            <p class="settings-row-desc">Version and service information.</p>
+                                            <p class="settings-row-desc">How models, search, and privacy work.</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
-
                                         <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                             <path d="M9 18l6-6-6-6"/>
                                         </svg>
@@ -332,7 +488,7 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">FAQ</h3>
-                                            <p class="settings-row-desc">Answers on web search, models, offline vision &amp; privacy.</p>
+                                            <p class="settings-row-desc">Common questions about search, voice, files, and privacy.</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -402,9 +558,8 @@ function showHelpModal() {
                         </div>
                     </div>
 
-                    <!-- Sub-View: Compliance & Observability -->
+                    <!-- Sub-View: Privacy & Safety -->
                     <div id="settings-view-compliance" class="settings-view-panel settings-subview-panel" style="display:none;">
-                        <!-- Sub-view Header -->
                         <div class="help-modal-header">
                             <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('main') })} class="help-modal-back-btn settings-subview-back-btn" aria-label="Back to settings">
                                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -414,33 +569,32 @@ function showHelpModal() {
                                 <span class="settings-back-label">Settings</span>
                             </button>
                             <div class="help-modal-title-block">
-                                <h2 class="settings-modal-heading">Compliance &amp; Observability</h2>
+                                <h2 class="settings-modal-heading">Privacy &amp; Safety</h2>
                             </div>
                             <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('main') })} class="help-modal-ok-btn" aria-label="Done" style="background:#ffffff!important;color:#000000!important;-webkit-text-fill-color:#000000!important;font-weight:750!important;">
                                 Done
                             </button>
                         </div>
 
-                        <!-- Sub-view Body -->
                         <div class="help-modal-body custom-scrollbar">
                             <div class="compliance-policy-row flex items-center justify-between gap-3 p-3 rounded-xl bg-white/[0.04] border border-white/10 mb-4">
                                 <div>
-                                    <div class="text-xs font-semibold text-neutral-300">Policy Mode</div>
-                                    <p class="text-[11px] text-neutral-400 mt-0.5">Governs how sensitive data and secrets are handled before leaving your browser.</p>
+                                    <div class="text-xs font-semibold text-neutral-300">Protection Mode</div>
+                                    <p class="text-[11px] text-neutral-400 mt-0.5">Checks messages on your device before they are sent.</p>
                                 </div>
-                                <span id="compliance-policy-badge" class="compliance-badge personal">Personal (User-controlled)</span>
+                                <span id="compliance-policy-badge" class="compliance-badge personal">Personal</span>
                             </div>
 
-                            <div class="settings-section-label">DATA LOSS PREVENTION (DLP)</div>
+                            <div class="settings-section-label">AUTOMATIC PROTECTION</div>
                             <div class="settings-group-card mb-4">
-                                <div class="settings-row" title="Required for security — cannot be disabled">
+                                <div class="settings-row" title="Always active for your safety">
                                     <div class="settings-row-left">
                                         <div class="settings-icon-badge settings-icon-rose" aria-hidden="true">
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                                         </div>
                                         <div class="settings-row-text">
-                                            <h3 class="settings-row-title">Block Credentials</h3>
-                                            <p class="settings-row-desc">Blocks AWS, OpenAI, Anthropic, Groq, GitHub, JWTs &amp; DB URIs</p>
+                                            <h3 class="settings-row-title">Block Passwords &amp; Keys</h3>
+                                            <p class="settings-row-desc">Stops accidental sharing of API keys, tokens, and database passwords</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -457,8 +611,8 @@ function showHelpModal() {
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
                                         </div>
                                         <div class="settings-row-text">
-                                            <label for="compliance-pii-masking-toggle" class="settings-row-title cursor-pointer">Mask PII</label>
-                                            <p class="settings-row-desc">Masks cards, SSNs, Aadhaar, PAN &amp; emails with reversible placeholders</p>
+                                            <label for="compliance-pii-masking-toggle" class="settings-row-title cursor-pointer">Hide Personal Details</label>
+                                            <p class="settings-row-desc">Replaces card numbers, national IDs, and emails with safe placeholders</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -470,7 +624,7 @@ function showHelpModal() {
                                 </div>
                             </div>
 
-                            <div class="settings-section-label">TELEMETRY &amp; AUDIT LOG</div>
+                            <div class="settings-section-label">ACTIVITY &amp; TROUBLESHOOTING</div>
                             <div class="settings-group-card mb-4">
                                 <div class="settings-row">
                                     <div class="settings-row-left">
@@ -478,9 +632,9 @@ function showHelpModal() {
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
                                         </div>
                                         <div class="settings-row-text">
-                                            <h3 class="settings-row-title">Telemetry Exporter</h3>
+                                            <h3 class="settings-row-title">Diagnostics Status</h3>
                                             <p class="settings-row-desc" id="compliance-telemetry-status">
-                                                <span class="compliance-status-dot neutral"></span> Checking exporter...
+                                                <span class="compliance-status-dot neutral"></span> Checking status...
                                             </p>
                                         </div>
                                     </div>
@@ -489,25 +643,23 @@ function showHelpModal() {
                                 <div class="p-3">
                                     <div class="compliance-diagnostics-header flex items-center justify-between gap-3 mb-2">
                                         <div>
-                                            <div class="text-xs font-semibold text-neutral-200">Local Diagnostics Log</div>
-                                            <div class="text-[11px] text-neutral-400">Ring buffer of last 100 events (Diagnostics aid, not SOC2-grade evidence)</div>
+                                            <div class="text-xs font-semibold text-neutral-200">Recent Activity Log</div>
+                                            <div class="text-[11px] text-neutral-400">Up to 100 recent safety checks kept on this device</div>
                                         </div>
                                         <div class="flex items-center gap-2">
-                                            <button id="btn-export-diagnostics" type="button" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportComplianceDiagnostics() })}>Export JSON</button>
+                                            <button id="btn-export-diagnostics" type="button" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportComplianceDiagnostics() })}>Download Log</button>
                                             <button id="btn-clear-diagnostics" type="button" class="settings-danger-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { clearComplianceDiagnosticsLog() })}>Clear</button>
                                         </div>
                                     </div>
                                     <div id="compliance-audit-list" class="max-h-48 overflow-y-auto space-y-1 pr-1 custom-scrollbar">
-                                        <!-- populated dynamically -->
                                     </div>
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    <!-- Sub-View: API Keys (BYOK) -->
+                    <!-- Sub-View: Personal API Keys -->
                     <div id="settings-view-byok" class="settings-view-panel settings-subview-panel" style="display:none;">
-                        <!-- Sub-view Header -->
                         <div class="help-modal-header">
                             <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('main') })} class="help-modal-back-btn settings-subview-back-btn" aria-label="Back to settings">
                                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -517,26 +669,24 @@ function showHelpModal() {
                                 <span class="settings-back-label">Settings</span>
                             </button>
                             <div class="help-modal-title-block">
-                                <h2 class="settings-modal-heading">Bring Your Own Key (BYOK)</h2>
+                                <h2 class="settings-modal-heading">Personal API Keys</h2>
                             </div>
                             <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { saveByokKeysAndReturn() })} class="help-modal-ok-btn" aria-label="Save and return" style="background:#ffffff!important;color:#000000!important;-webkit-text-fill-color:#000000!important;font-weight:750!important;">
                                 Save
                             </button>
                         </div>
 
-                        <!-- Sub-view Body -->
                         <div class="help-modal-body custom-scrollbar">
                             <p class="settings-subview-desc">
-                                GitHub Secrets-style Asymmetric Encryption: Provide personal API keys to unlock higher rate limits. Keys are sealed client-side with RSA-OAEP + AES-256-GCM. Write-only: raw keys are never stored in browser memory, DOM, or database.
+                                Add your own free Groq or Google Gemini keys so you are not slowed down during busy hours. Your keys stay encrypted on your device and remain hidden after saving.
                             </p>
 
-                            <!-- Key Status Banner -->
                             <div class="flex items-center justify-between p-3 rounded-xl bg-white/[0.04] border border-white/10 mb-4">
                                 <div>
-                                    <div class="text-xs font-semibold text-neutral-300">Active Credential Tier</div>
-                                    <div class="text-[11px] text-neutral-400">Personal sealed keys take priority over shared platform quotas.</div>
+                                    <div class="text-xs font-semibold text-neutral-300">Current Access</div>
+                                    <div class="text-[11px] text-neutral-400">Your personal keys are used before shared limits.</div>
                                 </div>
-                                <span id="byok-tier-badge" class="compliance-badge personal">Platform Default</span>
+                                <span id="byok-tier-badge" class="compliance-badge personal">Built-in Shared Limits</span>
                             </div>
 
                             <!-- Groq Key Card -->
@@ -547,7 +697,7 @@ function showHelpModal() {
                                         <span class="text-[10px] text-sky-400 font-mono">gsk_...</span>
                                     </label>
                                     <div class="flex items-center gap-2">
-                                        <span id="byok-groq-badge" class="compliance-badge personal" style="font-size:10px;">Platform Default</span>
+                                        <span id="byok-groq-badge" class="compliance-badge personal" style="font-size:10px;">Built-in</span>
                                         <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer" class="text-[11px] text-sky-400 hover:underline inline-flex items-center gap-1">
                                             <span>Get Free Key</span>
                                             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
@@ -563,14 +713,14 @@ function showHelpModal() {
                                         autocomplete="off"
                                         spellcheck="false"
                                     />
-                                    <div class="absolute right-2.5 text-neutral-400 p-1 flex items-center" title="Write-Only Asymmetric Sealed Secret">
+                                    <div class="absolute right-2.5 text-neutral-400 p-1 flex items-center" title="Hidden after saving">
                                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
                                             <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
                                         </svg>
                                     </div>
                                 </div>
-                                <p class="text-[11px] text-neutral-400 mt-1.5">Powers fast LLM generation, reasoning models, and quick streaming responses.</p>
+                                <p class="text-[11px] text-neutral-400 mt-1.5">Used for fast chat replies and deeper reasoning models.</p>
                             </div>
 
                             <!-- Google Gemini Key Card -->
@@ -581,7 +731,7 @@ function showHelpModal() {
                                         <span class="text-[10px] text-purple-400 font-mono">AIzaSy...</span>
                                     </label>
                                     <div class="flex items-center gap-2">
-                                        <span id="byok-gemini-badge" class="compliance-badge personal" style="font-size:10px;">Platform Default</span>
+                                        <span id="byok-gemini-badge" class="compliance-badge personal" style="font-size:10px;">Built-in</span>
                                         <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="text-[11px] text-purple-400 hover:underline inline-flex items-center gap-1">
                                             <span>Get Free Key</span>
                                             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
@@ -597,42 +747,39 @@ function showHelpModal() {
                                         autocomplete="off"
                                         spellcheck="false"
                                     />
-                                    <div class="absolute right-2.5 text-neutral-400 p-1 flex items-center" title="Write-Only Asymmetric Sealed Secret">
+                                    <div class="absolute right-2.5 text-neutral-400 p-1 flex items-center" title="Hidden after saving">
                                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
                                             <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
                                         </svg>
                                     </div>
                                 </div>
-                                <p class="text-[11px] text-neutral-400 mt-1.5">Powers multimodal image inspection, vision understanding, and Gemini models.</p>
+                                <p class="text-[11px] text-neutral-400 mt-1.5">Used for reading photos, screenshots, and Gemini models.</p>
                             </div>
 
-                            <!-- Cryptographic Guarantee Notice -->
                             <div class="p-3 rounded-xl bg-sky-500/10 border border-sky-500/20 mb-4 flex items-start gap-2.5">
                                 <svg class="text-sky-400 shrink-0 mt-0.5" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                     <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                                 </svg>
                                 <div class="text-[11px] text-sky-200/90 leading-relaxed">
-                                    <strong class="text-sky-300">GitHub Secrets-Style Sealed Box Architecture:</strong>
-                                    Keys are encrypted client-side using RSA-2048 (OAEP-SHA256) and AES-256-GCM before saving to localStorage. The settings field does not reveal saved keys. Encrypted values remain accessible to scripts on this origin and may be replayed. Keep your browser and deployment trusted. A stable server keypair is required to decrypt saved keys across instances.
+                                    <strong class="text-sky-300">Private Key Storage:</strong>
+                                    Keys are encrypted before saving in your browser and are never displayed back in the box. Only enter your personal keys on devices you trust.
                                 </div>
                             </div>
 
-                            <!-- Actions Row -->
                             <div class="flex items-center justify-between pt-2">
                                 <button type="button" class="settings-danger-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { clearByokKeys() })}>
-                                    <span>Reset to Platform Keys</span>
+                                    <span>Remove Personal Keys</span>
                                 </button>
                                 <button type="button" class="settings-action-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { saveByokKeysAndReturn() })}>
-                                    <span>Save &amp; Seal</span>
+                                    <span>Save Keys</span>
                                 </button>
                             </div>
                         </div>
                     </div>
 
-                    <!-- Sub-View: Important Info & System Architecture -->
+                    <!-- Sub-View: About JARVIS -->
                     <div id="settings-view-architecture-info" class="settings-view-panel settings-subview-panel" style="display:none;">
-                        <!-- Sub-view Header -->
                         <div class="help-modal-header">
                             <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('main') })} class="help-modal-back-btn settings-subview-back-btn" aria-label="Back to settings">
                                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -642,138 +789,91 @@ function showHelpModal() {
                                 <span class="settings-back-label">Settings</span>
                             </button>
                             <div class="help-modal-title-block">
-                                <h2 class="settings-modal-heading">Important Info &amp; Architecture</h2>
+                                <h2 class="settings-modal-heading">About JARVIS</h2>
                             </div>
                             <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { closeHelpModal() })} class="help-modal-ok-btn" aria-label="Close settings" style="background:#ffffff!important;color:#000000!important;-webkit-text-fill-color:#000000!important;font-weight:750!important;">
                                 Done
                             </button>
                         </div>
 
-                        <!-- Sub-view Body -->
                         <div class="help-modal-body custom-scrollbar">
                             <p class="settings-subview-desc">
-                                Transparent architectural disclosures: How JARVIS is hosted, key engineering differences, and tradeoffs compared to multi-billion-dollar enterprise platforms (OpenAI / ChatGPT, Anthropic / Claude).
+                                An overview of how JARVIS handles speed, privacy, live web search, and AI model choices.
                             </p>
 
-                            <!-- Runtime Environment Banner -->
-                            <div class="p-3 rounded-xl bg-white/[0.04] border border-white/10 mb-4">
-                                <div class="flex items-center justify-between mb-2">
-                                    <div class="text-xs font-semibold text-neutral-200 flex items-center gap-2">
-                                        <span class="inline-block w-2 h-2 rounded-full bg-emerald-400"></span>
-                                        <span>Active Production Infrastructure</span>
-                                    </div>
-                                    <span class="compliance-badge personal">Serverless Vercel</span>
-                                </div>
-                                <div class="grid grid-cols-2 gap-2 text-[11px] text-neutral-400 mt-2">
-                                    <div class="p-2 rounded-lg bg-black/40 border border-white/5">
-                                        <div class="text-neutral-500 uppercase tracking-wider text-[9px] font-semibold">Node.js Runtime</div>
-                                        <div class="text-neutral-200 font-mono font-medium mt-0.5">22.x (LTS)</div>
-                                    </div>
-                                    <div class="p-2 rounded-lg bg-black/40 border border-white/5">
-                                        <div class="text-neutral-500 uppercase tracking-wider text-[9px] font-semibold">Cold Start Prevention</div>
-                                        <div class="text-neutral-200 font-mono font-medium mt-0.5">Disabled (On-Demand)</div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="settings-section-label">SYSTEM TRADEOFFS VS. ENTERPRISE AI GIANTS</div>
-
-                            <!-- Card 1: Serverless Cold Starts -->
                             <div class="settings-group-card mb-4" style="padding:14px;">
                                 <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                                     <h4 class="text-xs font-semibold text-neutral-100 flex items-center gap-2 min-w-0 flex-1">
                                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                                        <span>1. Serverless Cold Starts vs. Dedicated GPU Fleets</span>
+                                        <span>1. Fast Responses &amp; Wake-Up Time</span>
                                     </h4>
-                                    <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-medium shrink-0">Latency Tradeoff</span>
                                 </div>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-1">
-                                    <strong>The Difference:</strong> Enterprise companies (OpenAI, Anthropic) maintain hundreds of thousands of constantly warm GPU clusters in dedicated datacenters 24/7. JARVIS runs on lightweight on-demand Vercel Serverless Functions with Cold Start Prevention disabled to keep the website free and lightweight.
-                                </p>
-                                <p class="text-[11px] text-neutral-400 leading-relaxed mt-1.5">
-                                    <strong>Drawback &amp; Impact:</strong> If the site is idle for more than a few minutes, the initial request or web search may take 1 to 3 seconds longer while the serverless container initializes. Subsequent turns run at instant streaming speeds.
+                                    If JARVIS has been idle for several minutes, the first message may take 1 to 3 extra seconds while the service wakes up. Follow-up replies stream right away.
                                 </p>
                             </div>
 
-                            <!-- Card 2: Free Shared Tier vs Paid Subscription -->
                             <div class="settings-group-card mb-4" style="padding:14px;">
                                 <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                                     <h4 class="text-xs font-semibold text-neutral-100 flex items-center gap-2 min-w-0 flex-1">
                                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m16 10-4 4-2-2"/></svg>
-                                        <span>2. Free BYOK vs. $20/mo Enterprise Subscriptions</span>
+                                        <span>2. Shared Limits &amp; Personal Keys</span>
                                     </h4>
-                                    <span class="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20 font-medium shrink-0">Cost &amp; Quotas</span>
                                 </div>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-1">
-                                    <strong>The Difference:</strong> JARVIS uses your configured providers and their available quotas. No paid infrastructure was added to this app; provider limits and billing still depend on the keys and accounts you configure.
-                                </p>
-                                <p class="text-[11px] text-neutral-400 leading-relaxed mt-1.5">
-                                    <strong>Drawback &amp; Solution:</strong> During worldwide peak spikes, shared platform limits may occasionally queue requests. You can bypass this completely by bringing your own free personal API keys under <strong>API Keys (BYOK)</strong> in Settings for dedicated, unmetered throughput.
+                                    Built-in access shares daily limits across users. If traffic is heavy, you can add your own free Groq or Google Gemini keys under <strong>Personal API Keys</strong>.
                                 </p>
                             </div>
 
-                            <!-- Card 3: 100% Local-First Privacy -->
                             <div class="settings-group-card mb-4" style="padding:14px;">
                                 <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                                     <h4 class="text-xs font-semibold text-neutral-100 flex items-center gap-2 min-w-0 flex-1">
                                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                                        <span>3. Local history and provider privacy</span>
+                                        <span>3. Private Browser Storage</span>
                                     </h4>
-                                    <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium shrink-0">Privacy Advantage</span>
                                 </div>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-1">
-                                    <strong>The Difference:</strong> Enterprise AI platforms log all conversations and uploads to remote cloud databases and may retain user data to train future models. JARVIS is client-side first: conversations, attachments, vectors, and memory items reside strictly inside your browser (IndexedDB / localStorage).
-                                </p>
-                                <p class="text-[11px] text-neutral-400 leading-relaxed mt-1.5">
-                                    <strong>Drawback &amp; Tradeoff:</strong> Because we do not operate a remote user database, your chat history stays on this specific device and browser. Clearing browser site data will erase local history unless you export your chats first.
+                                    Your conversations, uploaded files, and saved memories stay inside your own browser on this device rather than a remote account database. Use <strong>Storage &amp; Backups</strong> anytime to save or move your history.
                                 </p>
                             </div>
 
-                            <!-- Card 4: Real-Time Live Web Grounding -->
                             <div class="settings-group-card mb-4" style="padding:14px;">
                                 <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                                     <h4 class="text-xs font-semibold text-neutral-100 flex items-center gap-2 min-w-0 flex-1">
                                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#a855f7" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                                        <span>4. Live Multi-Source Grounding vs. Closed Crawled Caches</span>
+                                        <span>4. Live Web Search</span>
                                     </h4>
-                                    <span class="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/20 font-medium shrink-0">Search Latency</span>
                                 </div>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-1">
-                                    <strong>The Difference:</strong> Big tech search engines query proprietary internal index caches. JARVIS dynamically searches the live open web (DuckDuckGo, SearXNG, Wikipedia) and verifies citations and entity details in real time.
-                                </p>
-                                <p class="text-[11px] text-neutral-400 leading-relaxed mt-1.5">
-                                    <strong>Drawback:</strong> Live retrieval adds variable network and provider latency. Source-backed answers include available evidence; missing or conflicting evidence must remain explicit.
+                                    When live facts are needed, JARVIS searches current web pages and includes source links so you can double-check the answer.
                                 </p>
                             </div>
 
-                            <section class="settings-group-card settings-routing-card" aria-labelledby="settings-routing-title">
-                                <h4 id="settings-routing-title">Model routing</h4>
-                                <p>Automatic uses available Groq and Google models based on the task, attached media, and provider quotas. Search uses models that support structured evidence checks.</p>
+                            <section class="settings-group-card settings-routing-card mb-4" aria-labelledby="settings-routing-title">
+                                <h4 id="settings-routing-title">Model selection</h4>
+                                <p>Automatic picks the best available model based on your question, attachments, and daily availability.</p>
                                 <dl class="settings-routing-details">
-                                    <div><dt>Model preference</dt><dd>${escapeHtml(currentSelectedModel === 'auto' ? 'Automatic' : currentSelectedModel)}</dd></div>
-                                    <div><dt>Availability</dt><dd>Depends on provider configuration and quotas</dd></div>
-                                    <div><dt>Voice</dt><dd>Browser support or a configured transcription provider</dd></div>
-                                    <div><dt>Image creation</dt><dd>Free community queue; availability varies</dd></div>
+                                    <div><dt>Selected model</dt><dd>${escapeHtml(currentSelectedModel === 'auto' ? 'Automatic' : currentSelectedModel)}</dd></div>
+                                    <div><dt>Availability</dt><dd>Depends on built-in or personal key limits</dd></div>
+                                    <div><dt>Voice</dt><dd>Uses browser speech &amp; microphone permissions</dd></div>
                                 </dl>
                             </section>
 
-                            <!-- Card 6: Responsible Usage & Clinical Boundaries -->
                             <div class="settings-group-card mb-2" style="padding:14px;">
                                 <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                                     <h4 class="text-xs font-semibold text-neutral-100 flex items-center gap-2 min-w-0 flex-1">
                                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2"><path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                                        <span>6. Responsible AI &amp; Professional Boundaries</span>
+                                        <span>5. Responsible Use</span>
                                     </h4>
-                                    <span class="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/20 font-medium shrink-0">Important Advisory</span>
                                 </div>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-1">
-                                    JARVIS provides comprehensive, grounded overviews for scientific and educational questions. However, AI cannot replace a licensed physician, attorney, or emergency operator. Medical inquiries always include an advisory notice to consult a doctor for clinical diagnosis. In emergencies, please contact local emergency services directly.
+                                    AI can make mistakes and cannot replace a licensed doctor, lawyer, or emergency service. Always verify important medical, legal, or financial details.
                                 </p>
                             </div>
                         </div>
                     </div>
 
-                    <!-- Sub-View 5: Workspace Backup & Storage Health -->
+                    <!-- Sub-View 5: Storage & Backups -->
                     <div id="settings-view-workspace-durability" class="settings-view-panel" style="display:none;">
                         <div class="help-modal-header">
                             <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('main') })} class="help-modal-back-btn settings-subview-back-btn" aria-label="Back to Settings">
@@ -783,58 +883,58 @@ function showHelpModal() {
                                 </svg>
                             </button>
                             <div class="help-modal-title-block">
-                                <h2 class="settings-modal-heading">Backup &amp; Storage Health</h2>
+                                <h2 class="settings-modal-heading">Storage &amp; Backups</h2>
                             </div>
                             <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('main') })} class="help-modal-ok-btn" aria-label="Done" style="background:#ffffff!important;color:#000000!important;-webkit-text-fill-color:#000000!important;font-weight:750!important;">
                                 Done
                             </button>
                         </div>
                         <div class="help-modal-body custom-scrollbar">
-                            <div class="settings-section-label">STORAGE HEALTH &amp; MULTI-TAB SYNC</div>
+                            <div class="settings-section-label">DEVICE STORAGE</div>
                             <div class="settings-group-card mb-3" style="padding:14px;">
                                 <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-                                    <span class="text-xs font-semibold text-neutral-100">Dual-Tier IndexedDB Engine</span>
+                                    <span class="text-xs font-semibold text-neutral-100">Browser Storage</span>
                                     <div class="flex items-center gap-2">
                                         <span id="durability-active-tabs-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-medium">1 Active Tab</span>
-                                        <span id="durability-persist-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium">Best-Effort</span>
+                                        <span id="durability-persist-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium">Standard</span>
                                     </div>
                                 </div>
                                 <div class="w-full h-2 rounded-full bg-white/10 overflow-hidden mb-2">
                                     <div id="durability-quota-bar" class="h-full rounded-full transition-all duration-300" style="width:2%;background:linear-gradient(90deg,#06b6d4,#10b981);"></div>
                                 </div>
                                 <div id="durability-health-stats" class="text-[11px] text-neutral-300 leading-relaxed mb-3">
-                                    Checking browser storage health...
+                                    Checking device storage...
                                 </div>
                                 <div class="flex flex-wrap items-center gap-2">
-                                    <button type="button" id="btn-request-persistent-storage" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { requestWorkspacePersistentStorage() })}>Protect Storage</button>
-                                    <button type="button" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { renderWorkspaceDurabilityView() })}>Refresh Metrics</button>
+                                    <button type="button" id="btn-request-persistent-storage" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { requestWorkspacePersistentStorage() })}>Keep History Safe</button>
+                                    <button type="button" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { renderWorkspaceDurabilityView() })}>Refresh</button>
                                 </div>
                             </div>
 
-                            <div class="settings-section-label">PORTABLE ENCRYPTED BACKUP</div>
+                            <div class="settings-section-label">DOWNLOAD BACKUP</div>
                             <div class="settings-group-card mb-3" style="padding:14px;">
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mb-2.5">
-                                    Export all durable chats, unified memories, self-improving rules, and custom instructions into a portable archive. BYOK API keys are strictly excluded for security.
+                                    Save all your chats, memories, and preferences into one backup file. Personal API keys are not included for your security.
                                 </p>
                                 <label class="flex items-center gap-2 text-xs text-neutral-200 mb-2 cursor-pointer">
                                     <input type="checkbox" id="backup-encrypt-toggle" checked ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { toggleBackupPassphraseField() })} class="rounded border-white/20">
-                                    <span>Encrypt with AES-256-GCM (PBKDF2-SHA256)</span>
+                                    <span>Protect backup with a password</span>
                                 </label>
                                 <div id="backup-passphrase-row" class="mb-3">
-                                    <input type="password" id="backup-export-passphrase" class="w-full px-3 py-2 rounded-lg text-xs bg-white/5 border border-white/15 text-white placeholder-neutral-400" placeholder="Enter backup passphrase (min 4 chars)..." autocomplete="new-password">
+                                    <input type="password" id="backup-export-passphrase" class="w-full px-3 py-2 rounded-lg text-xs bg-white/5 border border-white/15 text-white placeholder-neutral-400" placeholder="Enter backup password (min 4 characters)..." autocomplete="new-password">
                                 </div>
                                 <button type="button" id="btn-download-workspace-backup" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { downloadEncryptedWorkspaceBackup() })}>
-                                    <span>Download Workspace Backup</span>
+                                    <span>Download Backup</span>
                                 </button>
                             </div>
 
-                            <div class="settings-section-label">RESTORE WORKSPACE</div>
+                            <div class="settings-section-label">RESTORE BACKUP</div>
                             <div class="settings-group-card mb-2" style="padding:14px;">
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mb-2.5">
-                                    Import a <code>.jarvis.json</code> archive from another device. Choose Merge to combine via Last-Write-Wins or Replace to overwrite local workspace data.
+                                    Import a saved <code>.jarvis.json</code> file from another device. Choose Merge to add missing chats, or Replace Everything to overwrite what is here.
                                 </p>
                                 <input type="file" id="backup-restore-file" accept=".json,application/json" class="w-full text-xs text-neutral-300 mb-2.5">
-                                <input type="password" id="backup-restore-passphrase" class="w-full px-3 py-2 rounded-lg text-xs bg-white/5 border border-white/15 text-white placeholder-neutral-400 mb-2.5" placeholder="Backup passphrase (required if encrypted)..." autocomplete="current-password">
+                                <input type="password" id="backup-restore-passphrase" class="w-full px-3 py-2 rounded-lg text-xs bg-white/5 border border-white/15 text-white placeholder-neutral-400 mb-2.5" placeholder="Backup password (if protected)..." autocomplete="current-password">
                                 <div class="flex items-center gap-4 text-xs text-neutral-200 mb-3">
                                     <label class="flex items-center gap-1.5 cursor-pointer">
                                         <input type="radio" name="backup-restore-mode" value="merge" checked>
@@ -842,11 +942,11 @@ function showHelpModal() {
                                     </label>
                                     <label class="flex items-center gap-1.5 cursor-pointer">
                                         <input type="radio" name="backup-restore-mode" value="replace">
-                                        <span>Replace All</span>
+                                        <span>Replace Everything</span>
                                     </label>
                                 </div>
                                 <button type="button" id="btn-restore-workspace-backup" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { restoreWorkspaceBackupFromFile() })}>
-                                    <span>Restore Workspace</span>
+                                    <span>Restore Backup</span>
                                 </button>
                                 <div id="backup-restore-status" class="text-[11px] text-neutral-300 mt-2"></div>
                             </div>
@@ -872,48 +972,48 @@ function showHelpModal() {
                         </div>
                         <div class="help-modal-body custom-scrollbar">
                             <p class="settings-subview-desc">
-                                Simple answers to common questions about how JARVIS searches the web, handles images, protects your privacy, and saves your chats.
+                                Quick answers about web search, voice mode, files, and privacy.
                             </p>
 
                             <details class="settings-group-card mb-3" style="padding:14px;" open>
                                 <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">How does Live Web Search find fresh information?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
-                                    When Web Search is switched on, JARVIS checks live news, reference pages, and trusted public sources across the internet to bring back the newest facts instead of relying only on older background knowledge. Newer articles are prioritized so outdated pages do not show up as current news, and clickable source links are included so you can verify what was found.
+                                    When Web Search is on, JARVIS checks live news and trusted public pages across the internet for up-to-date answers and shows clickable source links so you can inspect them directly.
                                 </p>
                             </details>
 
                             <details class="settings-group-card mb-3" style="padding:14px;">
-                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">What happens if free daily limits run out?</summary>
+                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">What happens if shared daily limits run out?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
-                                    You can add your own personal free API keys anytime under <strong>API Keys (BYOK)</strong> to keep going without shared limits. Even when online image limits run out, JARVIS can still read text in screenshots and recognize everyday photos right on your device so you are never left completely stuck.
+                                    You can add your own free Groq or Google Gemini key anytime under <strong>Personal API Keys</strong> in Settings to continue without shared limits.
                                 </p>
                             </details>
 
                             <details class="settings-group-card mb-3" style="padding:14px;">
                                 <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">What does the Think button do?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
-                                    Tapping the brain icon next to the message box turns on deeper thinking mode. Use it whenever you want JARVIS to slow down and work carefully through tricky math, coding, or multi-step questions. You can turn it back off anytime by tapping the <strong>Think ×</strong> tag above the input box.
+                                    Tapping the lightbulb icon next to the message box turns on deeper step-by-step reasoning for complex math, coding, or multi-step questions.
                                 </p>
                             </details>
 
                             <details class="settings-group-card mb-3" style="padding:14px;">
-                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">Where are my chats, attachments, and saved memories kept — and what is IndexedDB?</summary>
+                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">Where are my chats, files, and memories kept?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
-                                    All of your conversations, custom instructions, and saved memories stay privately on your own device and browser — we do not store your personal chat history on our servers. The <strong>IndexedDB</strong> label shown next to <strong>Backup &amp; storage</strong> is simply your browser&apos;s own built-in private storage space (like a locked digital folder inside Safari or Chrome on your device) that holds your full conversations cleanly on your device. You can download the current chat as a Markdown file anytime using <strong>Export Conversation</strong>, or save a password-protected backup under <strong>Backup &amp; storage</strong> to move your chats to another device.
+                                    Your conversations, custom instructions, and saved memories stay privately inside your browser on this device — not on remote account servers. You can download any conversation as PDF, Word, Markdown, or Text under <strong>Export Conversation</strong>, or save a backup file under <strong>Storage &amp; Backups</strong>.
                                 </p>
                             </details>
 
                             <details class="settings-group-card mb-3" style="padding:14px;">
-                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">How do Personalized Experience and Saved Memories work, and is my private info protected?</summary>
+                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">How do Personalized Experience and Privacy &amp; Safety work?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
-                                    When <strong>Personalized Experience</strong> is switched on in Settings, JARVIS automatically picks up helpful facts and preferences you share (like your name, city, coding tools, or preferred reply style) and uses them behind the scenes in future chats so you do not have to repeat yourself. Your thumbs-up and thumbs-down feedback on replies also helps JARVIS adapt to what you prefer. Turning <strong>Personalized Experience</strong> off pauses both learning new memories and using saved ones until you switch it back on. You can view, edit, export, or delete any saved memory anytime under <strong>Saved Memories</strong>. Built-in safety checks also block accidental sharing of passwords, card numbers, and private keys before messages leave your device.
+                                    When <strong>Personalized Experience</strong> is on, JARVIS remembers preferences you share (like your preferred style or tools) for future chats. You can edit or delete any saved item anytime under <strong>Saved Memories</strong>. Built-in safety checks also catch passwords and card numbers before messages are sent.
                                 </p>
                             </details>
 
                             <details class="settings-group-card mb-2" style="padding:14px;">
-                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">What kinds of photos, documents, and helpers are supported?</summary>
+                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">What files can I upload?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
-                                    You can upload standard photos, iPhone photos, camera RAW pictures, PDFs, Word documents, spreadsheets, and text files (large photos and uncommon formats are automatically prepared on your device first). JARVIS can also check live web results, open web pages, look up the current date and time, and run quick calculations for you.
+                                    You can upload standard photos, iPhone photos, camera RAW pictures, PDFs, Word documents, spreadsheets, and text files.
                                 </p>
                             </details>
                         </div>
@@ -926,6 +1026,7 @@ function showHelpModal() {
             window.JarvisSettings?.mount(modal);
             if (typeof refreshPrivacyDataSummary === 'function') refreshPrivacyDataSummary();
             if (typeof initModelSelector === 'function') initModelSelector();
+            if (typeof populateSettingsVoiceSelect === 'function') populateSettingsVoiceSelect();
 
             const customInput = modal.querySelector('#custom-system-prompt-input');
             if (customInput) {

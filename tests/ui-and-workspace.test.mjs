@@ -70,7 +70,7 @@ console.log('  [PASS] 3. Minimal workspace, composer tools, and drag-drop overla
 // JavaScript UI helper functions & safeguards
 assert.ok(indexHtml.includes('function toggleAppTheme('), 'toggleAppTheme must be defined');
 assert.ok(indexHtml.includes('function setAppTheme('), 'setAppTheme must be defined');
-assert.ok(indexHtml.includes("return 'dark'"), 'Permanent dark mode returned from getAppTheme');
+assert.ok(indexHtml.includes("'system'") && indexHtml.includes("jarvis_theme_mode"), 'Theme selector supports dark, light, and system modes');
 assert.ok(indexHtml.includes('function updateChatEmptyStateVisibility('), 'updateChatEmptyStateVisibility must be defined');
 assert.ok(indexHtml.includes('const hasRealUserTurn = userMessages.length > 0;'), 'Empty state stays visible until real user interaction occurs');
 assert.ok(indexHtml.includes('useStarterPrompt('), 'useStarterPrompt must be defined');
@@ -973,7 +973,7 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     assert.ok(indexHtml.includes('function dismissMobileKeyboardAfterSubmit(') && indexHtml.includes('options?.refocus === true && hadDlpState') && indexHtml.includes('const heightGap = Math.max('), 'Submitting prompt must blur #text-input without post-send refocus and detect keyboard even when vv.offsetTop > 0');
     assert.ok(coreUxCss.includes('.settings-danger-btn') && coreUxCss.includes('--chat-message-font-size:15px'), 'Preserve the existing mobile typography and settings danger-action styling');
     assert.ok(coreUxCss.includes('body .chat-sidebar-section-title { margin:14px 0 4px; padding-inline:16px;') && coreUxCss.includes('body .chat-sidebar-empty { margin:6px 12px;'), 'Sidebar section title and empty state must share aligned 16px left edge and override Tailwind p margin reset');
-    assert.ok(settingsCtrl.includes('On-Device Semantic Memory') && !settingsCtrl.includes('Enhanced local recall'), 'Settings must use refined professional copy for on-device semantic memory');
+    assert.ok(settingsCtrl.includes('Smart Chat Search') && !settingsCtrl.includes('Enhanced local recall'), 'Settings must use plain user-friendly copy for smart chat search');
     assert.ok(recallWorker.includes('env.backends.onnx.wasm.proxy = false') && recallWorker.includes('loadCachedVector'), 'Recall worker must disable nested worker proxy for mobile Safari and hydrate cached IndexedDB vectors');
     assert.ok(contextRetrieval.includes("state === 'ready' ? 2500 : 600"), 'Semantic recall worker search must allow mobile WASM budget without 250ms premature timeout');
     assert.ok(indexHtml.includes('function deduplicateChatSessions('), 'Sidebar session deduplicator must prevent duplicated recent chats');
@@ -1033,13 +1033,12 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     const faqEnd = settingsRuntimeJs.indexOf('document.querySelector(\'.page-shell\')', faqStart);
     const faqHtml = settingsRuntimeJs.slice(faqStart, faqEnd);
     assert.ok(!/CacheStorage|localStorage|AES-256-GCM|JSON-RPC|LibRaw|ImageMagick|WASM|ONNX|PyTorch|OpenCV|thinkingBudget/i.test(faqHtml), 'Settings FAQ must use layman terms without technical jargon');
-    assert.ok(faqHtml.includes('IndexedDB') && faqHtml.includes('private storage space') && faqHtml.includes('Personalized Experience'), 'Settings FAQ must explain IndexedDB and Personalized Experience in plain English');
-    assert.ok(!settingsRuntimeJs.includes("exportCurrentChat('json')"), 'Export Conversation must only support Markdown and must not expose JSON export');
-    assert.ok(settingsRuntimeJs.includes("exportCurrentChat('markdown')"), 'Export Conversation must support Markdown');
+    assert.ok(!faqHtml.includes('IndexedDB') && faqHtml.includes('Personalized Experience'), 'Settings FAQ must avoid IndexedDB jargon and explain Personalized Experience cleanly');
+    assert.ok(settingsRuntimeJs.includes("exportCurrentChat('pdf')") && settingsRuntimeJs.includes("exportCurrentChat('docx')") && settingsRuntimeJs.includes("exportCurrentChat('markdown')") && settingsRuntimeJs.includes("exportCurrentChat('txt')"), 'Export Conversation must support PDF, Word, Markdown, and Text');
     assert.ok(indexHtml.includes("else if (viewName === 'faq')") && indexHtml.includes("document.getElementById('settings-view-faq')"), 'Settings view switcher must handle faq view navigation');
     assert.ok(indexHtml.includes('Export Markdown</button>') && indexHtml.includes('function exportUnifiedMemoriesMarkdown('), 'Saved Memories modal must export readable Markdown cleanly');
     assert.ok(coreUxCss.includes('body .memory-manager-toolbar button'), 'Saved Memories toolbar buttons must have unlayered dark pill styling');
-    assert.ok(settingsCtrl.includes('On-Device Vision Fallback') && settingsCtrl.includes('id="local-vision-enabled"'), 'Settings controller must expose On-Device Vision Fallback toggle');
+    assert.ok(settingsCtrl.includes('Offline Photo Reader') && settingsCtrl.includes('id="local-vision-enabled"'), 'Settings controller must expose Offline Photo Reader toggle');
     const faqDoc = fs.readFileSync(path.resolve('docs/faq.md'), 'utf8');
     assert.ok(faqDoc.includes('# FAQ Section in Settings') && faqDoc.includes('IndexedDB') && faqDoc.includes('Personalized Experience') && !/CacheStorage|localStorage|AES-256-GCM|JSON-RPC|LibRaw|WASM|ONNX|PyTorch|OpenCV/i.test(faqDoc), 'docs/faq.md must mirror layman-friendly Settings FAQ wording including IndexedDB & Personalized Experience');
 

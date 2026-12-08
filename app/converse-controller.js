@@ -596,6 +596,10 @@ export function createConverseController(options = {}) {
         return language;
     }
 
+    function setVadConfig(partial = {}) {
+        return audioSession.updateVadConfig?.(partial) || null;
+    }
+
     return {
         getState,
         isSupported,
@@ -608,6 +612,7 @@ export function createConverseController(options = {}) {
         stop,
         cancel: () => stop({ disableConverse: true, cancelled: true, reason: 'cancelled' }),
         setLanguage,
+        setVadConfig,
         prepareSubmit: () => Promise.resolve(true),
         getAudioSession: () => audioSession
     };

@@ -667,10 +667,31 @@ export function createConverseAudioSession(options = {}) {
         };
     }
 
+    function updateVadConfig(partial = {}) {
+        if (!partial || typeof partial !== 'object') return vadConfig;
+        if (Number.isFinite(partial.endOfSpeechSilenceMs)) {
+            vadConfig.endOfSpeechSilenceMs = Math.max(300, Math.min(3000, Number(partial.endOfSpeechSilenceMs)));
+        }
+        if (Number.isFinite(partial.postTtsEchoSuppressionMs)) {
+            vadConfig.postTtsEchoSuppressionMs = Math.max(0, Math.min(1000, Number(partial.postTtsEchoSuppressionMs)));
+        }
+        if (pipelineMode === 'worklet' && workletNode) {
+            try {
+                workletNode.port.postMessage({
+                    type: 'configure',
+                    endOfSpeechSilenceMs: vadConfig.endOfSpeechSilenceMs,
+                    postTtsEchoSuppressionMs: vadConfig.postTtsEchoSuppressionMs
+                });
+            } catch { /* ignored */ }
+        }
+        return { ...vadConfig };
+    }
+
     return {
         activateFromGesture,
         setGate,
         flushSpeech,
+        updateVadConfig,
         verifyAndRepairHealth,
         resumeFromGesture,
         teardown,
