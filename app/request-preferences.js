@@ -16,7 +16,19 @@ export function installRequestPreferences() {
                 body = JSON.parse(init.body);
                 if (body && typeof body === 'object' && !Array.isArray(body)) {
                     body.preferences = { ...body.preferences, customSystemPrompt: String(window.customSystemPrompt || '').trim().slice(0, 1200) };
-                    if (url.pathname === '/api/chat-groq' && preference('jarvis_personalized_experience') !== 'false') {
+                    const personalizationEnabled = preference('jarvis_personalized_experience') !== 'false' && body.preferences.personalizationEnabled !== false;
+                    body.preferences.personalizationEnabled = personalizationEnabled;
+                    if (!personalizationEnabled) {
+                        body.preferences.savedMemoryContext = '';
+                        body.preferences.learnedDirectives = [];
+                        delete body.qualityRouting;
+                    } else if (url.pathname === '/api/chat-groq' && !body.grounding && !body.images?.length && body.intent !== 'chat_title' && body.preferences.savedMemoryContext == null) {
+                        const memory = window.JarvisUnifiedMemory;
+                        if (memory?.isMemoryActive?.() && memory.buildRelevantMemoryPrompt && memory.unifiedMemoryStore) {
+                            body.preferences.savedMemoryContext = memory.buildRelevantMemoryPrompt(String(body.routingMessage || body.message || ''), memory.unifiedMemoryStore.getEnabled()).slice(0, 3500);
+                        }
+                    }
+                    if (url.pathname === '/api/chat-groq' && personalizationEnabled) {
                         const evidence = quality?.hint();
                         if (evidence && (!body.preferences.selectedModel || body.preferences.selectedModel === 'auto')) body.qualityRouting = evidence;
                         else if (evidence?.organizationPreferences) body.qualityRouting = { organizationPreferences: evidence.organizationPreferences };

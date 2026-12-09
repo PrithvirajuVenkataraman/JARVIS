@@ -6628,43 +6628,43 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const dur = window.JarvisWorkspaceDurability;
             const statsEl = document.getElementById('durability-health-stats');
             const barEl = document.getElementById('durability-quota-bar');
+            const meterEl = barEl?.parentElement;
             const tabsEl = document.getElementById('durability-active-tabs-badge');
             const persistEl = document.getElementById('durability-persist-badge');
             const persistBtn = document.getElementById('btn-request-persistent-storage');
             if (!dur) {
-                if (statsEl) statsEl.textContent = 'Durability engine loading...';
+                if (statsEl) statsEl.textContent = 'Storage information is not ready. Try Refresh.';
                 return;
             }
-
             const activeTabs = dur.workspaceTabSync?.getActiveTabCount?.() || 1;
-            if (tabsEl) {
-                tabsEl.textContent = `${activeTabs} Active ${activeTabs === 1 ? 'Tab' : 'Tabs'}`;
+            if (tabsEl) tabsEl.textContent = `${activeTabs} ${activeTabs === 1 ? 'tab' : 'tabs'} open`;
+            let health;
+            try { health = await dur.workspaceDb.getStorageHealth(); }
+            catch (_) {
+                if (statsEl) statsEl.textContent = 'Storage information is unavailable. Try Refresh.';
+                if (meterEl) meterEl.hidden = true;
+                return;
             }
-
-            const health = await dur.workspaceDb.getStorageHealth();
-            if (barEl) {
-                const widthPct = Math.max(2, Math.min(100, health.estimateSupported ? health.percentUsed : health.localStoragePercent));
-                barEl.style.width = `${widthPct}%`;
+            const percent = Math.max(0, Math.min(100, Number(health.percentUsed) || 0));
+            if (meterEl) {
+                meterEl.hidden = !health.estimateSupported;
+                meterEl.setAttribute('aria-valuenow', String(percent));
+                meterEl.setAttribute('aria-valuetext', `${percent}% of estimated browser storage used`);
             }
+            if (barEl) barEl.style.width = `${percent}%`;
             if (persistEl) {
-                persistEl.textContent = health.persisted ? 'Protected' : 'Standard';
-                persistEl.className = health.persisted
-                    ? 'text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium'
-                    : 'text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium';
+                persistEl.textContent = health.persisted ? 'Extra protection on' : 'Standard storage';
+                persistEl.className = `storage-status${health.persisted ? ' is-protected' : ''}`;
             }
-            if (persistBtn) {
-                persistBtn.style.display = health.persisted ? 'none' : '';
-            }
+            if (persistBtn) persistBtn.style.display = health.persisted ? 'none' : '';
             if (statsEl) {
                 const memCount = window.JarvisUnifiedMemory?.unifiedMemoryStore?.getAll?.().length || 0;
                 const ruleCount = window.JarvisSelfImprovingMemory?.getAllPreferences?.().length || 0;
-                const quotaLine = health.estimateSupported
-                    ? `Device Storage Used: <strong>${formatStorageBytes(health.usageBytes)}</strong> / ${formatStorageBytes(health.quotaBytes)} (${health.percentUsed}%)`
-                    : `Browser Storage Used: <strong>${formatStorageBytes(health.localStorageBytes)}</strong> / 5.00 MB (${health.localStoragePercent}%)`;
-                statsEl.innerHTML = [
-                    `<div>${quotaLine}</div>`,
-                    `<div>Saved Chats: <strong>${Math.max(health.durableSessionCount, getVisibleChatSessions().length)}</strong> &middot; Saved Settings: <strong>${health.localStorageKeys}</strong> &middot; Memories: <strong>${memCount}</strong> &middot; Learned Preferences: <strong>${ruleCount}</strong></div>`
-                ].join('');
+                const chats = Math.max(Number(health.durableSessionCount) || 0, getVisibleChatSessions().length);
+                const usage = health.estimateSupported
+                    ? `<strong>${formatStorageBytes(health.usageBytes)}</strong> used <span>of about ${formatStorageBytes(health.quotaBytes)}</span>`
+                    : 'Storage estimate unavailable';
+                statsEl.innerHTML = `<p class="storage-usage">${usage}</p><p class="storage-counts"><span><strong>${chats}</strong> ${chats === 1 ? 'chat' : 'chats'}</span><span><strong>${memCount}</strong> ${memCount === 1 ? 'memory' : 'memories'}</span><span><strong>${ruleCount}</strong> learned preferences</span></p>`;
             }
         }
 

@@ -1,25 +1,33 @@
 # FAQ Section in Settings
 
-Simple answers to common questions, matching what users see under **Settings → About → FAQ**.
+Simple answers matching **Settings > About > FAQ**.
 
----
+### How does Live Web Search find fresh information?
 
-## Questions & Answers
+When Web Search is on, JARVIS checks live news and trusted public pages for current information. Click the source links to inspect what was found.
 
-### 1. How does Live Web Search find fresh information?
-When Web Search is switched on, JARVIS checks live news, reference pages, and trusted public sources across the internet to bring back the newest facts instead of relying only on older background knowledge. Newer articles are prioritized so outdated pages do not show up as current news, and clickable source links are included so you can verify what was found.
+### What happens if shared daily limits run out?
 
-### 2. What happens if free daily limits run out?
-You can add your own personal free API keys anytime under **API Keys (BYOK)** to keep going without shared limits. Even when online image limits run out, JARVIS can still read text in screenshots and recognize everyday photos right on your device so you are never left completely stuck.
+You can add a personal Groq or Google Gemini key under **Personal API Keys**. Your provider's own limits still apply.
 
-### 3. What does the Think button do?
-Tapping the brain icon next to the message box turns on deeper thinking mode. Use it whenever you want JARVIS to slow down and work carefully through tricky math, coding, or multi-step questions. You can turn it back off anytime by tapping the **Think ×** tag above the input box.
+### What does the Think button do?
 
-### 4. Where are my chats, attachments, and saved memories kept — and what is IndexedDB?
-All of your conversations, custom instructions, uploaded file caches, and saved memories stay privately on your own device and browser — we do not store your personal chat history on our servers. The **IndexedDB** badge you see under **Backup & storage** simply refers to your browser's own built-in private storage space (like a large, locked folder inside Safari or Chrome on your device) that holds your full chat history cleanly without sending it to outside servers. You can download the current chat as a Markdown file anytime using **Export Conversation**, or save a password-protected backup under **Backup & storage** to move your chats to another device.
+The lightbulb button enables deeper reasoning for complex math, coding and questions with several steps.
 
-### 5. How do Personalized Experience and Saved Memories work, and is my private info protected?
-When **Personalized Experience** is switched on in Settings, JARVIS learns helpful details and preferences you naturally mention in conversation (like your name, location, occupation, preferred coding tools, or reply format) and uses them automatically in future conversations so you do not have to repeat yourself. Your thumbs-up and thumbs-down feedback on answers also teaches JARVIS what style works best for you. Turning **Personalized Experience** off pauses learning and stops saved memories from being applied until you turn it back on. You can view, search, edit, export as Markdown, or delete any item anytime under **Saved Memories**. Built-in safety checks also block accidental sharing of passwords, card numbers, and private keys before messages leave your device.
+### Where are my chats, files and memories kept?
 
-### 6. What kinds of photos, documents, and helpers are supported?
-You can upload standard photos, iPhone photos, camera RAW pictures, PDFs, Word documents, spreadsheets, and text files (large photos and uncommon formats are automatically prepared on your device first). JARVIS can also check live web results, open web pages, look up the current date and time, and run quick calculations for you.
+Saved chats, file caches and memories are stored in this browser on this device. IndexedDB is the browser's built-in storage for larger data, including chat history. To answer a question, JARVIS sends the message and relevant context to its AI services. When personalization is on, that context can include enabled saved memories.
+
+Use **Export Conversation** to download one chat as PDF, Word, Markdown or Text. Use **Storage & Backups** for a backup of chats, memories and preferences. Password protection is on by default; keep that password to restore the file. Personal API keys are not included. Browser storage protection helps retain data but does not replace a downloaded backup. A backup also lets you move data between devices; there is no automatic account sync.
+
+### How does Personalized Experience work?
+
+When **Personalized Experience** is on, JARVIS can save useful facts and preferences you share, such as your name, preferred tools or reply style. Relevant enabled memories help tailor future replies. For example, say "Remember that I prefer concise answers." Check what was saved under **Saved Memories**, where you can edit, disable or delete individual items, or export your memories. Memories stay in this browser; use a backup to move them to another device.
+
+### What happens when I turn personalization off?
+
+Turning it off pauses new memory learning and stops saved memories and learned preferences from being applied to new requests. Existing memories are kept, so turning it back on lets JARVIS use enabled items again. Messages already in the current chat and **Custom Instructions** still apply. To remove an item permanently, delete it in **Saved Memories**. Requests already sent cannot be recalled.
+
+### What files can I upload?
+
+You can upload standard photos, iPhone photos, camera RAW pictures, PDFs, Word documents, spreadsheets and text files.

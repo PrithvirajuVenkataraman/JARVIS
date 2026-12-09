@@ -238,6 +238,53 @@ body #help-modal .help-modal-body > .settings-section-label:first-child { margin
 body #help-modal .settings-select { width:220px; max-width:100%; min-height:44px; padding:10px 34px; font-size:14px; line-height:1.5; text-align:center; text-align-last:center; }
 body #help-modal .recall-cache-actions { display:flex; justify-content:flex-start; padding-top:0; padding-inline-start:46px; }
 body #help-modal .settings-row:has(.settings-switch) { flex-wrap:nowrap; }
+
+/* Storage actions share the settings surface, with secondary browser details kept quiet. */
+body #help-modal .storage-backup-body { display:flex; flex-direction:column; gap:16px; }
+body #help-modal .storage-backup-body .settings-group-card { min-width:0; padding:18px; }
+body #help-modal .storage-card-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+body #help-modal .storage-card-heading h3 { margin:0; font-size:15px; line-height:1.5; font-weight:600; color:var(--core-text); }
+body #help-modal .storage-status { flex-shrink:0; padding:3px 8px; border:1px solid var(--core-border); border-radius:6px; font-size:11px; color:var(--core-muted); }
+body #help-modal .storage-status.is-protected { color:#a7dbbc; border-color:#3c614b; }
+body #help-modal .storage-stats { margin-top:12px; }
+body #help-modal .storage-usage { margin:0; font-size:14px; line-height:1.6; }
+body #help-modal .storage-usage span { color:var(--core-muted); }
+body #help-modal .storage-counts { display:flex; flex-wrap:wrap; gap:6px 18px; margin:8px 0 0; color:var(--core-muted); font-size:12px; line-height:1.5; }
+body #help-modal .storage-counts strong { color:var(--core-text); font-weight:500; }
+body #help-modal .storage-meter { height:4px; margin:14px 0; overflow:hidden; border-radius:4px; background:var(--core-border); }
+body #help-modal .storage-meter[hidden] { display:none; }
+body #help-modal #durability-quota-bar { height:100%; border-radius:inherit; background:#93aaa3; transition:width 180ms ease; }
+body #help-modal .storage-summary-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+body #help-modal .storage-summary-actions .settings-chip-btn { padding:8px 12px; font-size:12px; }
+body #help-modal .storage-summary-actions .storage-refresh { background:transparent; border-color:transparent; color:var(--core-muted); }
+body #help-modal .storage-tab-count { margin-left:auto; font-size:12px; color:var(--core-muted); }
+body #help-modal .storage-note { margin:8px 0 0; color:var(--core-muted); font-size:12px; line-height:1.5; }
+body #help-modal .storage-backup-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+body #help-modal .storage-backup-card { display:flex; flex-direction:column; align-items:stretch; gap:14px; }
+body #help-modal .storage-card-description { margin:0; color:var(--core-muted); font-size:13px; line-height:1.6; }
+body #help-modal .storage-checkbox { display:flex; align-items:center; gap:8px; min-height:32px; font-size:13px; cursor:pointer; }
+body #help-modal .storage-checkbox input, body #help-modal .storage-restore-options input { flex-shrink:0; accent-color:#d4d4d8; }
+body #help-modal .storage-field-group { display:flex; flex-direction:column; min-width:0; gap:7px; }
+body #help-modal .storage-field-group > label, body #help-modal .storage-restore-options legend { font-size:12px; font-weight:500; line-height:1.5; }
+body #help-modal .storage-field-group > label span { color:var(--core-muted); font-weight:400; }
+body #help-modal .storage-field { width:100%; min-width:0; min-height:44px; padding:10px 12px; border:1px solid var(--core-border); border-radius:8px; color:var(--core-text); background:var(--core-canvas); font:inherit; font-size:13px; }
+body #help-modal .storage-field::placeholder { color:var(--core-muted); }
+body #help-modal .storage-field:focus-visible, body #help-modal .storage-file-field:focus-visible { outline:2px solid #b9c9c3; outline-offset:2px; }
+body #help-modal .storage-file-field { width:100%; min-width:0; min-height:44px; color:var(--core-muted); font-size:12px; }
+body #help-modal .storage-file-field::file-selector-button { min-height:40px; margin-right:8px; padding:8px 10px; border:1px solid var(--core-border); border-radius:8px; color:var(--core-text); background:var(--core-raised); cursor:pointer; font:inherit; }
+body #help-modal .storage-field-group .storage-note, body #help-modal .storage-backup-card > .storage-note { margin:0; }
+body #help-modal .storage-restore-options { display:flex; flex-direction:column; gap:8px; min-width:0; margin:0; padding:0; border:0; }
+body #help-modal .storage-restore-options legend { margin-bottom:8px; }
+body #help-modal .storage-restore-options label { display:flex; align-items:center; gap:8px; min-height:28px; font-size:13px; cursor:pointer; }
+body #help-modal .storage-replace-warning { display:none; margin:0; color:#e8b7a8; font-size:12px; line-height:1.5; }
+body #help-modal .storage-restore-options:has(input[value="replace"]:checked) .storage-replace-warning { display:block; }
+body #help-modal .storage-backup-card .storage-primary-action { width:100%; margin-top:auto; padding:10px 14px; border-radius:8px; font-size:13px; font-weight:600; }
+body #help-modal #backup-restore-status:empty { display:none; }
+@media(max-width:640px) {
+    body #help-modal .storage-backup-grid { grid-template-columns:minmax(0,1fr); }
+    body #help-modal .storage-backup-body .settings-group-card { padding:16px; }
+    body #help-modal .storage-card-heading { flex-wrap:wrap; gap:8px; }
+}
 @media(max-width:640px) {
     body #input-bar-container.floating-input-bar { padding:0 14px max(10px, env(safe-area-inset-bottom)); }
     body .composer-wrap { padding:0; }

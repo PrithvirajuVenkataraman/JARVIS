@@ -252,7 +252,7 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <label id="settings-personalization-label" for="settings-personalization-toggle" class="settings-row-title cursor-pointer">Personalized Experience</label>
-                                            <p class="settings-row-desc">Remember helpful facts and preferences from your chats</p>
+                                            <p class="settings-row-desc">Save useful details for future chats. Turn off to pause learning and memory use.</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -841,69 +841,63 @@ function showHelpModal() {
                                 Done
                             </button>
                         </div>
-                        <div class="help-modal-body custom-scrollbar">
-                            <div class="settings-section-label">DEVICE STORAGE</div>
-                            <div class="settings-group-card mb-3" style="padding:14px;">
-                                <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-                                    <span class="text-xs font-semibold text-neutral-100">Browser Storage</span>
-                                    <div class="flex items-center gap-2">
-                                        <span id="durability-active-tabs-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-medium">1 Active Tab</span>
-                                        <span id="durability-persist-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium">Standard</span>
+                        <div class="help-modal-body custom-scrollbar storage-backup-body">
+                            <section class="settings-group-card storage-summary" aria-labelledby="storage-summary-title">
+                                <div class="storage-card-heading">
+                                    <h3 id="storage-summary-title">On this device</h3>
+                                    <span id="durability-persist-badge" class="storage-status">Standard storage</span>
+                                </div>
+                                <div id="durability-health-stats" class="storage-stats" role="status" aria-live="polite">Checking storage...</div>
+                                <div class="storage-meter" role="progressbar" aria-label="Browser storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                                    <div id="durability-quota-bar" style="width:0%"></div>
+                                </div>
+                                <div class="storage-summary-actions">
+                                    <button type="button" id="btn-request-persistent-storage" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { requestWorkspacePersistentStorage() })}>Protect saved data</button>
+                                    <button type="button" class="settings-chip-btn storage-refresh" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { renderWorkspaceDurabilityView() })}>Refresh</button>
+                                    <span id="durability-active-tabs-badge" class="storage-tab-count">1 tab open</span>
+                                </div>
+                                <p class="storage-note">Browser protection helps keep saved data. A downloaded backup gives you a separate copy.</p>
+                            </section>
+                            <div class="storage-backup-grid">
+                                <section class="settings-group-card storage-backup-card" aria-labelledby="storage-download-title">
+                                    <div class="storage-card-heading"><h3 id="storage-download-title">Download a backup</h3></div>
+                                    <p class="storage-card-description">Save your chats, memories and preferences in one file.</p>
+                                    <label class="storage-checkbox" for="backup-encrypt-toggle">
+                                        <input type="checkbox" id="backup-encrypt-toggle" checked aria-controls="backup-passphrase-row" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { toggleBackupPassphraseField() })}>
+                                        <span>Protect with a password</span>
+                                    </label>
+                                    <div id="backup-passphrase-row" class="storage-field-group">
+                                        <label for="backup-export-passphrase">Password <span>(at least 4 characters)</span></label>
+                                        <input type="password" id="backup-export-passphrase" class="storage-field" placeholder="Create a backup password" autocomplete="new-password" minlength="4">
                                     </div>
-                                </div>
-                                <div class="w-full h-2 rounded-full bg-white/10 overflow-hidden mb-2">
-                                    <div id="durability-quota-bar" class="h-full rounded-full transition-all duration-300" style="width:2%;background:linear-gradient(90deg,#06b6d4,#10b981);"></div>
-                                </div>
-                                <div id="durability-health-stats" class="text-[11px] text-neutral-300 leading-relaxed mb-3">
-                                    Checking device storage...
-                                </div>
-                                <div class="flex flex-wrap items-center gap-2">
-                                    <button type="button" id="btn-request-persistent-storage" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { requestWorkspacePersistentStorage() })}>Keep History Safe</button>
-                                    <button type="button" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { renderWorkspaceDurabilityView() })}>Refresh</button>
-                                </div>
-                            </div>
-
-                            <div class="settings-section-label">DOWNLOAD BACKUP</div>
-                            <div class="settings-group-card mb-3" style="padding:14px;">
-                                <p class="text-[11px] text-neutral-300 leading-relaxed mb-2.5">
-                                    Save all your chats, memories, and preferences into one backup file. Personal API keys are not included for your security.
-                                </p>
-                                <label class="flex items-center gap-2 text-xs text-neutral-200 mb-2 cursor-pointer">
-                                    <input type="checkbox" id="backup-encrypt-toggle" checked ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { toggleBackupPassphraseField() })} class="rounded border-white/20">
-                                    <span>Protect backup with a password</span>
-                                </label>
-                                <div id="backup-passphrase-row" class="mb-3">
-                                    <input type="password" id="backup-export-passphrase" class="w-full px-3 py-2 rounded-lg text-xs bg-white/5 border border-white/15 text-white placeholder-neutral-400" placeholder="Enter backup password (min 4 characters)..." autocomplete="new-password">
-                                </div>
-                                <button type="button" id="btn-download-workspace-backup" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { downloadEncryptedWorkspaceBackup() })}>
-                                    <span>Download Backup</span>
-                                </button>
-                            </div>
-
-                            <div class="settings-section-label">RESTORE BACKUP</div>
-                            <div class="settings-group-card mb-2" style="padding:14px;">
-                                <p class="text-[11px] text-neutral-300 leading-relaxed mb-2.5">
-                                    Import a saved <code>.jarvis.json</code> file from another device. Choose Merge to add missing chats, or Replace Everything to overwrite what is here.
-                                </p>
-                                <input type="file" id="backup-restore-file" accept=".json,application/json" class="w-full text-xs text-neutral-300 mb-2.5">
-                                <input type="password" id="backup-restore-passphrase" class="w-full px-3 py-2 rounded-lg text-xs bg-white/5 border border-white/15 text-white placeholder-neutral-400 mb-2.5" placeholder="Backup password (if protected)..." autocomplete="current-password">
-                                <div class="flex items-center gap-4 text-xs text-neutral-200 mb-3">
-                                    <label class="flex items-center gap-1.5 cursor-pointer">
-                                        <input type="radio" name="backup-restore-mode" value="merge" checked>
-                                        <span>Merge (Keep Existing)</span>
-                                    </label>
-                                    <label class="flex items-center gap-1.5 cursor-pointer">
-                                        <input type="radio" name="backup-restore-mode" value="replace">
-                                        <span>Replace Everything</span>
-                                    </label>
-                                </div>
-                                <button type="button" id="btn-restore-workspace-backup" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { restoreWorkspaceBackupFromFile() })}>
-                                    <span>Restore Backup</span>
-                                </button>
-                                <div id="backup-restore-status" class="text-[11px] text-neutral-300 mt-2"></div>
+                                    <p class="storage-note">Personal API keys are not included.</p>
+                                    <button type="button" id="btn-download-workspace-backup" class="settings-chip-btn storage-primary-action" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { downloadEncryptedWorkspaceBackup() })}>Download backup</button>
+                                </section>
+                                <section class="settings-group-card storage-backup-card" aria-labelledby="storage-restore-title">
+                                    <div class="storage-card-heading"><h3 id="storage-restore-title">Restore a backup</h3></div>
+                                    <p class="storage-card-description">Bring back a saved backup from this or another device.</p>
+                                    <div class="storage-field-group">
+                                        <label for="backup-restore-file">Backup file</label>
+                                        <input type="file" id="backup-restore-file" class="storage-file-field" accept=".json,application/json" aria-describedby="backup-file-hint">
+                                        <span id="backup-file-hint" class="storage-note">Choose a .jarvis.json file.</span>
+                                    </div>
+                                    <div class="storage-field-group">
+                                        <label for="backup-restore-passphrase">Password <span>(if protected)</span></label>
+                                        <input type="password" id="backup-restore-passphrase" class="storage-field" placeholder="Enter the backup password" autocomplete="off">
+                                    </div>
+                                    <fieldset class="storage-restore-options">
+                                        <legend>Restore method</legend>
+                                        <label><input type="radio" name="backup-restore-mode" value="merge" checked><span>Add missing data</span></label>
+                                        <label><input type="radio" name="backup-restore-mode" value="replace"><span>Replace current data</span></label>
+                                        <p class="storage-replace-warning">Replaces the chats, memories and preferences on this device.</p>
+                                    </fieldset>
+                                    <button type="button" id="btn-restore-workspace-backup" class="settings-chip-btn storage-primary-action" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { restoreWorkspaceBackupFromFile() })}>Restore backup</button>
+                                    <div id="backup-restore-status" class="storage-note" role="status" aria-live="polite"></div>
+                                </section>
                             </div>
                         </div>
                     </div>
+
 
                     <!-- Sub-View 6: FAQ -->
                     <div id="settings-view-faq" class="settings-view-panel settings-subview-panel" style="display:none;">
@@ -951,14 +945,20 @@ function showHelpModal() {
                             <details class="settings-group-card mb-3" style="padding:14px;">
                                 <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">Where are my chats, files, and memories kept?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
-                                    Your conversations, custom instructions, and saved memories stay privately inside your browser on this device — not on remote account servers. You can download any conversation as PDF, Word, Markdown, or Text under <strong>Export Conversation</strong>, or save a backup file under <strong>Storage &amp; Backups</strong>.
+                                    Your saved chats, files and memories are stored in this browser on this device. To answer a question, JARVIS sends your message and relevant context to its AI services. When personalization is on, that context can include enabled saved memories. Use <strong>Export Conversation</strong> for one chat, or <strong>Storage &amp; Backups</strong> to download a copy of your chats, memories and preferences.
                                 </p>
                             </details>
 
                             <details class="settings-group-card mb-3" style="padding:14px;">
-                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">How do Personalized Experience and Privacy &amp; Safety work?</summary>
+                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">How does Personalized Experience work?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
-                                    When <strong>Personalized Experience</strong> is on, JARVIS remembers preferences you share (like your preferred style or tools) for future chats. You can edit or delete any saved item anytime under <strong>Saved Memories</strong>. Built-in safety checks also catch passwords and card numbers before messages are sent.
+                                    When <strong>Personalized Experience</strong> is on, JARVIS can save useful facts and preferences you share, such as your name, preferred tools or reply style. Relevant enabled memories help tailor future replies. For example, say &quot;Remember that I prefer concise answers.&quot; Check what was saved under <strong>Saved Memories</strong>, where you can edit, disable or delete individual items, or export your memories. Memories stay in this browser; use a backup to move them to another device.
+                                </p>
+                            </details>
+                            <details class="settings-group-card mb-3" style="padding:14px;">
+                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">What happens when I turn personalization off?</summary>
+                                <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
+                                    Turning it off pauses new memory learning and stops saved memories and learned preferences from being applied to new requests. Existing memories are kept, so turning it back on lets JARVIS use enabled items again. Messages already in the current chat and your <strong>Custom Instructions</strong> still apply. To remove a saved item permanently, delete it in <strong>Saved Memories</strong>. Requests already sent cannot be recalled.
                                 </p>
                             </details>
 

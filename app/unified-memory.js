@@ -481,7 +481,9 @@ export function extract(utterance = '') {
         if (stack) candidates.push({ text: `Tech stack: ${stack}`, category: 'tech', slot: 'tech_stack', slotKey: 'tech_stack', sensitive: false, confidence: 0.92 });
     }
 
-    if (/\b(?:be\s+(?:more\s+)?concise|keep\s+(?:your\s+)?answers?\s+(?:very\s+)?brief|no\s+fluff|give\s+direct\s+answers?)\b/i.test(raw)) {
+    const conciseMatch = raw.match(/\b(?:be\s+(?:more\s+)?concise|keep\s+(?:your\s+)?answers?\s+(?:very\s+)?brief|no\s+fluff|give\s+direct\s+answers?|i\s+(?:prefer|like)\s+(?:very\s+)?(?:concise|brief|short|direct)\s+(?:answers?|replies|responses?))\b/i);
+    const conciseClause = conciseMatch ? (raw.slice(0, conciseMatch.index).split(/[.!?;,\n]/).pop() || '') + conciseMatch[0] : '';
+    if (conciseMatch && !hasNegation(conciseClause)) {
         candidates.push({ text: 'Preference: Direct and concise answers with no fluff', category: 'preference', slot: 'conciseness', slotKey: 'conciseness', sensitive: false, confidence: 0.95 });
     }
 

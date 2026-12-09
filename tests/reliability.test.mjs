@@ -66,6 +66,55 @@ test('the final transport budget includes appended custom instructions', async (
     }
 });
 
+test('the request boundary applies saved memories to direct chat and enforces a paused setting on prepared requests', async () => {
+    const savedWindow = globalThis.window, savedLocation = globalThis.location;
+    const { UnifiedMemoryStore, buildRelevantMemoryPrompt, isMemoryActive } = await import('../app/unified-memory.js');
+    const values = new Map();
+    const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)), removeItem: key => values.delete(key) };
+    const store = new UnifiedMemoryStore(storage);
+    store.init(); store.add({ text: 'Prefers concise answers', category: 'preference' });
+    const requests = [];
+    try {
+        globalThis.location = new URL('https://jarvis.example/');
+        globalThis.window = { localStorage: storage, customSystemPrompt: 'Use clear sentences.',
+            JarvisUnifiedMemory: { unifiedMemoryStore: store, buildRelevantMemoryPrompt, isMemoryActive: () => isMemoryActive(storage) },
+            fetch: async (_url, init) => { requests.push(JSON.parse(init.body)); return Response.json({ success: true }); }
+        };
+        installRequestPreferences();
+        await window.fetch('/api/chat-groq', { body: JSON.stringify({ message: 'Explain rainbows.' }) });
+        assert.match(requests.at(-1).preferences.savedMemoryContext, /concise/);
+        values.set('jarvis_personalized_experience', 'false');
+        for (const endpoint of ['/api/chat-groq', '/api/search', '/api/vision']) {
+            await window.fetch(endpoint, { body: JSON.stringify({ message: 'Prepared before pausing', preferences: { personalizationEnabled: true, savedMemoryContext: 'Stale saved memory', learnedDirectives: ['Stale preference'] }, qualityRouting: { quality: 'stale' } }) });
+            const body = requests.at(-1);
+            assert.equal(body.preferences.personalizationEnabled, false);
+            assert.equal(body.preferences.savedMemoryContext, '');
+            assert.deepEqual(body.preferences.learnedDirectives, []);
+            assert.equal(body.qualityRouting, undefined);
+            assert.equal(body.preferences.customSystemPrompt, 'Use clear sentences.');
+        }
+        values.set('jarvis_personalized_experience', 'true');
+        await window.fetch('/api/chat-groq', { body: JSON.stringify({ message: 'Keep this request unpersonalized', preferences: { personalizationEnabled: false } }) });
+        assert.equal(requests.at(-1).preferences.personalizationEnabled, false);
+        assert.equal(store.getAll().length, 1);
+    } finally {
+        if (savedWindow === undefined) delete globalThis.window; else globalThis.window = savedWindow;
+        if (savedLocation === undefined) delete globalThis.location; else globalThis.location = savedLocation;
+    }
+});
+
+test('natural concise-answer preferences are learned without reversing negated requests', async () => {
+    const { extract } = await import('../app/unified-memory.js');
+    for (const text of ['Remember that I prefer concise answers.', 'I like brief replies.', 'Please be concise and give direct answers.']) {
+        const matches = extract(text).filter(memory => memory.slotKey === 'conciseness');
+        assert.equal(matches.length, 1, text);
+        assert.match(matches[0].text, /concise/i);
+    }
+    for (const text of ["Don't be concise.", 'Do not give direct answers.', 'I do not prefer concise answers.', 'Would you prefer concise answers?', '"I prefer concise answers."']) {
+        assert.equal(extract(text).some(memory => memory.slotKey === 'conciseness'), false, text);
+    }
+});
+
 test('request budgets count UTF-8 JSON and reject oversized text before fetch', async () => {
     const payload = { message: '\u6f22'.repeat(1_400_000) };
     assert.ok(payload.message.length < MAX_JSON_REQUEST_BYTES);
