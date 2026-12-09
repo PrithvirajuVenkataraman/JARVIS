@@ -117,6 +117,11 @@ test('network streaming paints structured content in order and retains settled n
     await expect(page.locator('#send-message-btn')).toHaveAttribute('aria-label', 'Stop generating');
     await expect(answer).toContainText('A final line 🌍.');
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    // Animation events are delivered on the browser's rendering timeline, which
+    // can lag the network completion and DOM mutations on a busy CI runner.
+    await expect.poll(() => page.evaluate(() => window.responseMotion.visible)).toEqual(expect.arrayContaining([
+        expect.stringMatching(/heading/), expect.stringMatching(/table-wrap/), expect.stringMatching(/math-display/)
+    ]));
     const motion = await page.evaluate(() => window.responseMotion);
     // A browser may batch adjacent network chunks into one paint. Equal timestamps
     // still preserve order; node identity and complete content are checked below.
