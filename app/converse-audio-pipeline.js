@@ -14,7 +14,8 @@ export const CONVERSE_VAD_DEFAULTS = Object.freeze({
     continueThresholdMin: 0.0055,
     noiseMultiplierOnset: 2.8,
     noiseMultiplierContinue: 1.9,
-    minOnsetFrames: 3
+    minOnsetFrames: 3,
+    interruptSpeechMs: 200
 });
 
 export function uint8ArrayToBase64(bytes) {
@@ -405,6 +406,7 @@ export function createMediaRecorderFallback(options = {}) {
     const cfg = { ...CONVERSE_VAD_DEFAULTS, ...options };
     const onSegment = options.onSegment || (() => {});
     const onSpeechStart = options.onSpeechStart || (() => {});
+    const onSpeechRejected = options.onSpeechRejected || (() => {});
     const onTelemetry = options.onTelemetry || (() => {});
     const onError = options.onError || (() => {});
 
@@ -413,6 +415,8 @@ export function createMediaRecorderFallback(options = {}) {
     let pollTimer = null;
     let rolloverTimer = null;
     let gateOpen = false;
+    let interruptible = false;
+    let onsetVoicedMs = 0;
     let echoSuppressUntil = 0;
     let speaking = false;
     let speechStartedAt = 0;
@@ -454,6 +458,7 @@ export function createMediaRecorderFallback(options = {}) {
         activeRecorder.onerror = event => {
             if (disposed || recorder !== activeRecorder) return;
             speaking = false;
+            onsetVoicedMs = 0;
             chunks = [];
             onError({ code: 'recorder_error', error: event?.error || event });
         };
@@ -468,8 +473,12 @@ export function createMediaRecorderFallback(options = {}) {
             speaking = false;
             speechStartedAt = 0;
             voicedAccumulatedMs = 0;
+            onsetVoicedMs = 0;
 
             const liveCfg = readCfg();
+            if (!disposed && gateOpen && voicedMs > 0 && voicedMs < liveCfg.minSpeechDurationMs) {
+                onSpeechRejected({ reason: 'below_min_duration', durationMs, voicedMs });
+            }
             if (!shouldDiscard && recordedChunks.length > 0 && voicedMs >= liveCfg.minSpeechDurationMs) {
                 const mime = activeRecorder.mimeType || chosenMime || recordedChunks[0]?.type || 'audio/webm';
                 const blob = new Blob(recordedChunks, { type: mime });
@@ -543,18 +552,22 @@ export function createMediaRecorderFallback(options = {}) {
 
         if (!gateOpen || now < echoSuppressUntil) return;
 
-        const onsetThresh = Math.max(liveCfg.onsetThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierOnset + 0.0025);
-        const contThresh = Math.max(liveCfg.continueThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierContinue + 0.0015);
+        const thresholdScale = interruptible ? 1.5 : 1;
+        const onsetThresh = Math.max(liveCfg.onsetThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierOnset + 0.0025) * thresholdScale;
+        const contThresh = Math.max(liveCfg.continueThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierContinue + 0.0015) * thresholdScale;
 
         if (!speaking) {
             if (rms >= onsetThresh) {
+                onsetVoicedMs += 25;
+                if (interruptible && onsetVoicedMs < liveCfg.interruptSpeechMs) return;
                 speaking = true;
-                speechStartedAt = now;
+                speechStartedAt = now - onsetVoicedMs;
                 lastVoicedAt = now;
-                voicedAccumulatedMs = 40;
+                voicedAccumulatedMs = Math.max(40, onsetVoicedMs);
                 if (rolloverTimer) { clearTimeout(rolloverTimer); rolloverTimer = null; }
                 onSpeechStart({ rms, noiseFloor: noiseFloorRms });
             } else {
+                onsetVoicedMs = 0;
                 if (warmupTicks < 8) {
                     warmupTicks++;
                     noiseFloorRms = noiseFloorRms * 0.7 + rms * 0.3;
@@ -581,11 +594,13 @@ export function createMediaRecorderFallback(options = {}) {
         }
     }
 
-    function setGate(open, { echoSuppressionMs = 0 } = {}) {
+    function setGate(open, { echoSuppressionMs = 0, interruptible: monitor = false } = {}) {
         const nextOpen = Boolean(open);
         if (gateOpen === nextOpen && !nextOpen) return;
         gateOpen = nextOpen;
+        interruptible = Boolean(monitor);
         if (!nextOpen) {
+            onsetVoicedMs = 0;
             speaking = false;
             speechStartedAt = 0;
             voicedAccumulatedMs = 0;

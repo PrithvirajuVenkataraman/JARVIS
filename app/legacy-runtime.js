@@ -4115,6 +4115,7 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
         ? rawAnswer
         : await resolveFinalAssistantAnswer(userMessage, answerText);
     let safeText = canonical ? String(finalized || '') : String(finalized || '').trim();
+    safeText = safeText.replace(/\u2014/g, '-');
     if (!safeText.trim()) {
         if (streamedMessageId) discardStreamingAssistantMessage(streamedMessageId);
         return false;
@@ -4581,6 +4582,14 @@ async function streamChatCompletion(payload, options = {}) {
     const activeTurnId = String(activeResponseRenderContext?.turnId || '').trim();
     const activeTurnSource = String(activeResponseRenderContext?.source || options?.turnSource || '').toLowerCase();
     const isConverseStream = activeTurnSource === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled === true;
+    const stopStreamSpeech = reason => {
+        const currentTurn = typeof streamingConverseSpeech !== 'undefined' && streamingConverseSpeech?.active
+            ? streamingConverseSpeech.turnId
+            : typeof activeConverseSpeechRun !== 'undefined' ? activeConverseSpeechRun?.turnId : '';
+        if (activeTurnId && currentTurn && currentTurn !== activeTurnId) return;
+        if (activeTurnId && activeResponseRenderContext?.turnId && activeResponseRenderContext.turnId !== activeTurnId) return;
+        stopConverseSpeech(reason);
+    };
     const streamForceReasoning = Boolean(payload?.forceReasoning);
     const streamMinimalThinking = streamForceReasoning ? false : (options?.routeDecision?.minimalThinking === true || options?.routeDecision?.route === 'fast_simple');
 
@@ -4876,7 +4885,7 @@ async function streamChatCompletion(payload, options = {}) {
             if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
             hideThinkingIndicator(true);
             if (isConverseStream) {
-                stopConverseSpeech('stream_error');
+                stopStreamSpeech('stream_error');
             }
             const errMsg = String(event.data?.message || 'The AI service is temporarily unavailable. Please try again.');
             const errCode = String(event.data?.code || 'service_unavailable');
@@ -4898,7 +4907,7 @@ async function streamChatCompletion(payload, options = {}) {
     const preservePartial = completionStatus => {
         hideThinkingIndicator();
         if (isConverseStream) {
-            stopConverseSpeech(completionStatus);
+            stopStreamSpeech(completionStatus);
         }
         const id = ensureStreamMessage();
         if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
@@ -4934,7 +4943,7 @@ async function streamChatCompletion(payload, options = {}) {
     } catch (error) {
         hideThinkingIndicator();
         if (isConverseStream) {
-            stopConverseSpeech('stream_error');
+            stopStreamSpeech('stream_error');
         }
         if (accumulated.trim()) return preservePartial(streamTimedOut || error?.name === 'TimeoutError' ? 'timeout'
             : signal?.aborted || isAbortError(error) ? 'cancelled' : 'interrupted');
@@ -7945,6 +7954,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
             }
             if (streamingConverseSpeech) {
+                if (streamingConverseSpeech._keepAlive) {
+                    clearInterval(streamingConverseSpeech._keepAlive);
+                    streamingConverseSpeech._keepAlive = null;
+                }
                 streamingConverseSpeech.active = false;
                 streamingConverseSpeech.queue = [];
                 streamingConverseSpeech.rawBuffer = '';
@@ -8044,6 +8057,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!turn) return;
             turn.interrupted = true;
             window.JarvisConversation?.discardTurn?.(turnId);
+            if (turn.source === 'converse' && turn.rawPrompt) {
+                window.JarvisConversation?.recordTurn?.({ role: 'user', text: turn.rawPrompt, turnId, source: 'converse' });
+            }
             conversationHistory = conversationHistory.filter(item => item.turnId !== turnId);
             saveConversationHistory();
             for (const messageId of turn.assistantMessageIds || []) {
@@ -8071,6 +8087,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const hadRequest = activeRequestControllers.size > 0 || !!activeRequestController;
             const hadTypewriter = activeTypewriterRuns.size > 0 || activeTypewriterTimeouts.size > 0;
             const hadSpeech = isConverseSpeechActive();
+            if (reason === 'converse_interruption' && hadSpeech) {
+                markTurnInterrupted(streamingConverseSpeech?.turnId || activeResponseRenderContext?.turnId);
+            }
             const hadStateBusy = Boolean(window.JarvisInteractionState?.isBusy?.());
             if (!hadLiveResearch && !hadRequest && !hadTypewriter && !hadSpeech && !isAssistantProcessing() && !hadStateBusy) {
                 if (reason === 'converse_interruption' && window.JarvisSpeechInput?.getState?.().converseEnabled) {
@@ -8910,7 +8929,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         function restoreResponseRenderContext(previous) {
-            activeResponseRenderContext = previous || null;
+            activeResponseRenderContext = previous?.turnId && getConversationTurn(previous.turnId)?.interrupted ? null : previous || null;
         }
 
         function getAssistantMessageMeta(messageId) {
@@ -11301,6 +11320,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         }
 
         function updateStreamingAssistantMessage(messageId, text, meta = {}) {
+            text = String(text ?? '').replace(/\u2014/g, '-');
             const row = findAssistantMessageRow(messageId);
             if (!row) return;
             const motion = window.JarvisChatMotion;
@@ -11869,8 +11889,8 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             result = result.replace(/【[^】]+】/g, '');
 
             // Stage 4: Markdown Formatting & Structure
-            result = result.replace(/^\s*[-*•]\s+/gm, '. ');
-            result = result.replace(/^\s*\d+\.\s+/gm, '. ');
+            result = result.replace(/^[ \t]*(?:[-*+\u2022\u25e6\u25aa\u25cf\u2023\u2043\u2013\u2014]|\d+[.)])(?:[ \t]+|$)/gm, '');
+            result = result.replace(/([^.!?;:\s])[ \t]*\r?\n/g, '$1.\n');
             result = result.replace(/^[#\s]+/gm, '');
             result = result.replace(/[*_~|#>]+/g, ' ');
 
@@ -11898,6 +11918,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
 
             // Stage 6: Punctuation-aware sentence splitting & cleanup
             result = result.replace(/\s+/g, ' ').replace(/\s+([,.:;?!])/g, '$1').trim();
+            if (!/[\p{L}\p{N}]/u.test(result)) return '';
             const sentences = typeof splitReadableSentences === 'function'
                 ? splitReadableSentences(result)
                 : (result.match(/[^.!?]+[.!?]+/g) || [result]);
@@ -12354,12 +12375,17 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             let sentenceMatch;
             const matchNextSegment = text => {
                 if (!text) return null;
+                const marker = text.match(/^[ \t]*(?:[-*+\u2022\u25e6\u25aa\u25cf\u2023\u2043\u2013\u2014]|\d+[.)])(?:[ \t]+|$)/);
+                const prefix = marker?.[0] || '';
+                if (prefix) text = text.slice(prefix.length);
+                if (!text.trim()) return null;
+                let match;
                 if (streamingConverseSpeech.enqueuedSegments.length === 0) {
-                    const punct = text.match(/^([\s\S]*?[.?!;\n,—]+(?:\s+|$))([\s\S]*)$/);
-                    if (punct) return punct;
-                    return text.match(/^([\s\S]{44,}?\s+)([\s\S]*)$/);
-                }
-                return text.match(/^([\s\S]*?[.?!;\n]+(?:\s+|$))([\s\S]*)$/);
+                    match = text.match(/^([\s\S]*?[.?!;\n,\u2014]+\s+)([\s\S]*)$/)
+                        || text.match(/^([\s\S]{44,}?\s+)([\s\S]*)$/);
+                } else match = text.match(/^([\s\S]*?[.?!;\n]+\s+)([\s\S]*)$/);
+                if (match && prefix) match[1] = prefix + match[1];
+                return match;
             };
             while (current && (sentenceMatch = matchNextSegment(current))) {
                 const sentence = sentenceMatch[1].trim();
@@ -12380,6 +12406,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         }
 
         function finishStreamingConverseSpeech(finalFullText, turnId) {
+            if (turnId && getConversationTurn(turnId)?.interrupted) return;
             if (!streamingConverseSpeech || !streamingConverseSpeech.active) {
                 const turn = getConversationTurn(turnId);
                 speakConverseReply(finalFullText, turn);
@@ -12463,6 +12490,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 streamingConverseSpeech.telemetry.mark('firstTtsAudio');
             }
 
+            const speechQueue = streamingConverseSpeech;
             streamingConverseSpeech.isPlaying = true;
             window.JarvisSpeechInput?.pauseForSpeech?.();
             window.JarvisInteractionState?.transition?.('SPEAKING');
@@ -12476,8 +12504,16 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             let segmentDone = false;
             let utteranceStarted = false;
             let startWatchdog = null;
+            const staleSegment = () => {
+                if (streamingConverseSpeech === speechQueue && speechQueue.active && activeConverseSpeechUtterance === utterance) return false;
+                segmentDone = true;
+                if (startWatchdog) clearTimeout(startWatchdog);
+                clearTimeout(segmentWatchdog);
+                activeConverseUtterances.delete(utterance);
+                return true;
+            };
             const segmentWatchdog = setTimeout(() => {
-                if (segmentDone) return;
+                if (segmentDone || staleSegment()) return;
                 segmentDone = true;
                 if (startWatchdog) clearTimeout(startWatchdog);
                 activeConverseUtterances.delete(utterance);
@@ -12488,7 +12524,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }, 10000);
 
             startWatchdog = setTimeout(() => {
-                if (segmentDone || utteranceStarted) return;
+                if (segmentDone || staleSegment() || utteranceStarted) return;
                 if (window.speechSynthesis?.speaking) {
                     utteranceStarted = true;
                     return;
@@ -12515,13 +12551,14 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }, 1800);
 
             utterance.onstart = () => {
+                if (staleSegment()) return;
                 utteranceStarted = true;
                 if (streamingConverseSpeech) streamingConverseSpeech.startTimeoutCount = 0;
                 if (startWatchdog) clearTimeout(startWatchdog);
             };
 
             utterance.onend = () => {
-                if (segmentDone) return;
+                if (segmentDone || staleSegment()) return;
                 segmentDone = true;
                 if (startWatchdog) clearTimeout(startWatchdog);
                 clearTimeout(segmentWatchdog);
@@ -12533,7 +12570,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             };
 
             utterance.onerror = () => {
-                if (segmentDone) return;
+                if (segmentDone || staleSegment()) return;
                 segmentDone = true;
                 if (startWatchdog) clearTimeout(startWatchdog);
                 clearTimeout(segmentWatchdog);
@@ -12570,7 +12607,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                     globalThis.__jarvisWarmupStuck = false;
                     window.speechSynthesis.speak(utterance);
                 } catch (err) {
-                    if (segmentDone) return;
+                    if (segmentDone || staleSegment()) return;
                     segmentDone = true;
                     if (startWatchdog) clearTimeout(startWatchdog);
                     clearTimeout(segmentWatchdog);
@@ -12593,6 +12630,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         }
 
         function speakConverseReply(text, turn) {
+            if (turn?.interrupted) return;
             const fallbackTurn = turn || getConversationTurn(activeResponseRenderContext?.turnId);
             const activeSource = String(fallbackTurn?.source || activeResponseRenderContext?.source || '').toLowerCase();
             const isConverseActive = window.JarvisSpeechInput?.getState?.().converseEnabled === true || activeSource === 'converse';
@@ -12623,7 +12661,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                 window.JarvisSpeechInput?.resumeListening?.();
                 return;
             }
-            const speechRun = { cancelled: false, index: 0, total: segments.length };
+            const speechRun = { cancelled: false, index: 0, total: segments.length, turnId: fallbackTurn?.id || activeResponseRenderContext?.turnId || '' };
             activeConverseSpeechRun = speechRun;
             const finishSpeechRun = reason => {
                 if (activeConverseSpeechRun !== speechRun) return;
@@ -14634,6 +14672,11 @@ async function sendTextInput(submission = {}) {
             }
             if (window.JarvisSpeechInput?.prepareSubmit && !await window.JarvisSpeechInput.prepareSubmit()) return;
             const isConverseSubmission = submission?.source === 'converse';
+            const ownsConverseTurn = () => {
+                if (!isConverseSubmission || submission?.converseTurnToken == null) return true;
+                const state = window.JarvisSpeechInput?.getState?.();
+                return state?.converseEnabled && state.sessionId === submission.converseSessionId && state.turnToken === submission.converseTurnToken;
+            };
             const isVoice = submission?.source === 'vtt' || isConverseSubmission;
             const input = document.getElementById('text-input');
             const sendTrace = {
@@ -15421,6 +15464,11 @@ Answer the user directly and conversationally based on the quoted context.`;
                             : null,
                         source: inputSource
                     });
+                    if (!ownsConverseTurn()) {
+                        if (activeResponseRenderContext?.turnId === turn.id) restoreResponseRenderContext(previousRenderContext);
+                        enteredInnerFinally = true;
+                        return;
+                    }
                     if (!preserveRejectedDraft) {
                         clearSubmittedPromptBox(outgoingText, normalizedOutgoingText);
                         window.JarvisSessionRecovery?.clearComposerDraft?.();
@@ -15467,7 +15515,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                 }
             }
             } finally {
-                if (!enteredInnerFinally && isConverseSubmission) {
+                if (!enteredInnerFinally && isConverseSubmission && ownsConverseTurn()) {
                     const postSpeechState = window.JarvisSpeechInput?.getState?.() || {};
                     const compShell = document.getElementById('input-bar-inner');
                     if (compShell) {

@@ -52,6 +52,7 @@ export function createConverseAudioSession(options = {}) {
     let recorderFallback = null;
     let pipelineMode = 'none'; // 'worklet' | 'mediarecorder' | 'none'
     let gateOpen = false;
+    let interruptible = false;
     let previousAudioSessionType = null;
     let audioSessionConfigured = false;
 
@@ -360,6 +361,7 @@ export function createConverseAudioSession(options = {}) {
                     processorOptions: {
                         sourceSampleRate: ctx.sampleRate || 48000,
                         gateOpen,
+                        interruptible,
                         ...vadConfig
                     }
                 });
@@ -407,6 +409,9 @@ export function createConverseAudioSession(options = {}) {
             onSpeechStart: info => {
                 if (active && expectedToken === sessionToken && gateOpen) onSpeechStart(info);
             },
+            onSpeechRejected: info => {
+                if (active && expectedToken === sessionToken && gateOpen) onSpeechRejected(info);
+            },
             onSegment: segment => {
                 if (active && expectedToken === sessionToken) handleCompletedSegment(segment);
             },
@@ -427,7 +432,7 @@ export function createConverseAudioSession(options = {}) {
         if (!started) {
             throw new Error('Neither AudioWorklet nor MediaRecorder fallback is supported in this browser.');
         }
-        recorderFallback.setGate(gateOpen);
+        recorderFallback.setGate(gateOpen, { interruptible });
         pipelineMode = 'mediarecorder';
         lastTelemetryAt = Date.now();
         return true;
@@ -526,9 +531,9 @@ export function createConverseAudioSession(options = {}) {
                 lastTelemetryAt = Date.now();
                 recoveryAttempts = 0;
                 if (pipelineMode === 'worklet' && workletNode) {
-                    workletNode.port.postMessage({ type: 'gate', open: gateOpen });
+                    workletNode.port.postMessage({ type: 'gate', open: gateOpen, interruptible, preserveSpeech: true });
                 } else if (pipelineMode === 'mediarecorder' && recorderFallback) {
-                    recorderFallback.setGate(gateOpen);
+                    recorderFallback.setGate(gateOpen, { interruptible });
                 }
                 onRecovered({ reason });
                 return true;
@@ -617,6 +622,7 @@ export function createConverseAudioSession(options = {}) {
 
     function setGate(open, opts = {}) {
         gateOpen = Boolean(open);
+        interruptible = gateOpen && opts.interruptible === true;
         if (gateOpen) lastTelemetryAt = Date.now();
         const suppressMs = Number(opts.echoSuppressionMs ?? 0);
         if (pipelineMode === 'worklet' && workletNode) {
@@ -624,11 +630,13 @@ export function createConverseAudioSession(options = {}) {
                 workletNode.port.postMessage({
                     type: 'gate',
                     open: gateOpen,
-                    echoSuppressionMs: suppressMs
+                    echoSuppressionMs: suppressMs,
+                    interruptible,
+                    preserveSpeech: opts.preserveSpeech === true
                 });
             } catch { /* ignored */ }
         } else if (pipelineMode === 'mediarecorder' && recorderFallback) {
-            recorderFallback.setGate(gateOpen, { echoSuppressionMs: suppressMs });
+            recorderFallback.setGate(gateOpen, { echoSuppressionMs: suppressMs, interruptible });
         }
     }
 
@@ -651,6 +659,7 @@ export function createConverseAudioSession(options = {}) {
         sessionToken += 1;
         active = false;
         gateOpen = false;
+        interruptible = false;
         recoveryInFlight = null;
         stopStallMonitor();
         clearTrackListeners();

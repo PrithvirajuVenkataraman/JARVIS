@@ -956,7 +956,9 @@ export function installSpeechInputUI(options = {}) {
                     text: cleaned,
                     source: 'converse',
                     preserveTranscript: true,
-                    interrupt: false
+                    interrupt: false,
+                    converseSessionId: event?.sessionId,
+                    converseTurnToken: event?.turnToken
                 });
             } else {
                 // Enterprise VTT Dictation: Words appear in the chatbox, NOT on the chat window!

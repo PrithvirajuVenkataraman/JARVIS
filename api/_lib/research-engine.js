@@ -12,6 +12,7 @@ import { normalizeQueryCompoundSplits, expandCompoundSplitVariants, repairQueryF
 import { resolveEntityVisuals } from './visual-answer-engine.js';
 import { UNIFIED_SAFETY_POLICY_DIRECTIVE, isBlockedSafetyDomain, sanitizeRetrievedSnippetSafety } from './safety-guard.js';
 import { normalizeUserLocation, applyLocationToSearchQuery } from './user-location.js';
+import { normalizeReplyText } from '../../app/reply-style.js';
 
 const cache = new Map();
 const inFlight = new Map();
@@ -763,6 +764,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         const coverage = validation.coverage || { sufficient: false, gaps };
         if (scope.signal.aborted && !options.signal?.aborted) warnings.add('research_deadline');
+        content = normalizeReplyText(content);
         const result = {
             success: true,
             content,

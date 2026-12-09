@@ -24,6 +24,8 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.maxUtteranceFrames = Math.max(25, Math.round((Number(opts.maxUtteranceDurationMs ?? 60000)) / FRAME_MS));
         this.defaultEchoSuppressionFrames = Math.max(0, Math.round((Number(opts.postTtsEchoSuppressionMs ?? 220)) / FRAME_MS));
         this.minOnsetFrames = Math.max(2, Number(opts.minOnsetFrames ?? 3));
+        this.interruptSpeechFrames = Math.max(this.minOnsetFrames, Math.ceil(Number(opts.interruptSpeechMs ?? 200) / FRAME_MS));
+        this.interruptible = opts.interruptible === true;
 
         this.onsetThresholdMin = Number(opts.onsetThresholdMin ?? 0.0085);
         this.continueThresholdMin = Number(opts.continueThresholdMin ?? 0.0055);
@@ -74,13 +76,16 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             if (!msg || typeof msg !== 'object') return;
             if (msg.type === 'gate') {
                 const nextOpen = msg.open === true;
+                const wasOpen = this.gateOpen;
+                const modeChanged = this.interruptible !== (msg.interruptible === true);
                 const suppressMs = Number(msg.echoSuppressionMs ?? 0);
                 this.gateOpen = nextOpen;
+                this.interruptible = nextOpen && msg.interruptible === true;
                 if (!nextOpen) {
                     this.resetUtteranceState(true);
                     this.echoSuppressRemaining = 0;
                 } else {
-                    this.resetUtteranceState(false);
+                    if (!wasOpen || (modeChanged && !msg.preserveSpeech)) this.resetUtteranceState(false);
                     this.echoSuppressRemaining = suppressMs > 0
                         ? Math.max(0, Math.round(suppressMs / FRAME_MS))
                         : 0;
@@ -278,8 +283,10 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             return;
         }
 
-        const onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025);
-        const continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015);
+        const thresholdScale = this.interruptible ? 1.5 : 1;
+        const onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025) * thresholdScale;
+        const continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015) * thresholdScale;
+        const requiredOnsetFrames = this.interruptible ? this.interruptSpeechFrames : this.minOnsetFrames;
         // Reject ultra-high static clicks/hiss bursts or flat DC (<3 or >150 ZC per 20ms @ 16kHz -> <75Hz or >3750Hz pure hiss)
         const plausibleSpeechZcr = zeroCrossings >= 2 && zeroCrossings <= 155;
 
@@ -317,9 +324,9 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 this.tentativeVoicedFrames++;
             }
 
-            if (this.tentativeVoicedFrames >= this.minOnsetFrames) {
+            if (this.tentativeVoicedFrames >= requiredOnsetFrames) {
                 this.promoteToSpeaking();
-            } else if (this.tentativeTotalFrames >= 7) {
+            } else if (this.tentativeTotalFrames >= Math.max(7, requiredOnsetFrames + 4)) {
                 // Transient click / keyboard tap / cough <60ms rejected cleanly
                 for (let i = 0; i < this.tentativeFrames.length; i++) {
                     this.pushPreSpeechFrame(this.tentativeFrames[i]);

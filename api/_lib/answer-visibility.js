@@ -1,4 +1,5 @@
 import { verifyArithmeticClaims } from './arithmetic.js';
+import { normalizeReplyText, normalizeReplyPayload } from '../../app/reply-style.js';
 export function createAnswerFilter(onThought = null) {
     let buffer = '', hidden = false;
     const open = '<think>', close = '</think>';
@@ -20,7 +21,7 @@ export function createAnswerFilter(onThought = null) {
                 buffer = keep ? buffer.slice(-keep) : ''; break;
             }
             if (thoughtOut && emitThought) emitThought(thoughtOut);
-            return output;
+            return normalizeReplyText(output);
         },
         // Flush any remaining buffered content at stream end.
         // Buffered partial <think> tags that never closed are discarded (they're CoT);
@@ -35,13 +36,13 @@ export function createAnswerFilter(onThought = null) {
                 return '';
             }
             // We were in visible output — emit it
-            return remaining;
+            return normalizeReplyText(remaining);
         }
     };
 }
 export function publicAnswer(payload) {
     if (!payload || typeof payload !== 'object') return payload;
-    const result = { ...payload };
+    const result = normalizeReplyPayload(payload);
     for (const key of ['thought', 'reasoning', 'reasoning_content']) delete result[key];
     const stripThink = s => s.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '');
     if (typeof result.response === 'string') {

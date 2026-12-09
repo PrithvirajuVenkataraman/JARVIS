@@ -8,6 +8,7 @@ import { chatFailurePayload, visionFailurePayload, normalizeGeminiGenerationConf
 import { personProfileReply } from './_lib/person-profile.js';
 import { personPhotoQuery } from '../app/person-photo-query.js';
 import { publicAnswer, createAnswerFilter } from './_lib/answer-visibility.js';
+import { normalizeReplyPayload } from '../app/reply-style.js';
 import { normalizeUserInstructions, userPreferenceDirective, conversationalVoiceDirective, contextReferenceDirective, bindServerConversation, bindAnswerConversation } from './_lib/answer-preferences.js';
 import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
@@ -2022,6 +2023,7 @@ async function handler(req, res) {
             return;
         }
         if (eventName !== 'delta') payload = publicAnswer(eventName === 'done' ? completionMetadata(withClarificationResolution(res, payload)) : payload);
+        else payload = normalizeReplyPayload(payload);
 
         if (typeof res?.write === 'function') {
             res.write(`event: ${eventName}\n`);
@@ -6068,7 +6070,7 @@ async function handler(req, res) {
     function buildServerSystemPrompt(preferences = {}, intent = '') {
         const organizationGuidance = 'Respect the requested format. Otherwise, answer simple questions directly and use natural paragraphs for conversation. ' +
             'Group complex technical explanations under concise headings. Use a table when it makes a comparison easier to scan ' +
-            'and numbered steps when the order matters. In math, distinguish the derivation from its result. Use emphasis sparingly.';
+            'and numbered steps when the order matters. In math, distinguish the derivation from its result. Use emphasis sparingly. Never use em dashes in replies; use commas, periods, or parentheses instead.';
         const userName = String(preferences?.userName || '').trim().slice(0, 80);
         const customSystemPrompt = normalizeCustomSystemPrompt(preferences?.customSystemPrompt);
         const personalizationEnabled = preferences?.personalizationEnabled !== false;

@@ -39,6 +39,14 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}
             dest,
             async speakUtterance(durationMs = 420, pauseMs = 0, durationMs2 = 0, amplitude = 0.34) {
                 if (driverCtx.state === 'suspended') await driverCtx.resume();
+                // A real microphone is continuous. Wait for the synthetic stream's consumer
+                // to process its first frame before scheduling a finite test utterance.
+                const deadline = performance.now() + 10000;
+                while (window.JarvisSpeechInput?.getState?.().converseEnabled
+                    && !window.JarvisSpeechInput.getState().audioHealth?.framesProcessed) {
+                    if (performance.now() > deadline) throw new Error('Converse audio pipeline did not process its first frame');
+                    await new Promise(resolve => setTimeout(resolve, 20));
+                }
                 const totalMs = durationMs + pauseMs + durationMs2;
                 const length = Math.round(driverCtx.sampleRate * (totalMs / 1000));
                 const buf = driverCtx.createBuffer(1, length, driverCtx.sampleRate);
@@ -103,6 +111,92 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}
     await page.goto('/');
     await page.waitForFunction(() => window.__jarvisModernReady);
 }
+
+for (const disableWorklet of [false, true]) {
+    test(`spoken interruption redirects an active reply with ${disableWorklet ? 'MediaRecorder' : 'AudioWorklet'}`, async ({ page }) => {
+        test.setTimeout(60000);
+        await setupBrowserConverseFixture(page, { disableWorklet });
+        const chatPayloads = [];
+        let sttCount = 0;
+        const question = 'Explain sorting algorithms in simple terms';
+        await page.route('**/api/stt', route => route.fulfill({
+            status: 200, contentType: 'application/json',
+            body: JSON.stringify({ success: true, text: ++sttCount === 1 ? question : 'Actually focus on cheaper options instead' })
+        }));
+        await page.route('**/api/chat-groq', async route => {
+            if (route.request().method() !== 'POST') return route.continue();
+            chatPayloads.push(route.request().postDataJSON());
+            const response = chatPayloads.length === 1 ? '1. First item.\n2. Second item.' : 'We can focus on cheaper options instead.';
+            const chunks = chatPayloads.length === 1 ? ['1.', ' First item.\n2.', ' Second item.'] : [response];
+            const events = [['meta', { requestId: `voice-${chatPayloads.length}` }], ...chunks.map(text => ['delta', { text }]), ['done', { success: true, response, provider: 'fixture', completionStatus: 'complete' }]];
+            await route.fulfill({ status: 200, contentType: 'text/event-stream', body: events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('') });
+        });
+        await page.evaluate(() => {
+            window.__speechCancels = 0;
+            const active = new Map();
+            Object.defineProperty(speechSynthesis, 'speaking', { configurable: true, get: () => active.size > 0 });
+            speechSynthesis.speak = utterance => {
+                window.__spokenLog.push(utterance.text);
+                const timer = setTimeout(() => { active.delete(utterance); utterance.onend?.(); }, utterance.text.trim() ? 20000 : 0);
+                active.set(utterance, timer);
+                utterance.onstart?.();
+            };
+            speechSynthesis.cancel = () => {
+                window.__speechCancels++;
+                for (const [utterance, timer] of active) {
+                    clearTimeout(timer);
+                    setTimeout(() => utterance.onerror?.({ error: 'interrupted' }), 40);
+                }
+                active.clear();
+            };
+        });
+        await page.locator('#send-message-btn').click();
+        await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput.getState().listening))).toBe(true);
+        await page.evaluate(() => window.__audioDriver.speakUtterance(650));
+        await expect.poll(() => page.evaluate(() => window.__spokenLog.some(text => /First item/.test(text)))).toBe(true);
+        await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
+        const previousCancels = await page.evaluate(() => window.__speechCancels);
+        await page.waitForTimeout(200);
+        await page.evaluate(() => window.__audioDriver.speakUtterance(700));
+        await expect.poll(() => page.evaluate(() => window.__speechCancels)).toBeGreaterThan(previousCancels);
+        await expect.poll(() => chatPayloads.length).toBe(2);
+        expect(sttCount).toBe(2);
+        expect(chatPayloads[1].message).toContain('cheaper options');
+        expect(JSON.stringify(chatPayloads[1])).toContain(question);
+        await expect.poll(() => page.evaluate(() => window.__spokenLog.some(text => /cheaper options/.test(text)))).toBe(true);
+        const spoken = await page.evaluate(() => window.__spokenLog.filter(text => text.trim()));
+        expect(spoken.every(text => /[\p{L}\p{N}]/u.test(text))).toBe(true);
+        expect(await page.evaluate(() => window.__micRequests)).toBe(1);
+        expect(await page.evaluate(() => window.JarvisSpeechInput.getState().converseEnabled)).toBe(true);
+    });
+}
+
+test('spoken steering cancels generation and submits the new request without a microphone restart', async ({ page }) => {
+    test.setTimeout(45000);
+    await setupBrowserConverseFixture(page);
+    const payloads = [];
+    let sttCount = 0;
+    await page.route('**/api/stt', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, text: ++sttCount === 1 ? 'Explain the stop fixture in detail' : 'Explain a different topic instead' }) }));
+    await page.route('**/api/chat-groq', async route => {
+        if (route.request().method() === 'POST') payloads.push(route.request().postDataJSON());
+        await route.continue();
+    });
+    await page.evaluate(() => {
+        speechSynthesis.speak = utterance => { utterance.onstart?.(); setTimeout(() => utterance.onend?.(), 20); };
+    });
+    await page.locator('#send-message-btn').click();
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().listening)).toBe(true);
+    await page.evaluate(() => window.__audioDriver.speakUtterance(650));
+    await expect.poll(() => payloads.length).toBe(1);
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
+    await page.waitForTimeout(200);
+    await page.evaluate(() => window.__audioDriver.speakUtterance(700));
+    await expect.poll(() => payloads.length).toBe(2);
+    expect(payloads[1].message).toContain('different topic');
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().listening)).toBe(true);
+    expect(sttCount).toBe(2);
+    expect(await page.evaluate(() => window.__micRequests)).toBe(1);
+});
 
 test('Converse Mode sustains 10 hands-free turns with single AudioContext/MediaStream, WAV header checks, and measured latencies', async ({ page }) => {
     test.setTimeout(90000);
@@ -359,6 +453,8 @@ test('Converse voice cues reuse persistent AudioContext without creating seconda
 
     await page.evaluate(() => {
         const OriginalAudioContext = window.AudioContext;
+        // This test measures Web Audio ownership, independently of installed OS voices.
+        speechSynthesis.speak = utterance => { utterance.onstart?.(); setTimeout(() => utterance.onend?.(), 0); };
         window.__appAudioCtxCreates = 0;
         window.__appAudioCtxCloses = 0;
         class TrackedAudioContext extends OriginalAudioContext {
@@ -405,7 +501,9 @@ test('Converse voice cues reuse persistent AudioContext without creating seconda
     });
     expect(duringState.listening).toBe(true);
 
-    await sendBtn.click();
+
+    // End the session explicitly: the primary button can briefly mean Stop during a startup voice cue.
+    await page.evaluate(() => window.endConverseMode('test_audio_context_teardown'));
     await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.()?.converseEnabled === false)).toBe(true);
     const afterState = await page.evaluate(() => ({
         creates: window.__appAudioCtxCreates,

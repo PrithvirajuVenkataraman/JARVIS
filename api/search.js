@@ -28,6 +28,7 @@ import { getCircuitBreakerDebugState } from '../app/search/circuitBreaker.mjs';
 import { scanDlp } from '../app/dlp-engine.js';
 import { inspectInputSafety, filterSearchResultsSafety, isBlockedSafetyDomain } from './_lib/safety-guard.js';
 import { normalizeUserLocation, applyLocationToSearchQuery } from './_lib/user-location.js';
+import { normalizeReplyPayload } from '../app/reply-style.js';
 import { classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt } from './_lib/query-rewriter.js';
 import { crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure } from './_lib/article-extractor.js';
 import { runResearch, cachedResearchSearch } from './_lib/research-engine.js';
@@ -569,7 +570,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
     req.on?.('aborted', abort);
     res.on?.('close', close);
     const send = (event, data) => {
-        if (!controller.signal.aborted && !res.writableEnded) res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
+        if (!controller.signal.aborted && !res.writableEnded) res.write('event: ' + event + '\ndata: ' + JSON.stringify(normalizeReplyPayload(data)) + '\n\n');
     };
     const heartbeat = setInterval(() => { if (!controller.signal.aborted) res.write(': heartbeat\n\n'); }, 10000);
 
@@ -696,6 +697,13 @@ function applySearchDlpGuard(res, queryText) {
 
 export default withRequestLifecycle(handler);
 async function handler(req, res) {
+    if (typeof res.json === 'function') {
+        const sendJson = res.json.bind(res);
+        res.json = payload => sendJson(
+            req.body?.task === 'web_fetch' || req.body?.action === 'web_fetch'
+                ? payload : normalizeReplyPayload(payload)
+        );
+    }
     const guard = applyApiSecurity(req, res, {
         methods: ['POST'],
         routeKey: 'search',

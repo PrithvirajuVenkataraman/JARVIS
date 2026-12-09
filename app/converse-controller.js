@@ -40,6 +40,8 @@ export function createConverseController(options = {}) {
     let lastResumptionLatencyMs = null;
     let lastSttLatencyMs = null;
     let lastErrorMessage = '';
+    let monitoringInterruption = false;
+    let capturingInterruption = false;
 
     const postTtsEchoSuppressionMs = Number(
         options.vad?.postTtsEchoSuppressionMs ?? CONVERSE_VAD_DEFAULTS.postTtsEchoSuppressionMs
@@ -60,6 +62,20 @@ export function createConverseController(options = {}) {
         },
         onSpeechStart: info => {
             if (!converseEnabled || muted || recovering) return;
+            if (monitoringInterruption && !sttTranscribing) {
+                capturingInterruption = true;
+                monitoringInterruption = false;
+                // Change detection mode without dropping the pre-buffer or current utterance.
+                audioSession.setGate(true, { preserveSpeech: true });
+                localTurnSeq += 1;
+                if (typeof options.onInterrupt === 'function') options.onInterrupt(info);
+                else {
+                    globalThis.stopActiveGeneration?.('converse_interruption');
+                    globalThis.stopConverseSpeech?.('converse_interruption');
+                }
+                transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'spoken_interruption' } });
+                callbacks.onTelemetry({ event: 'spoken_interruption', ...info });
+            }
             callbacks.onTelemetry({ event: 'speech_start', ...info });
             emitState();
         },
@@ -67,6 +83,10 @@ export function createConverseController(options = {}) {
             void handleSpeechSegment(segment);
         },
         onSpeechRejected: info => {
+            if (capturingInterruption) {
+                capturingInterruption = false;
+                resumeListening({ reason: 'interruption_rejected' });
+            }
             callbacks.onTelemetry({ event: 'speech_rejected', ...info });
         },
         onTelemetry: info => {
@@ -175,6 +195,10 @@ export function createConverseController(options = {}) {
             transcriptionPhase: sttTranscribing ? 'transcribing' : 'idle',
             finishing: false,
             interruptible: Boolean(converseEnabled && processing),
+            monitoringInterruption,
+            capturingInterruption,
+            sessionId: localSessionSeq,
+            turnToken: localTurnSeq,
             language,
             state: converseEnabled ? (recovering ? 'RECOVERING' : (muted ? 'MUTED' : (sttTranscribing ? 'TRANSCRIBING' : machineState))) : 'OFF',
             pipelineMode: health.pipelineMode,
@@ -198,6 +222,7 @@ export function createConverseController(options = {}) {
 
     function openListeningGate({ echoSuppressionMs = 0 } = {}) {
         if (!converseEnabled || muted || recovering) return false;
+        if (capturingInterruption) return true;
         if (sttTranscribing || isAssistantBusyOrSpeaking()) return false;
         const now = Date.now();
         if (rateLimitCooldownUntil > now) {
@@ -211,7 +236,8 @@ export function createConverseController(options = {}) {
             }, delay);
             return false;
         }
-        audioSession.setGate(true, { echoSuppressionMs });
+        monitoringInterruption = false;
+        audioSession.setGate(true, { echoSuppressionMs, preserveSpeech: true });
         if (lastSpeechEndedAt > 0) {
             lastResumptionLatencyMs = Math.max(0, Math.round(performance.now() - lastSpeechEndedAt));
             lastSpeechEndedAt = 0;
@@ -327,13 +353,19 @@ export function createConverseController(options = {}) {
         return err?.name === 'AbortError' || Boolean(reason);
     }
 
+    function canResumeAfterTranscription() {
+        return !isAssistantBusyOrSpeaking() || (!isSpeechActive() && getStateMachine()?.getState?.() === 'TRANSCRIBING');
+    }
+
     async function handleSpeechSegment(segment) {
         if (!converseEnabled || muted || recovering) return;
-        if (sttTranscribing || isAssistantBusyOrSpeaking()) return;
+        if (sttTranscribing || (!capturingInterruption && isAssistantBusyOrSpeaking())) return;
         if (!segment?.blob || segment.blob.size === 0) return;
 
         const mySession = localSessionSeq;
         const myTurn = ++localTurnSeq;
+        capturingInterruption = false;
+        monitoringInterruption = false;
         getStateMachine()?.beginTurn?.();
 
         audioSession.setGate(false);
@@ -367,7 +399,7 @@ export function createConverseController(options = {}) {
                     callbacks.onError(lastErrorMessage);
                 }
 
-                if (converseEnabled && !muted && !recovering && !isAssistantBusyOrSpeaking()) {
+                if (converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                     transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'stt_recovery' } });
                     openListeningGate({ echoSuppressionMs: 150 });
                 } else {
@@ -378,7 +410,7 @@ export function createConverseController(options = {}) {
 
             const cleaned = cleanTranscript(result.text);
             if (!cleaned || !hasSpeechContent(cleaned)) {
-                if (converseEnabled && !muted && !recovering && !isAssistantBusyOrSpeaking()) {
+                if (converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                     transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'empty_transcript' } });
                     openListeningGate();
                 } else {
@@ -408,7 +440,7 @@ export function createConverseController(options = {}) {
             sttTranscribing = false;
             lastErrorMessage = err?.message || 'Voice turn failed.';
             callbacks.onError(lastErrorMessage);
-            if (!muted && !recovering && !isAssistantBusyOrSpeaking()) {
+            if (!muted && !recovering && canResumeAfterTranscription()) {
                 transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'stt_exception' } });
                 openListeningGate();
             } else {
@@ -505,13 +537,21 @@ export function createConverseController(options = {}) {
 
     function pauseForSpeech() {
         if (!converseEnabled) return;
-        audioSession.setGate(false);
         lastSpeechEndedAt = performance.now();
+        monitorForInterruption();
         emitState();
+    }
+
+    function monitorForInterruption() {
+        if (!converseEnabled || muted || recovering || sttTranscribing || capturingInterruption) return;
+        if (monitoringInterruption && audioSession.isGateOpen()) return;
+        monitoringInterruption = true;
+        audioSession.setGate(true, { interruptible: true, echoSuppressionMs: postTtsEchoSuppressionMs });
     }
 
     function resumeListening(opts = {}) {
         if (!converseEnabled) return false;
+        if (capturingInterruption) return true;
         if (opts.unmute) {
             muted = false;
         }
@@ -557,8 +597,9 @@ export function createConverseController(options = {}) {
 
     function setProcessing(flag) {
         if (!converseEnabled) return;
+        if (capturingInterruption) { emitState(); return; }
         if (flag) {
-            audioSession.setGate(false);
+            monitorForInterruption();
             emitState();
             return;
         }
@@ -579,6 +620,8 @@ export function createConverseController(options = {}) {
 
         if (!shouldDisable && stopOpts.mute && converseEnabled) {
             muted = true;
+            monitoringInterruption = false;
+            capturingInterruption = false;
             abortPendingStt('muted');
             audioSession.setGate(false);
             transitionMachine('MUTED', { metadata: { mode: 'converse', reason: 'muted' } });
@@ -592,6 +635,8 @@ export function createConverseController(options = {}) {
 
         localSessionSeq += 1;
         localTurnSeq += 1;
+        monitoringInterruption = false;
+        capturingInterruption = false;
         clearCooldownTimer();
         abortPendingStt(stopOpts.reason || 'converse_disabled');
         converseEnabled = false;
