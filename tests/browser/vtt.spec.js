@@ -445,6 +445,8 @@ test('editing while Send waits cancels that submission and preserves the correct
 
 
 async function installRealAudioConverseDriver(page, sttResponses = []) {
+    test.skip(!await page.evaluate(() => Boolean((globalThis.AudioContext || globalThis.webkitAudioContext)?.prototype.createMediaStreamDestination)),
+        'This browser build does not expose the Web Audio stream fixture APIs.');
     let sttIdx = 0;
     const sttPayloads = [];
     await page.route('**/api/stt', async route => {
@@ -469,6 +471,10 @@ async function installRealAudioConverseDriver(page, sttResponses = []) {
         keepOsc.frequency.value = 120;
         keepOsc.connect(keepAliveGain).connect(dest);
         keepOsc.start();
+        const silentSink = driverCtx.createGain();
+        silentSink.gain.value = 0;
+        keepAliveGain.connect(silentSink).connect(driverCtx.destination);
+        document.addEventListener('pointerdown', () => { void driverCtx.resume(); }, { capture: true });
         window.__fixtureAudio = { context: driverCtx, destination: dest };
         window.__converseDriver = {
             ctx: driverCtx,

@@ -17,14 +17,17 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}
         }
         window.SpeechRecognition = window.webkitSpeechRecognition = DictationMockRecognition;
 
-        if (disableWorklet && typeof AudioContext !== 'undefined') {
-            Object.defineProperty(AudioContext.prototype, 'audioWorklet', {
+        const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
+        window.__voiceFixtureSupported = Boolean(Ctx?.prototype.createMediaStreamDestination)
+            && (!disableWorklet || typeof MediaRecorder === 'function');
+        if (!window.__voiceFixtureSupported) return;
+        if (disableWorklet) {
+            Object.defineProperty(Ctx.prototype, 'audioWorklet', {
                 configurable: true,
                 get() { return undefined; }
             });
         }
 
-        const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
         const driverCtx = new Ctx();
         const dest = driverCtx.createMediaStreamDestination();
         const keepGain = driverCtx.createGain();
@@ -33,6 +36,10 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}
         keepOsc.frequency.value = 120;
         keepOsc.connect(keepGain).connect(dest);
         keepOsc.start();
+        const silentSink = driverCtx.createGain();
+        silentSink.gain.value = 0;
+        keepGain.connect(silentSink).connect(driverCtx.destination);
+        document.addEventListener('pointerdown', () => { void driverCtx.resume(); }, { capture: true });
 
         window.__audioDriver = {
             ctx: driverCtx,
@@ -110,6 +117,7 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}
     await page.route('https://**/*', route => route.abort());
     await page.goto('/');
     await page.waitForFunction(() => window.__jarvisModernReady);
+    test.skip(!await page.evaluate(() => window.__voiceFixtureSupported), 'This browser build does not expose the audio APIs needed by the voice fixture.');
 }
 
 for (const disableWorklet of [false, true]) {

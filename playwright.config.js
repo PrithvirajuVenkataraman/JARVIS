@@ -10,6 +10,17 @@ export default defineConfig({
     outputDir: development ? 'scratch/browser-dev-results' : 'scratch/browser-results',
     reporter: [['list'], ['html', { outputFolder: development ? 'scratch/browser-dev-report' : 'scratch/browser-report', open: 'never' }]],
     use: { baseURL, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
-    projects: ['chromium', 'firefox', 'webkit'].map(browserName => ({ name: browserName, use: { browserName } })),
+    projects: ['chromium', 'firefox', 'webkit'].map(browserName => ({
+        name: browserName,
+        use: {
+            browserName,
+            // The voice fixtures supply a synthetic microphone outside getUserMedia.
+            // Authorize its Web Audio source just as the real microphone is authorized.
+            ...(browserName === 'firefox' ? { launchOptions: { firefoxUserPrefs: {
+                'media.autoplay.default': 0,
+                'media.autoplay.block-webaudio': false
+            } } } : {})
+        }
+    })),
     webServer: { command: 'node tools/browser-fixture-server.mjs', url: baseURL, reuseExistingServer: false }
 });
