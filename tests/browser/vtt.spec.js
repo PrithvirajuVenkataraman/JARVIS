@@ -66,7 +66,7 @@ test('desktop Think stays functional as an aligned 44-pixel icon control', async
         const svg = btn.querySelector('svg');
         return { bg: getComputedStyle(btn).backgroundColor, filter: getComputedStyle(svg).filter };
     });
-    expect(thinkGlow.bg).toMatch(/^rgba\(\d+,\s*\d+,\s*\d+,\s*0\)$/);
+    await expect(think).toHaveCSS('background-color', /^rgba\(\d+,\s*\d+,\s*\d+,\s*0\)$/);
     expect(thinkGlow.filter).toContain('drop-shadow');
     const request = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
     await input.fill('Explain a worked example of Gaussian elimination.');
@@ -196,7 +196,7 @@ test('native dictation preserves the typed prefix and final words after Stop wit
         const icon = btn.querySelector('.vtt-mic-icon');
         return { bg: getComputedStyle(btn).backgroundColor, filter: getComputedStyle(icon).filter };
     });
-    expect(micGlow.bg).toMatch(/^rgba\(\d+,\s*\d+,\s*\d+,\s*0\)$/);
+    await expect(mic).toHaveCSS('background-color', /^rgba\(\d+,\s*\d+,\s*\d+,\s*0\)$/);
     expect(micGlow.filter).toContain('drop-shadow');
     await page.evaluate(() => window.__recognitions.at(-1).emit('um hello', false));
     await expect(input).toHaveValue(`${prefix} Hello`);

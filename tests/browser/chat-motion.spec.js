@@ -22,6 +22,14 @@ test.beforeEach(async ({ page }) => {
 
 for (const method of ['Enter', 'Send']) {
     test(`a prompt submitted with ${method} moves while the request is in flight`, async ({ page }, info) => {
+        // Keep this request in flight while measuring the prompt. Rendering the
+        // separate math/stream fixture can block WebKit's main thread for seconds.
+        let releaseResponse;
+        const responseReady = new Promise(resolve => { releaseResponse = resolve; });
+        await page.route('**/api/chat-groq', async route => {
+            if (route.request().postDataJSON()?.message?.includes('frame sampling fixture')) await responseReady;
+            await route.continue();
+        });
         await page.setViewportSize(method === 'Enter' ? { width: 1100, height: 820 } : { width: 390, height: 844 });
         await page.emulateMedia({ reducedMotion: 'no-preference' });
         const input = page.locator('#text-input');
@@ -58,7 +66,8 @@ for (const method of ['Enter', 'Send']) {
         });
         if (method === 'Enter') await input.press('Enter');
         else await page.getByRole('button', { name: 'Send message', exact: true }).click();
-        await expect.poll(() => page.evaluate(() => window.flight.finished), { timeout: 15000 }).toBe(true);
+        try { await expect.poll(() => page.evaluate(() => window.flight.finished), { timeout: 15000 }).toBe(true); }
+        finally { releaseResponse(); }
         const { frames, duration, requestTime, endTime } = await page.evaluate(() => ({ ...window.flight, requestTime: window.motionRequests[0] }));
         await info.attach('prompt-frames', { body: JSON.stringify({ frames, duration, requestTime, endTime }), contentType: 'application/json' });
         const bubble = page.locator('.chat-bubble-user').last();
