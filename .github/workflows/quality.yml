@@ -25,6 +25,15 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: '0'
         run: npx playwright install --with-deps chromium firefox webkit
+      - name: Start virtual audio device
+        # Firefox needs a real audio backend even when getUserMedia is synthetic.
+        # A virtual sink keeps the audio clock running without physical hardware.
+        run: |
+          sudo apt-get install -y pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=jarvis_ci_audio
+          pactl set-default-sink jarvis_ci_audio
+          pactl info
       - name: Browser regression tests
         run: npm run test:browser
       - name: Upload browser evidence
