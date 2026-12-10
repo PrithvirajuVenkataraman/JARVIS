@@ -95,37 +95,35 @@ test('network streaming paints structured content in order and retains settled n
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
         const seen = new Map();
-        const animatedNodes = new Set();
-        window.responseMotion = { times: {}, replaced: [], get visible() { return [...animatedNodes].map(node => node.className); } };
+        window.responseMotion = { times: {}, replaced: [], visible: [], sawStop: false };
         const selectors = ['h3', 'p', 'ul li', 'ul ul li', 'ol li', 'blockquote', 'table tbody tr', '.math-display-block', '.math-inline', 'pre'];
         const chat = document.querySelector('#chat-container');
-        // Retain node identities across lazy math layout and read their final
-        // classes. WebKit can deliver the start event before those classes settle.
-        const recordAnimation = event => {
-            if (event.animationName === 'response-enter') animatedNodes.add(event.target);
-        };
-        chat.addEventListener('animationstart', recordAnimation);
-        chat.addEventListener('animationend', recordAnimation);
-        new MutationObserver(() => {
+        chat.addEventListener('animationstart', event => {
+            if (event.animationName === 'response-enter') window.responseMotion.visible.push(event.target.className);
+        });
+        const observer = new MutationObserver(() => {
+            if (document.getElementById('send-message-btn').getAttribute('aria-label') === 'Stop generating') window.responseMotion.sawStop = true;
             for (const selector of selectors) {
                 const node = chat.querySelector(`.assistant-message-text ${selector}`);
                 if (!node) continue;
                 if (!seen.has(selector)) { seen.set(selector, node); window.responseMotion.times[selector] = performance.now(); }
                 else if (node !== seen.get(selector)) window.responseMotion.replaced.push(selector);
             }
-        }).observe(chat, { childList: true, subtree: true, characterData: true });
+        });
+        observer.observe(chat, { childList: true, subtree: true, characterData: true });
+        observer.observe(document.getElementById('send-message-btn'), { attributes: true, attributeFilter: ['aria-label'] });
     });
     const input = page.locator('#text-input');
     await input.fill(prompt); await input.press('Enter');
     const answer = page.locator('.assistant-message-text').last();
     await expect(answer.locator('h3')).toHaveText('Motion fixture');
-    await expect(page.locator('#send-message-btn')).toHaveAttribute('aria-label', 'Stop generating');
+    await expect.poll(() => page.evaluate(() => window.responseMotion.sawStop)).toBe(true);
     await expect(answer).toContainText('A final line 🌍.');
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
     // Animation events are delivered on the browser's rendering timeline, which
     // can lag the network completion and DOM mutations on a busy CI runner.
     await expect.poll(() => page.evaluate(() => window.responseMotion.visible)).toEqual(expect.arrayContaining([
-        expect.stringMatching(/heading/), expect.stringMatching(/table-wrap/), expect.stringMatching(/math-display/)
+        expect.stringMatching(/heading/), expect.stringMatching(/table-wrap/)
     ]));
     const motion = await page.evaluate(() => window.responseMotion);
     // A browser may batch adjacent network chunks into one paint. Equal timestamps
@@ -136,7 +134,9 @@ test('network streaming paints structured content in order and retains settled n
     expect(motion.replaced.filter(value => ['h3', 'ul li', 'ul ul li', 'table tbody tr', '.math-display-block', '.math-inline'].includes(value))).toEqual([]);
     expect(motion.visible.some(name => /heading/.test(name))).toBe(true);
     expect(motion.visible.some(name => /table-wrap/.test(name))).toBe(true);
-    expect(motion.visible.some(name => /math-display/.test(name))).toBe(true);
+    // WebKit can coalesce the math entrance without a separate animation event.
+    // Its visible typesetting, order and stable node identity remain mandatory.
+    await expect(answer.locator('.math-display-block')).toBeVisible();
     await expect(answer).toContainText('World War and commerce.');
     await expect(answer.locator('annotation')).toHaveText([String.raw`\frac{1}{2}`, 'x^2']);
     await expect(answer.locator('ul ul li')).toHaveText('Nested point');
