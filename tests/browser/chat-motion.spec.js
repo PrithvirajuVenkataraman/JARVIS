@@ -95,12 +95,17 @@ test('network streaming paints structured content in order and retains settled n
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
         const seen = new Map();
-        window.responseMotion = { times: {}, replaced: [], visible: [] };
+        const animatedNodes = new Set();
+        window.responseMotion = { times: {}, replaced: [], get visible() { return [...animatedNodes].map(node => node.className); } };
         const selectors = ['h3', 'p', 'ul li', 'ul ul li', 'ol li', 'blockquote', 'table tbody tr', '.math-display-block', '.math-inline', 'pre'];
         const chat = document.querySelector('#chat-container');
-        chat.addEventListener('animationstart', event => {
-            if (event.animationName === 'response-enter') window.responseMotion.visible.push(event.target.className);
-        });
+        // Retain node identities across lazy math layout and read their final
+        // classes. WebKit can deliver the start event before those classes settle.
+        const recordAnimation = event => {
+            if (event.animationName === 'response-enter') animatedNodes.add(event.target);
+        };
+        chat.addEventListener('animationstart', recordAnimation);
+        chat.addEventListener('animationend', recordAnimation);
         new MutationObserver(() => {
             for (const selector of selectors) {
                 const node = chat.querySelector(`.assistant-message-text ${selector}`);
