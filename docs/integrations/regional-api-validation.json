@@ -1,0 +1,101 @@
+{
+  "checkedAt": "2026-12-11T12:06:17.383Z",
+  "checks": [
+    {
+      "provider": "mospi",
+      "operation": "get_data",
+      "args": {
+        "dataset": "CPI",
+        "filters": {
+          "base_year": "2012",
+          "year": "2024",
+          "month_code": 12,
+          "state_code": 33,
+          "sector_code": 3,
+          "group_code": "0",
+          "subgroup_code": "0.99"
+        }
+      },
+      "isError": false,
+      "resultKeys": [
+        "error",
+        "valid",
+        "missing_required",
+        "hint"
+      ],
+      "elapsedMs": 581
+    },
+    {
+      "url": "https://api.worldbank.org/v2/country/DE;IN;JP/indicator/NY.GDP.MKTP.CD?format=json&mrnev=1",
+      "error": "Integration deadline exceeded.",
+      "elapsedMs": 7510
+    },
+    {
+      "url": "https://api.worldbank.org/v2/country/DE%3BIN%3BJP/indicator/NY.GDP.MKTP.CD?format=json&mrnev=1",
+      "error": "Integration deadline exceeded.",
+      "elapsedMs": 7515
+    },
+    {
+      "provider": "mospi",
+      "args": {
+        "dataset": "CPI",
+        "filters": {
+          "base_year": "2012",
+          "series": "Current",
+          "year": 2024,
+          "month_code": 12,
+          "state_code": 33,
+          "sector_code": 3,
+          "group_code": "0",
+          "subgroup_code": "0.99"
+        }
+      },
+      "elapsedMs": 630,
+      "valid": true,
+      "schemaValidated": true,
+      "responseRows": 1,
+      "keys": [
+        "baseyear",
+        "year",
+        "month",
+        "state",
+        "sector",
+        "group",
+        "subgroup",
+        "index",
+        "inflation",
+        "status"
+      ]
+    },
+    {
+      "provider": "world-bank",
+      "code": "DE",
+      "url": "https://api.worldbank.org/v2/country/DE/indicator/NY.GDP.MKTP.CD?format=json&mrnev=1",
+      "http": 200,
+      "elapsedMs": 120,
+      "valid": true,
+      "year": "2025",
+      "schemaValidated": true
+    },
+    {
+      "provider": "world-bank",
+      "code": "IN",
+      "url": "https://api.worldbank.org/v2/country/IN/indicator/NY.GDP.MKTP.CD?format=json&mrnev=1",
+      "http": 200,
+      "elapsedMs": 93,
+      "valid": true,
+      "year": "2025",
+      "schemaValidated": true
+    },
+    {
+      "provider": "world-bank",
+      "code": "JP",
+      "url": "https://api.worldbank.org/v2/country/JP/indicator/NY.GDP.MKTP.CD?format=json&mrnev=1",
+      "http": 200,
+      "elapsedMs": 328,
+      "valid": true,
+      "year": "2025",
+      "schemaValidated": true
+    }
+  ]
+}

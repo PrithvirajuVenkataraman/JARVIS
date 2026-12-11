@@ -1,0 +1,126 @@
+{
+  "checkedAt": "2026-12-11T12:10:16.392Z",
+  "results": [
+    {
+      "provider": "microsoft-learn",
+      "query": "Azure Functions timeout documentation",
+      "ms": 1803,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "learn.microsoft.com"
+      ]
+    },
+    {
+      "provider": "aws-knowledge",
+      "query": "AWS Lambda timeout documentation",
+      "ms": 2217,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "aws.amazon.com",
+        "docs.aws.amazon.com"
+      ]
+    },
+    {
+      "provider": "cloudflare-docs",
+      "query": "Cloudflare Workers documentation for fetch",
+      "ms": 2835,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "developers.cloudflare.com"
+      ]
+    },
+    {
+      "provider": "openai-docs",
+      "query": "OpenAI API streaming documentation",
+      "ms": 1124,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "developers.openai.com"
+      ]
+    },
+    {
+      "provider": "datacite",
+      "query": "climate change datasets",
+      "ms": 4523,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "doi.org"
+      ]
+    },
+    {
+      "provider": "clinical-trials",
+      "query": "asthma",
+      "ms": 483,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "clinicaltrials.gov"
+      ]
+    },
+    {
+      "provider": "usgs-earthquakes",
+      "query": "recent global earthquakes",
+      "ms": 656,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "earthquake.usgs.gov"
+      ]
+    },
+    {
+      "provider": "nasa-media",
+      "query": "moon",
+      "ms": 354,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "images.nasa.gov"
+      ]
+    },
+    {
+      "provider": "gbif",
+      "query": "Panthera",
+      "ms": 588,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.gbif.org"
+      ]
+    },
+    {
+      "provider": "tvmaze",
+      "query": "Planet Earth",
+      "ms": 540,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.tvmaze.com"
+      ]
+    },
+    {
+      "provider": "mospi",
+      "query": "Tamil Nadu CPI in December 2024",
+      "ms": 592,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "esankhyiki.mospi.gov.in"
+      ]
+    },
+    {
+      "provider": "world-bank",
+      "query": "Compare Germany and Japan GDP",
+      "ms": 357,
+      "ok": true,
+      "records": 2,
+      "citationOrigins": [
+        "data.worldbank.org"
+      ]
+    }
+  ]
+}

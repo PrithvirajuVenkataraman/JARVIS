@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "status": "research_in_progress",
+  "status": "Twelve anonymous read providers verified and enabled. All other candidates retain their research, alias, or eligibility status. Discovery leads are not verification.",
   "candidates": [
     {
       "id": "arxiv",
@@ -8,12 +8,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "arxiv",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch1"
     },
     {
       "id": "crossref",
@@ -61,7 +62,7 @@
         5,
         6
       ],
-      "researchStatus": "official_documentation_found",
+      "researchStatus": "unavailable",
       "enabled": false,
       "evidence": [
         {
@@ -70,7 +71,7 @@
           "note": "Official literature web-service documentation exists; article reuse is governed by each record license."
         }
       ],
-      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "exclusionReason": "The official search operation returned HTTP 503 twice. Existing PubMed remains available.",
       "canonicalId": "europe-pmc",
       "kind": "provider_candidate"
     },
@@ -80,12 +81,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "semantic-scholar",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch1"
     },
     {
       "id": "openalex",
@@ -131,8 +133,8 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "official_documentation_found",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [
         {
           "url": "https://support.datacite.org/docs/rest-api",
@@ -140,9 +142,11 @@
           "note": "Public metadata retrieval API does not require authentication; writes are separate member capabilities."
         }
       ],
-      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "exclusionReason": null,
       "canonicalId": "datacite",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "datacite"
     },
     {
       "id": "doaj",
@@ -150,12 +154,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "doaj",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch1"
     },
     {
       "id": "zenodo",
@@ -201,12 +206,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "hal",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch1"
     },
     {
       "id": "openaire",
@@ -233,12 +239,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "dblp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch2"
     },
     {
       "id": "biorxiv",
@@ -246,12 +253,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "biorxiv",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch2"
     },
     {
       "id": "medrxiv",
@@ -259,12 +267,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "medrxiv",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch2"
     },
     {
       "id": "core",
@@ -272,12 +281,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "core",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch2"
     },
     {
       "id": "unpaywall",
@@ -285,12 +295,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "restricted_access",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "API requires a valid caller email. No contact identity was configured.",
       "canonicalId": "unpaywall",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch3"
     },
     {
       "id": "open-research-knowledge-graph",
@@ -298,12 +309,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-research-knowledge-graph",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch3"
     },
     {
       "id": "open-science-framework",
@@ -311,12 +323,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-science-framework",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch3"
     },
     {
       "id": "opencitations",
@@ -324,12 +337,13 @@
       "requestedSections": [
         5
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "opencitations",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch3"
     },
     {
       "id": "clinicaltrials-gov-mcp",
@@ -337,8 +351,8 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "official_documentation_found",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [
         {
           "url": "https://clinicaltrials.gov/terms-conditions",
@@ -346,9 +360,11 @@
           "note": "Official clinical study data access and attribution terms are published. Verify native v2 read API; do not assume a third-party MCP is required."
         }
       ],
-      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "exclusionReason": null,
       "canonicalId": "clinicaltrials-gov-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "clinical-trials"
     },
     {
       "id": "openfda",
@@ -356,12 +372,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "requires_free_api_key",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Official documentation requires a key. No operator credential provisioned.",
       "canonicalId": "openfda",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch4"
     },
     {
       "id": "rxnorm",
@@ -369,12 +386,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "rxnorm",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch4"
     },
     {
       "id": "dailymed",
@@ -382,12 +400,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "dailymed",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch4"
     },
     {
       "id": "pubchem",
@@ -395,12 +414,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "pubchem",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch4"
     },
     {
       "id": "uniprot",
@@ -408,12 +428,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "uniprot",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch5"
     },
     {
       "id": "rcsb-protein-data-bank",
@@ -421,12 +442,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "rcsb-protein-data-bank",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch5"
     },
     {
       "id": "ensembl",
@@ -434,12 +456,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "ensembl",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch5"
     },
     {
       "id": "medlineplus",
@@ -447,12 +470,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "medlineplus",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch5"
     },
     {
       "id": "who-global-health-observatory",
@@ -460,12 +484,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "who-global-health-observatory",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch6"
     },
     {
       "id": "cdc-open-data",
@@ -473,12 +498,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "cdc-open-data",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch6"
     },
     {
       "id": "human-protein-atlas",
@@ -486,12 +512,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "human-protein-atlas",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch6"
     },
     {
       "id": "embl-ebi-ontology-lookup-service-mcp",
@@ -499,12 +526,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "embl-ebi-ontology-lookup-service-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch6"
     },
     {
       "id": "expasy-mcp",
@@ -512,12 +540,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "expasy-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch7"
     },
     {
       "id": "ask-helena-mcp",
@@ -525,12 +554,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "ask-helena-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch7"
     },
     {
       "id": "folklore-mcp",
@@ -538,12 +568,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "folklore-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch7"
     },
     {
       "id": "ncbi-gene",
@@ -551,12 +582,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "ncbi-gene",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch7"
     },
     {
       "id": "ncbi-bookshelf",
@@ -564,12 +596,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "ncbi-bookshelf",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch8"
     },
     {
       "id": "chembl",
@@ -577,12 +610,13 @@
       "requestedSections": [
         6
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "chembl",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch8"
     },
     {
       "id": "microsoft-learn-mcp",
@@ -590,8 +624,8 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "official_documentation_found",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [
         {
           "url": "https://learn.microsoft.com/en-us/training/support/mcp",
@@ -599,9 +633,11 @@
           "note": "Official Streamable HTTP endpoint is https://learn.microsoft.com/api/mcp; operational validation remains pending."
         }
       ],
-      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "exclusionReason": null,
       "canonicalId": "microsoft-learn-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "microsoft-learn"
     },
     {
       "id": "aws-knowledge-mcp",
@@ -609,8 +645,8 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "official_documentation_found",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [
         {
           "url": "https://aws.amazon.com/about-aws/whats-new/2025/10/aws-knowledge-mcp-server-generally-available/",
@@ -618,9 +654,11 @@
           "note": "Distinguish the public read-only Knowledge service from the separate AWS resource-execution MCP service; do not enable cloud account actions."
         }
       ],
-      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "exclusionReason": null,
       "canonicalId": "aws-knowledge-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "aws-knowledge"
     },
     {
       "id": "cloudflare-documentation-mcp",
@@ -628,8 +666,8 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "official_documentation_found",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [
         {
           "url": "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
@@ -637,9 +675,11 @@
           "note": "Official server catalog exists; only documentation access is in scope. OAuth/account-management servers must not be substituted for public docs."
         }
       ],
-      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "exclusionReason": null,
       "canonicalId": "cloudflare-documentation-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "cloudflare-docs"
     },
     {
       "id": "openai-developer-documentation-mcp",
@@ -647,8 +687,8 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "official_documentation_found",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [
         {
           "url": "https://developers.openai.com/api/docs/guides/tools-connectors-mcp",
@@ -656,9 +696,11 @@
           "note": "Official docs describe an anonymous documentation MCP. No OpenAI inference subscription is introduced."
         }
       ],
-      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "exclusionReason": null,
       "canonicalId": "openai-developer-documentation-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "openai-docs"
     },
     {
       "id": "hugging-face-mcp",
@@ -685,12 +727,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "gitmcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch8"
     },
     {
       "id": "github-public-apis",
@@ -698,12 +741,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "github-public-apis",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch8"
     },
     {
       "id": "gitlab-public-apis",
@@ -711,12 +755,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "gitlab-public-apis",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch9"
     },
     {
       "id": "hacker-news",
@@ -726,12 +771,13 @@
         8,
         21
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "hacker-news",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch9"
     },
     {
       "id": "stack-exchange",
@@ -740,12 +786,13 @@
         7,
         21
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "stack-exchange",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch9"
     },
     {
       "id": "npm",
@@ -753,12 +800,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "npm",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch9"
     },
     {
       "id": "pypi",
@@ -766,12 +814,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "pypi",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch10"
     },
     {
       "id": "crates-io",
@@ -779,12 +828,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "crates-io",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch10"
     },
     {
       "id": "docker-hub",
@@ -792,12 +842,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "docker-hub",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch10"
     },
     {
       "id": "rubygems",
@@ -805,12 +856,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "rubygems",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch10"
     },
     {
       "id": "packagist",
@@ -818,12 +870,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "packagist",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch11"
     },
     {
       "id": "nuget",
@@ -831,12 +884,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "nuget",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch11"
     },
     {
       "id": "go-package-registry",
@@ -844,12 +898,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "go-package-registry",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch11"
     },
     {
       "id": "open-vsx",
@@ -857,12 +912,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-vsx",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch11"
     },
     {
       "id": "deps-dev",
@@ -870,12 +926,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "deps-dev",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch12"
     },
     {
       "id": "osv-dev",
@@ -883,12 +940,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "osv-dev",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch12"
     },
     {
       "id": "nist-national-vulnerability-database",
@@ -896,12 +954,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "nist-national-vulnerability-database",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch12"
     },
     {
       "id": "bun-documentation-mcp",
@@ -909,12 +968,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "bun-documentation-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch12"
     },
     {
       "id": "astro-documentation-mcp",
@@ -922,12 +982,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "astro-documentation-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch13"
     },
     {
       "id": "svelte-mcp",
@@ -935,12 +996,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "svelte-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch13"
     },
     {
       "id": "twilio-developer-documentation-mcp",
@@ -948,12 +1010,13 @@
       "requestedSections": [
         7
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "twilio-developer-documentation-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch13"
     },
     {
       "id": "gdelt",
@@ -961,12 +1024,13 @@
       "requestedSections": [
         8
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "gdelt",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch13"
     },
     {
       "id": "bbc-rss",
@@ -974,12 +1038,13 @@
       "requestedSections": [
         8
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "bbc-rss",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch14"
     },
     {
       "id": "reuters-publicly-available-feeds-where-permitted",
@@ -987,12 +1052,13 @@
       "requestedSections": [
         8
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "reuters-publicly-available-feeds-where-permitted",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch14"
     },
     {
       "id": "associated-press-publicly-available-feeds-where-permitted",
@@ -1000,12 +1066,13 @@
       "requestedSections": [
         8
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "associated-press-publicly-available-feeds-where-permitted",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch14"
     },
     {
       "id": "united-nations-news",
@@ -1013,12 +1080,13 @@
       "requestedSections": [
         8
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "united-nations-news",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch14"
     },
     {
       "id": "reliefweb",
@@ -1026,12 +1094,13 @@
       "requestedSections": [
         8
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "reliefweb",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch15"
     },
     {
       "id": "federal-register",
@@ -1039,12 +1108,13 @@
       "requestedSections": [
         8
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "federal-register",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch15"
     },
     {
       "id": "wikimedia-current-events",
@@ -1078,12 +1148,13 @@
       "requestedSections": [
         8
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "press-information-bureau-of-india",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch15"
     },
     {
       "id": "official-regional-government-announcements",
@@ -1117,12 +1188,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "nasa-apod",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch15"
     },
     {
       "id": "nasa-image-and-video-library",
@@ -1131,12 +1203,15 @@
         9,
         19
       ],
-      "researchStatus": "pending",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [],
       "exclusionReason": null,
       "canonicalId": "nasa-image-and-video-library",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch16",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "nasa-media"
     },
     {
       "id": "nasa-exoplanet-archive",
@@ -1144,12 +1219,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "nasa-exoplanet-archive",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch16"
     },
     {
       "id": "nasa-eonet",
@@ -1157,12 +1233,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "nasa-eonet",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch16"
     },
     {
       "id": "nasa-donki",
@@ -1170,12 +1247,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "nasa-donki",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch16"
     },
     {
       "id": "nasa-firms",
@@ -1184,12 +1262,13 @@
         9,
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "nasa-firms",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch17"
     },
     {
       "id": "jpl-horizons",
@@ -1197,12 +1276,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "jpl-horizons",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch17"
     },
     {
       "id": "jpl-small-body-database",
@@ -1210,12 +1290,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "jpl-small-body-database",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch17"
     },
     {
       "id": "celestrak",
@@ -1223,12 +1304,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "celestrak",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch17"
     },
     {
       "id": "where-the-iss-at",
@@ -1236,12 +1318,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "where-the-iss-at",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch18"
     },
     {
       "id": "launch-library-2",
@@ -1249,12 +1332,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "launch-library-2",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch18"
     },
     {
       "id": "spaceflight-news-api",
@@ -1262,12 +1346,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "spaceflight-news-api",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch18"
     },
     {
       "id": "european-space-agency-public-datasets",
@@ -1275,12 +1360,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "european-space-agency-public-datasets",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch18"
     },
     {
       "id": "isro-public-datasets",
@@ -1288,12 +1374,13 @@
       "requestedSections": [
         9
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "isro-public-datasets",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch19"
     },
     {
       "id": "open-astronomical-catalogues",
@@ -1314,12 +1401,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-meteo",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch19"
     },
     {
       "id": "open-meteo-marine",
@@ -1327,12 +1415,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-meteo-marine",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch19"
     },
     {
       "id": "open-meteo-historical",
@@ -1340,12 +1429,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-meteo-historical",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch19"
     },
     {
       "id": "open-meteo-air-quality",
@@ -1353,12 +1443,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-meteo-air-quality",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch20"
     },
     {
       "id": "weather-mcp",
@@ -1366,12 +1457,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "weather-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch20"
     },
     {
       "id": "met-norway",
@@ -1379,12 +1471,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "met-norway",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch20"
     },
     {
       "id": "noaa",
@@ -1392,12 +1485,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "noaa",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch20"
     },
     {
       "id": "us-national-weather-service",
@@ -1405,12 +1499,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "us-national-weather-service",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch21"
     },
     {
       "id": "usgs-earthquake-api",
@@ -1418,12 +1513,15 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [],
       "exclusionReason": null,
       "canonicalId": "usgs-earthquake-api",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch21",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "usgs-earthquakes"
     },
     {
       "id": "usgs-water-services",
@@ -1431,12 +1529,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "usgs-water-services",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch21"
     },
     {
       "id": "gdacs",
@@ -1444,12 +1543,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "gdacs",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch21"
     },
     {
       "id": "gbif",
@@ -1457,12 +1557,15 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [],
       "exclusionReason": null,
       "canonicalId": "gbif",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch22",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "gbif"
     },
     {
       "id": "inaturalist",
@@ -1470,12 +1573,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "inaturalist",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch22"
     },
     {
       "id": "openaq",
@@ -1483,12 +1587,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "openaq",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch22"
     },
     {
       "id": "sunrise-sunset-api",
@@ -1496,12 +1601,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "sunrise-sunset-api",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch22"
     },
     {
       "id": "rainviewer",
@@ -1509,12 +1615,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "rainviewer",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch23"
     },
     {
       "id": "noaa-tides-and-currents",
@@ -1522,12 +1629,13 @@
       "requestedSections": [
         10
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "noaa-tides-and-currents",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch23"
     },
     {
       "id": "india-meteorological-department",
@@ -1568,12 +1676,15 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [],
       "exclusionReason": null,
       "canonicalId": "world-bank",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch23",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "world-bank"
     },
     {
       "id": "international-monetary-fund",
@@ -1581,12 +1692,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "international-monetary-fund",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch23"
     },
     {
       "id": "fred",
@@ -1594,12 +1706,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "fred",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch24"
     },
     {
       "id": "sec-edgar",
@@ -1607,12 +1720,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "sec-edgar",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch24"
     },
     {
       "id": "eurostat",
@@ -1620,12 +1734,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "eurostat",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch24"
     },
     {
       "id": "oecd",
@@ -1633,12 +1748,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "oecd",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch24"
     },
     {
       "id": "bank-for-international-settlements",
@@ -1646,12 +1762,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "bank-for-international-settlements",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch25"
     },
     {
       "id": "us-treasury",
@@ -1659,12 +1776,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "us-treasury",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch25"
     },
     {
       "id": "bank-of-canada",
@@ -1672,12 +1790,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "bank-of-canada",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch25"
     },
     {
       "id": "european-central-bank",
@@ -1685,12 +1804,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "european-central-bank",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch25"
     },
     {
       "id": "frankfurter",
@@ -1698,12 +1818,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "frankfurter",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch26"
     },
     {
       "id": "coingecko",
@@ -1711,12 +1832,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "coingecko",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch26"
     },
     {
       "id": "national-statistical-agencies",
@@ -1737,8 +1859,8 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "official_documentation_found",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [
         {
           "url": "https://github.com/nso-india/esankhyiki-mcp",
@@ -1746,9 +1868,11 @@
           "note": "Official implementation and https://mcp.mospi.gov.in/ endpoint are documented. Read-only discovery and execution are pending."
         }
       ],
-      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "exclusionReason": null,
       "canonicalId": "mospi-e-sankhyiki-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "mospi"
     },
     {
       "id": "rbi-database-on-indian-economy",
@@ -1756,12 +1880,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "rbi-database-on-indian-economy",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch26"
     },
     {
       "id": "amfi",
@@ -1770,12 +1895,13 @@
         11,
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "amfi",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch26"
     },
     {
       "id": "mfapi-india",
@@ -1783,12 +1909,13 @@
       "requestedSections": [
         11
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "mfapi-india",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch27"
     },
     {
       "id": "indian-markets-mcp",
@@ -1797,12 +1924,13 @@
         11,
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "indian-markets-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch27"
     },
     {
       "id": "public-nse-and-bse-data-sources-where-permitted",
@@ -1823,12 +1951,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "openstreetmap",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch27"
     },
     {
       "id": "nominatim",
@@ -1836,12 +1965,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "nominatim",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch27"
     },
     {
       "id": "overpass-api",
@@ -1849,12 +1979,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "overpass-api",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch28"
     },
     {
       "id": "osrm",
@@ -1862,12 +1993,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "osrm",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch28"
     },
     {
       "id": "openrouteservice",
@@ -1875,12 +2007,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "openrouteservice",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch28"
     },
     {
       "id": "openfreemap",
@@ -1888,12 +2021,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "openfreemap",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch28"
     },
     {
       "id": "geonames",
@@ -1901,12 +2035,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "geonames",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch29"
     },
     {
       "id": "rest-countries",
@@ -1914,12 +2049,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "rest-countries",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch29"
     },
     {
       "id": "opentopodata",
@@ -1927,12 +2063,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "opentopodata",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch29"
     },
     {
       "id": "zippopotam-us",
@@ -1940,12 +2077,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "zippopotam-us",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch29"
     },
     {
       "id": "usgs-elevation",
@@ -1953,12 +2091,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "usgs-elevation",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch30"
     },
     {
       "id": "opensky-network",
@@ -1966,12 +2105,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "opensky-network",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch30"
     },
     {
       "id": "open-charge-map",
@@ -1979,12 +2119,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-charge-map",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch30"
     },
     {
       "id": "transport-for-london",
@@ -1992,12 +2133,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "transport-for-london",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch30"
     },
     {
       "id": "public-gtfs-transportation-datasets",
@@ -2018,12 +2160,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "terralab-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch31"
     },
     {
       "id": "mystreetdata-mcp",
@@ -2031,12 +2174,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "mystreetdata-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch31"
     },
     {
       "id": "callejear-mcp",
@@ -2044,12 +2188,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "callejear-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch31"
     },
     {
       "id": "wikivoyage",
@@ -2057,12 +2202,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "wikivoyage",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch31"
     },
     {
       "id": "tablejourney-mcp",
@@ -2070,12 +2216,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "tablejourney-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch32"
     },
     {
       "id": "isro-bhuvan",
@@ -2083,12 +2230,13 @@
       "requestedSections": [
         12
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "isro-bhuvan",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch32"
     },
     {
       "id": "public-indian-transportation-datasets",
@@ -2128,12 +2276,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "monstarx-india-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch32"
     },
     {
       "id": "srigenmedia-india-public-apis-mcp",
@@ -2141,12 +2290,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "srigenmedia-india-public-apis-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch32"
     },
     {
       "id": "india-essentials-mcp",
@@ -2154,12 +2304,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "india-essentials-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch33"
     },
     {
       "id": "mfapi-india-mcp",
@@ -2180,12 +2331,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "india-api-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch33"
     },
     {
       "id": "irctc-and-indian-railway-mcp-implementations",
@@ -2193,12 +2345,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "irctc-and-indian-railway-mcp-implementations",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch33"
     },
     {
       "id": "india-weather-mcp",
@@ -2225,12 +2378,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "data-gov-in-integrations",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch33"
     },
     {
       "id": "mospi",
@@ -2270,12 +2424,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "nse-and-bse",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch34"
     },
     {
       "id": "india-post",
@@ -2283,12 +2438,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "india-post",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch34"
     },
     {
       "id": "razorpay-ifsc",
@@ -2296,12 +2452,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "razorpay-ifsc",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch34"
     },
     {
       "id": "isro",
@@ -2309,12 +2466,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "isro",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch34"
     },
     {
       "id": "agmarknet",
@@ -2322,12 +2480,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "agmarknet",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch35"
     },
     {
       "id": "central-water-commission",
@@ -2335,12 +2494,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "central-water-commission",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch35"
     },
     {
       "id": "central-pollution-control-board",
@@ -2348,12 +2508,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "central-pollution-control-board",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch35"
     },
     {
       "id": "census-india",
@@ -2361,12 +2522,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "census-india",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch35"
     },
     {
       "id": "india-code",
@@ -2374,12 +2536,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "india-code",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch36"
     },
     {
       "id": "press-information-bureau",
@@ -2400,12 +2563,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "election-commission-of-india",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch36"
     },
     {
       "id": "indian-railways",
@@ -2413,12 +2577,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "indian-railways",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch36"
     },
     {
       "id": "national-health-mission",
@@ -2426,12 +2591,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "national-health-mission",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch36"
     },
     {
       "id": "national-highways-authority-of-india",
@@ -2439,12 +2605,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "national-highways-authority-of-india",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch37"
     },
     {
       "id": "national-career-service",
@@ -2452,12 +2619,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "national-career-service",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch37"
     },
     {
       "id": "udise",
@@ -2465,12 +2633,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "udise",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch37"
     },
     {
       "id": "aishe",
@@ -2478,12 +2647,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "aishe",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch37"
     },
     {
       "id": "indian-bureau-of-mines",
@@ -2491,12 +2661,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "indian-bureau-of-mines",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch38"
     },
     {
       "id": "national-disaster-management-authority",
@@ -2504,12 +2675,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "national-disaster-management-authority",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch38"
     },
     {
       "id": "indian-government-open-data-portals",
@@ -2517,12 +2689,13 @@
       "requestedSections": [
         13
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "indian-government-open-data-portals",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch38"
     },
     {
       "id": "united-states",
@@ -2718,12 +2891,13 @@
       "requestedSections": [
         16
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "listenbrainz",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch38"
     },
     {
       "id": "cover-art-archive",
@@ -2731,12 +2905,13 @@
       "requestedSections": [
         16
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "cover-art-archive",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch39"
     },
     {
       "id": "itunes-search-api",
@@ -2744,12 +2919,13 @@
       "requestedSections": [
         16
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "itunes-search-api",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch39"
     },
     {
       "id": "acousticbrainz-historical-datasets",
@@ -2757,12 +2933,13 @@
       "requestedSections": [
         16
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "acousticbrainz-historical-datasets",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch39"
     },
     {
       "id": "free-music-library-mcp",
@@ -2770,12 +2947,13 @@
       "requestedSections": [
         16
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "free-music-library-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch39"
     },
     {
       "id": "openverse",
@@ -2783,12 +2961,13 @@
       "requestedSections": [
         16
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "openverse",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch40"
     },
     {
       "id": "wikimedia-commons",
@@ -2812,12 +2991,13 @@
         19,
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "internet-archive",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch40"
     },
     {
       "id": "imslp",
@@ -2825,12 +3005,13 @@
       "requestedSections": [
         16
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "imslp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch40"
     },
     {
       "id": "freesound-if-its-free-access-and-licensing-requirements-are-satisfied",
@@ -2838,12 +3019,13 @@
       "requestedSections": [
         16
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "freesound-if-its-free-access-and-licensing-requirements-are-satisfied",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch40"
     },
     {
       "id": "openly-licensed-music-repositories",
@@ -2864,12 +3046,13 @@
       "requestedSections": [
         17
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "music21-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch41"
     },
     {
       "id": "notation-mcp",
@@ -2877,12 +3060,13 @@
       "requestedSections": [
         17
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "notation-mcp",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch41"
     },
     {
       "id": "tonal-js",
@@ -2890,12 +3074,13 @@
       "requestedSections": [
         17
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "tonal-js",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch41"
     },
     {
       "id": "essentia-js",
@@ -2903,12 +3088,13 @@
       "requestedSections": [
         17
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "essentia-js",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch41"
     },
     {
       "id": "web-audio-api",
@@ -2916,12 +3102,13 @@
       "requestedSections": [
         17
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "web-audio-api",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch42"
     },
     {
       "id": "tone-js",
@@ -2929,12 +3116,13 @@
       "requestedSections": [
         17
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "tone-js",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch42"
     },
     {
       "id": "vexflow",
@@ -2942,12 +3130,13 @@
       "requestedSections": [
         17
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "vexflow",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch42"
     },
     {
       "id": "opensheetmusicdisplay",
@@ -2955,12 +3144,13 @@
       "requestedSections": [
         17
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "opensheetmusicdisplay",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch42"
     },
     {
       "id": "abc-notation-libraries",
@@ -3116,12 +3306,13 @@
       "requestedSections": [
         19
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "youtube-official-embedded-player",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch43"
     },
     {
       "id": "youtube-data-api-only-if-its-permanent-free-quota-satisfies-the-zero-cost-requirements",
@@ -3129,12 +3320,13 @@
       "requestedSections": [
         19
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "youtube-data-api-only-if-its-permanent-free-quota-satisfies-the-zero-cost-requirements",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch43"
     },
     {
       "id": "peertube",
@@ -3142,12 +3334,13 @@
       "requestedSections": [
         19
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "peertube",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch43"
     },
     {
       "id": "tvmaze",
@@ -3156,12 +3349,15 @@
         19,
         20
       ],
-      "researchStatus": "pending",
-      "enabled": false,
+      "researchStatus": "verified_enabled",
+      "enabled": true,
       "evidence": [],
       "exclusionReason": null,
       "canonicalId": "tvmaze",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch43",
+      "verificationReport": "adapter-validation.json",
+      "providerId": "tvmaze"
     },
     {
       "id": "anilist",
@@ -3170,12 +3366,13 @@
         19,
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "anilist",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch44"
     },
     {
       "id": "jikan",
@@ -3184,12 +3381,13 @@
         19,
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "jikan",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch44"
     },
     {
       "id": "vimeo-oembed",
@@ -3197,12 +3395,13 @@
       "requestedSections": [
         19
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "vimeo-oembed",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch44"
     },
     {
       "id": "dailymotion-public-apis-where-permitted",
@@ -3210,12 +3409,13 @@
       "requestedSections": [
         19
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "dailymotion-public-apis-where-permitted",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch44"
     },
     {
       "id": "openly-licensed-educational-video-repositories",
@@ -3236,12 +3436,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-library",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch45"
     },
     {
       "id": "gutendex",
@@ -3249,12 +3450,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "gutendex",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch45"
     },
     {
       "id": "project-gutenberg",
@@ -3262,12 +3464,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "project-gutenberg",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch45"
     },
     {
       "id": "openstax",
@@ -3275,12 +3478,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "openstax",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch45"
     },
     {
       "id": "wikimedia-apis",
@@ -3288,12 +3492,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "wikimedia-apis",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch46"
     },
     {
       "id": "wikidata",
@@ -3301,12 +3506,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "wikidata",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch46"
     },
     {
       "id": "open-trivia-db",
@@ -3314,12 +3520,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-trivia-db",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch46"
     },
     {
       "id": "tatoeba",
@@ -3327,12 +3534,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "tatoeba",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch46"
     },
     {
       "id": "mymemory",
@@ -3340,12 +3548,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "mymemory",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch47"
     },
     {
       "id": "unesco-statistics",
@@ -3353,12 +3562,13 @@
       "requestedSections": [
         20
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "unesco-statistics",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch47"
     },
     {
       "id": "public-educational-datasets",
@@ -3392,12 +3602,13 @@
       "requestedSections": [
         21
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "bluesky",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch47"
     },
     {
       "id": "mastodon",
@@ -3405,12 +3616,13 @@
       "requestedSections": [
         21
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "mastodon",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch47"
     },
     {
       "id": "lemmy",
@@ -3418,12 +3630,13 @@
       "requestedSections": [
         21
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "lemmy",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch48"
     },
     {
       "id": "public-community-rss-feeds",
@@ -3457,12 +3670,13 @@
       "requestedSections": [
         22
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-food-facts",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch48"
     },
     {
       "id": "usda-fooddata-central",
@@ -3470,12 +3684,13 @@
       "requestedSections": [
         22
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "usda-fooddata-central",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch48"
     },
     {
       "id": "themealdb",
@@ -3483,12 +3698,13 @@
       "requestedSections": [
         22
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "themealdb",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch48"
     },
     {
       "id": "open-beauty-facts",
@@ -3496,12 +3712,13 @@
       "requestedSections": [
         22
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-beauty-facts",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch49"
     },
     {
       "id": "open-products-facts",
@@ -3509,12 +3726,13 @@
       "requestedSections": [
         22
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-products-facts",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch49"
     },
     {
       "id": "open-prices",
@@ -3522,12 +3740,13 @@
       "requestedSections": [
         22
       ],
-      "researchStatus": "pending",
+      "researchStatus": "preliminary_searched",
       "enabled": false,
       "evidence": [],
-      "exclusionReason": null,
+      "exclusionReason": "Not enabled: preliminary discovery is not verification of official ownership, free access, license, functionality or compatibility.",
       "canonicalId": "open-prices",
-      "kind": "provider_candidate"
+      "kind": "provider_candidate",
+      "discoveryBatch": "batch49"
     },
     {
       "id": "public-indian-nutrition-datasets",

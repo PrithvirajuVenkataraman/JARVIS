@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "results": [
+    {
+      "id": "europe-pmc",
+      "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=aspirin&format=json&pageSize=2",
+      "httpStatus": 503,
+      "schemaValidated": false,
+      "bytes": 89,
+      "topLevelKeys": [
+        "errCode",
+        "errMsg"
+      ],
+      "elapsedMs": 1146,
+      "checkedAt": "2026-12-11T05:53:25.349Z"
+    },
+    {
+      "id": "datacite",
+      "url": "https://api.datacite.org/dois?query=climate&page%5Bsize%5D=2",
+      "httpStatus": 200,
+      "schemaValidated": true,
+      "bytes": 7175,
+      "topLevelKeys": [
+        "data",
+        "meta",
+        "links"
+      ],
+      "elapsedMs": 2893,
+      "checkedAt": "2026-12-11T05:53:27.221Z"
+    },
+    {
+      "id": "clinical-trials",
+      "url": "https://clinicaltrials.gov/api/v2/studies?query.term=asthma&pageSize=2&format=json",
+      "httpStatus": 200,
+      "schemaValidated": true,
+      "bytes": 78859,
+      "topLevelKeys": [
+        "studies",
+        "nextPageToken"
+      ],
+      "elapsedMs": 602,
+      "checkedAt": "2026-12-11T05:53:27.825Z"
+    },
+    {
+      "id": "world-bank",
+      "url": "https://api.worldbank.org/v2/country/DE;IN/indicator/NY.GDP.MKTP.CD?format=json&per_page=6&mrnev=1",
+      "schemaValidated": false,
+      "error": "Integration deadline exceeded.",
+      "elapsedMs": 10020,
+      "checkedAt": "2026-12-11T05:53:37.251Z"
+    },
+    {
+      "id": "usgs-earthquakes",
+      "url": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&limit=2&orderby=time",
+      "httpStatus": 200,
+      "schemaValidated": true,
+      "bytes": 1756,
+      "topLevelKeys": [
+        "type",
+        "metadata",
+        "features",
+        "bbox"
+      ],
+      "elapsedMs": 722,
+      "checkedAt": "2026-12-11T05:53:37.974Z"
+    },
+    {
+      "id": "nasa-media",
+      "url": "https://images-api.nasa.gov/search?q=moon&media_type=image,video&page_size=2",
+      "httpStatus": 200,
+      "schemaValidated": true,
+      "bytes": 4097,
+      "topLevelKeys": [
+        "collection"
+      ],
+      "elapsedMs": 712,
+      "checkedAt": "2026-12-11T05:53:37.976Z"
+    },
+    {
+      "id": "gbif",
+      "url": "https://api.gbif.org/v1/species/search?q=Panthera&limit=2",
+      "httpStatus": 200,
+      "schemaValidated": true,
+      "bytes": 1475,
+      "topLevelKeys": [
+        "offset",
+        "limit",
+        "endOfRecords",
+        "count",
+        "results",
+        "facets"
+      ],
+      "elapsedMs": 608,
+      "checkedAt": "2026-12-11T05:53:38.584Z"
+    },
+    {
+      "id": "tvmaze",
+      "url": "https://api.tvmaze.com/search/shows?q=planet%20earth",
+      "httpStatus": 200,
+      "schemaValidated": true,
+      "bytes": 13395,
+      "topLevelKeys": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "elapsedMs": 593,
+      "checkedAt": "2026-12-11T05:53:38.578Z"
+    }
+  ]
+}

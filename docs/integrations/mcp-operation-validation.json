@@ -1,0 +1,1104 @@
+{
+  "schemaVersion": 1,
+  "results": [
+    {
+      "id": "context7",
+      "url": "https://mcp.context7.com/mcp",
+      "checkedAt": "2026-12-11T05:50:25.461Z",
+      "status": "discovery_verified",
+      "httpStatus": 200,
+      "protocolVersion": "2025-03-26",
+      "sessionSupported": false,
+      "elapsedMs": 3999,
+      "toolCount": 2,
+      "tools": [
+        {
+          "name": "resolve-library-id",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "libraryName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query",
+              "libraryName"
+            ]
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "query-docs",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "libraryId": {
+                "type": "string"
+              },
+              "query": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "libraryId",
+              "query"
+            ]
+          },
+          "outputSchema": null
+        }
+      ],
+      "representativeOperation": {
+        "operation": "resolve-library-id",
+        "input": {
+          "libraryName": "React",
+          "query": "React useState documentation"
+        },
+        "httpStatus": 200,
+        "isError": false,
+        "resultKeys": [
+          "content"
+        ],
+        "contentTypes": [
+          "text"
+        ],
+        "responseCharacters": 1736
+      },
+      "operationallyValidated": true,
+      "reason": "Representative read operation only; license/access/security assessment recorded separately."
+    },
+    {
+      "id": "deepwiki",
+      "url": "https://mcp.deepwiki.com/mcp",
+      "checkedAt": "2026-12-11T05:50:25.780Z",
+      "status": "discovery_verified",
+      "httpStatus": 200,
+      "protocolVersion": "2025-03-26",
+      "sessionSupported": false,
+      "elapsedMs": 4165,
+      "toolCount": 3,
+      "tools": [
+        {
+          "name": "ask_wiki_question",
+          "inputSchema": {
+            "properties": {
+              "repoName": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                ]
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "repoName",
+              "question"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          }
+        },
+        {
+          "name": "read_wiki_contents",
+          "inputSchema": {
+            "properties": {
+              "repoName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "repoName"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          }
+        },
+        {
+          "name": "read_wiki_structure",
+          "inputSchema": {
+            "properties": {
+              "repoName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "repoName"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          }
+        }
+      ],
+      "representativeOperation": {
+        "operation": "read_wiki_structure",
+        "input": {
+          "repoName": "facebook/react"
+        },
+        "httpStatus": 200,
+        "isError": false,
+        "resultKeys": [
+          "_meta",
+          "content",
+          "isError",
+          "structuredContent"
+        ],
+        "contentTypes": [
+          "text"
+        ],
+        "responseCharacters": 3008
+      },
+      "operationallyValidated": true,
+      "reason": "Representative read operation only; license/access/security assessment recorded separately."
+    },
+    {
+      "id": "microsoft-learn",
+      "url": "https://learn.microsoft.com/api/mcp",
+      "checkedAt": "2026-12-11T05:50:27.513Z",
+      "status": "discovery_verified",
+      "httpStatus": 200,
+      "protocolVersion": "2025-03-26",
+      "sessionSupported": true,
+      "elapsedMs": 1733,
+      "toolCount": 3,
+      "tools": [
+        {
+          "name": "microsoft_docs_search",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            }
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "content": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "contentUrl": {
+                      "type": "string"
+                    },
+                    "content_omitted": {
+                      "type": "boolean"
+                    },
+                    "extensionData": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "microsoft_docs_fetch",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ]
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "microsoft_code_sample_search",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "language": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "query"
+            ]
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "codeSnippet": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "link": {
+                      "type": "string"
+                    },
+                    "language": {
+                      "type": "string"
+                    },
+                    "content_omitted": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "representativeOperation": {
+        "operation": "microsoft_docs_search",
+        "input": {
+          "query": "Azure Functions timeout limits"
+        },
+        "httpStatus": 200,
+        "isError": false,
+        "resultKeys": [
+          "content",
+          "structuredContent"
+        ],
+        "contentTypes": [
+          "text"
+        ],
+        "responseCharacters": 39428
+      },
+      "operationallyValidated": true,
+      "reason": "Representative read operation only; license/access/security assessment recorded separately."
+    },
+    {
+      "id": "aws-knowledge",
+      "url": "https://knowledge-mcp.global.api.aws",
+      "checkedAt": "2026-12-11T05:50:27.681Z",
+      "status": "discovery_verified",
+      "httpStatus": 200,
+      "protocolVersion": "2025-03-26",
+      "sessionSupported": true,
+      "elapsedMs": 1895,
+      "toolCount": 5,
+      "tools": [
+        {
+          "name": "aws___read_documentation",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "requests": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "max_length": {
+                      "type": "integer"
+                    },
+                    "start_index": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ]
+                }
+              }
+            },
+            "required": []
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "aws___search_documentation",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer"
+              },
+              "search_phrase": {
+                "type": "string"
+              },
+              "topics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "search_phrase"
+            ]
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "aws___list_regions",
+          "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "aws___get_regional_availability",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "regions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "resource_type": {
+                "type": "string"
+              },
+              "filters": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "next_token": {
+                "type": "string"
+              },
+              "region": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "resource_type"
+            ]
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "aws___retrieve_skill",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "skill_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "skill_name"
+            ]
+          },
+          "outputSchema": null
+        }
+      ],
+      "representativeOperation": {
+        "operation": "aws___search_documentation",
+        "input": {
+          "search_phrase": "AWS Lambda function timeout",
+          "limit": 2
+        },
+        "httpStatus": 200,
+        "isError": false,
+        "resultKeys": [
+          "isError",
+          "content"
+        ],
+        "contentTypes": [
+          "text"
+        ],
+        "responseCharacters": 4787
+      },
+      "operationallyValidated": true,
+      "reason": "Representative read operation only; license/access/security assessment recorded separately."
+    },
+    {
+      "id": "cloudflare-docs",
+      "url": "https://docs.mcp.cloudflare.com/mcp",
+      "checkedAt": "2026-12-11T05:50:32.035Z",
+      "status": "discovery_verified",
+      "httpStatus": 200,
+      "protocolVersion": "2025-03-26",
+      "sessionSupported": false,
+      "elapsedMs": 4354,
+      "toolCount": 2,
+      "tools": [
+        {
+          "name": "search_cloudflare_documentation",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "similarity": {
+                      "type": "number"
+                    },
+                    "url": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "similarity",
+                    "url",
+                    "title",
+                    "text"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "results"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "migrate_pages_to_workers_guide",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {}
+          },
+          "outputSchema": null
+        }
+      ],
+      "representativeOperation": {
+        "operation": "search_cloudflare_documentation",
+        "input": {
+          "query": "Workers fetch API timeout limits"
+        },
+        "httpStatus": 200,
+        "isError": false,
+        "resultKeys": [
+          "content",
+          "structuredContent"
+        ],
+        "contentTypes": [
+          "text"
+        ],
+        "responseCharacters": 62407
+      },
+      "operationallyValidated": true,
+      "reason": "Representative read operation only; license/access/security assessment recorded separately."
+    },
+    {
+      "id": "openai-docs",
+      "url": "https://developers.openai.com/mcp",
+      "checkedAt": "2026-12-11T05:50:29.336Z",
+      "status": "discovery_verified",
+      "httpStatus": 200,
+      "protocolVersion": "2025-03-26",
+      "sessionSupported": false,
+      "elapsedMs": 1654,
+      "toolCount": 5,
+      "tools": [
+        {
+          "name": "search_openai_docs",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "query": {
+                "type": "string",
+                "minLength": 1
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              "cursor": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "list_openai_docs",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              "cursor": {
+                "type": "string"
+              }
+            }
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "fetch_openai_doc",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "anchor": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ]
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "list_api_endpoints",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {}
+          },
+          "outputSchema": null
+        },
+        {
+          "name": "get_openapi_spec",
+          "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "url": {
+                "type": "string",
+                "minLength": 1
+              },
+              "languages": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "codeExamplesOnly": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "url"
+            ]
+          },
+          "outputSchema": null
+        }
+      ],
+      "representativeOperation": {
+        "operation": "search_openai_docs",
+        "input": {
+          "query": "API response streaming",
+          "limit": 2
+        },
+        "httpStatus": 200,
+        "isError": false,
+        "resultKeys": [
+          "content"
+        ],
+        "contentTypes": [
+          "text"
+        ],
+        "responseCharacters": 2214
+      },
+      "operationallyValidated": true,
+      "reason": "Representative read operation only; license/access/security assessment recorded separately."
+    },
+    {
+      "id": "mospi",
+      "url": "https://mcp.mospi.gov.in/",
+      "checkedAt": "2026-12-11T05:50:33.241Z",
+      "status": "discovery_verified",
+      "httpStatus": 200,
+      "protocolVersion": "2025-03-26",
+      "sessionSupported": false,
+      "elapsedMs": 1206,
+      "toolCount": 4,
+      "tools": [
+        {
+          "name": "get_indicators",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "dataset": {
+                "type": "string"
+              },
+              "user_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "classification_year": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "base_year": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "frequency": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "frequency_code": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "level": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "series": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "Format": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "dataset"
+            ],
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_metadata",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "dataset": {
+                "type": "string"
+              },
+              "user_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "indicator_code": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "base_year": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "level": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "frequency": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "classification_year": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "frequency_code": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "series": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "use_of_energy_balance_code": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "sub_indicator_code": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "survey_code": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "module": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "state_code": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "Format": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "dataset"
+            ],
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        {
+          "name": "get_data",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "dataset": {
+                "type": "string"
+              },
+              "filters": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "user_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "dataset",
+              "filters"
+            ],
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        {
+          "name": "list_datasets",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "user_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        }
+      ],
+      "representativeOperation": {
+        "operation": "list_datasets",
+        "input": {
+          "user_query": "Tamil Nadu state gross domestic product"
+        },
+        "httpStatus": 200,
+        "isError": false,
+        "resultKeys": [
+          "content",
+          "structuredContent",
+          "isError"
+        ],
+        "contentTypes": [
+          "text"
+        ],
+        "responseCharacters": 55912
+      },
+      "operationallyValidated": true,
+      "reason": "Representative read operation only; license/access/security assessment recorded separately."
+    }
+  ]
+}
