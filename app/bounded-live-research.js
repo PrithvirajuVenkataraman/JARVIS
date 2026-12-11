@@ -1078,7 +1078,6 @@ export function renderOrUpdateSourcesCarousel(rowElement, sources = []) {
                     <span class="source-card-domain">${safeDomain}</span>
                     <span class="source-card-title">${safeTitle}</span>
                 </div>
-                <span class="source-card-badge">${safeId}</span>
             </a>
         `;
     }).join('');

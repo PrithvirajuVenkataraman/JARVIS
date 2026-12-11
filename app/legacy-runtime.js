@@ -13319,7 +13319,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                                         <span class="source-card-domain">${domainText}</span>
                                         <span class="source-card-title">${title}</span>
                                     </div>
-                                    <span class="source-card-badge">${Number.isInteger(s.id) ? s.id : i + 1}</span>
                                 </a>
                             `;
                         }).join('')}
