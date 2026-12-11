@@ -1,0 +1,3559 @@
+{
+  "schemaVersion": 1,
+  "status": "research_in_progress",
+  "candidates": [
+    {
+      "id": "arxiv",
+      "name": "arXiv",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "arxiv",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "crossref",
+      "name": "Crossref",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication",
+          "checkedOn": "2026-12-11",
+          "note": "Anonymous public access is supported. Public queries are limited to one request and one concurrent request per second. Metadata and abstract reuse rights differ."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "crossref",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "pubmed",
+      "name": "PubMed",
+      "requestedSections": [
+        5,
+        6
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://www.ncbi.nlm.nih.gov/books/NBK25501/",
+          "checkedOn": "2026-12-11",
+          "note": "E-utilities permits limited anonymous access; apply the documented per-IP request limits and preserve abstract copyright restrictions."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "pubmed",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "europe-pmc",
+      "name": "Europe PMC",
+      "requestedSections": [
+        5,
+        6
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://europepmc.org/RestfulWebService",
+          "checkedOn": "2026-12-11",
+          "note": "Official literature web-service documentation exists; article reuse is governed by each record license."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "europe-pmc",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "semantic-scholar",
+      "name": "Semantic Scholar",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "semantic-scholar",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openalex",
+      "name": "OpenAlex",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://help.openalex.org/access/pricing/",
+          "checkedOn": "2026-12-11",
+          "note": "Official pricing describes a continuing free daily allowance and separate paid service. Anonymous/key-based access must be checked and billing must remain disabled."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "openalex",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "paper-finder-mcp",
+      "name": "Paper Finder MCP",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://allenai.org/asta/resources/mcp",
+          "checkedOn": "2026-12-11",
+          "note": "Official Asta corpus MCP requires a requested tool key and license agreement; not enabled by documentation discovery."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "paper-finder-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "datacite",
+      "name": "DataCite",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://support.datacite.org/docs/rest-api",
+          "checkedOn": "2026-12-11",
+          "note": "Public metadata retrieval API does not require authentication; writes are separate member capabilities."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "datacite",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "doaj",
+      "name": "DOAJ",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "doaj",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "zenodo",
+      "name": "Zenodo",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://developers.zenodo.org/",
+          "checkedOn": "2026-12-11",
+          "note": "Official read API and rate limiting are documented. Records and files have individual licenses; no file redistribution is authorized by API access alone."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "zenodo",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "figshare",
+      "name": "Figshare",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://info.figshare.com/user-guide/figshare-policies/",
+          "checkedOn": "2026-12-11",
+          "note": "Published metadata is CC0; record/file licenses differ. Confirm current read API version against official API documentation."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "figshare",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "hal",
+      "name": "HAL",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "hal",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openaire",
+      "name": "OpenAIRE",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://graph.openaire.eu/docs/8.0.1/apis/terms/",
+          "checkedOn": "2026-12-11",
+          "note": "Graph reuse is CC-BY with attribution; authentication and limits require endpoint-level validation."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "openaire",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "dblp",
+      "name": "DBLP",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "dblp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "biorxiv",
+      "name": "bioRxiv",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "biorxiv",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "medrxiv",
+      "name": "medRxiv",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "medrxiv",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "core",
+      "name": "CORE",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "core",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "unpaywall",
+      "name": "Unpaywall",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "unpaywall",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-research-knowledge-graph",
+      "name": "Open Research Knowledge Graph",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-research-knowledge-graph",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-science-framework",
+      "name": "Open Science Framework",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-science-framework",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "opencitations",
+      "name": "OpenCitations",
+      "requestedSections": [
+        5
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "opencitations",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "clinicaltrials-gov-mcp",
+      "name": "ClinicalTrials.gov MCP",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://clinicaltrials.gov/terms-conditions",
+          "checkedOn": "2026-12-11",
+          "note": "Official clinical study data access and attribution terms are published. Verify native v2 read API; do not assume a third-party MCP is required."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "clinicaltrials-gov-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openfda",
+      "name": "OpenFDA",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "openfda",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "rxnorm",
+      "name": "RxNorm",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "rxnorm",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "dailymed",
+      "name": "DailyMed",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "dailymed",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "pubchem",
+      "name": "PubChem",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "pubchem",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "uniprot",
+      "name": "UniProt",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "uniprot",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "rcsb-protein-data-bank",
+      "name": "RCSB Protein Data Bank",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "rcsb-protein-data-bank",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "ensembl",
+      "name": "Ensembl",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "ensembl",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "medlineplus",
+      "name": "MedlinePlus",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "medlineplus",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "who-global-health-observatory",
+      "name": "WHO Global Health Observatory",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "who-global-health-observatory",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "cdc-open-data",
+      "name": "CDC Open Data",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "cdc-open-data",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "human-protein-atlas",
+      "name": "Human Protein Atlas",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "human-protein-atlas",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "embl-ebi-ontology-lookup-service-mcp",
+      "name": "EMBL-EBI Ontology Lookup Service MCP",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "embl-ebi-ontology-lookup-service-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "expasy-mcp",
+      "name": "Expasy MCP",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "expasy-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "ask-helena-mcp",
+      "name": "Ask Helena MCP",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "ask-helena-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "folklore-mcp",
+      "name": "Folklore MCP",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "folklore-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "ncbi-gene",
+      "name": "NCBI Gene",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "ncbi-gene",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "ncbi-bookshelf",
+      "name": "NCBI Bookshelf",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "ncbi-bookshelf",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "chembl",
+      "name": "ChEMBL",
+      "requestedSections": [
+        6
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "chembl",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "microsoft-learn-mcp",
+      "name": "Microsoft Learn MCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://learn.microsoft.com/en-us/training/support/mcp",
+          "checkedOn": "2026-12-11",
+          "note": "Official Streamable HTTP endpoint is https://learn.microsoft.com/api/mcp; operational validation remains pending."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "microsoft-learn-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "aws-knowledge-mcp",
+      "name": "AWS Knowledge MCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://aws.amazon.com/about-aws/whats-new/2025/10/aws-knowledge-mcp-server-generally-available/",
+          "checkedOn": "2026-12-11",
+          "note": "Distinguish the public read-only Knowledge service from the separate AWS resource-execution MCP service; do not enable cloud account actions."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "aws-knowledge-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "cloudflare-documentation-mcp",
+      "name": "Cloudflare Documentation MCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
+          "checkedOn": "2026-12-11",
+          "note": "Official server catalog exists; only documentation access is in scope. OAuth/account-management servers must not be substituted for public docs."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "cloudflare-documentation-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openai-developer-documentation-mcp",
+      "name": "OpenAI Developer Documentation MCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://developers.openai.com/api/docs/guides/tools-connectors-mcp",
+          "checkedOn": "2026-12-11",
+          "note": "Official docs describe an anonymous documentation MCP. No OpenAI inference subscription is introduced."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "openai-developer-documentation-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "hugging-face-mcp",
+      "name": "Hugging Face MCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://huggingface.co/mcp",
+          "checkedOn": "2026-12-11",
+          "note": "Hub read capabilities must be separated from authenticated writes, jobs and sandboxes. Paid compute and hosted inference are excluded."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "hugging-face-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "gitmcp",
+      "name": "GitMCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "gitmcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "github-public-apis",
+      "name": "GitHub public APIs",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "github-public-apis",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "gitlab-public-apis",
+      "name": "GitLab public APIs",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "gitlab-public-apis",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "hacker-news",
+      "name": "Hacker News",
+      "requestedSections": [
+        7,
+        8,
+        21
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "hacker-news",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "stack-exchange",
+      "name": "Stack Exchange",
+      "requestedSections": [
+        7,
+        21
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "stack-exchange",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "npm",
+      "name": "npm",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "npm",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "pypi",
+      "name": "PyPI",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "pypi",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "crates-io",
+      "name": "Crates.io",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "crates-io",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "docker-hub",
+      "name": "Docker Hub",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "docker-hub",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "rubygems",
+      "name": "RubyGems",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "rubygems",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "packagist",
+      "name": "Packagist",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "packagist",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "nuget",
+      "name": "NuGet",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nuget",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "go-package-registry",
+      "name": "Go Package Registry",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "go-package-registry",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-vsx",
+      "name": "Open VSX",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-vsx",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "deps-dev",
+      "name": "deps.dev",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "deps-dev",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "osv-dev",
+      "name": "OSV.dev",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "osv-dev",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "nist-national-vulnerability-database",
+      "name": "NIST National Vulnerability Database",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nist-national-vulnerability-database",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "bun-documentation-mcp",
+      "name": "Bun Documentation MCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "bun-documentation-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "astro-documentation-mcp",
+      "name": "Astro Documentation MCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "astro-documentation-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "svelte-mcp",
+      "name": "Svelte MCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "svelte-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "twilio-developer-documentation-mcp",
+      "name": "Twilio Developer Documentation MCP",
+      "requestedSections": [
+        7
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "twilio-developer-documentation-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "gdelt",
+      "name": "GDELT",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "gdelt",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "bbc-rss",
+      "name": "BBC RSS",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "bbc-rss",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "reuters-publicly-available-feeds-where-permitted",
+      "name": "Reuters publicly available feeds, where permitted",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "reuters-publicly-available-feeds-where-permitted",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "associated-press-publicly-available-feeds-where-permitted",
+      "name": "Associated Press publicly available feeds, where permitted",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "associated-press-publicly-available-feeds-where-permitted",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "united-nations-news",
+      "name": "United Nations News",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "united-nations-news",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "reliefweb",
+      "name": "ReliefWeb",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "reliefweb",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "federal-register",
+      "name": "Federal Register",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "federal-register",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "wikimedia-current-events",
+      "name": "Wikimedia Current Events",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Grouped with wikimedia-apis; not an independent provider.",
+      "canonicalId": "wikimedia-apis",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "public-government-news-feeds",
+      "name": "Public government news feeds",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-government-news-feeds",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "press-information-bureau-of-india",
+      "name": "Press Information Bureau of India",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "press-information-bureau-of-india",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "official-regional-government-announcements",
+      "name": "Official regional government announcements",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "official-regional-government-announcements",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "public-rss-and-atom-feeds",
+      "name": "Public RSS and Atom feeds",
+      "requestedSections": [
+        8
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-rss-and-atom-feeds",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "nasa-apod",
+      "name": "NASA APOD",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nasa-apod",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "nasa-image-and-video-library",
+      "name": "NASA Image and Video Library",
+      "requestedSections": [
+        9,
+        19
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nasa-image-and-video-library",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "nasa-exoplanet-archive",
+      "name": "NASA Exoplanet Archive",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nasa-exoplanet-archive",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "nasa-eonet",
+      "name": "NASA EONET",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nasa-eonet",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "nasa-donki",
+      "name": "NASA DONKI",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nasa-donki",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "nasa-firms",
+      "name": "NASA FIRMS",
+      "requestedSections": [
+        9,
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nasa-firms",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "jpl-horizons",
+      "name": "JPL Horizons",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "jpl-horizons",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "jpl-small-body-database",
+      "name": "JPL Small-Body Database",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "jpl-small-body-database",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "celestrak",
+      "name": "CelesTrak",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "celestrak",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "where-the-iss-at",
+      "name": "Where the ISS At",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "where-the-iss-at",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "launch-library-2",
+      "name": "Launch Library 2",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "launch-library-2",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "spaceflight-news-api",
+      "name": "Spaceflight News API",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "spaceflight-news-api",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "european-space-agency-public-datasets",
+      "name": "European Space Agency public datasets",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "european-space-agency-public-datasets",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "isro-public-datasets",
+      "name": "ISRO public datasets",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "isro-public-datasets",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-astronomical-catalogues",
+      "name": "Open astronomical catalogues",
+      "requestedSections": [
+        9
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "open-astronomical-catalogues",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "open-meteo",
+      "name": "Open-Meteo",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-meteo",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-meteo-marine",
+      "name": "Open-Meteo Marine",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-meteo-marine",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-meteo-historical",
+      "name": "Open-Meteo Historical",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-meteo-historical",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-meteo-air-quality",
+      "name": "Open-Meteo Air Quality",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-meteo-air-quality",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "weather-mcp",
+      "name": "Weather MCP",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "weather-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "met-norway",
+      "name": "MET Norway",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "met-norway",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "noaa",
+      "name": "NOAA",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "noaa",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "us-national-weather-service",
+      "name": "US National Weather Service",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "us-national-weather-service",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "usgs-earthquake-api",
+      "name": "USGS Earthquake API",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "usgs-earthquake-api",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "usgs-water-services",
+      "name": "USGS Water Services",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "usgs-water-services",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "gdacs",
+      "name": "GDACS",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "gdacs",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "gbif",
+      "name": "GBIF",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "gbif",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "inaturalist",
+      "name": "iNaturalist",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "inaturalist",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openaq",
+      "name": "OpenAQ",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "openaq",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "sunrise-sunset-api",
+      "name": "Sunrise-Sunset API",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "sunrise-sunset-api",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "rainviewer",
+      "name": "RainViewer",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "rainviewer",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "noaa-tides-and-currents",
+      "name": "NOAA Tides and Currents",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "noaa-tides-and-currents",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "india-meteorological-department",
+      "name": "India Meteorological Department",
+      "requestedSections": [
+        10,
+        13
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://api.imd.gov.in/public/api_reference.html",
+          "checkedOn": "2026-12-11",
+          "note": "Official API index exists. Registration/access and reuse terms must be validated; no account is provisioned."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "india-meteorological-department",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "public-regional-weather-and-disaster-datasets",
+      "name": "Public regional weather and disaster datasets",
+      "requestedSections": [
+        10
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-regional-weather-and-disaster-datasets",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "world-bank",
+      "name": "World Bank",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "world-bank",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "international-monetary-fund",
+      "name": "International Monetary Fund",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "international-monetary-fund",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "fred",
+      "name": "FRED",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "fred",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "sec-edgar",
+      "name": "SEC EDGAR",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "sec-edgar",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "eurostat",
+      "name": "Eurostat",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "eurostat",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "oecd",
+      "name": "OECD",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "oecd",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "bank-for-international-settlements",
+      "name": "Bank for International Settlements",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "bank-for-international-settlements",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "us-treasury",
+      "name": "US Treasury",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "us-treasury",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "bank-of-canada",
+      "name": "Bank of Canada",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "bank-of-canada",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "european-central-bank",
+      "name": "European Central Bank",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "european-central-bank",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "frankfurter",
+      "name": "Frankfurter",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "frankfurter",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "coingecko",
+      "name": "CoinGecko",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "coingecko",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "national-statistical-agencies",
+      "name": "National statistical agencies",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "national-statistical-agencies",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "mospi-e-sankhyiki-mcp",
+      "name": "MoSPI e-Sankhyiki MCP",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://github.com/nso-india/esankhyiki-mcp",
+          "checkedOn": "2026-12-11",
+          "note": "Official implementation and https://mcp.mospi.gov.in/ endpoint are documented. Read-only discovery and execution are pending."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "mospi-e-sankhyiki-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "rbi-database-on-indian-economy",
+      "name": "RBI Database on Indian Economy",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "rbi-database-on-indian-economy",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "amfi",
+      "name": "AMFI",
+      "requestedSections": [
+        11,
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "amfi",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "mfapi-india",
+      "name": "MFAPI India",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "mfapi-india",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "indian-markets-mcp",
+      "name": "Indian Markets MCP",
+      "requestedSections": [
+        11,
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "indian-markets-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "public-nse-and-bse-data-sources-where-permitted",
+      "name": "Public NSE and BSE data sources, where permitted",
+      "requestedSections": [
+        11
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-nse-and-bse-data-sources-where-permitted",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "openstreetmap",
+      "name": "OpenStreetMap",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "openstreetmap",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "nominatim",
+      "name": "Nominatim",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nominatim",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "overpass-api",
+      "name": "Overpass API",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "overpass-api",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "osrm",
+      "name": "OSRM",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "osrm",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openrouteservice",
+      "name": "OpenRouteService",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "openrouteservice",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openfreemap",
+      "name": "OpenFreeMap",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "openfreemap",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "geonames",
+      "name": "GeoNames",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "geonames",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "rest-countries",
+      "name": "REST Countries",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "rest-countries",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "opentopodata",
+      "name": "OpenTopoData",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "opentopodata",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "zippopotam-us",
+      "name": "Zippopotam.us",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "zippopotam-us",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "usgs-elevation",
+      "name": "USGS Elevation",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "usgs-elevation",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "opensky-network",
+      "name": "OpenSky Network",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "opensky-network",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-charge-map",
+      "name": "Open Charge Map",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-charge-map",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "transport-for-london",
+      "name": "Transport for London",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "transport-for-london",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "public-gtfs-transportation-datasets",
+      "name": "Public GTFS transportation datasets",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-gtfs-transportation-datasets",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "terralab-mcp",
+      "name": "TerraLab MCP",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "terralab-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "mystreetdata-mcp",
+      "name": "MyStreetData MCP",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "mystreetdata-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "callejear-mcp",
+      "name": "Callejear MCP",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "callejear-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "wikivoyage",
+      "name": "Wikivoyage",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "wikivoyage",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "tablejourney-mcp",
+      "name": "TableJourney MCP",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "tablejourney-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "isro-bhuvan",
+      "name": "ISRO Bhuvan",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "isro-bhuvan",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "public-indian-transportation-datasets",
+      "name": "Public Indian transportation datasets",
+      "requestedSections": [
+        12
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-indian-transportation-datasets",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "official-mospi-e-sankhyiki-mcp",
+      "name": "Official MoSPI e-Sankhyiki MCP",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://github.com/nso-india/esankhyiki-mcp",
+          "checkedOn": "2026-12-11",
+          "note": "Official implementation and https://mcp.mospi.gov.in/ endpoint are documented. Read-only discovery and execution are pending."
+        }
+      ],
+      "exclusionReason": "Grouped with mospi-e-sankhyiki-mcp; not an independent provider.",
+      "canonicalId": "mospi-e-sankhyiki-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "monstarx-india-mcp",
+      "name": "MonstarX India MCP",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "monstarx-india-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "srigenmedia-india-public-apis-mcp",
+      "name": "SriGenMedia India Public APIs MCP",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "srigenmedia-india-public-apis-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "india-essentials-mcp",
+      "name": "India Essentials MCP",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "india-essentials-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "mfapi-india-mcp",
+      "name": "MFAPI India MCP",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Grouped with mfapi-india; not an independent provider.",
+      "canonicalId": "mfapi-india",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "india-api-mcp",
+      "name": "India API MCP",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "india-api-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "irctc-and-indian-railway-mcp-implementations",
+      "name": "IRCTC and Indian Railway MCP implementations",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "irctc-and-indian-railway-mcp-implementations",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "india-weather-mcp",
+      "name": "India Weather MCP",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://api.imd.gov.in/public/api_reference.html",
+          "checkedOn": "2026-12-11",
+          "note": "Official API index exists. Registration/access and reuse terms must be validated; no account is provisioned."
+        }
+      ],
+      "exclusionReason": "Grouped with india-meteorological-department; not an independent provider.",
+      "canonicalId": "india-meteorological-department",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "data-gov-in-integrations",
+      "name": "Data.gov.in integrations",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "data-gov-in-integrations",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "mospi",
+      "name": "MoSPI",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://github.com/nso-india/esankhyiki-mcp",
+          "checkedOn": "2026-12-11",
+          "note": "Official implementation and https://mcp.mospi.gov.in/ endpoint are documented. Read-only discovery and execution are pending."
+        }
+      ],
+      "exclusionReason": "Grouped with mospi-e-sankhyiki-mcp; not an independent provider.",
+      "canonicalId": "mospi-e-sankhyiki-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "reserve-bank-of-india",
+      "name": "Reserve Bank of India",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Grouped with rbi-database-on-indian-economy; not an independent provider.",
+      "canonicalId": "rbi-database-on-indian-economy",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "nse-and-bse",
+      "name": "NSE and BSE",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "nse-and-bse",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "india-post",
+      "name": "India Post",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "india-post",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "razorpay-ifsc",
+      "name": "Razorpay IFSC",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "razorpay-ifsc",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "isro",
+      "name": "ISRO",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "isro",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "agmarknet",
+      "name": "AGMARKNET",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "agmarknet",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "central-water-commission",
+      "name": "Central Water Commission",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "central-water-commission",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "central-pollution-control-board",
+      "name": "Central Pollution Control Board",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "central-pollution-control-board",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "census-india",
+      "name": "Census India",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "census-india",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "india-code",
+      "name": "India Code",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "india-code",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "press-information-bureau",
+      "name": "Press Information Bureau",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Grouped with press-information-bureau-of-india; not an independent provider.",
+      "canonicalId": "press-information-bureau-of-india",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "election-commission-of-india",
+      "name": "Election Commission of India",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "election-commission-of-india",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "indian-railways",
+      "name": "Indian Railways",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "indian-railways",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "national-health-mission",
+      "name": "National Health Mission",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "national-health-mission",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "national-highways-authority-of-india",
+      "name": "National Highways Authority of India",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "national-highways-authority-of-india",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "national-career-service",
+      "name": "National Career Service",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "national-career-service",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "udise",
+      "name": "UDISE+",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "udise",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "aishe",
+      "name": "AISHE",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "aishe",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "indian-bureau-of-mines",
+      "name": "Indian Bureau of Mines",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "indian-bureau-of-mines",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "national-disaster-management-authority",
+      "name": "National Disaster Management Authority",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "national-disaster-management-authority",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "indian-government-open-data-portals",
+      "name": "Indian government open data portals",
+      "requestedSections": [
+        13
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "indian-government-open-data-portals",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "united-states",
+      "name": "United States",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "united-states",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "united-kingdom",
+      "name": "United Kingdom",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "united-kingdom",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "canada",
+      "name": "Canada",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "canada",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "european-union",
+      "name": "European Union",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "european-union",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "germany",
+      "name": "Germany",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "germany",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "france",
+      "name": "France",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "france",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "japan",
+      "name": "Japan",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "japan",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "south-korea",
+      "name": "South Korea",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "south-korea",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "singapore",
+      "name": "Singapore",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "singapore",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "australia",
+      "name": "Australia",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "australia",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "new-zealand",
+      "name": "New Zealand",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "new-zealand",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "united-arab-emirates",
+      "name": "United Arab Emirates",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "united-arab-emirates",
+      "kind": "geographic_scope"
+    },
+    {
+      "id": "other-countries-and-regions-with-accessible-public-data",
+      "name": "Other countries and regions with accessible public data",
+      "requestedSections": [
+        15
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "other-countries-and-regions-with-accessible-public-data",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "musicbrainz-mcp",
+      "name": "MusicBrainz MCP",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://musicbrainz.org/doc/MusicBrainz_API/FAQ",
+          "checkedOn": "2026-12-11",
+          "note": "Official direct API is available; non-commercial free access and commercial service differ. One call per second and identifiable User-Agent are required."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "musicbrainz-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "listenbrainz",
+      "name": "ListenBrainz",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "listenbrainz",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "cover-art-archive",
+      "name": "Cover Art Archive",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "cover-art-archive",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "itunes-search-api",
+      "name": "iTunes Search API",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "itunes-search-api",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "acousticbrainz-historical-datasets",
+      "name": "AcousticBrainz historical datasets",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "acousticbrainz-historical-datasets",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "free-music-library-mcp",
+      "name": "Free Music Library MCP",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "free-music-library-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openverse",
+      "name": "Openverse",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "openverse",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "wikimedia-commons",
+      "name": "Wikimedia Commons",
+      "requestedSections": [
+        16,
+        19
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Grouped with wikimedia-apis; not an independent provider.",
+      "canonicalId": "wikimedia-apis",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "internet-archive",
+      "name": "Internet Archive",
+      "requestedSections": [
+        16,
+        19,
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "internet-archive",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "imslp",
+      "name": "IMSLP",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "imslp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "freesound-if-its-free-access-and-licensing-requirements-are-satisfied",
+      "name": "Freesound, if its free access and licensing requirements are satisfied",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "freesound-if-its-free-access-and-licensing-requirements-are-satisfied",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openly-licensed-music-repositories",
+      "name": "Openly licensed music repositories",
+      "requestedSections": [
+        16
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "openly-licensed-music-repositories",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "music21-mcp",
+      "name": "Music21 MCP",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "music21-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "notation-mcp",
+      "name": "Notation MCP",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "notation-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "tonal-js",
+      "name": "Tonal.js",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "tonal-js",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "essentia-js",
+      "name": "Essentia.js",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "essentia-js",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "web-audio-api",
+      "name": "Web Audio API",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "web-audio-api",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "tone-js",
+      "name": "Tone.js",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "tone-js",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "vexflow",
+      "name": "VexFlow",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "vexflow",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "opensheetmusicdisplay",
+      "name": "OpenSheetMusicDisplay",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "opensheetmusicdisplay",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "abc-notation-libraries",
+      "name": "ABC notation libraries",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "abc-notation-libraries",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "midi-parsing-libraries",
+      "name": "MIDI parsing libraries",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "midi-parsing-libraries",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "musicxml-parsing-libraries",
+      "name": "MusicXML parsing libraries",
+      "requestedSections": [
+        17
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "musicxml-parsing-libraries",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "twelveswaras-mcp",
+      "name": "Twelveswaras MCP",
+      "requestedSections": [
+        18
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://twelveswaras.com/about/",
+          "checkedOn": "2026-12-11",
+          "note": "Publisher describes no-signup, non-commercial public service and CC-BY data. Musical reference facts are not yet musician-reviewed; license and operational gates remain pending."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "twelveswaras-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "compmusic-dunya-research-resources",
+      "name": "CompMusic Dunya research resources",
+      "requestedSections": [
+        18
+      ],
+      "researchStatus": "official_documentation_found",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://dunya.compmusic.upf.edu/developers/",
+          "checkedOn": "2026-12-11",
+          "note": "API documentation requires a user token. Content rights must be checked separately; no account is provisioned."
+        }
+      ],
+      "exclusionReason": "Not yet enabled: endpoint, response schema, applicable access/license conditions and failure handling require operational verification.",
+      "canonicalId": "compmusic-dunya-research-resources",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "public-carnatic-music-datasets",
+      "name": "Public Carnatic music datasets",
+      "requestedSections": [
+        18
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-carnatic-music-datasets",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "public-hindustani-music-datasets",
+      "name": "Public Hindustani music datasets",
+      "requestedSections": [
+        18
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-hindustani-music-datasets",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "openly-licensed-indian-classical-music-archives",
+      "name": "Openly licensed Indian classical music archives",
+      "requestedSections": [
+        18
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "openly-licensed-indian-classical-music-archives",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "musicbrainz-regional-music-metadata",
+      "name": "MusicBrainz regional music metadata",
+      "requestedSections": [
+        18
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [
+        {
+          "url": "https://musicbrainz.org/doc/MusicBrainz_API/FAQ",
+          "checkedOn": "2026-12-11",
+          "note": "Official direct API is available; non-commercial free access and commercial service differ. One call per second and identifiable User-Agent are required."
+        }
+      ],
+      "exclusionReason": "Grouped with musicbrainz-mcp; not an independent provider.",
+      "canonicalId": "musicbrainz-mcp",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "wikidata-music-information",
+      "name": "Wikidata music information",
+      "requestedSections": [
+        18
+      ],
+      "researchStatus": "alias",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Grouped with wikidata; not an independent provider.",
+      "canonicalId": "wikidata",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "youtube-official-embedded-player",
+      "name": "YouTube official embedded player",
+      "requestedSections": [
+        19
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "youtube-official-embedded-player",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "youtube-data-api-only-if-its-permanent-free-quota-satisfies-the-zero-cost-requirements",
+      "name": "YouTube Data API, only if its permanent free quota satisfies the zero-cost requirements",
+      "requestedSections": [
+        19
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "youtube-data-api-only-if-its-permanent-free-quota-satisfies-the-zero-cost-requirements",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "peertube",
+      "name": "PeerTube",
+      "requestedSections": [
+        19
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "peertube",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "tvmaze",
+      "name": "TVmaze",
+      "requestedSections": [
+        19,
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "tvmaze",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "anilist",
+      "name": "AniList",
+      "requestedSections": [
+        19,
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "anilist",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "jikan",
+      "name": "Jikan",
+      "requestedSections": [
+        19,
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "jikan",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "vimeo-oembed",
+      "name": "Vimeo oEmbed",
+      "requestedSections": [
+        19
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "vimeo-oembed",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "dailymotion-public-apis-where-permitted",
+      "name": "Dailymotion public APIs, where permitted",
+      "requestedSections": [
+        19
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "dailymotion-public-apis-where-permitted",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openly-licensed-educational-video-repositories",
+      "name": "Openly licensed educational video repositories",
+      "requestedSections": [
+        19
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "openly-licensed-educational-video-repositories",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "open-library",
+      "name": "Open Library",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-library",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "gutendex",
+      "name": "Gutendex",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "gutendex",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "project-gutenberg",
+      "name": "Project Gutenberg",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "project-gutenberg",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "openstax",
+      "name": "OpenStax",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "openstax",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "wikimedia-apis",
+      "name": "Wikimedia APIs",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "wikimedia-apis",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "wikidata",
+      "name": "Wikidata",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "wikidata",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-trivia-db",
+      "name": "Open Trivia DB",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-trivia-db",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "tatoeba",
+      "name": "Tatoeba",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "tatoeba",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "mymemory",
+      "name": "MyMemory",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "mymemory",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "unesco-statistics",
+      "name": "UNESCO Statistics",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "unesco-statistics",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "public-educational-datasets",
+      "name": "Public educational datasets",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-educational-datasets",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "public-library-catalogues",
+      "name": "Public library catalogues",
+      "requestedSections": [
+        20
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-library-catalogues",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "bluesky",
+      "name": "Bluesky",
+      "requestedSections": [
+        21
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "bluesky",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "mastodon",
+      "name": "Mastodon",
+      "requestedSections": [
+        21
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "mastodon",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "lemmy",
+      "name": "Lemmy",
+      "requestedSections": [
+        21
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "lemmy",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "public-community-rss-feeds",
+      "name": "Public community RSS feeds",
+      "requestedSections": [
+        21
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-community-rss-feeds",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "public-discussion-platforms-with-authorized-free-access",
+      "name": "Public discussion platforms with authorized free access",
+      "requestedSections": [
+        21
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-discussion-platforms-with-authorized-free-access",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "open-food-facts",
+      "name": "Open Food Facts",
+      "requestedSections": [
+        22
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-food-facts",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "usda-fooddata-central",
+      "name": "USDA FoodData Central",
+      "requestedSections": [
+        22
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "usda-fooddata-central",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "themealdb",
+      "name": "TheMealDB",
+      "requestedSections": [
+        22
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "themealdb",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-beauty-facts",
+      "name": "Open Beauty Facts",
+      "requestedSections": [
+        22
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-beauty-facts",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-products-facts",
+      "name": "Open Products Facts",
+      "requestedSections": [
+        22
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-products-facts",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "open-prices",
+      "name": "Open Prices",
+      "requestedSections": [
+        22
+      ],
+      "researchStatus": "pending",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": null,
+      "canonicalId": "open-prices",
+      "kind": "provider_candidate"
+    },
+    {
+      "id": "public-indian-nutrition-datasets",
+      "name": "Public Indian nutrition datasets",
+      "requestedSections": [
+        22
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-indian-nutrition-datasets",
+      "kind": "capability_scope"
+    },
+    {
+      "id": "public-agricultural-and-food-composition-datasets",
+      "name": "Public agricultural and food composition datasets",
+      "requestedSections": [
+        22
+      ],
+      "researchStatus": "scope_only",
+      "enabled": false,
+      "evidence": [],
+      "exclusionReason": "Requested coverage or utility category; not an independently callable provider.",
+      "canonicalId": "public-agricultural-and-food-composition-datasets",
+      "kind": "capability_scope"
+    }
+  ]
+}
