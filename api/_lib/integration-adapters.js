@@ -102,13 +102,24 @@ const CITY_COORDS = {
 
 function resolveCoordinateTarget(query, options = {}) {
     const qLower = String(query || '').toLowerCase();
+    const namedCities = [];
     for (const [name, coords] of Object.entries(CITY_COORDS)) {
-        if (qLower.includes(name)) return { lat: coords[0], lon: coords[1], label: coords[2] };
+        if (new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${name}(?![\\p{L}\\p{M}\\p{N}])`, 'u').test(qLower)
+            && !namedCities.some(city => city[2] === coords[2])) namedCities.push(coords);
     }
+    if (namedCities.length === 1) {
+        const [lat, lon, label] = namedCities[0];
+        const explicit = resolveIntegrationGeography(query);
+        const cityCountries = resolveIntegrationGeography(label).countries;
+        if (explicit.countries.some(country => !cityCountries.includes(country))) return null;
+        return { lat, lon, label };
+    }
+    if (namedCities.length || resolveIntegrationGeography(query).source === 'query') return null;
+    const namedTarget = /\b(?:sunrise|sunset|solar noon|forecast|weather)\b[^?\n]*?\b(?:in|near|at|for)\s+(?!me\b|here\b|my (?:location|area|city)\b|today\b|tomorrow\b|this (?:morning|evening|week)\b|[\d])\p{L}/iu;
+    if (namedTarget.test(qLower)) return null;
     if (options.locationAuthorized === true && isLocationDependentQuery(query)) {
-        const lat = Number(options.userLocation?.latitude);
-        const lon = Number(options.userLocation?.longitude);
-        if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        const { latitude: lat, longitude: lon } = options.userLocation || {};
+        if (Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lon) && Math.abs(lon) <= 180) {
             return { lat, lon, label: clean(options.userLocation?.label || `${lat.toFixed(2)}, ${lon.toFixed(2)}`, 80) };
         }
     }

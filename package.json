@@ -11,6 +11,8 @@
     "test:deterministic": "node tests/deterministic-checks.mjs",
     "test:context": "node --test tests/context-and-routing.test.mjs tests/llm-router.test.mjs",
     "eval:semantic": "node tests/live-semantic-eval.mjs",
+    "eval:accuracy": "node tests/normal-accuracy-eval.mjs",
+    "eval:integrations": "node tests/integration-selection-eval.mjs",
     "test:speech": "node --test tests/speech-and-vtt.test.mjs tests/vtt-reliability.test.mjs tests/stt-reliability.test.mjs tests/converse-architecture.test.mjs tests/converse-interruption-and-style.test.mjs",
     "test:ui": "node --test tests/ui-and-workspace.test.mjs",
     "test:math": "node --test tests/math-rendering.test.mjs",

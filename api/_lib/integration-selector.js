@@ -38,6 +38,9 @@ function includesName(query, name) {
 const countryMatchers = [...countryAliases].sort(([a], [b]) => b.length - a.length).map(([alias, code]) => ({
     code, expression: new RegExp(`(?<![\\p{L}\\p{N}])${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu')
 }));
+const countryCodes = new Set(ISO);
+const ambiguousCodes = new Set(['AM', 'AS', 'AT', 'BE', 'BY', 'DO', 'IN', 'IS', 'IT', 'ME', 'MY', 'NO', 'SO', 'TO']);
+const codeContext = /\b(?:country|countries|compare|versus|vs|gdp|population|inflation|eurostat|postcode|weather|forecast|sunrise|sunset)\b/i;
 
 export function extractIntegrationGeography(text = '') {
     const query = String(text).normalize('NFKC');
@@ -53,9 +56,11 @@ export function extractIntegrationGeography(text = '') {
         }
     }
     for (const span of occupied.sort((a, b) => a.start - b.start)) countries.add(span.code);
-    for (const code of ISO) {
-        if (new RegExp(`\\b${code}\\b`).test(query) && /\b(?:country|countries|compare|versus|vs|gdp|population|inflation|eurostat|postcode)\b/i.test(query)) {
-            countries.add(code);
+    if (codeContext.test(query)) {
+        for (const { 0: code, index } of query.matchAll(/\b[A-Z]{2}\b/g)) {
+            if (!countryCodes.has(code)) continue;
+            const preceding = query.slice(0, index);
+            if (!ambiguousCodes.has(code) || /\b(?:country(?: code)?|compare)\s*[:=]?\s*$/iu.test(preceding)) countries.add(code);
         }
     }
     if (!countries.size && (/\b(?:pincode|pin\s*code|ifsc|mospi|esankhyiki)\b/i.test(query) || /\b[A-Z]{4}0[A-Z0-9]{6}\b/.test(query))) {
@@ -98,7 +103,7 @@ export function resolveIntegrationGeography(query, context = {}) {
 
 // Semantic category detectors (lightweight regex + domain cues)
 const categories = {
-    programming: /\b(?:docs?|documentation|api|sdk|reference|timeout|library|framework|wrangler|durable\s+objects|runes|\$state|\$derived|islands|package|dependencies|repo|repository|open\s*source|github|stackoverflow|error|exception|crate|rust|crates\.io|svelte|astro|azure|aws|cloudflare|openai)\b/i,
+    programming: /\b(?:docs?|documentation|api|sdk|reference|timeout|library|framework|wrangler|durable\s+objects|runes|\$state|\$derived|islands|package|dependencies|repo|repository|open\s*source|github|stack\s*(?:overflow|exchange)|error|exception|crate|rust|crates\.io|svelte|astro|azure|aws|cloudflare|openai)\b/i,
     ai_ml: /\b(?:hugging\s*face|huggingface|open\s*weights|model\s*card|llm|transformer|embedding|codex|openai)\b/i,
     security: /\b(?:cve|vulnerability|vulnerabilities|advisory|osv|security\s+audit|deps\.dev|scorecard)\b/i,
     academic: /\b(?:datacite|openalex|doaj|zenodo|opencitations|datasets?|doi|academic\s+(?:papers?|publications?|research)|peer[\s-]reviewed|open\s+access\s+journal|citation\s+count|research\s+papers?|europe\s*pmc)\b|ஆய்வுக் கட்டுரை|ஆய்வு/i,
@@ -108,8 +113,8 @@ const categories = {
     earthquakes: /\b(?:earthquakes?|usgs|seismic|tremor|aftershock|magnitude)\b|நிலநடுக்கம்|nilana[dt]ukkam/i,
     astronomy: /\b(?:nasa|space|astronomy|spaceflight|launch|rocket|satellite|asteroid|comet|neo|jpl|sbdb|images?|footage|nebula|galaxy|moon|mars|sunrise|sunset|twilight|solar\s+noon)\b/i,
     weather: /\b(?:weather|forecast|rainfall|flood|nws|noaa|nina|bbk|met\s+norway|nea|sunrise|sunset|warnings?)\b|வானிலை|மழை/i,
-    government: /\b(?:mospi|esankhyiki|cpi|consumer\s+price\s+index|inflation|iip|industrial\s+production|gsdp|gross\s+state\s+domestic\s+product|state\s+gdp|federal\s+register|gov\.uk|open\s+canada|eurostat|us\s+treasury|sec\s+edgar|parliament|executive\s+order|regulations?|civil\s+warning)\b|பணவீக்கம்|மாநில மொத்த உள்நாட்டு உற்பத்தி|panaveekkam/i,
-    economics: /\b(?:gdp|gross\s+domestic|population|world\s+bank|imf|inflation|hicp|eurostat|treasury|national\s+debt|bank\s+of\s+canada|sec\s+edgar|10-k|10-q|ifsc|economic\s+outlook|fiscal)\b|ஜிடிபி|மக்கள் தொகை/i,
+    government: /\b(?:mospi|esankhyiki|cpi|consumer\s+price\s+index|inflation|iip|industrial\s+production|gsdp|gross\s+state\s+domestic\s+product|state\s+gdp|federal\s+register|gov\.uk|open\s+canada|open\s+data|passport\s+renewal|eurostat|us\s+treasury|sec\s+edgar|parliament|executive\s+order|regulations?|civil\s+warning)\b|பணவீக்கம்|மாநில மொத்த உள்நாட்டு உற்பத்தி|panaveekkam/i,
+    economics: /\b(?:gdp|gross\s+domestic|population|world\s+bank|imf|inflation|hicp|eurostat|treasury|national\s+debt|bank\s+of\s+canada|policy\s+interest\s+rate|sec\s+edgar|10-k|10-q|ifsc|economic\s+outlook|fiscal)\b|ஜிடிபி|மக்கள் தொகை/i,
     geography: /\b(?:pincode|pin\s*code|post\s+office|postcode|commune|department|postal\s+code|zip\s+code)\b/i,
     india_services: /\b(?:pincode|pin\s*code|post\s+office|india\s*post|ifsc|micr|upi|rtgs|neft|imps)\b|\b[A-Z]{4}0[A-Z0-9]{6}\b/i,
     tamil_culture: /\b(?:thirukkural|tirukkural|sangam|tamil\s+(?:literature|history|meaning|dictionary|word|wiki|temple|heritage)|chola|pallava|pandya|brihadeeswarar|silappathikaram)\b|திருக்குறள்|சங்க|தமிழ்|அகராதி|பொருள்/i,
@@ -199,6 +204,7 @@ export function selectIntegrations(query, context = {}, options = {}) {
     for (const [pattern, gloss] of SYNONYM_GLOSSES) {
         if (pattern.test(text)) expanded += gloss;
     }
+    if (/\b[A-Z]{4}0[A-Z0-9]{6}\b/.test(text)) expanded += ' ifsc';
 
     const matchedCategories = Object.entries(categories)
         .filter(([, regex]) => regex.test(expanded))
@@ -227,7 +233,8 @@ export function selectIntegrations(query, context = {}, options = {}) {
 
         // Declarative brand/keyword gate (prevents Azure queries hitting AWS MCP, etc.)
         if (Array.isArray(entry.requiredTerms) && entry.requiredTerms.length) {
-            const hasTerm = entry.requiredTerms.some(term => textLower.includes(term.toLowerCase()));
+            const hasTerm = entry.requiredTerms.some(term => textLower.includes(term.toLowerCase()))
+                || (entry.id === 'razorpay-ifsc' && /\b[A-Z]{4}0[A-Z0-9]{6}\b/.test(text));
             if (!hasTerm) continue;
         }
 

@@ -84,6 +84,21 @@ test('geography follows explicit multi-country intent and never language or phys
     assert.deepEqual(resolveIntegrationGeography('What about its inflation?', history).countries, ['JP']);
     assert.deepEqual(resolveIntegrationGeography('What about Germany?', history).countries, ['DE']);
     assert.deepEqual(resolveIntegrationGeography('Tamil Nadu rainfall from Germany', context).regions, ['IN-TN']);
+    assert.deepEqual(resolveIntegrationGeography('GDP IN GERMANY', context).countries, ['DE']);
+    assert.deepEqual(resolveIntegrationGeography('Compare country code IN', context).countries, ['IN']);
+});
+
+test('a named ephemeris destination takes precedence over authorized coordinates', () => {
+    const entry = getIntegration('sunrise-sunset');
+    const context = { locationAuthorized: true, userLocation: { latitude: 13.08, longitude: 80.27 } };
+    const explicit = new URL(buildIntegrationRequest(entry, 'Sunrise in Tokyo', context));
+    assert.equal(explicit.searchParams.get('lat'), '35.6762');
+    assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near Osaka, Japan', context), /City or authorized coordinates/);
+    assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near Osaka', context), /City or authorized coordinates/);
+    assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near Manchester', context), /City or authorized coordinates/);
+    const local = new URL(buildIntegrationRequest(entry, 'Sunrise near me', context));
+    assert.equal(local.searchParams.get('lat'), '13.08');
+    assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near me', { ...context, userLocation: { latitude: null, longitude: null } }), /City or authorized coordinates/);
 });
 
 test('free selection uses a small relevant shortlist and respects web-off, health and multiple tools', () => {
@@ -99,6 +114,8 @@ test('free selection uses a small relevant shortlist and respects web-off, healt
     assert.equal(selectIntegrations('Tell me the notes of a C major chord', { webMode: 'off' })[0].id, 'music-theory');
     assert.equal(selectIntegrations('Compare Germany and Japan GDP')[0].id, 'world-bank');
     assert.equal(selectIntegrations('Tamil Nadu CPI in December 2024')[0].id, 'mospi');
+    assert.ok(selectIntegrations('Find the branch for SBIN0000800').some(row => row.id === 'razorpay-ifsc'));
+    assert.equal(selectIntegrations('United Kingdom passport renewal')[0].id, 'uk-gov-search');
 });
 
 test('music calculations are deterministic, bounded and avoid raga identity claims', () => {

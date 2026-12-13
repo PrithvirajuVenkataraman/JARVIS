@@ -87,6 +87,19 @@ test('the classifier leaves creative writing and unrelated chat on their existin
     assert.equal(renderWorkAttribution({ match: 'fragment_match', title: '<iframe>', clue: 'To be or not to be' }, classifyWorkAttribution(cases[0].question)).attributionStatus, 'unresolved');
 });
 
+test('two distinct quoted anchors can support a tentative title without asking for another clue', () => {
+    const request = classifyWorkAttribution('Which poem is this? “Tyger Tyger” … “burning bright”');
+    const result = renderWorkAttribution({ match: 'fragment_match', title: 'The Tyger', clues: ['Tyger Tyger', 'burning bright'] }, request);
+    assert.equal(result.attributionStatus, 'possible_match');
+    assert.doesNotMatch(result.response, /\?/u);
+    for (const clues of [['Tyger Tyger', 'Tyger Tyger'], ['Tyger Tyger', 'forest night'], ['Tyger Tyger burning bright', 'burning bright']]) {
+        assert.equal(renderWorkAttribution({ match: 'fragment_match', title: 'The Tyger', clues }, request).attributionStatus, 'unresolved');
+    }
+    const fake = { match: 'fragment_match', title: 'Invented Work', clue: 'silver shmeer qzzx vrrt' };
+    assert.equal(renderWorkAttribution(fake, classifyWorkAttribution('Which poem is “silver shmeer qzzx vrrt”?')).attributionStatus, 'unresolved');
+    assert.equal(renderWorkAttribution({ ...fake, clue: 'what famous poem sounds similar' }, classifyWorkAttribution('What famous poem sounds similar? Please identify it.')).attributionStatus, 'unresolved');
+});
+
 test('normal attribution fallback applies the same checks after a provider failure', async t => {
     installTestKeys(t);
     const hosts = [];

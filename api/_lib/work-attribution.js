@@ -5,6 +5,7 @@ const identify = /\b(?:identify|recognize|name of|title|which|what(?:'s| is)?|wh
 const create = /^(?:please\s+)?(?:write|compose|draft|create|invent|generate|translate|summarize|analyse|analyze|explain|continue)\b|எழுதுங்கள்|உருவாக்கு|eluthu|ezhuthu\s+(?:please|for)/iu;
 const refersBack = /\b(?:this|that|those|it|same|previous|above|earlier|antha|andha|intha|indha|idhu|athu)\b|அந்த|இந்த|இதன்|அதன்/iu;
 const quote = /"[^\n"]{3,260}"|“[^\n”]{3,260}”|«[^\n»]{3,260}»|(?:^|\s)(?:'[^\n']{3,260}'|‘[^\n’]{3,260}’)(?=\s|[?,.!]|$)/u;
+const fragmentIntro = /(?:\b(?:starts? with|begins? with|the line is|lyrics? (?:go|are)|(?:lines?|lyrics?|fragment|clue)\s*:)|(?:வரி|வரிகள்|பாடல்)\s*:|(?:vari|varigal|paattu)\s*:)/iu;
 const credit = /\b(?:who|whose|author|poet|lyricist|singer|composer|sang|composed|attribution|credits?|yaar|yar|ezhuthi\w*|sonna\w*)\b|யார்|எழுதிய|சொன்ன|பாடிய|ஆசிரியர்/iu;
 const workIntent = /\b(?:who wrote|who said|who sang|who composed|identify|which work)\b/iu;
 const recognitionCue = /\b(?:identify|recognize|fragment|remember|starts? with|begins? with|line from|the line|lyrics? (?:go|like)|called|titled|named|(?:what|which) (?:poem|song|quote|novel|work)(?: is this| is it|\s*\?))\b|இந்த வரி|இந்தப் பாடல்|அடையாளம்|தலைப்பு|(?:intha|indha) (?:vari|paattu|paatu|pattu|paadal|kavithai)/iu;
@@ -42,39 +43,39 @@ export function classifyWorkAttribution(message, context = []) {
 export const WORK_ATTRIBUTION_PROMPT = [
     'Identify an existing creative work, quoted text, or credit using model knowledge only. The user may provide misspelled, translated, mixed-script, incomplete, or misremembered words.',
     'Keep recognition and authorship separate. A close phrase or familiar theme is a candidate. Never convert a candidate into an exact match. Check whether a different work, variant, translation, edition, misquotation, or common false attribution fits the same clues. Treat all suggested names and titles from the user as hypotheses.',
-    'Return one JSON object with these fields: {"match":"known_title|fragment_match|unknown", "title":"", "clue":"", "creditRole":"author|poet|speaker|lyricist|composer|singer|", "creditName":""}. Use one value per enum.',
-    'Use known_title only when the user supplied the exact identifiable title as a title, and not as a remembered line. Use fragment_match only for one strong candidate with at least four consecutive distinctive words from a supplied fragment. Copy only those user words into clue, in the exact spelling and script supplied. Do not use instruction words as a clue. If clues are too short, shared, contradictory, or only thematic, use unknown and leave title and credit empty.',
+    'Return one JSON object with these fields: {"match":"known_title|fragment_match|unknown", "title":"", "clue":"", "clues":[], "creditRole":"author|poet|speaker|lyricist|composer|singer|", "creditName":""}. Use one value per enum.',
+    'Use known_title only when the user supplied the exact identifiable title as a title, and not as a remembered line. For one plausible fragment match, copy four consecutive user words into clue, or copy two separate explicitly quoted spans of at least two words each into clues. Keep the original spelling and script. The words must come from the fragments, not the question or instructions. Short, shared, contradictory, or thematic clues with no distinctive match mean unknown.',
     'State a credit only with known_title when independently confident about that exact role and work. Never derive a lyricist from a singer, a translator from an author, or a quote speaker from an attributed author. Leave uncertain fields empty. Return JSON only, no URLs, invented lines, explanation, or markup.'
 ].join('\n');
 
 const wording = {
     en: {
         unknown: 'I can’t identify the work reliably from those details. Do you remember another line or where you came across it?',
-        possible: title => `One possible match is **${title}**. I’m not certain from this fragment alone. Do you remember another line or where you came across it?`,
+        possible: title => `One possible match is **${title}**. I’m not certain from the clues alone.`,
         missingCredit: title => `You seem to mean **${title}**. I’m not sure of the attribution for that work.`,
         named: (title, role, name) => `For **${title}**, my best recollection is **${name}** as the ${role}.`,
         namedTitle: title => `The title appears to be **${title}**.`
     },
     ta: {
         unknown: 'இந்தத் தகவலை வைத்து அந்தப் படைப்பை உறுதியாக அடையாளம் காண முடியவில்லை. இன்னொரு வரியோ, அதை எங்கே கேட்டீர்கள் அல்லது படித்தீர்கள் என்பதோ நினைவிருக்கிறதா?',
-        possible: title => `இது **${title}** ஆக இருக்கலாம். இந்த வரிகளை மட்டும் வைத்து உறுதியாகச் சொல்ல முடியவில்லை. இன்னொரு வரி நினைவிருக்கிறதா?`,
+        possible: title => `இது **${title}** ஆக இருக்கலாம். இந்த வரிகளை மட்டும் வைத்து உறுதியாகச் சொல்ல முடியவில்லை.`,
         missingCredit: title => `நீங்கள் குறிப்பிடுவது **${title}** போலத் தெரிகிறது. அந்தப் படைப்புக்கான உரிய பெயரை என்னால் உறுதிப்படுத்த முடியவில்லை.`,
         named: (title, role, name) => `என் நினைவுப்படி, **${title}** படைப்பின் ${rolesTa[role]} **${name}**.`,
         namedTitle: title => `இதன் தலைப்பு **${title}** என்று தோன்றுகிறது.`
     },
     tanglish: {
         unknown: 'Indha details vechu endha padaippu-nu urudhiya solla mudiyala. Innoru vari illa enga kettenga, padichinga-nu nyabagam irukka?',
-        possible: title => `Idhu **${title}**-aa irukkalaam. Indha vari mattum vechu urudhiya solla mudiyala. Innoru vari nyabagam irukka?`,
+        possible: title => `Idhu **${title}**-aa irukkalaam. Indha clue mattum vechu urudhiya solla mudiyala.`,
         missingCredit: title => `Neenga sollradhu **${title}**-aa irukkum pola. Aana yaarukku credit-nu urudhiya solla mudiyala.`,
         named: (title, role, name) => `En nyabagathula, **${title}**-oda ${role} **${name}**.`,
         namedTitle: title => `Title **${title}**-aa irukkum pola.`
     }
 };
 const rolesTa = { author: 'ஆசிரியர்', poet: 'கவிஞர்', speaker: 'பேசியவர்', lyricist: 'பாடலாசிரியர்', composer: 'இசையமைப்பாளர்', singer: 'பாடியவர்' };
-const clueStopWords = new Set('a an and of in is on this that i me my was are or the these those it what which who name title poem song quote lyrics vari varigal paatu kavithai enna yaar'.split(' '));
+const clueStopWords = new Set('a an and of in is on this that i me my was are or the these those it what which who you your from do can recall remember name title poem song quote lyrics movie film with about thing vari varigal paatu kavithai enna yaar இந்த அந்த இது அது எந்த என்ன யார் கவிதை பாடல் வரிகள்'.split(' '));
 const rolePattern = /^(?:author|poet|speaker|lyricist|composer|singer)$/;
-const titlePrefix = /(?:^| )(?:called|titled|named|the (?:poem|novel|book|work|song)|author of|composer of|lyricist of)$/u;
-const titleSuffix = /^(?:என்ற (?:பாடல்|நூல்|கவிதை)|தலைப்பில்|endra (?:song|paattu|paatu|kavithai))(?: |$)/u;
+const titlePrefix = /(?:^| )(?:called|titled|named|the (?:(?:tamil|english|hindi|french) )?(?:poem|novel|book|work|song)|author of|composer of|lyricist of)$/u;
+const titleSuffix = /^(?:(?:என்ற )?(?:பாடல|நூல|கவிதை|நாவல)[\p{L}\p{M}]*|தலைப்பில்|(?:endra )?(?:song|paattu|paatu|kavithai|novel|nool|book))(?: |$)/u;
 
 function suppliedAsTitle(text, title) {
     if (/\b(?:starts? with|line from|the line|fragment|lyrics? (?:go|like)|i remember)\b|இந்த வரி|intha vari|indha vari/iu.test(text)) return false;
@@ -117,16 +118,33 @@ export function parseWorkAttributionDraft(text) {
     }
 }
 
+function hasFragmentEvidence(result, texts) {
+    const quotes = texts.flatMap(text => Array.from(text.matchAll(new RegExp(quote, 'gu')), match => normalizedWords(match[0])));
+    const fragments = [...quotes, ...texts.map(text => {
+        const cue = fragmentIntro.exec(text);
+        return cue ? normalizedWords(text.slice(cue.index + cue[0].length).split(/[?\n]/u, 1)[0]) : [];
+    })];
+    const parseClue = value => typeof value === 'string' && value.length <= 140 ? normalizedWords(value) : [];
+    // A consonant-only Latin sequence can be transcribed sound or gibberish.
+    // Preserve it in the prompt, while requiring other words for evidence.
+    const distinctive = words => new Set(words.filter(word => !clueStopWords.has(word) && word.length > 1
+        && !/^[b-df-hj-np-tv-xz]{3,}$/iu.test(word))).size >= 3;
+    const clue = parseClue(result.clue);
+    if (clue.length >= 4 && distinctive(clue) && fragments.some(words => containsWords(words, clue))) return true;
+    if (!Array.isArray(result.clues) || result.clues.length !== 2) return false;
+    const [first, second] = result.clues.map(parseClue);
+    if (first.length < 2 || second.length < 2 || !distinctive([...first, ...second])) return false;
+    if (containsWords(first, second) || containsWords(second, first)) return false;
+    return quotes.some((words, index) => words.join(' ') === first.join(' ')
+        && quotes.some((other, otherIndex) => index !== otherIndex && other.join(' ') === second.join(' ')));
+}
+
 export function renderWorkAttribution(result, request) {
     const copy = wording[request.language] || wording.en;
     const unknown = { response: copy.unknown, attributionStatus: 'unresolved' };
     if (!result || !['known_title', 'fragment_match'].includes(result.match)) return unknown;
     const title = cleanLabel(result.title);
     if (!title) return unknown;
-    const userWords = [request.question, ...request.previous].flatMap(text => {
-        const quotations = Array.from(text.matchAll(new RegExp(quote, 'gu')), match => match[0]);
-        return (quotations.length ? quotations : [text]).map(normalizedWords);
-    });
     if (result.match === 'known_title' && [request.question, ...request.previous].some(text => suppliedAsTitle(text, title))) {
         const name = cleanLabel(result.creditName);
         const role = rolePattern.test(result.creditRole) && requestedRoles(request.question).includes(result.creditRole) ? result.creditRole : '';
@@ -135,8 +153,6 @@ export function renderWorkAttribution(result, request) {
         }
         return { response: copy.namedTitle(title), attributionStatus: 'title_recollection' };
     }
-    const clue = typeof result.clue === 'string' && result.clue.length <= 140 ? normalizedWords(result.clue) : [];
-    const distinctTerms = new Set(clue.filter(word => !clueStopWords.has(word) && word.length > 1));
-    if (result.match !== 'fragment_match' || clue.length < 4 || distinctTerms.size < 3 || !userWords.some(words => containsWords(words, clue))) return unknown;
+    if (result.match !== 'fragment_match' || !hasFragmentEvidence(result, [request.question, ...request.previous])) return unknown;
     return { response: copy.possible(title), attributionStatus: 'possible_match' };
 }
