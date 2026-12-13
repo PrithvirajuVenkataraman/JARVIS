@@ -261,12 +261,12 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'rxnorm') {
         const u = new URL(entry.endpoint);
-        u.searchParams.set('name', extractSearchTopic(q, 'rxnorm rxcui drug ingredient nomenclature'));
+        u.searchParams.set('name', extractSearchTopic(q, 'rxnorm rxcui drug ingredient nomenclature generic brand uses'));
         spec.url = u.href;
         return spec;
     }
     if (entry.id === 'pubchem') {
-        const compound = extractSearchTopic(q, 'pubchem chemical compound molecular formula weight smiles structure');
+        const compound = extractSearchTopic(q, 'pubchem chemical compound molecule molecular formula weight smiles structure iupac properties');
         spec.url = `${entry.endpoint}${encodeURIComponent(compound)}/property/MolecularFormula,MolecularWeight,ConnectivitySMILES,IUPACName/JSON`;
         return spec;
     }
@@ -541,7 +541,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'itunes-music') {
         const u = new URL(entry.endpoint);
-        u.searchParams.set('term', extractSearchTopic(q, 'song songs track album music preview'));
+        u.searchParams.set('term', extractSearchTopic(q, 'song songs track album music preview singer composer sang composed lyrics who'));
         u.searchParams.set('media', 'music');
         u.searchParams.set('limit', '5');
         spec.url = u.href;
@@ -579,7 +579,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'open-library') {
         const u = new URL(entry.endpoint);
-        u.searchParams.set('q', extractSearchTopic(q, 'book books open library isbn'));
+        u.searchParams.set('q', extractSearchTopic(q, 'book books open library isbn poem poems poetry lines verse has'));
         u.searchParams.set('limit', '4');
         spec.url = u.href;
         return spec;

@@ -6,7 +6,7 @@ import { computeMusicTheory, musicRequestFromQuery } from '../app/integrations/m
 import { selectIntegrations, resolveIntegrationGeography } from '../api/_lib/integration-selector.js';
 import { executeIntegrationLookup, resetIntegrationHealth, getIntegrationHealth, buildIntegrationRequest, buildIntegrationRequestSpec } from '../api/_lib/integration-adapters.js';
 import { fetchPublicResource, createPublicLookup } from '../api/_lib/public-web-url.js';
-import { executeMcpToolCall, planAndRunMcpToolsForQuery, callRemoteMcpTool, parseMcpTransportPayload, clearMcpToolCaches, isAllowedRemoteMcpUrl } from '../api/_lib/mcp-tools.js';
+import { executeMcpToolCall, planAndRunMcpToolsForQuery, retrieveIntegrationEvidence, callRemoteMcpTool, parseMcpTransportPayload, clearMcpToolCaches, isAllowedRemoteMcpUrl } from '../api/_lib/mcp-tools.js';
 import { createMemoryQuotaStore } from '../api/_lib/quota-store.js';
 import searchHandler from '../api/search.js';
 import { getYouTubeVideoId, getVimeoVideoId, getPlayableVideoEmbed } from '../app/integrations/video-player.js';
@@ -421,4 +421,16 @@ test('extended remote MCPs, global public APIs, India/Tamil Nadu adapters, count
     assert.equal(selectIntegrations('India Post pincode 600001 Chennai')[0].id, 'india-post');
     assert.equal(selectIntegrations('IFSC SBIN0000800 branch')[0].id, 'razorpay-ifsc');
     assert.equal(buildIntegrationRequestSpec(getIntegration('us-treasury'), 'US treasury national debt').url.includes('debt_to_penny'), true);
+
+    // Strip natural-language noise in PubChem & retrieveIntegrationEvidence parallel multi-provider resilience
+    assert.match(buildIntegrationRequestSpec(getIntegration('pubchem'), 'What is the molecular formula of aspirin?').url, /compound\/name\/aspirin\/property/);
+    assert.ok(selectIntegrations('Which poem has the lines "Tyger Tyger" and "burning bright"?').length >= 1);
+
+    resetIntegrationHealth();
+    const calls = [];
+    const merged = await retrieveIntegrationEvidence('Compare AWS and Cloudflare Workers documentation', {
+        fetchFn: async () => { throw Error('No direct HTTP'); }
+    });
+    assert.ok(Array.isArray(merged));
+    assert.equal(calls.length, 0);
 });

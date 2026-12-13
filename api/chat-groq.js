@@ -1118,11 +1118,12 @@ async function handler(req, res) {
                 && ['chat', 'pop_culture_reference', 'fast_simple', 'fast_explainer', 'casual_chat'].includes(intent)
                 && !needsPreStreamSafetyReview(sanitizedMessage)
                 ? classifyWorkAttribution(sanitizedMessage, context) : null;
-            const answerWork = () => handleWorkAttribution(res, {
+            const answerWork = (extra = {}) => handleWorkAttribution(res, {
                 work: workAttribution, stream: req.body?.stream === true, requestId,
-                systemPrompt, selectedModel: preferences?.selectedModel, customGroqKey, customGeminiKey
+                systemPrompt, selectedModel: preferences?.selectedModel, customGroqKey, customGeminiKey,
+                ...extra
             });
-            if (workAttribution && preferences.webMode === 'off') return await answerWork();
+            if (workAttribution && preferences.webMode === 'off') return await answerWork({ allowWebFallback: false });
             const skipVoiceLlmRouter = isVoiceConverse
                 && !hadForcedWebMode
                 && !pendingClarification
@@ -1314,7 +1315,7 @@ async function handler(req, res) {
                     routeDecision.webEligible = false;
                 }
             }
-            if (evidencePolicy.required) {
+            const deliverFactualResponse = async ({ fallbackWorkResult = null } = {}) => {
                 const streaming = req.body?.stream === true;
                 let keepaliveTimer = null;
                 if (streaming) {
@@ -1346,6 +1347,14 @@ async function handler(req, res) {
                     if (keepaliveTimer) clearInterval(keepaliveTimer);
                 }
                 if (req.aborted || req.signal?.aborted || currentRequestSignal()?.aborted || res.destroyed || res.writableEnded) return;
+                if (fallbackWorkResult && (!result?.facts?.length || result.answerStatus === 'unavailable')) {
+                    if (streaming) {
+                        writeSse(res, 'delta', { text: fallbackWorkResult.response });
+                        writeSse(res, 'done', fallbackWorkResult);
+                        return res.end();
+                    }
+                    return res.status(200).json(fallbackWorkResult);
+                }
                 const payload = { ...result, requestId, routing: { strategy: 'evidence_first', reason: 'factual_evidence_required' } };
                 if (streaming) {
                     writeSse(res, 'sources', { sources: payload.sources || [] });
@@ -1354,9 +1363,15 @@ async function handler(req, res) {
                     return res.end();
                 }
                 return res.status(200).json(payload);
-            }
+            };
+            if (evidencePolicy.required) return await deliverFactualResponse();
             if (workAttribution && routeDecision.strategy === 'direct' && evidencePolicy.mode === 'model_knowledge'
-                && !mcpToolPlan?.sources?.length && !mcpToolPlan?.contextNote && !req.body?.ragText) return await answerWork();
+                && !mcpToolPlan?.sources?.length && !mcpToolPlan?.contextNote && !req.body?.ragText) {
+                const workOutcome = await answerWork({ allowWebFallback: preferences.webMode !== 'off' });
+                if (workOutcome === true || res.writableEnded || currentRequestSignal()?.aborted) return;
+                const fallbackWorkResult = workOutcome && workOutcome.fallbackPayload ? workOutcome.fallbackPayload : null;
+                return await deliverFactualResponse({ fallbackWorkResult });
+            }
             const manualThinkRequested = req.body?.forceReasoning === true || preferences?.forceReasoning === true || intent === 'deep_reasoning';
             const forcedResponseRequirements = manualThinkRequested
                 ? {
@@ -2026,15 +2041,9 @@ async function handler(req, res) {
         return res.end();
     }
 
-    async function handleWorkAttribution(res, { work, stream, requestId, systemPrompt, selectedModel, customGroqKey, customGeminiKey }) {
+    async function handleWorkAttribution(res, { work, stream, requestId, systemPrompt, selectedModel, customGroqKey, customGeminiKey, allowWebFallback = false }) {
         const system = [systemPrompt, WORK_ATTRIBUTION_PROMPT].join('\n\n');
         const currentTurn = JSON.stringify({ question: work.question, relatedUserClues: work.previous });
-        if (stream) {
-            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-            res.setHeader('Cache-Control', 'no-cache, no-transform');
-            res.setHeader('Connection', 'keep-alive');
-            writeSse(res, 'meta', { requestId });
-        }
         const pass = await runModelWithFallback(`${system}\n\n${currentTurn}`, {
             temperature: 0.15,
             maxTokens: 640,
@@ -2046,20 +2055,42 @@ async function handler(req, res) {
             userMessage: work.question, effectiveMessage: work.question,
             response_format: true, workAttributionFormat: true, customGroqKey, customGeminiKey
         });
-        if (res.writableEnded || currentRequestSignal()?.aborted) return;
+        if (res.writableEnded || currentRequestSignal()?.aborted) return true;
+        const rendered = pass.ok
+            ? (pass.completionStatus === 'safety'
+                ? { response: pass.parsedResponse.response, attributionStatus: 'unresolved' }
+                : renderWorkAttribution(pass.completionStatus ? null : parseWorkAttributionDraft(pass.parsedResponse.response), work))
+            : null;
+        if (allowWebFallback && (!pass.ok || ['unresolved', 'credit_unresolved', 'possible_match'].includes(rendered?.attributionStatus))) {
+            const fallbackPayload = pass.ok && rendered?.attributionStatus === 'possible_match'
+                ? publicAnswer(completionMetadata({
+                    success: true, requestId, ...rendered, intent: 'chat', action: null,
+                    provider: pass.provider, modelUsed: pass.modelUsed, initialModel: selectedModel || 'auto',
+                    completionStatus: 'complete', usage: pass.usage,
+                    provenance: 'model_knowledge', verified: false, verificationScope: 'none',
+                    routing: { strategy: 'direct', reason: 'work_attribution_model_knowledge' }
+                }))
+                : null;
+            return { escalate: true, fallbackPayload };
+        }
         if (!pass.ok) {
             const error = {
                 code: pass.payload?.code || pass.payload?.intent || 'service_unavailable',
                 message: pass.payload?.response || 'The AI service is unavailable.',
                 status: pass.httpStatus || 503, requestId
             };
-            if (!stream) return res.status(error.status).json({ success: false, requestId, error });
+            if (!stream) {
+                res.status(error.status).json({ success: false, requestId, error });
+                return true;
+            }
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            writeSse(res, 'meta', { requestId });
             writeSse(res, 'error', error);
-            return res.end();
+            res.end();
+            return true;
         }
-        const rendered = pass.completionStatus === 'safety'
-            ? { response: pass.parsedResponse.response, attributionStatus: 'unresolved' }
-            : renderWorkAttribution(pass.completionStatus ? null : parseWorkAttributionDraft(pass.parsedResponse.response), work);
         const payload = publicAnswer(completionMetadata({
             success: true, requestId, ...rendered, intent: 'chat', action: null,
             provider: pass.provider, modelUsed: pass.modelUsed, initialModel: selectedModel || 'auto',
@@ -2067,10 +2098,18 @@ async function handler(req, res) {
             provenance: 'model_knowledge', verified: false, verificationScope: 'none',
             routing: { strategy: 'direct', reason: 'work_attribution_model_knowledge' }
         }));
-        if (!stream) return res.status(200).json(payload);
+        if (!stream) {
+            res.status(200).json(payload);
+            return true;
+        }
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        writeSse(res, 'meta', { requestId });
         writeSse(res, 'delta', { text: payload.response });
         writeSse(res, 'done', payload);
-        return res.end();
+        res.end();
+        return true;
     }
 
     function writeSse(res, eventName, payload = {}) {
@@ -3484,6 +3523,12 @@ async function handler(req, res) {
                     topP: hasImages ? 0.9 : 0.95,
                     maxOutputTokens: maxTokens
                 };
+                if ((options?.response_format || options?.workAttributionFormat) && !/^gemma-/i.test(model)) {
+                    geminiGenConfig.responseMimeType = 'application/json';
+                }
+                if (options?.minimalThinking === true && /^gemini-2\.(?:5|[0-9])/i.test(model)) {
+                    geminiGenConfig.thinkingConfig = { thinkingBudget: 0 };
+                }
                 const hasPdfMedia = hasImages && images.some(img => normalizeGeminiMediaMimeType(img?.mimeType, img?.base64) === 'application/pdf');
                 if (hasImages && !hasPdfMedia) {
                     geminiGenConfig.mediaResolution = 'MEDIA_RESOLUTION_HIGH';

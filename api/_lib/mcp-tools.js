@@ -199,16 +199,29 @@ export async function listRemoteMcpTools(options = {}) {
 }
 
 export async function retrieveIntegrationEvidence(query, options = {}) {
-    const selected = selectIntegrations(query, {
+    const candidates = selectIntegrations(query, {
         conversationHistory: options.context,
         geographicPreference: options.preferences?.personalizationEnabled === false ? '' : options.preferences?.geographicPreference,
         userLocation: options.userLocation,
         locationAuthorized: Boolean(options.userLocation),
         webMode: options.preferences?.webMode
-    }, { limit: 1, health: getIntegrationHealth })[0];
-    if (!selected || selected.id === 'music-theory') return [];
-    const result = await executeIntegrationLookup({ provider: selected.id, query }, { ...options, remoteCall: callRemoteMcpTool, geography: selected.geography });
-    return result.isError ? [] : result.sources;
+    }, { limit: 3, health: getIntegrationHealth }).filter(item => item.id !== 'music-theory').slice(0, 2);
+    if (!candidates.length) return [];
+    const settled = await Promise.allSettled(
+        candidates.map(selected => executeIntegrationLookup({ provider: selected.id, query }, { ...options, remoteCall: callRemoteMcpTool, geography: selected.geography }))
+    );
+    const merged = [];
+    const seen = new Set();
+    for (const entry of settled) {
+        if (entry.status !== 'fulfilled' || entry.value?.isError) continue;
+        for (const src of (entry.value.sources || [])) {
+            if (src?.url && !seen.has(src.url) && merged.length < 8) {
+                seen.add(src.url);
+                merged.push(src);
+            }
+        }
+    }
+    return merged;
 }
 
 export function extractTopContext7LibraryId(resolveText = '') {
@@ -1235,7 +1248,18 @@ function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = '
         const libCandidate = explicitDocsMatch?.[1]
             || (Array.isArray(llmRoute?.entities) ? llmRoute.entities.find(e => e?.name)?.name : '')
             || '';
-        if (libCandidate) {
+        const libLower = libCandidate.toLowerCase();
+        const handledByOfficialMcp = libLower
+            ? selectIntegrations(q, { webMode: 'auto' }, { limit: 4 }).some(entry =>
+                entry.id !== 'context7-docs'
+                && entry.categories?.includes('developer_docs')
+                && (
+                    entry.id.toLowerCase().includes(libLower)
+                    || (Array.isArray(entry.requiredTerms) && entry.requiredTerms.some(term => term.toLowerCase() === libLower || libLower.includes(term.toLowerCase())))
+                )
+            )
+            : false;
+        if (libCandidate && (required.has('context7_docs') || !handledByOfficialMcp)) {
             requests.push({ name: 'context7_docs', args: { libraryName: libCandidate, query: q } });
         }
     }

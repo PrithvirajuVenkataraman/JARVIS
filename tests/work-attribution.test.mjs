@@ -3,8 +3,9 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import chat from '../api/chat-groq.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
-import { classifyWorkAttribution, renderWorkAttribution } from '../api/_lib/work-attribution.js';
+import { classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution } from '../api/_lib/work-attribution.js';
 import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
+import { resetIntegrationHealth } from '../api/_lib/integration-adapters.js';
 
 const cases = [
     { question: 'Which play is this quote from, and who wrote it? “To be, or not to be, that is the question”',
@@ -74,6 +75,7 @@ function installTestKeys(t) {
     process.env.JARVIS_PUBLIC_FACT_SEARCH = 'true';
     t.after(() => {
         resetTokenBudgetState();
+        resetIntegrationHealth();
         for (const [name, value] of Object.entries(original)) {
             if (value === undefined) delete process.env[name]; else process.env[name] = value;
         }
@@ -165,6 +167,116 @@ test('Groq and Gemini normal HTTP paths publish only calibrated fragment answers
                     }
                 } finally { t.mock.restoreAll(); }
             }
+        }
+    }
+});
+
+test('Gemini JSON mode, prose-wrapped drafts, combined quoted clues, and online web escalation prevent false work-attribution dead ends', async t => {
+    installTestKeys(t);
+    const wrapped = parseWorkAttributionDraft('Here is the JSON result:\n```json\n{"match":"fragment_match","title":"The Tyger","clues":["Tyger Tyger","burning bright"]}\n```');
+    assert.equal(wrapped?.title, 'The Tyger');
+
+    const req = classifyWorkAttribution('Which poem has the lines “Tyger Tyger” and “burning bright”?');
+    assert.ok(req);
+    const combinedClueRes = renderWorkAttribution({ match: 'fragment_match', title: 'The Tyger', clue: 'Tyger Tyger burning bright' }, req);
+    assert.equal(combinedClueRes.attributionStatus, 'possible_match');
+
+    for (const scenario of [
+        { stream: false, message: 'Which poem has the lines “My name is Ozymandias, King of Kings”?', openLibraryDocs: [{ title: 'Ozymandias', author_name: ['Percy Bysshe Shelley'], first_publish_year: 1818, key: '/works/OL2W' }], attributionCandidate: { content: { parts: [{ text: '{"match":"unknown","title":"","clue":"","clues":[]}' }] }, finishReason: 'STOP' }, expectJsonMime: false },
+        { stream: false, message: 'Which poem has the lines “Tyger Tyger” and “burning bright”?', openLibraryDocs: [], attributionCandidate: { content: { parts: [{ text: '{"match":"unknown","title":"","clue":"","clues":[]}' }] }, finishReason: 'STOP' }, expectJsonMime: true },
+        { stream: true, message: 'Which poem has the lines “Tyger Tyger” and “burning bright”?', openLibraryDocs: [], attributionCandidate: { content: { parts: [{ text: '{"match":"unknown","title":"","clue":"","clues":[]}' }] }, finishReason: 'STOP' }, expectJsonMime: true },
+        { stream: true, message: 'Which poem has the lines “Tyger Tyger” and “burning bright”?', openLibraryDocs: [], attributionCandidate: { content: { parts: [{ text: '{"match":"fragment_match"' }] }, finishReason: 'MAX_TOKENS' }, expectJsonMime: true }
+    ]) {
+        const { stream, message, openLibraryDocs, attributionCandidate, expectJsonMime } = scenario;
+        resetTokenBudgetState();
+        let sawJsonMime = false;
+        t.mock.method(globalThis, 'fetch', async (url, init) => {
+            const u = new URL(url);
+            if (u.hostname === 'generativelanguage.googleapis.com' || u.hostname === 'api.groq.com') {
+                const body = JSON.parse(init?.body || '{}');
+                const promptText = JSON.stringify(body);
+                if (promptText.includes('fragment_match')) {
+                    if (u.hostname === 'generativelanguage.googleapis.com' && body?.generationConfig?.responseMimeType === 'application/json') {
+                        sawJsonMime = true;
+                    }
+                    return u.hostname === 'generativelanguage.googleapis.com'
+                        ? Response.json({ candidates: [attributionCandidate] })
+                        : Response.json({ choices: [{ message: { content: '{"match":"unknown","title":"","clue":"","clues":[]}' }, finish_reason: 'stop' }] });
+                }
+                const userText = u.hostname === 'generativelanguage.googleapis.com'
+                    ? (body?.contents?.[body.contents.length - 1]?.parts?.[0]?.text || '')
+                    : (body?.messages?.[body.messages.length - 1]?.content || '');
+                let reqIds = ['r1'];
+                let sourceId = 1;
+                let quote = 'The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright".';
+                try {
+                    const parsedPrompt = JSON.parse(userText);
+                    if (Array.isArray(parsedPrompt?.requirements) && parsedPrompt.requirements.length) {
+                        reqIds = parsedPrompt.requirements.map(r => r?.id).filter(Boolean);
+                    }
+                    if (parsedPrompt?.sourceExcerpts) {
+                        const firstExcerpt = String(Array.isArray(parsedPrompt.sourceExcerpts) ? parsedPrompt.sourceExcerpts[0] : parsedPrompt.sourceExcerpts);
+                        const idMatch = firstExcerpt.match(/^\[(\d+)\]/);
+                        if (idMatch) sourceId = Number(idMatch[1]);
+                        const lines = firstExcerpt.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                        const excerptBody = lines.filter(l => !/^\[\d+\]|^URL:|^Evidence:|^Subject Scope:/i.test(l)).join(' ').trim();
+                        if (excerptBody) quote = excerptBody.slice(0, 400);
+                    }
+                } catch {}
+                const answerPayload = userText.includes('"sourceExcerpts"')
+                    ? JSON.stringify({
+                        facts: reqIds.map((requirementId, idx) => ({
+                            id: `f${idx + 1}`,
+                            requirementId,
+                            value: quote,
+                            quote,
+                            sourceId
+                        })),
+                        gaps: []
+                    })
+                    : 'The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright".';
+                return u.hostname === 'generativelanguage.googleapis.com'
+                    ? Response.json({ candidates: [{ content: { parts: [{ text: answerPayload }] }, finishReason: 'STOP' }] })
+                    : Response.json({ choices: [{ message: { content: answerPayload }, finish_reason: 'stop' }] });
+            }
+            if (u.hostname === 'lite.duckduckgo.com' || u.hostname === 'html.duckduckgo.com') {
+                return new Response(
+                    '<a class="result-link" href="https://en.wikipedia.org/wiki/The_Tyger">The Tyger - Wikipedia</a>' +
+                    '<td class="result-snippet">The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright".</td>',
+                    { headers: { 'content-type': 'text/html' } }
+                );
+            }
+            if (u.hostname === 'en.wikipedia.org') {
+                if (u.pathname.includes('api/rest_v1/page/summary')) {
+                    return Response.json({
+                        title: 'The Tyger',
+                        extract: 'The Tyger is a poem by the English poet William Blake, published in 1794 as part of his Songs of Experience collection. It begins with the lines Tyger Tyger, burning bright, In the forests of the night.',
+                        content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/The_Tyger' } }
+                    });
+                }
+                return new Response('<html><head><title>The Tyger - Wikipedia</title></head><body><article><p>The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright" in the forests of the night, published in Songs of Experience (1794).</p></article></body></html>', { headers: { 'content-type': 'text/html' } });
+            }
+            if (u.hostname === 'openlibrary.org') {
+                return Response.json({ docs: openLibraryDocs });
+            }
+            return new Response('', { status: 200, headers: { 'content-type': 'text/plain' } });
+        });
+
+        const response = mockResponse();
+        try {
+            await chat(mockRequest({
+                message,
+                stream,
+                preferences: { webMode: 'auto', selectedModel: 'gemini-3.5-flash-lite' }
+            }), response);
+            assert.equal(response.statusCode, 200);
+            assert.equal(sawJsonMime, expectJsonMime);
+            const events = stream ? frames(response) : [];
+            const actual = stream ? events.find(e => e.event === 'done') : response.body;
+            assert.doesNotMatch(actual?.response || '', /can’t identify the work reliably/i);
+            assert.match(actual?.response || '', /William Blake|The Tyger|Percy Bysshe Shelley|Ozymandias/i);
+        } finally {
+            t.mock.restoreAll();
         }
     }
 });

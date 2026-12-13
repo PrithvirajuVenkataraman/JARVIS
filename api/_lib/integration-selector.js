@@ -123,7 +123,7 @@ const categories = {
     music_theory: /\b(?:scale|chord|transpose|circle\s+of\s+fifths|midi|music\s+theory|interval|progression|key|bpm|tempo|metronome|swara|tala|melakarta)\b|இசை|ஸ்வரம்|தாளம்/i,
     video: /\b(?:video|videos|footage|documentary|peertube|sepiasearch|tutorial\s+video|youtube|vimeo|tv\s+show|television|nasa\s+video|wikimedia\s+commons)\b|வீடியோ/i,
     biodiversity: /\b(?:gbif|taxonomy|taxonomic|scientific\s+name|species|biodiversity|flora|fauna)\b/i,
-    books_education: /\b(?:books?|author|isbn|open\s+library|literature|encyclopedia|thirukkural|wikidata|wikimedia\s+commons)\b|புத்தகம்|நூல்/i,
+    books_education: /\b(?:books?|author|isbn|open\s+library|literature|poems?|poetry|verses?|stanza|novels?|sonnet|encyclopedia|thirukkural|wikidata|wikimedia\s+commons)\b|புத்தகம்|நூல்|கவிதை/i,
     entertainment: /\b(?:tvmaze|tv\s+show|television\s+(?:show|series)|episodes?|anime|manga|anilist)\b/i,
     food_nutrition: /\b(?:nutrition|calories|protein|ingredients?|food\s+product|barcode|open\s+food\s+facts|recipe|recipes|dish|cooking|biryani|curry)\b|உணவு|சமையல்/i
 };
@@ -137,6 +137,7 @@ const SYNONYM_GLOSSES = [
     [/ஜிடிபி/i, ' gdp economic output world bank '],
     [/மக்கள் தொகை/i, ' population world bank '],
     [/திருக்குறள்|tirukkural/i, ' thirukkural classical tamil wikisource '],
+    [/\b(poems?|poetry|verses?|stanza|sonnet|novels?)\b|கவிதை/i, ' books literature author openlibrary '],
     [/தமிழ்|tamil\b/i, ' tamil wikisource wikipedia wiktionary '],
     [/ராகம்|raagam|ragam/i, ' raga raaga twelveswaras carnatic hindustani '],
     [/தாளம்|thalam|talam/i, ' tala music theory '],

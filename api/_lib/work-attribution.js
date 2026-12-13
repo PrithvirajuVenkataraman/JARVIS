@@ -109,18 +109,28 @@ function cleanLabel(text) {
 export function parseWorkAttributionDraft(text) {
     if (typeof text !== 'string' || text.length > 4096) return null;
     const value = text.trim();
-    const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(value);
-    try {
-        const draft = JSON.parse(fenced ? fenced[1] : value);
-        return draft && typeof draft === 'object' && !Array.isArray(draft) ? draft : null;
-    } catch {
-        return null;
+    const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/iu.exec(value);
+    const candidates = [fenced ? fenced[1] : value];
+    const firstBrace = value.indexOf('{');
+    const lastBrace = value.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+        candidates.push(value.slice(firstBrace, lastBrace + 1));
     }
+    for (const candidate of candidates) {
+        try {
+            const draft = JSON.parse(candidate.trim());
+            if (draft && typeof draft === 'object' && !Array.isArray(draft)) return draft;
+        } catch {
+            // Try next candidate
+        }
+    }
+    return null;
 }
 
 function hasFragmentEvidence(result, texts) {
     const quotes = texts.flatMap(text => Array.from(text.matchAll(new RegExp(quote, 'gu')), match => normalizedWords(match[0])));
-    const fragments = [...quotes, ...texts.map(text => {
+    const combinedQuotes = quotes.length >= 2 ? quotes.flat() : [];
+    const fragments = [...quotes, ...(combinedQuotes.length ? [combinedQuotes] : []), ...texts.map(text => {
         const cue = fragmentIntro.exec(text);
         return cue ? normalizedWords(text.slice(cue.index + cue[0].length).split(/[?\n]/u, 1)[0]) : [];
     })];
