@@ -44,4 +44,4 @@ The existing regression suites cover provider timeout, outage, rate-limit fallba
 | 3 | Optional real Nikon NEF sample missing, one per engine |
 | 3 | Optional public local-recall model download disabled, one per engine |
 
-The browser suite retains the genuine engine-specific skips. The repository's existing public image fixtures can be used for the optional RAW and HEIC tests without adding a CI download dependency. The local model test remains opt-in because it downloads model weights and exercises a separate browser capability.
+The repository's existing public Nikon sample passed on Chromium, Firefox, and WebKit. The optional local-recall test initially failed on all three. The pinned weight URL now redirects to `us.aws.cdn.hf.co`, which the browser policy blocked. The policy now allows that exact CDN origin. The worker still checks the pinned revision and SHA-256 of downloaded and cached files. All three engines passed semantic recall and reopening from cached weights after the fix. The six optional cases were run locally. Recurring CI keeps the existing opt-in downloads and engine-specific skips.
