@@ -140,6 +140,13 @@ export function normalizeForScan(text, maxChars = 100_000) {
 
 export const CREDENTIAL_RULES = Object.freeze([
     {
+        id: 'cred_stripe_secret',
+        category: 'payment_api_key',
+        severity: 'critical',
+        action: 'BLOCK',
+        regex: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g
+    },
+    {
         id: 'cred_aws_key',
         category: 'cloud_credential',
         severity: 'critical',

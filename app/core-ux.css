@@ -788,3 +788,31 @@ body #memory-manager-btn-clear:hover {
     .message-edit-button { opacity: 0; pointer-events: none; }
     .chat-bubble-user:hover .message-edit-button, .message-edit-button:focus { opacity: 1; pointer-events: auto; }
 }
+.assistant-video-toggle {
+    margin-inline-start: .45rem;
+    padding: .28rem .55rem;
+    border: 1px solid currentColor;
+    border-radius: .5rem;
+    font-size: .8rem;
+    line-height: 1.4;
+}
+.settings-geography-row { flex-wrap: wrap; gap: .75rem; }
+.settings-geography-row input { width: min(15rem, 100%); min-height: 44px; }
+.music-workbench-controls { display: flex; flex-wrap: wrap; gap: .5rem; padding: .75rem; }
+.music-workbench-controls button { min-height: 44px; }
+.music-workbench-controls input { display: block; max-width: 100%; margin-top: .5rem; }
+.music-workbench-status { padding-inline: .75rem; }
+.music-workbench-preview { display: block; width: 100%; max-width: 560px; height: auto; margin: .75rem auto; border-radius: .5rem; }
+.assistant-video-preview:not([hidden]) {
+    display: block;
+    max-width: 38rem;
+    margin-block: .75rem;
+}
+.assistant-video-preview iframe {
+    display: block;
+    width: 100%;
+    min-height: 200px;
+    aspect-ratio: 16 / 9;
+    border: 0;
+    border-radius: .6rem;
+}

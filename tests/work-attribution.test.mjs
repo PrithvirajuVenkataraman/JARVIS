@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import test from 'node:test';
+import chat from '../api/chat-groq.js';
+import { createSseDecoder } from '../app/sse-decoder.js';
+import { classifyWorkAttribution, renderWorkAttribution } from '../api/_lib/work-attribution.js';
+import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
+
+const cases = [
+    { question: 'Which play is this quote from, and who wrote it? “To be, or not to be, that is the question”',
+        draft: { match: 'fragment_match', title: 'Hamlet', clue: 'To be, or not to be, that is the question', creditRole: 'author', creditName: 'Incorrect Author' },
+        expectText: /possible match.*Hamlet/i, rejected: 'Incorrect Author' },
+    { question: 'Which song starts with “the night is long”? Who wrote it?',
+        draft: { match: 'known_title', title: 'The Night Is Long', clue: 'the night is long', creditRole: 'lyricist', creditName: 'Incorrect Lyricist' },
+        expectText: /can’t identify/, rejected: 'Incorrect Lyricist' },
+    { question: 'இந்த வரிகள் எந்த நூலில்? “அகர முதல எழுத்தெல்லாம் ஆதி பகவன் முதற்றே உலகு” எழுதியவர் யார்?',
+        draft: { match: 'fragment_match', title: 'திருக்குறள்', clue: 'அகர முதல எழுத்தெல்லாம் ஆதி பகவன்', creditRole: 'poet', creditName: 'Incorrect Poet' },
+        expectText: /திருக்குறள்.*உறுதியாகச் சொல்ல முடியவில்லை/u, rejected: 'Incorrect Poet' },
+    { question: 'Indha paattu enna? “twinkal twinkal littel star how i wonder” yaar ezhuthinathu?',
+        draft: { match: 'fragment_match', title: 'Twinkle, Twinkle, Little Star', clue: 'twinkal littel star how i wonder', creditRole: 'author', creditName: 'Incorrect Songwriter' },
+        expectText: /Twinkle, Twinkle, Little Star.*urudhiya solla mudiyala/i, rejected: 'Incorrect Songwriter' },
+    { question: 'Who is the author of the poem titled “Ozymandias”?',
+        draft: { match: 'known_title', title: 'Ozymandias', clue: '', creditName: 'Percy Bysshe Shelley', creditRole: 'poet' },
+        expectText: /best recollection.*Percy Bysshe Shelley/, rejected: '' },
+    { question: 'Who composed the song titled “Example Song”?',
+        draft: { match: 'known_title', title: 'Example Song', clue: '', creditName: 'Misidentified Singer', creditRole: 'singer' },
+        expectText: /not sure of the attribution/, rejected: 'Misidentified Singer' },
+    { question: 'That poem from earlier, who wrote it?',
+        context: [{ role: 'user', text: 'This poem started with “an old river carried soft silver shadows”' }, { role: 'assistant', text: 'It was definitely Incorrect Author.' }],
+        draft: { match: 'fragment_match', title: 'River Shadows', clue: 'old river carried soft silver shadows', creditRole: 'author', creditName: 'Incorrect Author' },
+        expectText: /possible match.*River Shadows/, rejected: 'Incorrect Author' },
+    { question: 'Which poem is this? “the gray city rose beneath twilight”',
+        draft: { match: 'fragment_match', title: 'Invented Work', clue: 'the waves fell above daylight' },
+        expectText: /can’t identify/, rejected: 'Invented Work' },
+    { question: 'Who wrote the poem “The Raven’s Shadow”?',
+        draft: { match: 'known_title', title: 'The Raven', creditName: 'Edgar Allan Poe', creditRole: 'poet' },
+        expectText: /can’t identify/, rejected: 'Edgar Allan Poe' },
+    { question: 'Which book is this quote from? “ambiguous fragments give incomplete clues”',
+        draft: '{ "match":"known_title", "title":"Invented Title"',
+        expectText: /can’t identify/, rejected: 'Invented Title' },
+    { question: 'Which literary work begins “time and distant shadows move slowly”?',
+        draft: { match: 'fragment_match', title: 'Unfinished Candidate', clue: 'distant shadows move slowly' },
+        truncated: true, expectText: /can’t identify/, rejected: 'Unfinished Candidate' }
+];
+
+let requestNumber = 0;
+function mockRequest(body) {
+    const remoteAddress = `127.0.0.${++requestNumber}`;
+    return Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress }, body });
+}
+
+function mockResponse() {
+    return Object.assign(new EventEmitter(), {
+        statusCode: 200, wire: [], setHeader() {}, write(piece) { this.wire.push(piece); },
+        status(value) { this.statusCode = value; return this; }, json(value) { this.body = value; this.end(); },
+        end() { this.writableEnded = true; }
+    });
+}
+
+function frames(response) {
+    const events = [];
+    const decoder = createSseDecoder(({ event, data }) => events.push({ event, ...JSON.parse(data) }));
+    decoder.push(new TextEncoder().encode(response.wire.join('')));
+    decoder.finish();
+    return events;
+}
+
+function installTestKeys(t) {
+    const names = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'LIVE_RETRIEVAL_ENABLED', 'JARVIS_PUBLIC_FACT_SEARCH'];
+    const original = Object.fromEntries(names.map(name => [name, process.env[name]]));
+    process.env.GROQ_API_KEY = 'fixture-work-attribution-groq';
+    process.env.GEMINI_API_KEY = 'fixture-work-attribution-gemini';
+    process.env.LIVE_RETRIEVAL_ENABLED = 'true';
+    process.env.JARVIS_PUBLIC_FACT_SEARCH = 'true';
+    t.after(() => {
+        resetTokenBudgetState();
+        for (const [name, value] of Object.entries(original)) {
+            if (value === undefined) delete process.env[name]; else process.env[name] = value;
+        }
+    });
+}
+
+test('the classifier leaves creative writing and unrelated chat on their existing paths', () => {
+    for (const query of ['Write a poem about rain', 'Compose lyrics for a ballad', 'Analyze this poem', 'Who created this database?', 'Tell me about Hamlet', 'What is a poem?', 'Which song won the Grammy in 2015?']) assert.equal(classifyWorkAttribution(query), null);
+    assert.equal(classifyWorkAttribution(cases[2].question).language, 'ta');
+    assert.equal(classifyWorkAttribution(cases[3].question).language, 'tanglish');
+    assert.equal(renderWorkAttribution({ match: 'fragment_match', title: '<iframe>', clue: 'To be or not to be' }, classifyWorkAttribution(cases[0].question)).attributionStatus, 'unresolved');
+});
+
+test('normal attribution fallback applies the same checks after a provider failure', async t => {
+    installTestKeys(t);
+    const hosts = [];
+    const sample = cases[0];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        const host = new URL(url).hostname;
+        hosts.push(host);
+        if (host === 'api.groq.com') return Response.json({ error: { message: 'Invalid API key', type: 'invalid_request_error' } }, { status: 401 });
+        assert.equal(host, 'generativelanguage.googleapis.com');
+        assert.match(init.body, /Keep recognition and authorship separate/);
+        return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(sample.draft) }] }, finishReason: 'STOP' }] });
+    });
+    const response = mockResponse();
+    await chat(mockRequest({ message: sample.question, webMode: 'off', preferences: { selectedModel: 'openai/gpt-oss-120b' } }), response);
+    assert.equal(response.statusCode, 200);
+    assert.equal(hosts[0], 'api.groq.com');
+    assert.equal(hosts.at(-1), 'generativelanguage.googleapis.com');
+    assert.equal(response.body.provider, 'gemini');
+    assert.equal(response.body.verified, false);
+    assert.match(response.body.response, sample.expectText);
+    assert.ok(!response.body.response.includes(sample.rejected));
+});
+
+test('Groq and Gemini normal HTTP paths publish only calibrated fragment answers in English, Tamil and Tanglish', async t => {
+    installTestKeys(t);
+    for (const [host, selectedModel] of [['api.groq.com', 'openai/gpt-oss-120b'], ['generativelanguage.googleapis.com', 'gemini-2.5-flash']]) {
+        for (const sample of cases) {
+            for (const stream of [true, false]) {
+                resetTokenBudgetState();
+                const outbound = [];
+                t.mock.method(globalThis, 'fetch', async (url, init) => {
+                    const endpoint = new URL(url);
+                    outbound.push(endpoint.hostname);
+                    assert.equal(endpoint.hostname, host, 'Offline mode must not fetch search, MCP or the other model provider');
+                    const payload = JSON.parse(init.body);
+                    const prompt = JSON.stringify(payload);
+                    assert.match(prompt, /Keep recognition and authorship separate/);
+                    assert.ok(!Object.hasOwn(payload, 'tools'));
+                    assert.doesNotMatch(prompt, /It was definitely Incorrect Author/);
+                    const ceiling = payload.max_completion_tokens ?? payload.max_tokens ?? payload.generationConfig?.maxOutputTokens;
+                    assert.ok(ceiling > 0 && ceiling <= 640);
+                    const content = typeof sample.draft === 'string' ? sample.draft : JSON.stringify(sample.draft);
+                    return host === 'api.groq.com'
+                        ? Response.json({ choices: [{ message: { content }, finish_reason: sample.truncated ? 'length' : 'stop' }] })
+                        : Response.json({ candidates: [{ content: { parts: [{ text: content }] }, finishReason: sample.truncated ? 'MAX_TOKENS' : 'STOP' }] });
+                });
+                const response = mockResponse();
+                try {
+                    await chat(mockRequest({ message: sample.question, context: sample.context || [], stream, preferences: { webMode: 'off', selectedModel } }), response);
+                    assert.equal(response.statusCode, 200);
+                    const events = stream ? frames(response) : [];
+                    const actual = stream ? events.find(event => event.event === 'done') : response.body;
+                    assert.equal(actual?.verified, false);
+                    assert.equal(actual?.provenance, 'model_knowledge');
+                    assert.equal(actual.modelUsed, selectedModel);
+                    assert.match(actual?.response || '', sample.expectText);
+                    assert.doesNotMatch(actual.response, /\u2014/u);
+                    assert.deepEqual(outbound, [host]);
+                    if (sample.rejected) assert.ok(!JSON.stringify(actual).includes(sample.rejected));
+                    if (stream) {
+                        assert.deepEqual(events.filter(event => event.event === 'delta').map(event => event.text), [actual.response]);
+                        assert.equal(events.some(event => ['thinking', 'sources', 'correction'].includes(event.event)), false);
+                    }
+                } finally { t.mock.restoreAll(); }
+            }
+        }
+    }
+});

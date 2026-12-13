@@ -15,6 +15,8 @@ export const REGISTERED_TOOLS = Object.freeze([
     'currency_fx',
     'package_registry_lookup',
     'science_literature_lookup',
+    'integration_lookup',
+    'music_theory',
     'session_memory',
     'document_qa',
     'vision_qa',

@@ -90,12 +90,12 @@ test('MCP Transport, SSRF Protection, and Streamable HTTP SSE/JSON Parsing', asy
     const rpcOut = await callRemoteMcpTool({ serverUrl: CONTEXT7_MCP_URL, toolName: 'query-docs', args: { libraryId: '/a/b', query: 'routing' }, fetchFn: mockFetch });
     assert.equal(rpcOut.isError, false);
     assert.equal(rpcOut.text, 'Ok after init');
-    assert.deepEqual(seenMethods, ['tools/call', 'initialize', 'tools/call']);
-    assert.deepEqual(seenSessionHeaders, [null, null, 'sess-xyz']);
+    assert.deepEqual(seenMethods, ['tools/call', 'initialize', 'notifications/initialized', 'tools/call']);
+    assert.deepEqual(seenSessionHeaders, [null, null, 'sess-xyz', 'sess-xyz']);
 
     const listOut = await listRemoteMcpTools({
         serverUrl: DEEPWIKI_MCP_URL,
-        fetchFn: async () => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'ask_wiki_question' }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        fetchFn: async (_url, init) => new Response(JSON.stringify({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { tools: [{ name: 'ask_wiki_question' }] } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     });
     assert.equal(listOut.isError, false);
     assert.equal(listOut.tools[0].name, 'ask_wiki_question');

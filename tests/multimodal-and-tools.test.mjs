@@ -2052,7 +2052,7 @@ console.log('--- Testing Agentic Tool Dispatcher ---');
 
 // 1. Tool Definitions schema validation
 assert.ok(Array.isArray(AGENTIC_TOOL_DEFINITIONS));
-assert.equal(AGENTIC_TOOL_DEFINITIONS.length, 6);
+assert.equal(AGENTIC_TOOL_DEFINITIONS.length, 8);
 const toolNames = AGENTIC_TOOL_DEFINITIONS.map(t => t.function.name);
 assert.ok(toolNames.includes('code_interpreter'));
 assert.ok(toolNames.includes('knowledge_lookup'));

@@ -11,6 +11,7 @@ import { publicAnswer, createAnswerFilter } from './_lib/answer-visibility.js';
 import { normalizeReplyPayload } from '../app/reply-style.js';
 import { normalizeUserInstructions, userPreferenceDirective, conversationalVoiceDirective, contextReferenceDirective, bindServerConversation, bindAnswerConversation } from './_lib/answer-preferences.js';
 import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
+import { classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './_lib/work-attribution.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
@@ -1111,6 +1112,17 @@ async function handler(req, res) {
             if (needsContextClarification && !hadForcedWebMode && !pendingClarification) { preferences.webMode = 'off'; preferences.isWebForced = false; }
             const hasPreloadedHybridEvidence = Boolean(req.body?.hybridLiveGrounded) || (Array.isArray(req.body?.sources) && req.body.sources.length > 0);
             const hasRequestImages = Array.isArray(images) && images.length > 0;
+            const workAttribution = !isInternalSummary && !isAttachmentGrounding && !hasRequestImages && !hasPreloadedHybridEvidence
+                && !isVoiceConverse && !hadForcedWebMode && !pendingClarification && !needsContextClarification && !req.body?.isContinuation
+                && !req.body?.forceReasoning && !preferences?.forceReasoning && !req.body?.ragText && !grounding?.selectedText && !grounding?.sourceAnswer
+                && ['chat', 'pop_culture_reference', 'fast_simple', 'fast_explainer', 'casual_chat'].includes(intent)
+                && !needsPreStreamSafetyReview(sanitizedMessage)
+                ? classifyWorkAttribution(sanitizedMessage, context) : null;
+            const answerWork = () => handleWorkAttribution(res, {
+                work: workAttribution, stream: req.body?.stream === true, requestId,
+                systemPrompt, selectedModel: preferences?.selectedModel, customGroqKey, customGeminiKey
+            });
+            if (workAttribution && preferences.webMode === 'off') return await answerWork();
             const skipVoiceLlmRouter = isVoiceConverse
                 && !hadForcedWebMode
                 && !pendingClarification
@@ -1230,6 +1242,10 @@ async function handler(req, res) {
                     message: sanitizedMessage,
                     routingMessage: applyLocationToSearchQuery(routingMessage, userLocation).query,
                     llmRoute,
+                    conversationHistory: context,
+                    geographicPreference: preferences?.personalizationEnabled !== false ? preferences?.geographicPreference || '' : '',
+                    userLocation,
+                    locationAuthorized: Boolean(userLocation),
                     timeZone: String(req.body?.timeZone || 'UTC').trim() || 'UTC',
                     webMode: preferences?.webMode || req.body?.webMode || 'auto',
                     signal: currentRequestSignal()
@@ -1339,6 +1355,8 @@ async function handler(req, res) {
                 }
                 return res.status(200).json(payload);
             }
+            if (workAttribution && routeDecision.strategy === 'direct' && evidencePolicy.mode === 'model_knowledge'
+                && !mcpToolPlan?.sources?.length && !mcpToolPlan?.contextNote && !req.body?.ragText) return await answerWork();
             const manualThinkRequested = req.body?.forceReasoning === true || preferences?.forceReasoning === true || intent === 'deep_reasoning';
             const forcedResponseRequirements = manualThinkRequested
                 ? {
@@ -2004,6 +2022,53 @@ async function handler(req, res) {
         res.setHeader('Cache-Control', 'no-cache, no-transform');
         res.setHeader('Connection', 'keep-alive');
         writeSse(res, 'meta', { requestId });
+        writeSse(res, 'done', payload);
+        return res.end();
+    }
+
+    async function handleWorkAttribution(res, { work, stream, requestId, systemPrompt, selectedModel, customGroqKey, customGeminiKey }) {
+        const system = [systemPrompt, WORK_ATTRIBUTION_PROMPT].join('\n\n');
+        const currentTurn = JSON.stringify({ question: work.question, relatedUserClues: work.previous });
+        if (stream) {
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            writeSse(res, 'meta', { requestId });
+        }
+        const pass = await runModelWithFallback(`${system}\n\n${currentTurn}`, {
+            temperature: 0.15,
+            maxTokens: 640,
+            budgetProfile: { complexity: 'standard', inferenceMode: 'managed', allowIncompleteDraft: true }
+        }, selectedModel || null, undefined, {
+            systemPrompt: system,
+            structuredMessages: [{ role: 'system', content: system }, { role: 'user', content: currentTurn }],
+            webMode: 'off', tier: 'standard', intent: 'chat', minimalThinking: true,
+            userMessage: work.question, effectiveMessage: work.question,
+            response_format: true, workAttributionFormat: true, customGroqKey, customGeminiKey
+        });
+        if (res.writableEnded || currentRequestSignal()?.aborted) return;
+        if (!pass.ok) {
+            const error = {
+                code: pass.payload?.code || pass.payload?.intent || 'service_unavailable',
+                message: pass.payload?.response || 'The AI service is unavailable.',
+                status: pass.httpStatus || 503, requestId
+            };
+            if (!stream) return res.status(error.status).json({ success: false, requestId, error });
+            writeSse(res, 'error', error);
+            return res.end();
+        }
+        const rendered = pass.completionStatus === 'safety'
+            ? { response: pass.parsedResponse.response, attributionStatus: 'unresolved' }
+            : renderWorkAttribution(pass.completionStatus ? null : parseWorkAttributionDraft(pass.parsedResponse.response), work);
+        const payload = publicAnswer(completionMetadata({
+            success: true, requestId, ...rendered, intent: 'chat', action: null,
+            provider: pass.provider, modelUsed: pass.modelUsed, initialModel: selectedModel || 'auto',
+            completionStatus: 'complete', usage: pass.usage,
+            provenance: 'model_knowledge', verified: false, verificationScope: 'none',
+            routing: { strategy: 'direct', reason: 'work_attribution_model_knowledge' }
+        }));
+        if (!stream) return res.status(200).json(payload);
+        writeSse(res, 'delta', { text: payload.response });
         writeSse(res, 'done', payload);
         return res.end();
     }
@@ -3356,7 +3421,7 @@ async function handler(req, res) {
                         });
                         if (response.ok) {
                             const data = await response.json();
-                            const answer = providerJsonAnswer('groq', model, data, visionModel);
+                            const answer = providerJsonAnswer('groq', model, data, visionModel, options.workAttributionFormat);
                             if (answer) { advanceGroqKeyRotation(); return answer; }
                         }
                     } catch (error) {
@@ -3464,7 +3529,7 @@ async function handler(req, res) {
                     clearTransientModelFailure('gemini', model);
                     if (response.ok) {
                         const geminiData = await response.json();
-                        const answer = providerJsonAnswer('gemini', model, geminiData);
+                        const answer = providerJsonAnswer('gemini', model, geminiData, undefined, options.workAttributionFormat);
                         if (answer) return answer;
                     }
                 } catch (error) {
@@ -3515,7 +3580,7 @@ async function handler(req, res) {
         return { ok: false, ...chatFailurePayload(hasKeys, failures) };
     }
 
-    function providerJsonAnswer(provider, modelUsed, data, visionModel) {
+    function providerJsonAnswer(provider, modelUsed, data, visionModel, workAttributionFormat = false) {
         const candidate = provider === 'gemini' ? data?.candidates?.[0] : data?.choices?.[0];
         const finishReason = provider === 'gemini' ? candidate?.finishReason || (data?.promptFeedback?.blockReason ? 'SAFETY' : undefined) : candidate?.finish_reason;
         const status = classifyCompletion({ finishReason, requireTerminal: false });
@@ -3523,11 +3588,15 @@ async function handler(req, res) {
             : String(candidate?.message?.content ?? '');
         const answerFilter = createAnswerFilter();
         const visible = answerFilter.push(text) + answerFilter.flush();
-        const parsedResponse = status === 'safety'
-            ? { response: 'The provider stopped this response for safety.', intent: 'casual_chat', action: null }
-            : visible.trim() && !isRawToolCallJson(visible)
-                ? /^\s*(?:\{|```json\b)/i.test(visible) ? parseModelText(visible) : { response: visible, intent: 'casual_chat', action: null }
-                : null;
+        let parsedResponse;
+        if (status === 'safety') {
+            parsedResponse = { response: 'The provider stopped this response for safety.', intent: 'casual_chat', action: null };
+        } else if (workAttributionFormat) {
+            // The attribution handler renders uncertainty from an incomplete draft.
+            parsedResponse = { response: status === 'complete' && visible.trim() ? visible : '{}', intent: 'chat', action: null };
+        } else if (visible.trim() && !isRawToolCallJson(visible)) {
+            parsedResponse = /^\s*(?:\{|```json\b)/i.test(visible) ? parseModelText(visible) : { response: visible, intent: 'casual_chat', action: null };
+        }
         return parsedResponse ? { ok: true, provider, modelUsed, visionModel, parsedResponse, finishReason,
             ...(status !== 'complete' ? { completionStatus: status } : {}), usage: normalizeUsage(provider, data) } : null;
     }
@@ -6116,7 +6185,7 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
         const sections = [
             'You are JARVIS, a helpful text-first assistant.',
 
-            `Capabilities: Weather, Reminders, Shopping lists, Memory, and inspecting attached images/documents (cannot generate, edit, enhance, crop, retouch, or export modified images). Only emit a \`\`\`visual JSON block (type: flow|orbit|wave|sort|bars|projectile|steps) with valid JSON when the user explicitly requests an interactive animation, diagram, or chart; never emit placeholder text like "JSON block".`,
+            `Capabilities: Weather, Reminders, Shopping lists, Memory, and inspecting attached images/documents (cannot generate, edit, enhance, crop, retouch, or export modified images). Only emit a \`\`\`visual JSON block (type: flow|orbit|wave|sort|bars|projectile|steps|music) with valid JSON when the user explicitly requests an interactive demo, diagram, chart, or music file inspection; never emit placeholder text like "JSON block". Music modes: keyboard (MIDI notes), metronome (groups, bpm), inspect (local files).`,
             UNIFIED_SAFETY_POLICY_DIRECTIVE,
             `Style & Tone:\n- Peer voice; match user language (Kannada, Tamil, Telugu, Malayalam, Hindi, English, phonetic). Direct start; no meta-talk or filler. Avoid dashes. End cleanly once answered without trailing questions or offers of unsupported features (such as editing, enhancing, cropping, or organizing photos).`,
             organizationGuidance,
@@ -6204,6 +6273,7 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
                 customSystemPrompt: normalizeCustomSystemPrompt(body.preferences.customSystemPrompt),
                 selectedModel: normalizeSelectedModel(body.preferences.selectedModel),
                 personalizationEnabled: body.preferences.personalizationEnabled !== false,
+                geographicPreference: body.preferences.personalizationEnabled === false ? '' : String(body.preferences.geographicPreference || '').trim().slice(0, 80),
                 savedMemoryContext: normalizeSavedMemoryContext(body.preferences.savedMemoryContext),
                 personaDirective: normalizeSavedMemoryContext(body.preferences.personaDirective, 600),
                 learnedDirectives: body.preferences.personalizationEnabled !== false && Array.isArray(body.preferences.learnedDirectives)

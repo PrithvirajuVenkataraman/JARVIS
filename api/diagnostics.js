@@ -12,6 +12,7 @@ import rankTextsHandler from './_lib/rank-texts.js';
 import verifyHandler from './_lib/verify.js';
 import { resolveRequestPath } from './_lib/api-router.js';
 import { getDistributedCacheStatus } from './_lib/distributed-cache.js';
+import { getUnifiedIntegrationInventory } from './_lib/integration-inventory.js';
 
 function hasEnv(name) {
     return String(process.env[name] || '').trim().length > 0;
@@ -28,6 +29,7 @@ function isPublicFactSearchEnabled() {
 }
 
 export function buildDiagnosticsStatus() {
+  const inventory = getUnifiedIntegrationInventory();
   const costControls = getCostControls();
   const groqConfigured = ['GROQ_API_KEY', 'GROQ_KEY', 'GROQ_API_KEYS', 'GROQ_API_KEY_SECONDARY', 'GROQ_API_KEY_FALLBACK'].some(hasEnv);
   const geminiConfigured = ['GEMINI_API_KEY', 'GOOGLE_API_KEY'].some(hasEnv);
@@ -80,6 +82,11 @@ export function buildDiagnosticsStatus() {
             feedbackEnabled: process.env.FEEDBACK_ENABLED !== 'false'
         },
         cache: getDistributedCacheStatus(),
+        integrations: {
+            enabled: process.env.JARVIS_INTEGRATIONS_ENABLED !== 'false',
+            counts: inventory.counts,
+            providers: inventory.integrations.map(({ id, enabled, health }) => ({ id, enabled, health }))
+        },
         costControls
     };
 }

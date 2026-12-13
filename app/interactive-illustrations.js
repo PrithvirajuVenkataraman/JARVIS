@@ -13,7 +13,7 @@
  *   - steps      : Multi-stage interactive storyboard with Prev/Next/Auto-Play
  */
 
-const ALLOWED_VISUAL_TYPES = new Set(['flow', 'orbit', 'wave', 'sort', 'bars', 'projectile', 'steps']);
+const ALLOWED_VISUAL_TYPES = new Set(['flow', 'orbit', 'wave', 'sort', 'bars', 'projectile', 'steps', 'music']);
 
 const PALETTE = [
     '#38bdf8', // sky
@@ -89,6 +89,13 @@ export function parseVisualSpec(rawInput) {
         title: sanitizeLabel(rawObj.title || `${type.charAt(0).toUpperCase() + type.slice(1)} Illustration`, 90),
         caption: sanitizeLabel(rawObj.caption || rawObj.subtitle || '', 220)
     };
+
+    if (type === 'music') {
+        if (!['keyboard', 'metronome', 'inspect'].includes(rawObj.mode)) return null;
+        const notes = (Array.isArray(rawObj.notes) ? rawObj.notes : []).slice(0, 16).filter(n => Number.isInteger(n) && n >= 24 && n <= 96);
+        const groups = (Array.isArray(rawObj.groups) ? rawObj.groups : []).slice(0, 4).filter(n => Number.isInteger(n) && n >= 1 && n <= 9);
+        return { ...base, mode: rawObj.mode, bpm: Math.round(clampNum(rawObj.bpm, 100, 40, 240)), notes: notes.length ? notes : [60, 62, 64, 65, 67, 69, 71, 72], groups: groups.length ? groups : [4] };
+    }
 
     if (type === 'flow') {
         const rawNodes = Array.isArray(rawObj.nodes) ? rawObj.nodes.slice(0, 8) : [];
@@ -226,11 +233,11 @@ export function renderInteractiveVisualMarkup(rawJson, blockId = '') {
                     <span class="jarvis-visual-badge">${escapeHtml(typeLabel)}</span>
                     <span class="jarvis-visual-title">${escapeHtml(spec.title)}</span>
                 </div>
-                <div class="jarvis-visual-controls">
+                ${spec.type === 'music' ? '' : `<div class="jarvis-visual-controls">
                     <button type="button" class="jarvis-visual-btn" data-visual-action="toggle" aria-label="Pause or play animation">Pause</button>
                     <button type="button" class="jarvis-visual-btn" data-visual-action="replay" aria-label="Replay animation">Replay</button>
                     <button type="button" class="jarvis-visual-btn" data-visual-action="speed" aria-label="Cycle animation speed">1x</button>
-                </div>
+                </div>`}
             </div>
             <div class="jarvis-visual-stage" data-visual-stage></div>
             ${spec.caption ? `<div class="jarvis-visual-caption">${escapeHtml(spec.caption)}</div>` : ''}
@@ -760,6 +767,12 @@ export function mountInteractiveVisualCard(card) {
     const stage = card.querySelector('[data-visual-stage]');
     if (!stage) return false;
     card.dataset.visualMounted = 'true';
+    if (spec.type === 'music') {
+        import('./integrations/music-workbench.js').then(({ mountMusicWorkbench }) => {
+            if (card.isConnected) mountMusicWorkbench(stage, spec);
+        }).catch(() => { stage.textContent = 'Music tools could not load. Try opening this answer again.'; });
+        return true;
+    }
 
     const ctrl = {
         playing: false,

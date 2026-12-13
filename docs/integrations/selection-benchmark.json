@@ -1,0 +1,91 @@
+{
+  "checkedAt": "2026-12-12T23:32:30.185Z",
+  "iterationsPerQuery": 30,
+  "note": "Warm local selector only, with the same 3-candidate cap. No provider network calls or model requests.",
+  "samples": [
+    {
+      "query": "Compare Germany and Japan GDP",
+      "selected": [
+        "world-bank"
+      ],
+      "p50Ms": 1.061,
+      "p95Ms": 5.033
+    },
+    {
+      "query": "Tamil Nadu CPI October 2026",
+      "selected": [
+        "mospi"
+      ],
+      "p50Ms": 0.88,
+      "p95Ms": 4.064
+    },
+    {
+      "query": "What is Tamil Nadu GSDP in 2023-24?",
+      "selected": [
+        "mospi"
+      ],
+      "p50Ms": 0.946,
+      "p95Ms": 11.412
+    },
+    {
+      "query": "Azure Functions API timeout documentation",
+      "selected": [
+        "microsoft-learn",
+        "github-repos"
+      ],
+      "p50Ms": 1.136,
+      "p95Ms": 4.357
+    },
+    {
+      "query": "Find asthma clinical trials",
+      "selected": [
+        "clinical-trials",
+        "rxnorm"
+      ],
+      "p50Ms": 1.448,
+      "p95Ms": 10.367
+    },
+    {
+      "query": "Wikimedia Commons solar eclipse video",
+      "selected": [
+        "wikimedia-commons",
+        "internet-archive",
+        "peertube-search"
+      ],
+      "p50Ms": 1.158,
+      "p95Ms": 2.963
+    },
+    {
+      "query": "Tamil film music Ilaiyaraaja albums",
+      "selected": [
+        "itunes-music",
+        "wikidata",
+        "internet-archive"
+      ],
+      "p50Ms": 1.058,
+      "p95Ms": 2.792
+    },
+    {
+      "query": "Open Food Facts barcode 3017620422003",
+      "selected": [
+        "open-food-facts"
+      ],
+      "p50Ms": 1.017,
+      "p95Ms": 2.974
+    },
+    {
+      "query": "What is C major scale?",
+      "selected": [
+        "music-theory"
+      ],
+      "p50Ms": 1.059,
+      "p95Ms": 4.003
+    },
+    {
+      "query": "Explain the water cycle",
+      "selected": [],
+      "p50Ms": 1.137,
+      "p95Ms": 8.64
+    }
+  ]
+}

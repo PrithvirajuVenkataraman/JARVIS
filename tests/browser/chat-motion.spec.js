@@ -165,6 +165,13 @@ test('composer resize, drawer, menus and attachment preview have visible motion'
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
         window.interfaceMotion = [];
+        const input = document.querySelector('#text-input');
+        const animate = input.animate.bind(input);
+        input.animate = (...args) => {
+            const animation = animate(...args);
+            if (animation.effect.getKeyframes().some(frame => frame.height)) window.composerHeightAnimated = true;
+            return animation;
+        };
         for (const type of ['animationstart', 'transitionrun', 'transitionend']) document.addEventListener(type, event => {
             if (event.target.id) window.interfaceMotion.push([event.target.id, event.animationName || event.propertyName, type]);
         });
@@ -175,8 +182,7 @@ test('composer resize, drawer, menus and attachment preview have visible motion'
     const input = page.locator('#text-input');
     const before = await input.boundingBox();
     await input.fill('First draft line\nSecond draft line\nThird draft line\nFourth draft line');
-    const animatedHeight = await input.evaluate(element => element.getAnimations().some(animation => animation.effect.getKeyframes().some(frame => frame.height)));
-    expect(animatedHeight).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.composerHeightAnimated)).toBe(true);
     await expect.poll(async () => (await input.boundingBox()).height).toBeGreaterThan(before.height + 38);
     await input.fill('');
     await expect.poll(async () => (await input.boundingBox()).height).toBe(before.height);

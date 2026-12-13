@@ -37,7 +37,7 @@ import { RESEARCH_LIMITS, researchTimeoutSignal } from '../app/search/research-c
 import { isPublicWebUrl } from './_lib/public-web-url.js';
 import { resolveEntityVisuals } from './_lib/visual-answer-engine.js';
 import { resolvePersonPhoto } from './_lib/person-photos.js';
-import { MCP_TOOL_DEFINITIONS, executeMcpToolCall } from './_lib/mcp-tools.js';
+import { MCP_TOOL_DEFINITIONS, executeMcpToolCall, retrieveIntegrationEvidence } from './_lib/mcp-tools.js';
 import { isConceptualSoftwareQuery, buildOfficialDocumentationQuery, isGoogleNewsWrapper, preserveDiscoveryMetadata, buildPublisherRecoveryQuery, isMatchingPublisherArticle, isUnrelatedSoftwareIncident, buildComparisonSearchQueries, matchesComparisonAttribute } from './_lib/research-retrieval.js';
 export { MCP_TOOL_DEFINITIONS, classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt, crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, resolveEntityVisuals };
 
@@ -552,6 +552,7 @@ export async function searchResearchSources(query, options = {}) {
 export async function runWebResearch(query, options = {}) {
     return runResearch(query, { maxModelCalls: 4, ...options }, {
         search: (candidate, config) => cachedResearchSearch(candidate, { ...config, retrievalOnly: true }, searchResearchSources),
+        integrations: retrieveIntegrationEvidence,
         extract: crawlArticleBody
     });
 }
@@ -817,7 +818,7 @@ async function handler(req, res) {
                 });
             }
         }
-        const delegated = await executeMcpToolCall(toolName, args, { signal: req.signal });
+        const delegated = await executeMcpToolCall(toolName, args, { signal: req.signal, webMode: req.body?.webMode || req.body?.preferences?.webMode });
         if (delegated.isError && String(delegated.content?.[0]?.text || '').startsWith('Unknown MCP tool:')) {
             return mcpReply({
                 content: [{ type: 'text', text: `Unknown tool: ${toolName}` }],

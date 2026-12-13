@@ -194,7 +194,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 await safeUpdate(() => manager.settle(receipt, { usage, finishReason: reason, truncated }));
                 attempt({ status: 'finished', completionStatus });
                 context.onOutcome?.({ provider: request.provider, model: request.model, purpose: profile.purpose || 'answer', usage, truncated, finishReason: reason, completionStatus, structured });
-                if (truncated && (structured || profile.purpose === 'extraction')) return safeError('incomplete_response', 502);
+                if (truncated && ((structured && !profile.allowIncompleteDraft) || profile.purpose === 'extraction')) return safeError('incomplete_response', 502);
                 return Response.json(data, { status: response.status, headers: decodedHeaders(response) });
             }
             const reader = response.body.getReader();

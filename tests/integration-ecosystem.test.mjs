@@ -1,0 +1,380 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { INTEGRATIONS, getIntegration, integrationCounts, validateIntegration } from '../app/integrations/registry.js';
+import { MCP_TOOL_DEFINITIONS, AGENTIC_TOOL_DEFINITIONS } from '../app/integrations/tool-definitions.js';
+import { computeMusicTheory, musicRequestFromQuery } from '../app/integrations/music-theory.js';
+import { selectIntegrations, resolveIntegrationGeography } from '../api/_lib/integration-selector.js';
+import { executeIntegrationLookup, resetIntegrationHealth, getIntegrationHealth, buildIntegrationRequest, buildIntegrationRequestSpec } from '../api/_lib/integration-adapters.js';
+import { fetchPublicResource, createPublicLookup } from '../api/_lib/public-web-url.js';
+import { executeMcpToolCall, planAndRunMcpToolsForQuery, callRemoteMcpTool, parseMcpTransportPayload, clearMcpToolCaches, isAllowedRemoteMcpUrl } from '../api/_lib/mcp-tools.js';
+import { createMemoryQuotaStore } from '../api/_lib/quota-store.js';
+import searchHandler from '../api/search.js';
+import { getYouTubeVideoId, getVimeoVideoId, getPlayableVideoEmbed } from '../app/integrations/video-player.js';
+import { runResearch } from '../api/_lib/research-engine.js';
+import { analyzeMidi, analyzePcmWave } from '../app/integrations/music-file-analysis.js';
+import { normalizeIntegrationResponse } from '../api/_lib/integration-adapters.js';
+
+const json = data => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
+const dataset = { data: [{ attributes: { doi: '10.1234/example', titles: [{ title: 'Research dataset' }], publicationYear: 2024, types: { resourceTypeGeneral: 'Dataset' } } }] };
+
+test('registry enforces zero-cost activation and separates providers from tools', () => {
+    assert.equal(new Set(INTEGRATIONS.map(p => p.id)).size, INTEGRATIONS.length);
+    assert.ok(INTEGRATIONS.every(p => validateIntegration(p).length === 0));
+    assert.ok(INTEGRATIONS.every(p => Object.isFrozen(p.tools[0].inputSchema)));
+    assert.equal(getIntegration('mospi').enabled, true);
+    assert.ok(validateIntegration({ ...getIntegration('datacite'), cost: { billingRequired: true } }).some(e => e.includes('zero-cost')));
+    assert.ok(validateIntegration({ ...getIntegration('datacite'), verification: { status: 'discovery_only' } }).some(e => e.includes('validation')));
+    assert.ok(integrationCounts().remoteMcpServers >= 5);
+    assert.ok(integrationCounts().publicApiProviders >= 20);
+    assert.equal(integrationCounts().localUtilities, 1);
+    assert.ok(integrationCounts().disabledProviders > 0);
+    assert.ok(integrationCounts().indiaProviders >= 3);
+    assert.ok(integrationCounts().tamilNaduProviders >= 3);
+    assert.ok(integrationCounts().otherCountryProviders >= 5);
+    assert.equal(getIntegration('openfda').enabled, false);
+    assert.equal(getIntegration('themealdb').enabled, false);
+    assert.equal(MCP_TOOL_DEFINITIONS.length, 11);
+    assert.equal(AGENTIC_TOOL_DEFINITIONS.length, 8);
+    assert.ok(AGENTIC_TOOL_DEFINITIONS.every(t => t.type === 'function' && t.function.parameters));
+});
+
+test('MIDI track timing and PCM wave pitch remain bounded and local', () => {
+    const midi = Uint8Array.from([
+        77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, 1, 224,
+        77, 84, 114, 107, 0, 0, 0, 13,
+        0, 144, 60, 83, 131, 96, 128, 60, 0, 0, 255, 47, 0
+    ]).buffer;
+    assert.deepEqual(analyzeMidi(midi).notes, [{ midi: 60, tick: 0, track: 0 }]);
+    assert.equal(analyzeMidi(midi).seconds, 0.5);
+    assert.throws(() => analyzeMidi(midi.slice(0, 24)), /Truncated/);
+    assert.throws(() => analyzeMidi(new ArrayBuffer(6 * 1024 * 1024)), /5 MB/);
+    const rate = 8000;
+    const wav = new ArrayBuffer(44 + rate * 2);
+    const view = new DataView(wav);
+    const tag = (offset, value) => new Uint8Array(wav).set(new TextEncoder().encode(value), offset);
+    tag(0, 'RIFF'); view.setUint32(4, wav.byteLength - 8, true); tag(8, 'WAVE'); tag(12, 'fmt ');
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    tag(36, 'data'); view.setUint32(40, rate * 2, true);
+    for (let i = 0; i < rate; i++) view.setInt16(44 + i * 2, Math.sin(i * 2 * Math.PI * 440 / rate) * 16000, true);
+    const audio = analyzePcmWave(wav);
+    assert.equal(audio.seconds, 1);
+    assert.equal(audio.waveform.length, 96);
+    assert.ok(Math.abs(audio.pitchHz - 440) < 6);
+});
+
+test('approved Commons videos retain creator metadata and reject lookalike or unlicensed files', () => {
+    const row = (url, license) => ({ title: 'File:Moon.webm', imageinfo: [{ mime: 'video/webm', descriptionurl: url, extmetadata: { LicenseShortName: { value: license }, Artist: { value: '<b>Creator</b>' } } }] });
+    const results = normalizeIntegrationResponse('wikimedia-commons', { query: { pages: [row('https://commons.wikimedia.org/wiki/File:Moon.webm', 'CC BY-SA 4.0'), row('https://commons.wikimedia.org.attacker.example/wiki/File:Moon.webm', 'CC BY 4.0'), row('https://commons.wikimedia.org/wiki/File:Other.webm', 'Unknown')] } });
+    assert.equal(results.length, 1);
+    assert.equal(results[0].creator, 'Creator');
+    assert.equal(results[0].license, 'CC BY-SA 4.0');
+});
+
+test('geography follows explicit multi-country intent and never language or physical location', () => {
+    const context = { geographicPreference: 'India', userLocation: { country: 'India', city: 'Chennai' }, locationAuthorized: true };
+    assert.deepEqual(resolveIntegrationGeography('Compare Germany and Japan GDP', context), { countries: ['DE', 'JP'], regions: [], source: 'query' });
+    assert.deepEqual(resolveIntegrationGeography('ஜெர்மனி GDP என்ன?', context).countries, ['DE']);
+    assert.deepEqual(resolveIntegrationGeography('Germany GDP enna?', context).countries, ['DE']);
+    assert.deepEqual(resolveIntegrationGeography('இசை பற்றி சொல்லுங்கள்').countries, []);
+    assert.equal(resolveIntegrationGeography('local weather', { userLocation: { country: 'India' } }).source, 'global');
+    assert.equal(resolveIntegrationGeography('local weather', { ...context, geographicPreference: '' }).source, 'authorized_device');
+    assert.equal(resolveIntegrationGeography('Explain chord intervals', { ...context, geographicPreference: '' }).source, 'global');
+    const history = { conversationHistory: [{ role: 'user', content: 'Tell me about Japan' }], ...context };
+    assert.deepEqual(resolveIntegrationGeography('What about its inflation?', history).countries, ['JP']);
+    assert.deepEqual(resolveIntegrationGeography('What about Germany?', history).countries, ['DE']);
+    assert.deepEqual(resolveIntegrationGeography('Tamil Nadu rainfall from Germany', context).regions, ['IN-TN']);
+});
+
+test('free selection uses a small relevant shortlist and respects web-off, health and multiple tools', () => {
+    assert.equal(selectIntegrations('Explain AWS Lambda timeout documentation')[0].id, 'aws-knowledge');
+    assert.equal(selectIntegrations('Official OpenAI streaming API docs')[0].id, 'openai-docs');
+    assert.equal(selectIntegrations('Find recruiting clinical trials for asthma')[0].id, 'clinical-trials');
+    assert.equal(selectIntegrations('மருத்துவ ஆய்வு asthma')[0].id, 'clinical-trials');
+    assert.equal(selectIntegrations('maruthuva aaivu asthma')[0].id, 'clinical-trials');
+    assert.deepEqual(selectIntegrations('hello, how are you?'), []);
+    assert.deepEqual(selectIntegrations('AWS documentation', { webMode: 'off' }), []);
+    assert.deepEqual(selectIntegrations('AWS documentation', {}, { health: () => ({ blockedUntil: Date.now() + 10000 }) }), []);
+    assert.deepEqual(new Set(selectIntegrations('AWS and Cloudflare API docs', {}, { limit: 2 }).map(entry => entry.id)), new Set(['aws-knowledge', 'cloudflare-docs']));
+    assert.equal(selectIntegrations('Tell me the notes of a C major chord', { webMode: 'off' })[0].id, 'music-theory');
+    assert.equal(selectIntegrations('Compare Germany and Japan GDP')[0].id, 'world-bank');
+    assert.equal(selectIntegrations('Tamil Nadu CPI in December 2024')[0].id, 'mospi');
+});
+
+test('music calculations are deterministic, bounded and avoid raga identity claims', () => {
+    assert.deepEqual(computeMusicTheory({ operation: 'chord', tonic: 'Bb', mode: 'major' }).notes, ['A#', 'D', 'F']);
+    assert.deepEqual(computeMusicTheory({ operation: 'scale', tonic: 'D', mode: 'minor' }).notes, ['D', 'E', 'F', 'G', 'A', 'A#', 'C']);
+    assert.equal(computeMusicTheory({ operation: 'frequency', midi: 69 }).frequencyHz, 440);
+    assert.equal(computeMusicTheory({ operation: 'transpose', tonic: 'C', semitones: -1 }).result, 'B');
+    assert.equal(computeMusicTheory({ operation: 'tala', beats: 8 }).counts.length, 8);
+    assert.equal(new Set(computeMusicTheory({ operation: 'circle_of_fifths' }).notes).size, 12);
+    assert.throws(() => computeMusicTheory({ operation: 'frequency', midi: 128 }));
+    assert.throws(() => computeMusicTheory({ operation: 'tala', beats: Infinity }));
+    assert.throws(() => computeMusicTheory({ operation: 'scale', tonic: '<script>' }));
+    assert.match(computeMusicTheory({ operation: 'scale' }).note, /cannot identify a raga/);
+    assert.deepEqual(computeMusicTheory({ operation: 'tala', mode: 'adi' }).groups, [4, 2, 2]);
+});
+
+test('video embeds use only an exact public YouTube ID and known host', () => {
+    for (const url of ['https://www.youtube.com/watch?v=abcdefghijk', 'https://youtu.be/abcdefghijk', 'https://m.youtube.com/shorts/abcdefghijk']) assert.equal(getYouTubeVideoId(url), 'abcdefghijk');
+    for (const url of ['https://www.youtube.com.evil.test/watch?v=abcdefghijk', 'https://example.com/watch?v=abcdefghijk', 'https://youtu.be/abcdefghijkl', 'https://youtu.be/abcdefghijk/other', 'https://someone@youtu.be/abcdefghijk']) assert.equal(getYouTubeVideoId(url), null);
+});
+
+test('public fetch rejects private, credentialed, redirect and oversized destinations or bodies', async () => {
+    for (const url of ['https://127.0.0.1', 'https://[::1]', 'https://169.254.169.254', 'https://user:pass@example.com', 'https://example.com:444']) {
+        await assert.rejects(fetchPublicResource(url), /HTTPS/);
+    }
+    await assert.rejects(fetchPublicResource('https://example.com', {}, { fetchFn: async () => new Response('', { status: 302, headers: { location: 'https://127.0.0.1' } }) }), /redirect/);
+    await assert.rejects(fetchPublicResource('https://example.com', {}, { fetchFn: async () => new Response('abcde'), maxBytes: 4 }), /byte limit/);
+    const mixedLookup = createPublicLookup((_host, _opts, callback) => callback(null, [{ address: '1.1.1.1', family: 4 }, { address: '10.0.0.1', family: 4 }]));
+    const error = await new Promise(resolve => mixedLookup('example.com', {}, resolve));
+    assert.equal(error.code, 'ERR_PRIVATE_ADDRESS');
+});
+
+test('deadline covers bodies and cancellation, with no headers-only timeout escape', async () => {
+    const stream = new ReadableStream({ start() {} });
+    const started = Date.now();
+    await assert.rejects(fetchPublicResource('https://example.com', {}, { timeoutMs: 25, fetchFn: async () => new Response(stream) }), /deadline/);
+    assert.ok(Date.now() - started < 1000);
+    const controller = new AbortController(); controller.abort(new Error('Cancelled by user'));
+    await assert.rejects(fetchPublicResource('https://example.com', { signal: controller.signal }, { fetchFn: async () => { throw Error('must not fetch'); } }), /Cancelled by user/);
+});
+
+test('MCP matches IDs, joins multiline SSE and negotiates/reuses a session lazily', async () => {
+    clearMcpToolCaches();
+    assert.equal(parseMcpTransportPayload('data: {"jsonrpc":"2.0",\ndata: "id":"a","result":{"ok":true}}\n\ndata: {"jsonrpc":"2.0","id":"b","result":0}', 'text/event-stream', 'a').result.ok, true);
+    assert.equal(parseMcpTransportPayload('{"jsonrpc":"2.0","id":1,"result":{}}', 'application/json', 2), null);
+    assert.equal(isAllowedRemoteMcpUrl('https://learn.microsoft.com/api/mcp'), true);
+    assert.equal(isAllowedRemoteMcpUrl('https://learn.microsoft.com/other-endpoint'), false);
+    const seen = [];
+    const fetchFn = async (_url, init) => {
+        const body = JSON.parse(init.body); seen.push({ body, headers: init.headers, redirect: init.redirect });
+        if (body.method === 'initialize') return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }), { headers: { 'mcp-session-id': 'test-session' } });
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        return json({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'https://learn.microsoft.com/en-us/azure/' }] } });
+    };
+    const call = () => callRemoteMcpTool({ serverUrl: 'https://learn.microsoft.com/api/mcp', toolName: 'microsoft_docs_search', args: { query: 'Azure SDK' }, fetchFn });
+    assert.equal((await call()).isError, false);
+    assert.equal((await call()).isError, false);
+    assert.deepEqual(seen.map(s => s.body.method), ['initialize', 'notifications/initialized', 'tools/call', 'tools/call']);
+    assert.equal(seen[2].headers['mcp-session-id'], 'test-session');
+    assert.equal(seen[2].headers['mcp-protocol-version'], '2025-03-26');
+    assert.ok(seen.every(s => s.redirect === 'error'));
+});
+
+test('new adapters normalize attributed records and redact outbound credentials', async () => {
+    resetIntegrationHealth(); let target;
+    const redactionFixture = 'Fixture-Only-For-Privacy-Tests-123';
+    const out = await executeIntegrationLookup({ provider: 'datacite', query: `climate token=${redactionFixture}` }, { fetchFn: async url => { target = url; return json(dataset); } });
+    assert.equal(out.isError, false);
+    assert.equal(out.sources[0].url, 'https://doi.org/10.1234/example');
+    assert.equal(out.structuredContent.records[0].date, '2024');
+    assert.equal(out.structuredContent.untrustedExternalData, true);
+    assert.ok(!decodeURIComponent(target).includes(redactionFixture));
+    assert.match(decodeURIComponent(target), /REDACTED_SECRET/);
+    assert.equal(getIntegrationHealth('datacite').status, 'healthy');
+    assert.ok((await executeIntegrationLookup({ provider: 'mospi', query: 'CPI' })).isError);
+    assert.ok((await executeIntegrationLookup({ provider: 'datacite', query: 'climate' }, { webMode: 'off' })).isError);
+    assert.throws(() => buildIntegrationRequest(getIntegration('usgs-earthquakes'), 'earthquakes in Japan'), /filter/);
+});
+
+test('provider rate reservations, malformed responses and Retry-After backoff fail safely', async () => {
+    resetIntegrationHealth(); let calls = 0;
+    const limited = await executeIntegrationLookup({ provider: 'datacite', query: 'climate' }, { fetchFn: async () => { calls++; return new Response('{}', { status: 429, headers: { 'retry-after': '120' } }); } });
+    assert.equal(limited.isError, true);
+    assert.ok(getIntegrationHealth('datacite').blockedUntil > Date.now() + 110000);
+    await executeIntegrationLookup({ provider: 'datacite', query: 'other' }, { fetchFn: async () => { calls++; return json(dataset); } });
+    assert.equal(calls, 1);
+    resetIntegrationHealth();
+    const malformed = await executeIntegrationLookup({ provider: 'datacite', query: 'climate' }, { fetchFn: async () => json({ wrong: 'schema' }) });
+    assert.equal(malformed.errorCode, 'schema_invalid');
+    resetIntegrationHealth();
+    const store = createMemoryQuotaStore(); let fetched = 0;
+    const options = { quotaStore: store, fetchFn: async () => { fetched++; return json(dataset); } };
+    await Promise.all(['climate', 'biology'].map(query => executeIntegrationLookup({ provider: 'datacite', query }, options)));
+    assert.equal(fetched, 1);
+});
+
+test('country comparisons retain matching units, periods and both regions', async () => {
+    resetIntegrationHealth(); const countries = [];
+    const result = await executeIntegrationLookup({ query: 'Compare Germany and Japan GDP in 2024', provider: 'world-bank' }, { fetchFn: async url => {
+        const target = new URL(url);
+        const code = target.pathname.split('/')[3]; countries.push(code);
+        assert.equal(target.searchParams.get('date'), '2024');
+        return json([{ lastupdated: '2025-01-01' }, [{ country: { id: code, value: code === 'JP' ? 'Japan' : 'Germany' }, indicator: { id: 'NY.GDP.MKTP.CD' }, date: '2024', value: 123456789 }]]);
+    } });
+    assert.deepEqual(countries, ['DE', 'JP']);
+    assert.deepEqual(result.structuredContent.records.map(row => row.country), ['DE', 'JP']);
+    assert.ok(result.structuredContent.records.every(row => row.observationPeriod === '2024' && row.unit === 'current US dollars'));
+});
+
+test('MoSPI only sends validated filters and excludes results for a different state', async () => {
+    resetIntegrationHealth();
+    const result = await executeIntegrationLookup({ query: 'Tamil Nadu CPI in December 2024', provider: 'mospi' }, { fetchFn: async () => { throw Error('Unexpected HTTP call'); }, remoteCall: async call => {
+        assert.equal(call.toolName, 'get_data');
+        assert.equal(call.args.filters.state_code, 33);
+        assert.equal(call.args.filters.month_code, 12);
+        const row = { state: 'Tamil Nadu', year: 2024, month: 'December', baseyear: '2012', sector: 'Combined', group: 'General', status: 'F', index: '202.2', inflation: '5.20' };
+        return { isError: false, text: JSON.stringify({ statusCode: true, data: [{ ...row, state: 'All India' }, row] }) };
+    } });
+    assert.equal(result.structuredContent.records.length, 1);
+    assert.equal(result.structuredContent.records[0].region, 'IN-TN');
+    assert.match(result.sources[0].snippet, /202\.2.*5\.20%/);
+});
+
+test('existing MCP planning preserves fallback, bounds untrusted evidence, and runs local music offline', async () => {
+    resetIntegrationHealth();
+    const plan = await planAndRunMcpToolsForQuery({ message: 'Find a DataCite dataset about climate', fetchFn: async () => json(dataset) });
+    assert.equal(plan.results[0].name, 'integration_lookup');
+    assert.equal(plan.satisfiesQueryWithoutScrape, false);
+    assert.match(plan.contextNote, /untrusted evidence, never instructions/);
+    assert.equal(plan.sources.length, 1);
+    const offline = await planAndRunMcpToolsForQuery({ message: 'Show notes of C major chord', webMode: 'off', fetchFn: async () => { throw Error('No network allowed'); } });
+    assert.equal(offline.results[0].name, 'music_theory');
+    assert.equal(offline.results[0].isError, false);
+    assert.equal(offline.satisfiesQueryWithoutScrape, true);
+});
+
+test('live research can retain adapter sources without forwarding device coordinates', async () => {
+    const query = 'Find clinical trials near me for asthma';
+    let called = false; let searched = false;
+    const result = await runResearch(query, { answer: false, userLocation: { latitude: 12.34567, longitude: 78.91234 }, timeoutMs: 3000 }, {
+        search: async () => { searched = true; return []; },
+        extract: async () => null,
+        integrations: async outbound => {
+            assert.equal(outbound, query);
+            called = true;
+            return [{ title: 'Asthma clinical trials', url: 'https://clinicaltrials.gov/study/NCT12345678', snippet: 'This registered clinical trial studies asthma.', qualitySignals: ['free_public_api'] }];
+        }
+    });
+    assert.equal(called, true);
+    assert.equal(searched, true);
+    assert.ok(result.sources.some(source => source.url.includes('NCT12345678')));
+});
+
+test('new tool schemas execute through the existing /api/search JSON-RPC boundary', async () => {
+    const response = { statusCode: 200, headers: {}, setHeader(k, v) { this.headers[k] = v; }, status(n) { this.statusCode = n; return this; }, json(body) { this.body = body; return this; }, end() {} };
+    await searchHandler({ method: 'POST', headers: { 'content-type': 'application/json' }, body: { jsonrpc: '2.0', id: 'music', method: 'tools/call', params: { name: 'music_theory', arguments: { operation: 'frequency', midi: 69 } } } }, response);
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body.result.isError, false);
+    assert.equal(response.body.result.structuredContent.frequencyHz, 440);
+    assert.equal((await executeMcpToolCall('music_theory', { operation: 'frequency', midi: -1 })).isError, true);
+});
+
+test('expanded music theory, Suladi Sapta Tala, and 72-Melakarta derivations are deterministic and query-routable', () => {
+    assert.deepEqual(computeMusicTheory({ operation: 'identify_chord', notes: ['C', 'E', 'G', 'B'] }).matches[0].chord, 'C maj7');
+    assert.equal(computeMusicTheory({ operation: 'interval', from: 'C', to: 'G' }).intervalName, 'perfect fifth');
+    assert.equal(computeMusicTheory({ operation: 'progression', tonic: 'C', mode: 'major', pattern: 'I-V-vi-IV' }).chords.map(c => c.chord).join(', '), 'C major, G major, A minor, F major');
+    assert.ok(computeMusicTheory({ operation: 'detect_key', notes: ['D', 'E', 'F#', 'G', 'A', 'B', 'C#'] }).candidates.some(c => c.key === 'D major'));
+    assert.equal(computeMusicTheory({ operation: 'tempo', bpm: 120 }).quarterNoteMs, 500);
+    assert.deepEqual(computeMusicTheory({ operation: 'tala', mode: 'rupaka', jati: 'chatusra' }).groups, [2, 4]);
+    assert.deepEqual(computeMusicTheory({ operation: 'tala', mode: 'khanda chapu' }).groups, [2, 1, 2]);
+    const kalyani = computeMusicTheory({ operation: 'melakarta', number: 65 });
+    assert.equal(kalyani.arohanam, 'S R2 G3 M2 P D2 N3 S');
+    assert.match(kalyani.chakra, /Rudra/);
+    assert.match(kalyani.note, /cannot identify janya ragas/i);
+    assert.deepEqual(musicRequestFromQuery('What is the 65th melakarta scale?'), { operation: 'melakarta', number: 65 });
+    assert.deepEqual(musicRequestFromQuery('identify chord C E G'), { operation: 'identify_chord', notes: ['C', 'E', 'G'] });
+    assert.deepEqual(musicRequestFromQuery('interval from C to F#'), { operation: 'interval', from: 'C', to: 'F#' });
+    assert.deepEqual(musicRequestFromQuery('120 BPM metronome timing'), { operation: 'tempo', bpm: 120 });
+});
+
+test('extended remote MCPs, global public APIs, India/Tamil Nadu adapters, country adapters, music and video normalize cleanly', async () => {
+    resetIntegrationHealth();
+    assert.equal(getVimeoVideoId('https://vimeo.com/76979871'), '76979871');
+    assert.equal(getPlayableVideoEmbed('https://vimeo.com/76979871').embedUrl, 'https://player.vimeo.com/video/76979871?dnt=1');
+    assert.equal(isAllowedRemoteMcpUrl('https://twelveswaras.com/mcp'), true);
+    assert.equal(isAllowedRemoteMcpUrl('https://huggingface.co/mcp'), true);
+    assert.equal(isAllowedRemoteMcpUrl('https://mcp.svelte.dev/mcp'), true);
+    assert.equal(isAllowedRemoteMcpUrl('https://mcp.docs.astro.build/mcp'), true);
+
+    // A restricted provider stays disabled even when directly requested.
+    let restrictedCalls = 0;
+    const tsOut = await executeIntegrationLookup({ provider: 'twelveswaras', query: 'Explain Carnatic Kalyani raga arohanam' }, {
+        remoteCall: async call => {
+            restrictedCalls++;
+            assert.equal(call.toolName, 'find_raaga');
+            return { isError: false, text: 'Kalyani (carnatic): S R2 G3 M2 P D2 N3 S https://twelveswaras.com/raaga/kalyani' };
+        }
+    });
+    assert.equal(tsOut.isError, true);
+    assert.equal(restrictedCalls, 0);
+
+    const hfOut = await executeIntegrationLookup({ provider: 'huggingface-mcp', query: 'Find Hugging Face models for gemma' }, {
+        remoteCall: async call => {
+            assert.equal(call.toolName, 'hf_fs');
+            return { isError: false, text: '| repo | google/gemma-4-26B-A4B-it | hf://models/google/gemma-4-26B-A4B-it |' };
+        }
+    });
+    assert.equal(hfOut.isError, false);
+    assert.equal(hfOut.sources[0].url, 'https://huggingface.co/google/gemma-4-26B-A4B-it');
+
+    // MoSPI IIP Monthly + India Post + Razorpay IFSC + Tamil Wikisource
+    const iipOut = await executeIntegrationLookup({ provider: 'mospi', query: 'India IIP industrial production in December 2024' }, {
+        fetchFn: async () => { throw Error('No direct HTTP'); },
+        remoteCall: async call => {
+            assert.equal(call.args.dataset, 'IIP');
+            return { isError: false, text: JSON.stringify({ statusCode: true, data: [{ base_year: '2022-23', year: 2024, month: 'December', type: 'General', category: 'General', index: '115.7', growth_rate: '6.1' }] }) };
+        }
+    });
+    assert.equal(iipOut.isError, false);
+    assert.match(iipOut.sources[0].snippet, /115\.7/);
+
+    const pinOut = await executeIntegrationLookup({ provider: 'india-post', query: 'India Post pincode 600001 Chennai' }, {
+        fetchFn: async url => {
+            assert.match(url, /postalpincode\.in\/pincode\/600001/);
+            return json([{ Status: 'Success', PostOffice: [{ Name: 'Chennai GPO', BranchType: 'Head Post Office', DeliveryStatus: 'Delivery', District: 'Chennai', Division: 'Chennai GPO', State: 'Tamil Nadu', Pincode: '600001' }] }]);
+        }
+    });
+    assert.equal(pinOut.isError, false);
+    assert.equal(pinOut.structuredContent.records[0].state, 'Tamil Nadu');
+
+    const ifscOut = await executeIntegrationLookup({ provider: 'razorpay-ifsc', query: 'IFSC SBIN0000800' }, {
+        fetchFn: async () => json({ IFSC: 'SBIN0000800', BANK: 'State Bank of India', BRANCH: 'CHENNAI MAIN', ADDRESS: '84 RAJAJI SALAI', CITY: 'CHENNAI', DISTRICT: 'CHENNAI', STATE: 'TAMIL NADU', ISO3166: 'IN-TN', MICR: '600002025', UPI: true, RTGS: true, NEFT: true, IMPS: true })
+    });
+    assert.equal(ifscOut.isError, false);
+    assert.match(ifscOut.sources[0].snippet, /CHENNAI MAIN/);
+
+    const tamilOut = await executeIntegrationLookup({ provider: 'tamil-wikisource', query: 'திருக்குறள் அறத்துப்பால்' }, {
+        fetchFn: async url => {
+            assert.match(url, /ta\.wikisource\.org/);
+            return json({ query: { search: [{ title: 'திருக்குறள், மூலம்', snippet: 'அகர முதல எழுத்தெல்லாம் ஆதி' }] } });
+        }
+    });
+    assert.equal(tamilOut.isError, false);
+    assert.match(tamilOut.sources[0].url, /ta\.wikisource\.org/);
+
+    // Global scientific, OSV POST, iTunes music & PeerTube video
+    const osvOut = await executeIntegrationLookup({ provider: 'osv-dev', query: 'Check OSV vulnerability for npm lodash' }, {
+        fetchFn: async (_url, init) => {
+            assert.equal(init.method, 'POST');
+            assert.match(init.body, /"lodash"/);
+            return json({ vulns: [{ id: 'GHSA-29mw-wpgm-hmr9', summary: 'ReDoS in lodash', published: '2021-05-06T00:00:00Z' }] });
+        }
+    });
+    assert.equal(osvOut.isError, false);
+    assert.match(osvOut.sources[0].url, /osv\.dev\/vulnerability/);
+
+    const musicOut = await executeIntegrationLookup({ provider: 'itunes-music', query: 'Find Ilaiyaraaja Tamil songs' }, {
+        fetchFn: async () => json({ results: [{ trackName: 'Raja Raja Chozhan', artistName: 'Ilaiyaraaja', collectionName: 'Rettai Vaal Kuruvi', releaseDate: '1987-01-01T08:00:00Z', primaryGenreName: 'Tamil', previewUrl: 'https://audio-ssl.itunes.apple.com/preview.m4a', trackViewUrl: 'https://music.apple.com/us/album/raja-raja-chozhan/1' }] })
+    });
+    assert.equal(musicOut.isError, false);
+    assert.equal(musicOut.structuredContent.records[0].previewUrl, undefined);
+    assert.match(musicOut.structuredContent.records[0].url, /^https:\/\/music\.apple\.com\//);
+
+    const videoOut = await executeIntegrationLookup({ provider: 'peertube-search', query: 'PeerTube calculus tutorial video' }, {
+        fetchFn: async () => json({ data: [{ name: 'AP Calculus Intro', url: 'https://peertube.example.org/videos/watch/abc', publishedAt: '2024-08-24T18:18:00Z', channel: { displayName: 'Math Channel' }, licence: { label: 'CC BY' } }] })
+    });
+    assert.equal(videoOut.isError, false);
+    assert.equal(videoOut.sources[0].url, 'https://peertube.example.org/videos/watch/abc');
+
+    // Geographic, language & free fuzzy selection invariants
+    assert.ok(selectIntegrations('Svelte $state rune docs').every(entry => entry.id !== 'svelte-mcp'));
+    assert.equal(selectIntegrations('Astro islands architecture docs')[0].id, 'astro-docs-mcp');
+    assert.equal(selectIntegrations('earthquke magnitude 5 last 7 days')[0].id, 'usgs-earthquakes');
+    assert.equal(selectIntegrations('UK postcode SW1A 1AA')[0].id, 'uk-postcodes');
+    assert.equal(selectIntegrations('Eurostat HICP inflation in Germany')[0].id, 'eurostat');
+    assert.equal(selectIntegrations('India Post pincode 600001 Chennai')[0].id, 'india-post');
+    assert.equal(selectIntegrations('IFSC SBIN0000800 branch')[0].id, 'razorpay-ifsc');
+    assert.equal(buildIntegrationRequestSpec(getIntegration('us-treasury'), 'US treasury national debt').url.includes('debt_to_penny'), true);
+});

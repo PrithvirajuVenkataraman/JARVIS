@@ -728,6 +728,7 @@ test('bounded live research renders animated circular source logos through SEARC
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
         const origFetch = window.fetch.bind(window);
+        const advance = event => new Promise(resolve => window.addEventListener(event, resolve, { once: true }));
         window.fetch = async (input, init) => {
             const url = typeof input === 'string' ? input : (input?.url || '');
             if (url.endsWith('/api/search') && String(init?.method || 'GET').toUpperCase() === 'POST') {
@@ -742,7 +743,7 @@ test('bounded live research renders animated circular source logos through SEARC
                             controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
                         };
                         sendEvent('status', { state: 'SEARCHING', message: 'Searching web sources...' });
-                        await new Promise(r => setTimeout(r, 250));
+                        await advance('test:research-reading');
                         sendEvent('status', {
                             state: 'SEARCHING',
                             status: 'reading',
@@ -752,7 +753,7 @@ test('bounded live research renders animated circular source logos through SEARC
                                 { title: 'Web Dev Cache', domain: 'web.dev', url: 'https://web.dev/http-cache' }
                             ]
                         });
-                        await new Promise(r => setTimeout(r, 320));
+                        await advance('test:research-sources');
                         sendEvent('sources', { sources, provenance: 'web_grounded' });
                         await new Promise(r => setTimeout(r, 250));
                         sendEvent('token', { delta: 'Bounded research synthesis ' });
@@ -785,8 +786,10 @@ test('bounded live research renders animated circular source logos through SEARC
     await expect(page.locator('.research-source-logos-strip.is-animating').first()).toBeVisible();
     await expect(page.locator('.research-source-logo-orb.is-placeholder svg.research-source-logo-svg')).toHaveCount(5);
     expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoWave');
+    await page.evaluate(() => window.dispatchEvent(new Event('test:research-reading')));
     await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=developer.mozilla.org"]').first()).toBeVisible({ timeout: 2000 });
     await expect(page.locator('.research-source-card')).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new Event('test:research-sources')));
 
     // Wait for expanded clickable source pills after T-1s hold + completion
     await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 5000 });

@@ -8,6 +8,7 @@ import { assistantAction } from './trusted-ui.js';
 import { highlightCode } from './code-highlighter.js';
 import { formatLatexExpression, scanResponseSyntax, reportRenderFailure } from './math-renderer.js';
 import { renderInteractiveVisualMarkup } from './interactive-illustrations.js';
+import { renderVideoPreviewButton } from './integrations/video-player.js';
 import { markdownHeading, markdownIndent, markdownListItem, markdownTableRow, markdownTableSeparator } from './response-stream.js';
 
 const blockMarker = /^@@JARVIS_(?:CODE|MATH)_BLOCK_\d+@@$/;
@@ -674,7 +675,8 @@ export function renderMarkdown(rawText = '', options = {}) {
             const source = findSourceById(sources, id) || { id, url };
             return renderSourceLogoBadge(source, id);
         }
-        return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="assistant-link">${linkText}</a>`;
+        const player = options.streaming ? '' : renderVideoPreviewButton(url);
+        return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="assistant-link">${linkText}</a>${player}`;
     });
 
     // Step 3: Re-inject display math blocks with clean notebook styling (NO code container / copy buttons)

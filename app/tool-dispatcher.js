@@ -1,116 +1,11 @@
+import { computeMusicTheory } from './integrations/music-theory.js';
 import { evaluateArithmetic } from './arithmetic.js';
 import { callLLM } from './api-client.js';
 import { PartitionedIVFIndex, textToEmbeddingVector, vectorCosineSimilarity } from './storage.js';
 /**
  * Tool schemas provided to OpenAI/Groq compatible chat completions API.
  */
-export const AGENTIC_TOOL_DEFINITIONS = [
-    {
-        type: 'function',
-        function: {
-            name: 'code_interpreter',
-            description: 'Executes JavaScript code and math expressions for exact calculations, data processing, formatting, and algorithmic logic.',
-            parameters: {
-                type: 'object',
-                properties: {
-                    code: {
-                        type: 'string',
-                        description: 'The JavaScript code or math expression to execute. Must return a result or log output.'
-                    }
-                },
-                required: ['code']
-            }
-        }
-    },
-    {
-        type: 'function',
-        function: {
-            name: 'knowledge_lookup',
-            description: 'Retrieves concise encyclopedic facts, summaries, and verified entity definitions from trusted knowledge bases.',
-            parameters: {
-                type: 'object',
-                properties: {
-                    topic: {
-                        type: 'string',
-                        description: 'The entity, concept, or topic name to look up.'
-                    }
-                },
-                required: ['topic']
-            }
-        }
-    },
-    {
-        type: 'function',
-        function: {
-            name: 'datetime_context',
-            description: 'Provides precise real-time calendar information, current date/time, timezone calculations, and date arithmetic.',
-            parameters: {
-                type: 'object',
-                properties: {
-                    timezone: {
-                        type: 'string',
-                        description: 'Optional IANA timezone name (e.g., "America/New_York", "Asia/Kolkata", "UTC"). Defaults to local user timezone.'
-                    },
-                    operation: {
-                        type: 'string',
-                        description: 'Optional date operation or query (e.g., "current_time", "day_of_week", "utc_offset").'
-                    }
-                }
-            }
-        }
-    },
-    {
-        type: 'function',
-        function: {
-            name: 'session_memory',
-            description: 'Searches previous conversation turns, user notes, and uploaded attachments for relevant facts and context.',
-            parameters: {
-                type: 'object',
-                properties: {
-                    query: {
-                        type: 'string',
-                        description: 'The search query or keyword to locate in active conversation memory and document attachments.'
-                    }
-                },
-                required: ['query']
-            }
-        }
-    },
-    {
-        type: 'function',
-        function: {
-            name: 'web_search',
-            description: 'Searches the live web for verified facts, up-to-date documentation, official policies, and fresh information.',
-            parameters: {
-                type: 'object',
-                properties: {
-                    query: {
-                        type: 'string',
-                        description: 'The search query to look up on the live web.'
-                    }
-                },
-                required: ['query']
-            }
-        }
-    },
-    {
-        type: 'function',
-        function: {
-            name: 'web_fetch',
-            description: 'Fetches and converts a web page or article into clean markdown text using web crawler extraction.',
-            parameters: {
-                type: 'object',
-                properties: {
-                    url: {
-                        type: 'string',
-                        description: 'The target URL to fetch and convert to markdown.'
-                    }
-                },
-                required: ['url']
-            }
-        }
-    }
-];
+export { AGENTIC_TOOL_DEFINITIONS } from './integrations/tool-definitions.js';
 
 /**
  * Executes a sandboxed JavaScript code snippet or math expression.
@@ -313,6 +208,10 @@ export async function dispatchToolCall(name, args = {}, context = {}) {
     }
 
     switch (name) {
+        case 'music_theory': {
+            try { return { tool: name, success: true, output: computeMusicTheory(parsedArgs) }; }
+            catch (error) { return { tool: name, success: false, output: String(error.message) }; }
+        }
         case 'code_interpreter': {
             const res = await executeCodeInterpreter(parsedArgs?.code || parsedArgs?.raw || '');
             return { tool: 'code_interpreter', success: res.success, output: res.success ? res.result : res.error };
@@ -328,6 +227,9 @@ export async function dispatchToolCall(name, args = {}, context = {}) {
             const res = executeDatetimeContext(parsedArgs?.timezone, parsedArgs?.operation);
             return { tool: 'datetime_context', success: res.success, output: res.data };
         }
+        case 'integration_lookup':
+            if (context.webMode === 'off') return { tool: name, success: false, output: 'External integrations are disabled for this request.' };
+            return await dispatchRemoteMcpTool(name, parsedArgs);
         case 'context7_docs':
         case 'resolve-library-id':
         case 'query-docs':

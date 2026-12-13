@@ -18,7 +18,10 @@ export function installRequestPreferences() {
                     body.preferences = { ...body.preferences, customSystemPrompt: String(window.customSystemPrompt || '').trim().slice(0, 1200) };
                     const personalizationEnabled = preference('jarvis_personalized_experience') !== 'false' && body.preferences.personalizationEnabled !== false;
                     body.preferences.personalizationEnabled = personalizationEnabled;
+                    const region = preference('jarvis_geographic_preference');
+                    if (personalizationEnabled && region) body.preferences.geographicPreference = region.trim().slice(0, 80);
                     if (!personalizationEnabled) {
+                        delete body.preferences.geographicPreference;
                         body.preferences.savedMemoryContext = '';
                         body.preferences.learnedDirectives = [];
                         delete body.qualityRouting;

@@ -1,0 +1,1224 @@
+{
+  "checkedAt": "2026-12-12T23:13:53.204Z",
+  "notice": "Observed read-only runtime checks with synthetic public queries. Reviews distinguish endpoint functionality from production eligibility.",
+  "results": [
+    {
+      "provider": "microsoft-learn",
+      "query": "Azure Functions timeout documentation",
+      "ms": 2424,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "learn.microsoft.com"
+      ]
+    },
+    {
+      "provider": "aws-knowledge",
+      "query": "AWS Lambda timeout documentation",
+      "ms": 2180,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "aws.amazon.com",
+        "docs.aws.amazon.com"
+      ]
+    },
+    {
+      "provider": "cloudflare-docs",
+      "query": "Cloudflare Workers fetch documentation",
+      "ms": 3354,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "developers.cloudflare.com"
+      ]
+    },
+    {
+      "provider": "openai-docs",
+      "query": "OpenAI API streaming documentation",
+      "ms": 1369,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "developers.openai.com"
+      ]
+    },
+    {
+      "provider": "svelte-mcp",
+      "query": "Svelte documentation for svelte/$state",
+      "ms": 2026,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "svelte.dev"
+      ]
+    },
+    {
+      "provider": "astro-docs-mcp",
+      "query": "Astro content collections documentation",
+      "ms": 2031,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "docs.astro.build"
+      ]
+    },
+    {
+      "provider": "huggingface-mcp",
+      "query": "Hugging Face DistilBERT model card",
+      "ms": 1156,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "huggingface.co"
+      ]
+    },
+    {
+      "provider": "mospi",
+      "query": "Tamil Nadu CPI in December 2024",
+      "ms": 1066,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "esankhyiki.mospi.gov.in"
+      ]
+    },
+    {
+      "provider": "twelveswaras",
+      "query": "Mohanam raga",
+      "ms": 2009,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "twelveswaras.com"
+      ]
+    },
+    {
+      "provider": "datacite",
+      "query": "climate change datasets",
+      "ms": 846,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "doi.org"
+      ]
+    },
+    {
+      "provider": "openalex",
+      "query": "climate change",
+      "ms": 1520,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "doi.org",
+        "openalex.org"
+      ]
+    },
+    {
+      "provider": "europe-pmc",
+      "query": "asthma",
+      "ms": 6013,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration europe-pmc unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "doaj",
+      "query": "climate",
+      "ms": 1197,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "doi.org",
+        "pbsociety.org.pl"
+      ]
+    },
+    {
+      "provider": "zenodo",
+      "query": "climate",
+      "ms": 1598,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "doi.org"
+      ]
+    },
+    {
+      "provider": "opencitations",
+      "query": "citation count 10.1038/nature14539",
+      "ms": 621,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration opencitations unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "clinical-trials",
+      "query": "asthma",
+      "ms": 1196,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "clinicaltrials.gov"
+      ]
+    },
+    {
+      "provider": "openfda",
+      "query": "ibuprofen",
+      "ms": 1616,
+      "ok": true,
+      "records": 3,
+      "citationOrigins": [
+        "open.fda.gov"
+      ]
+    },
+    {
+      "provider": "rxnorm",
+      "query": "acetaminophen",
+      "ms": 4620,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "mor.nlm.nih.gov"
+      ]
+    },
+    {
+      "provider": "pubchem",
+      "query": "water",
+      "ms": 1148,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "pubchem.ncbi.nlm.nih.gov"
+      ]
+    },
+    {
+      "provider": "uniprot",
+      "query": "P69905",
+      "ms": 978,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "www.uniprot.org"
+      ]
+    },
+    {
+      "provider": "rcsb-pdb",
+      "query": "4HHB",
+      "ms": 1099,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "www.rcsb.org"
+      ]
+    },
+    {
+      "provider": "ebi-ols",
+      "query": "asthma",
+      "ms": 861,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.ebi.ac.uk"
+      ]
+    },
+    {
+      "provider": "who-gho",
+      "query": "mortality",
+      "ms": 930,
+      "ok": true,
+      "records": 5,
+      "citationOrigins": [
+        "www.who.int"
+      ]
+    },
+    {
+      "provider": "osv-dev",
+      "query": "npm package lodash",
+      "ms": 594,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "osv.dev"
+      ]
+    },
+    {
+      "provider": "deps-dev",
+      "query": "npm react",
+      "ms": 498,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration deps-dev unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "github-repos",
+      "query": "react",
+      "ms": 540,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "github.com"
+      ]
+    },
+    {
+      "provider": "stackexchange",
+      "query": "parse CSV Python",
+      "ms": 438,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "stackoverflow.com"
+      ]
+    },
+    {
+      "provider": "crates-io",
+      "query": "serde",
+      "ms": 1228,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "crates.io"
+      ]
+    },
+    {
+      "provider": "usgs-earthquakes",
+      "query": "recent global earthquakes",
+      "ms": 728,
+      "ok": true,
+      "records": 5,
+      "citationOrigins": [
+        "earthquake.usgs.gov"
+      ]
+    },
+    {
+      "provider": "nasa-media",
+      "query": "moon",
+      "ms": 708,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "images.nasa.gov"
+      ]
+    },
+    {
+      "provider": "spaceflight-news",
+      "query": "spaceflight news",
+      "ms": 1953,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "europeanspaceflight.com",
+        "spaceflightnow.com"
+      ]
+    },
+    {
+      "provider": "launch-library",
+      "query": "launch schedule",
+      "ms": 876,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration launch-library unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "jpl-sbdb",
+      "query": "Ceres",
+      "ms": 999,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "ssd.jpl.nasa.gov"
+      ]
+    },
+    {
+      "provider": "met-norway",
+      "query": "Oslo weather",
+      "ms": 9,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration met-norway unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "sunrise-sunset",
+      "query": "Chennai sunrise",
+      "ms": 763,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "sunrise-sunset.org"
+      ]
+    },
+    {
+      "provider": "world-bank",
+      "query": "Germany and Japan GDP",
+      "ms": 709,
+      "ok": true,
+      "records": 2,
+      "citationOrigins": [
+        "data.worldbank.org"
+      ]
+    },
+    {
+      "provider": "imf-datamapper",
+      "query": "Germany real GDP growth 2024",
+      "ms": 975,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.imf.org"
+      ]
+    },
+    {
+      "provider": "india-post",
+      "query": "600001 pincode",
+      "ms": 968,
+      "ok": true,
+      "records": 5,
+      "citationOrigins": [
+        "www.indiapost.gov.in"
+      ]
+    },
+    {
+      "provider": "razorpay-ifsc",
+      "query": "SBIN0000800",
+      "ms": 184,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "ifsc.razorpay.com"
+      ]
+    },
+    {
+      "provider": "tamil-wikisource",
+      "query": "திருக்குறள்",
+      "ms": 923,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "ta.wikisource.org"
+      ]
+    },
+    {
+      "provider": "tamil-wikipedia",
+      "query": "சென்னை",
+      "ms": 499,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "ta.wikipedia.org"
+      ]
+    },
+    {
+      "provider": "tamil-wiktionary",
+      "query": "தமிழ்",
+      "ms": 664,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "ta.wiktionary.org"
+      ]
+    },
+    {
+      "provider": "us-nws",
+      "query": "United States weather alerts",
+      "ms": 434,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration us-nws unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "us-federal-register",
+      "query": "United States Federal Register environmental notices",
+      "ms": 856,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.federalregister.gov"
+      ]
+    },
+    {
+      "provider": "us-treasury",
+      "query": "United States Treasury national debt",
+      "ms": 1457,
+      "ok": true,
+      "records": 3,
+      "citationOrigins": [
+        "fiscaldata.treasury.gov"
+      ]
+    },
+    {
+      "provider": "sec-edgar",
+      "query": "United States SEC Apple 10-K filings",
+      "ms": 894,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration sec-edgar unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "uk-gov-search",
+      "query": "United Kingdom passport renewal",
+      "ms": 662,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.gov.uk"
+      ]
+    },
+    {
+      "provider": "uk-postcodes",
+      "query": "UK postcode SW1A 1AA",
+      "ms": 593,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "postcodes.io"
+      ]
+    },
+    {
+      "provider": "uk-floods",
+      "query": "United Kingdom floods",
+      "ms": 6034,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration uk-floods unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "canada-opendata",
+      "query": "Canada open data climate",
+      "ms": 1176,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "open.canada.ca"
+      ]
+    },
+    {
+      "provider": "bank-of-canada",
+      "query": "Canada policy interest rate",
+      "ms": 616,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.bankofcanada.ca"
+      ]
+    },
+    {
+      "provider": "eurostat",
+      "query": "Germany Eurostat inflation",
+      "ms": 831,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "ec.europa.eu"
+      ]
+    },
+    {
+      "provider": "france-geo",
+      "query": "Lyon",
+      "ms": 677,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "geo.api.gouv.fr"
+      ]
+    },
+    {
+      "provider": "germany-nina",
+      "query": "Germany NINA warnings",
+      "ms": 1354,
+      "ok": true,
+      "records": 2,
+      "citationOrigins": [
+        "warnung.bund.de"
+      ]
+    },
+    {
+      "provider": "singapore-weather",
+      "query": "Singapore weather",
+      "ms": 263,
+      "ok": true,
+      "records": 6,
+      "citationOrigins": [
+        "www.weather.gov.sg"
+      ]
+    },
+    {
+      "provider": "itunes-music",
+      "query": "Tamil song Ilaiyaraaja",
+      "ms": 532,
+      "ok": true,
+      "records": 5,
+      "citationOrigins": [
+        "music.apple.com"
+      ]
+    },
+    {
+      "provider": "listenbrainz",
+      "query": "ListenBrainz top artists",
+      "ms": 534,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration listenbrainz unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "internet-archive",
+      "query": "internet archive public domain audio Mozart",
+      "ms": 1101,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "archive.org"
+      ]
+    },
+    {
+      "provider": "openverse-audio",
+      "query": "openverse creative commons piano audio",
+      "ms": 1218,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "freesound.org",
+        "www.jamendo.com"
+      ]
+    },
+    {
+      "provider": "peertube-search",
+      "query": "PeerTube astronomy",
+      "ms": 1039,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "tubefree.org",
+        "solarsystem.video",
+        "diler.tube",
+        "peertube.dngr.us"
+      ]
+    },
+    {
+      "provider": "gbif",
+      "query": "Panthera",
+      "ms": 700,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.gbif.org"
+      ]
+    },
+    {
+      "provider": "open-library",
+      "query": "Pride and Prejudice",
+      "ms": 5678,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "openlibrary.org"
+      ]
+    },
+    {
+      "provider": "wikidata",
+      "query": "Ilaiyaraaja",
+      "ms": 532,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.wikidata.org"
+      ]
+    },
+    {
+      "provider": "wikimedia-commons",
+      "query": "solar eclipse",
+      "ms": 655,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "commons.wikimedia.org"
+      ]
+    },
+    {
+      "provider": "tvmaze",
+      "query": "Planet Earth",
+      "ms": 617,
+      "ok": true,
+      "records": 4,
+      "citationOrigins": [
+        "www.tvmaze.com"
+      ]
+    },
+    {
+      "provider": "anilist",
+      "query": "Spirited Away",
+      "ms": 410,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "anilist.co"
+      ]
+    },
+    {
+      "provider": "open-food-facts",
+      "query": "oat milk",
+      "ms": 680,
+      "ok": false,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration open-food-facts unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "themealdb",
+      "query": "Arrabiata",
+      "ms": 728,
+      "ok": true,
+      "records": 1,
+      "citationOrigins": [
+        "www.themealdb.com"
+      ]
+    },
+    {
+      "provider": "svelte-mcp",
+      "query": "Svelte documentation for svelte/$state",
+      "ok": false,
+      "ms": 1655,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration svelte-mcp unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "astro-docs-mcp",
+      "query": "Astro content collections docs",
+      "ok": true,
+      "ms": 1591,
+      "records": 1,
+      "citationOrigins": [
+        "docs.astro.build"
+      ]
+    },
+    {
+      "provider": "huggingface-mcp",
+      "query": "Hugging Face DistilBERT model",
+      "ok": true,
+      "ms": 970,
+      "records": 1,
+      "citationOrigins": [
+        "huggingface.co"
+      ]
+    },
+    {
+      "provider": "opencitations",
+      "query": "citation count 10.1038/nature14539",
+      "ok": false,
+      "ms": 6011,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration opencitations unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "deps-dev",
+      "query": "npm react dependencies",
+      "ok": false,
+      "ms": 374,
+      "records": 0,
+      "citationOrigins": [],
+      "reason": "Integration deps-dev unavailable. Continue the existing live search fallback."
+    },
+    {
+      "provider": "mospi",
+      "query": "Tamil Nadu CPI in October 2026",
+      "ok": true,
+      "ms": 617,
+      "records": 1,
+      "citationOrigins": [
+        "esankhyiki.mospi.gov.in"
+      ]
+    },
+    {
+      "provider": "mospi",
+      "query": "Tamil Nadu GSDP in 2023-24",
+      "ok": true,
+      "ms": 241,
+      "records": 1,
+      "citationOrigins": [
+        "esankhyiki.mospi.gov.in"
+      ]
+    },
+    {
+      "provider": "mospi",
+      "query": "India IIP October 2026",
+      "ok": true,
+      "ms": 212,
+      "records": 1,
+      "citationOrigins": [
+        "esankhyiki.mospi.gov.in"
+      ]
+    },
+    {
+      "provider": "wikidata",
+      "query": "Wikidata இளையராஜா",
+      "ok": true,
+      "ms": 807,
+      "records": 4,
+      "citationOrigins": [
+        "www.wikidata.org"
+      ]
+    },
+    {
+      "provider": "wikimedia-commons",
+      "query": "Wikimedia Commons solar eclipse video",
+      "ok": true,
+      "ms": 775,
+      "records": 4,
+      "citationOrigins": [
+        "commons.wikimedia.org"
+      ]
+    },
+    {
+      "provider": "itunes-music",
+      "query": "Tamil song Ilaiyaraaja",
+      "ok": true,
+      "ms": 112,
+      "records": 5,
+      "citationOrigins": [
+        "music.apple.com"
+      ]
+    },
+    {
+      "provider": "opencitations",
+      "query": "citation count 10.1038/nature14539",
+      "ok": true,
+      "ms": 1099,
+      "records": 1,
+      "citationOrigins": [
+        "opencitations.net"
+      ]
+    },
+    {
+      "provider": "launch-library",
+      "query": "rocket launch schedule",
+      "ok": true,
+      "ms": 3444,
+      "records": 4,
+      "citationOrigins": [
+        "thespacedevs.com"
+      ]
+    },
+    {
+      "provider": "listenbrainz",
+      "query": "ListenBrainz top artists",
+      "ok": true,
+      "ms": 601,
+      "records": 4,
+      "citationOrigins": [
+        "musicbrainz.org",
+        "listenbrainz.org"
+      ]
+    },
+    {
+      "provider": "open-food-facts",
+      "query": "barcode 3017620422003 Open Food Facts",
+      "ok": true,
+      "ms": 634,
+      "records": 1,
+      "citationOrigins": [
+        "world.openfoodfacts.org"
+      ]
+    },
+    {
+      "provider": "us-nws",
+      "query": "United States NWS alerts in FL",
+      "ok": true,
+      "ms": 740,
+      "records": 4,
+      "citationOrigins": [
+        "api.weather.gov"
+      ]
+    },
+    {
+      "provider": "imf-datamapper",
+      "query": "Compare Germany and Japan real GDP growth 2024",
+      "ok": true,
+      "ms": 1000,
+      "records": 2,
+      "citationOrigins": [
+        "www.imf.org"
+      ]
+    },
+    {
+      "provider": "osv-dev",
+      "query": "npm package lodash",
+      "ok": true,
+      "ms": 598,
+      "records": 4,
+      "citationOrigins": [
+        "osv.dev"
+      ]
+    }
+  ],
+  "reviews": {
+    "microsoft-learn": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "aws-knowledge": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "cloudflare-docs": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "openai-docs": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "svelte-mcp": {
+      "status": "verified_disabled",
+      "operationPassed": true,
+      "reason": "The documentation call returned content without an attributable section URL. Existing Context7 and official documentation search remain available.",
+      "officialDocs": "https://svelte.dev/docs/mcp/overview"
+    },
+    "astro-docs-mcp": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "huggingface-mcp": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "mospi": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "twelveswaras": {
+      "status": "restricted_access",
+      "operationPassed": true,
+      "reason": "Provider limits its Commons to non-commercial use. The local Melakarta and tala calculator covers deterministic theory.",
+      "officialDocs": "https://twelveswaras.com/about/"
+    },
+    "datacite": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "openalex": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "europe-pmc": {
+      "status": "unavailable",
+      "operationPassed": false,
+      "reason": "The official endpoint twice returned 503, then timed out on later representative calls.",
+      "officialDocs": "https://europepmc.org/RestfulWebService"
+    },
+    "doaj": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "zenodo": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "opencitations": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "clinical-trials": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "openfda": {
+      "status": "requires_free_api_key",
+      "operationPassed": true,
+      "reason": "The official authentication page requires callers to use an API key. No operator key was provisioned.",
+      "officialDocs": "https://open.fda.gov/apis/authentication/"
+    },
+    "rxnorm": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "pubchem": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "uniprot": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "rcsb-pdb": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "ebi-ols": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "who-gho": {
+      "status": "restricted_access",
+      "operationPassed": true,
+      "reason": "Dataset reuse terms vary and some are non-commercial. A single indicator search did not establish unrestricted reuse.",
+      "officialDocs": "https://www.who.int/data/gho/info/gho-odata-api"
+    },
+    "osv-dev": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "deps-dev": {
+      "status": "incompatible",
+      "operationPassed": false,
+      "reason": "Unfiltered React package metadata exceeded the 512 KB cap. Existing npm and PyPI package lookup remain available.",
+      "officialDocs": "https://docs.deps.dev/api/v3/"
+    },
+    "github-repos": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "stackexchange": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "crates-io": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "usgs-earthquakes": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "nasa-media": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "spaceflight-news": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "launch-library": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "jpl-sbdb": {
+      "status": "verified_disabled",
+      "operationPassed": true,
+      "reason": "NASA/JPL asks clients to submit one request at a time and restricts embedding in websites. Shared deployment eligibility needs separate review.",
+      "officialDocs": "https://ssd-api.jpl.nasa.gov/doc/index.php"
+    },
+    "met-norway": {
+      "status": "verified_disabled",
+      "operationPassed": false,
+      "reason": "The representative city was unsupported by the existing coordinate mapper. Existing weather uses its established geocoding path.",
+      "officialDocs": "https://api.met.no/weatherapi/locationforecast/2.0/documentation"
+    },
+    "sunrise-sunset": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "world-bank": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "imf-datamapper": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "india-post": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "razorpay-ifsc": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "tamil-wikisource": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "tamil-wikipedia": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "tamil-wiktionary": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "us-nws": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "us-federal-register": {
+      "status": "duplicate",
+      "operationPassed": true,
+      "reason": "Federal Register retrieval already exists in the shared live search providers.",
+      "officialDocs": "https://www.federalregister.gov/developers/documentation/api/v1"
+    },
+    "us-treasury": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "sec-edgar": {
+      "status": "unavailable",
+      "operationPassed": false,
+      "reason": "The attempted anonymous filing search did not return schema-valid attributable records.",
+      "officialDocs": "https://www.sec.gov/search-filings/edgar-application-programming-interfaces"
+    },
+    "uk-gov-search": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "uk-postcodes": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "uk-floods": {
+      "status": "unavailable",
+      "operationPassed": false,
+      "reason": "Request exceeded the bounded deadline from the validation environment.",
+      "officialDocs": "https://environment.data.gov.uk/flood-monitoring/doc/reference"
+    },
+    "canada-opendata": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "bank-of-canada": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "eurostat": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "france-geo": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "germany-nina": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "singapore-weather": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "itunes-music": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "listenbrainz": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "internet-archive": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "openverse-audio": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "peertube-search": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "gbif": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "open-library": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "wikidata": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "wikimedia-commons": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "tvmaze": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "anilist": {
+      "status": "restricted_access",
+      "operationPassed": true,
+      "reason": "Commercial eligibility depends on monthly revenue, and some applications require a commercial license.",
+      "officialDocs": "https://docs.anilist.co/guide/terms-of-use"
+    },
+    "open-food-facts": {
+      "status": "verified_enabled",
+      "operationPassed": true
+    },
+    "themealdb": {
+      "status": "restricted_access",
+      "operationPassed": true,
+      "reason": "Key 1 is for development and educational use. The published app terms require supporter access.",
+      "officialDocs": "https://www.themealdb.com/api.php"
+    }
+  },
+  "regionalSchemaChecks": [
+    {
+      "tool": "get_data",
+      "filters": {
+        "base_year": "2024",
+        "series": "Current",
+        "year": 2026,
+        "month_code": 10,
+        "state_code": 31,
+        "sector_code": 3
+      },
+      "dataset": "CPI",
+      "ms": 847,
+      "fields": [
+        "base_year",
+        "series",
+        "year",
+        "month",
+        "state",
+        "sector",
+        "division",
+        "group",
+        "class",
+        "sub_class",
+        "item",
+        "code",
+        "index",
+        "inflation",
+        "imputation"
+      ]
+    },
+    {
+      "tool": "get_data",
+      "filters": {
+        "base_year": "2024",
+        "series": "Current",
+        "year": 2026,
+        "month_code": 10,
+        "state_code": 1,
+        "sector_code": 3
+      },
+      "dataset": "CPI",
+      "ms": 839,
+      "fields": [
+        "base_year",
+        "series",
+        "year",
+        "month",
+        "state",
+        "sector",
+        "division",
+        "group",
+        "class",
+        "sub_class",
+        "item",
+        "code",
+        "index",
+        "inflation",
+        "imputation"
+      ]
+    }
+  ]
+}

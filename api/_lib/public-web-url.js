@@ -47,6 +47,56 @@ export function createPublicLookup(lookup = dnsLookup) {
     };
 }
 
+// Fixed-endpoint APIs and MCP share the same DNS policy as page retrieval.
+// Buffer inside the deadline so a slow body cannot outlive the caller's budget.
+export async function fetchPublicResource(url, init = {}, options = {}) {
+    if (!isPublicWebUrl(url) || new URL(url).protocol !== 'https:') throw new Error('Public HTTPS endpoint required.');
+    const timeoutMs = Math.max(1, Math.min(15000, options.timeoutMs || 6000));
+    const maxBytes = Math.max(1, Math.min(2_000_000, options.maxBytes || 256000));
+    const controller = new AbortController();
+    const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+    const fetchFn = options.fetchFn || globalThis.fetch;
+    const dispatcher = fetchFn === globalThis.fetch
+        ? new Agent({ connect: { lookup: createPublicLookup() }, headersTimeout: timeoutMs, bodyTimeout: timeoutMs }) : null;
+    let abortListener;
+    const aborted = new Promise((_, reject) => {
+        abortListener = () => reject(signal.reason || new DOMException('Request aborted.', 'AbortError'));
+        signal.addEventListener('abort', abortListener, { once: true });
+    });
+    const timer = setTimeout(() => controller.abort(new DOMException('Integration deadline exceeded.', 'TimeoutError')), timeoutMs);
+    let reader;
+    try {
+        signal.throwIfAborted();
+        const headers = new Headers(init.headers);
+        for (const key of ['authorization', 'cookie', 'proxy-authorization', 'host']) headers.delete(key);
+        const method = String(init.method || 'GET').toUpperCase();
+        if (!['GET', 'POST'].includes(method)) throw new Error('Integration method blocked.');
+        const response = await Promise.race([fetchFn(url, { ...init, method, headers: Object.fromEntries(headers), signal, redirect: 'error', ...(dispatcher ? { dispatcher } : {}) }), aborted]);
+        if (response.status >= 300 && response.status < 400) throw new Error('Integration redirects are blocked.');
+        const declared = Number(response.headers.get('content-length'));
+        if (declared > maxBytes) throw new Error('Integration response exceeds byte limit.');
+        reader = response.body?.getReader();
+        const chunks = []; let size = 0;
+        while (reader) {
+            const { done, value } = await Promise.race([reader.read(), aborted]);
+            if (done) break;
+            size += value.byteLength;
+            if (size > maxBytes) throw new Error('Integration response exceeds byte limit.');
+            chunks.push(value);
+        }
+        signal.throwIfAborted();
+        const cleanHeaders = new Headers(response.headers);
+        cleanHeaders.delete('content-encoding'); cleanHeaders.delete('content-length');
+        return new Response([204, 205, 304].includes(response.status) ? null : Buffer.concat(chunks), { status: response.status, headers: cleanHeaders });
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abortListener);
+        // Do not await cancellation: an uncooperative mock/peer must not extend the deadline.
+        reader?.cancel().catch(() => {});
+        if (dispatcher) await dispatcher.destroy();
+    }
+}
+
 export async function fetchPublicPage(url, init = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new DOMException('Page deadline exceeded.', 'TimeoutError')), Math.min(10000, init.timeoutMs || 10000));
