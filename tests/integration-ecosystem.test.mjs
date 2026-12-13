@@ -101,6 +101,33 @@ test('a named ephemeris destination takes precedence over authorized coordinates
     assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near me', { ...context, userLocation: { latitude: null, longitude: null } }), /City or authorized coordinates/);
 });
 
+test('ephemeris caching follows the resolved coordinates and invalid locations preserve provider health', async t => {
+    resetIntegrationHealth();
+    const lookedUp = [];
+    t.mock.method(globalThis, 'fetch', async target => {
+        const url = new URL(target);
+        assert.equal(url.hostname, 'api.sunrise-sunset.org');
+        const latitude = url.searchParams.get('lat');
+        lookedUp.push(latitude);
+        const sunrise = latitude === '13.08' ? '2024-01-01T01:00:00Z' : '2024-01-01T03:00:00Z';
+        return json({ status: 'OK', results: { sunrise } });
+    });
+    const options = { locationAuthorized: true };
+    const lookup = (latitude, query = 'Sunrise near me', longitude = 80.27) => executeIntegrationLookup(
+        { provider: 'sunrise-sunset', query },
+        { ...options, userLocation: { latitude, longitude }, quotaStore: createMemoryQuotaStore() }
+    );
+    const first = await lookup(13.08);
+    const second = await lookup(18.52);
+    const repeated = await lookup(13.08);
+    assert.deepEqual(lookedUp, ['13.08', '18.52']);
+    assert.notEqual(first.structuredContent.records[0].summary, second.structuredContent.records[0].summary);
+    assert.equal(repeated.cached, true);
+    const invalid = await lookup(13.08, 'Sunrise near Osaka');
+    assert.equal(invalid.isError, true);
+    assert.equal(getIntegrationHealth('sunrise-sunset').status, 'healthy');
+});
+
 test('free selection uses a small relevant shortlist and respects web-off, health and multiple tools', () => {
     assert.equal(selectIntegrations('Explain AWS Lambda timeout documentation')[0].id, 'aws-knowledge');
     assert.equal(selectIntegrations('Official OpenAI streaming API docs')[0].id, 'openai-docs');

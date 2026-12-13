@@ -987,7 +987,14 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
         if (options.webMode === 'off') throw new Error('External integrations are disabled for this request.');
         const geography = options.geography || resolveIntegrationGeography(query, options);
         if (entry.coverage === 'country' && geography.countries.length && !geography.countries.some(country => entry.countries.includes(country))) throw new Error('The selected provider does not cover the requested country.');
-        const cacheKey = buildCacheKey('integration-v2', query, { provider: entry.id, countries: geography.countries, regions: geography.regions });
+        // Resolve coordinate requests before cache or quota access. A device
+        // lookup can share a country and query with a different destination.
+        const coordinateRequest = ['sunrise-sunset', 'met-norway'].includes(entry.id)
+            ? buildIntegrationRequestSpec(entry, query, { ...options, geography }) : null;
+        const cacheKey = buildCacheKey('integration-v2', query, {
+            provider: entry.id, countries: geography.countries, regions: geography.regions,
+            ...(coordinateRequest ? { coordinateTarget: coordinateRequest.url } : {})
+        });
         const useCache = !options.fetchFn || options.fetchFn === globalThis.fetch;
         if (useCache && !options.skipCache) {
             const cached = await getCachedRAGEntry(cacheKey, { allowStale: false, timeoutMs: 300, signal: options.signal });
@@ -1030,7 +1037,7 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
                     if (!sources.length) throw new Error('MCP result has no usable source attribution.');
                     records = [{ title: entry.name, excerpt: clean(result.text, 8500), url: sources[0].url, date: null }];
                 } else {
-                    const spec = buildIntegrationRequestSpec(entry, query, { ...options, geography });
+                    const spec = coordinateRequest || buildIntegrationRequestSpec(entry, query, { ...options, geography });
                     const response = await fetchPublicResource(
                         spec.url,
                         { signal: options.signal, method: spec.method, headers: spec.headers, ...(spec.body ? { body: spec.body } : {}) },
