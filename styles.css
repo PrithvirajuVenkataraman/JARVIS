@@ -2406,7 +2406,7 @@ body:not(.dark) .assistant-message-text .assistant-md-inline-code {
     color: #bae6fd;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
     font-size: 0.96em;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     vertical-align: baseline;
 }
 
@@ -7294,7 +7294,7 @@ body:not(.dark) .thinking-cot-number {
 .thinking-cot-text {
     flex: 1;
     opacity: 0.94;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     word-break: break-word;
 }
 
@@ -7342,7 +7342,7 @@ body:not(.dark) .thinking-cot-body {
 
 .thinking-step-text {
     flex: 1;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     word-break: break-word;
 }
 
@@ -7351,7 +7351,7 @@ body:not(.dark) .thinking-cot-body {
     font-size: 0.78rem;
     white-space: pre-wrap;
     opacity: 0.88;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     word-break: break-word;
 }
 
@@ -8643,8 +8643,9 @@ body:not(.dark) .assistant-followup-chip:hover {
 }
 
 .assistant-md-table :is(th, td) {
-    min-inline-size:4em;
-    overflow-wrap:anywhere;
+    min-inline-size:0;
+    word-break:normal;
+    overflow-wrap:break-word;
 }
 
 .assistant-md-table th {

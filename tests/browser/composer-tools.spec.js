@@ -280,3 +280,100 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768],
         await page.screenshot({ path: info.outputPath(`custom-instructions-${width}.png`) });
     });
 }
+
+
+test('mobile and tablet slides, tables, Chain of Thought, and settings never split words mid-spelling and keep single-line titles intact', async ({ page }) => {
+    for (const [width, height] of [[320, 568], [375, 812], [390, 844], [414, 896], [768, 1024]]) {
+        await page.setViewportSize({ width, height });
+        await page.evaluate(() => window.showHelpModal());
+        await expect(page.locator('#settings-view-main')).toBeVisible();
+        for (const viewKey of ['main', 'custom_instructions', 'compliance', 'byok', 'workspace_durability']) {
+            await page.evaluate(view => window.switchSettingsView(view), viewKey);
+            const settingsMetrics = await page.evaluate(() => {
+                const heading = document.querySelector('#help-modal .settings-view-panel.active .settings-modal-heading');
+                let headingLines = 0;
+                if (heading) {
+                    const tw = document.createTreeWalker(heading, NodeFilter.SHOW_TEXT);
+                    const tops = new Set();
+                    let n;
+                    while ((n = tw.nextNode())) {
+                        const r = document.createRange();
+                        r.selectNodeContents(n);
+                        for (const cr of r.getClientRects()) if (cr.width > 1 && cr.height > 1) tops.add(Math.round(cr.top / 4) * 4);
+                    }
+                    headingLines = tops.size;
+                }
+                const splits = [];
+                const walker = document.createTreeWalker(document.getElementById('help-modal'), NodeFilter.SHOW_TEXT);
+                let node;
+                while ((node = walker.nextNode())) {
+                    const el = node.parentElement;
+                    if (!el) continue;
+                    const st = getComputedStyle(el);
+                    if (st.display === 'none' || st.visibility === 'hidden' || el.getBoundingClientRect().width === 0) continue;
+                    for (const m of node.textContent.matchAll(/[A-Za-z]{4,}/g)) {
+                        const range = document.createRange();
+                        range.setStart(node, m.index);
+                        range.setEnd(node, m.index + m[0].length);
+                        const tops = new Set([...range.getClientRects()].filter(r => r.width > 0.5 && r.height > 0.5).map(r => Math.round(r.top)));
+                        if (tops.size > 1) splits.push(m[0]);
+                    }
+                }
+                return { headingLines, splits, overflowX: document.documentElement.scrollWidth > innerWidth };
+            });
+            expect(settingsMetrics).toEqual({ headingLines: 1, splits: [], overflowX: false });
+        }
+        await page.evaluate(() => window.closeHelpModal());
+
+        const richMetrics = await page.evaluate(() => {
+            const chat = document.getElementById('chat-container');
+            chat.innerHTML = '';
+            const row = document.createElement('div');
+            row.className = 'chat-row';
+            row.innerHTML = [
+                '<div class="chat-bubble-assistant">',
+                '  <div class="thinking-process-card is-finished is-expanded">',
+                '    <div class="thinking-header"><div class="thinking-header-left"><span class="thinking-pulse-dot"></span><span class="thinking-title">Thought for 2.1s</span></div><span class="thinking-model-tag">Gemini 3.6</span></div>',
+                '    <div class="thinking-body"><div class="thinking-cot-step"><span class="thinking-cot-dot"></span><span class="thinking-cot-text">Reviewing details thoughtfully across mobile slides.</span></div><div class="thinking-raw-content">Thinking thoughtfully across mobile viewports cleanly.</div></div>',
+                '  </div>',
+                '  <div class="research-dossier-bar"><div class="research-sources-carousel is-expanding"><a class="source-card-pill research-source-card" href="#a"><div class="research-source-card-header"><span class="research-source-card-domain">example.com</span><span class="research-source-card-index">1</span></div><div class="research-source-card-title">Thoughtfully Designed Slides</div></a></div></div>',
+                '  <div class="chat-source-carousel"><div class="source-carousel-header"><span class="source-carousel-title">Sources</span><span class="source-carousel-count">3 sources</span></div><div class="source-carousel-track"><a class="source-card-pill" href="#b"><div class="source-card-info"><span class="source-card-domain">docs.example.com</span><span class="source-card-title">Thoughtfully Aligned Cards</span></div></a></div></div>',
+                '  <div class="assistant-message-text">',
+                '    <p>Thinking thoughtfully across every responsive screen width.</p>',
+                '    <div class="assistant-table-scroll-container"><table class="assistant-md-table"><thead><tr><th>Component</th><th>Alignment</th><th>Behavior</th><th>Status</th></tr></thead><tbody><tr><td>Slides</td><td>Thoughtfully</td><td>Wholewords</td><td>Consistent</td></tr></tbody></table></div>',
+                '  </div>',
+                '</div>'
+            ].join('');
+            chat.appendChild(row);
+            const splits = [];
+            const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+                const el = node.parentElement;
+                if (!el || getComputedStyle(el).display === 'none') continue;
+                for (const m of node.textContent.matchAll(/[A-Za-z]{4,}/g)) {
+                    const range = document.createRange();
+                    range.setStart(node, m.index);
+                    range.setEnd(node, m.index + m[0].length);
+                    const tops = new Set([...range.getClientRects()].filter(r => r.width > 0.5 && r.height > 0.5).map(r => Math.round(r.top)));
+                    if (tops.size > 1) splits.push(`${el.className || el.tagName}:${m[0]}`);
+                }
+            }
+            const singleLineWrap = ['.thinking-title', '.source-carousel-title', '.source-carousel-count'].filter(sel => {
+                const el = row.querySelector(sel);
+                if (!el) return false;
+                const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                const tops = new Set();
+                let n;
+                while ((n = tw.nextNode())) {
+                    const r = document.createRange();
+                    r.selectNodeContents(n);
+                    for (const cr of r.getClientRects()) if (cr.width > 1 && cr.height > 1) tops.add(Math.round(cr.top / 4) * 4);
+                }
+                return tops.size > 1;
+            });
+            return { splits, singleLineWrap, overflowX: document.documentElement.scrollWidth > innerWidth };
+        });
+        expect(richMetrics).toEqual({ splits: [], singleLineWrap: [], overflowX: false });
+    }
+});

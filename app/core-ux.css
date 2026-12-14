@@ -215,17 +215,18 @@ body #input-bar-inner.is-dictating > :is(.composer-leading,.composer-entry,.comp
 body #help-modal .help-modal-enhanced { max-height:calc(100dvh - 24px); overflow:hidden; width:min(720px, calc(100vw - 24px)); background:var(--core-canvas); border:1px solid var(--core-border); border-radius:16px; box-shadow:0 24px 80px #0008; }
 body #help-modal .settings-view-panel.active { display:flex; flex-direction:column; min-height:0; max-height:calc(100dvh - 24px); }
 body #help-modal .help-modal-header { flex:none; display:grid; grid-template-columns:88px minmax(0,1fr) 88px; align-items:center; gap:8px; padding:16px 20px; background:var(--core-canvas); }
+body #help-modal .help-modal-title-block { width:100%; min-width:0; }
 body #help-modal .help-modal-header > :first-child { justify-self:start; }
 body #help-modal .help-modal-header > :last-child { justify-self:end; }
 body #help-modal .help-modal-body { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:20px; gap:12px; }
 body #help-modal .settings-group-card { padding:4px 14px; border-radius:12px; margin:0; }
 body #help-modal .settings-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; padding:16px 0; gap:12px; }
 body #help-modal .settings-row-left { min-width:0; gap:12px; }
-body #help-modal .settings-row-desc { margin:3px 0 0; font-size:13px; line-height:1.45; font-weight:400; letter-spacing:normal; color:var(--core-muted); overflow-wrap:anywhere; }
+body #help-modal .settings-row-desc { margin:3px 0 0; font-size:13px; line-height:1.45; font-weight:400; letter-spacing:normal; color:var(--core-muted); word-break:normal; overflow-wrap:break-word; }
 body #help-modal .settings-row-meta { font-size:12px; color:#8c929c; }
 body #help-modal .settings-row-text { overflow:visible; }
 body #help-modal .settings-row-right { min-width:0; max-width:none; flex-wrap:wrap; justify-self:end; }
-body #help-modal .settings-row-status { white-space:normal; text-align:center; }
+body #help-modal .settings-row-status { white-space:nowrap; text-align:center; }
 body #help-modal .settings-row-interactive:focus-visible { box-shadow:inset 0 0 0 2px #d4d4d8; }
 body #help-modal .settings-row-interactive:hover, body #help-modal .settings-subview-back-btn { background:var(--core-raised); color:var(--core-text); border-color:var(--core-border); box-shadow:none; }
 body #help-modal .settings-switch { height:44px; min-height:44px; max-height:44px; }
@@ -300,7 +301,7 @@ body #help-modal #backup-restore-status:empty { display:none; }
     body #input-bar-inner.composer-shell.has-web-search .composer-leading { grid-area:leading; }
     body #input-bar-inner.composer-shell.has-web-search .composer-trailing { grid-area:trailing; }
     body #input-bar-inner.composer-shell.has-web-search #text-input { padding:2px 8px 4px 12px; }
-    body #help-modal .help-modal-header { grid-template-columns:44px minmax(0,1fr) 68px; padding:12px 14px; }
+    body #help-modal .help-modal-header { grid-template-columns:44px minmax(0,1fr) 68px; gap:8px; padding:12px 14px; }
     body #help-modal .settings-back-label { display:none; }
     body #help-modal .help-modal-body { padding:16px; }
     body #help-modal .settings-row-left { flex-basis:auto; }
@@ -375,14 +376,14 @@ body #help-modal .settings-routing-card { margin:0 0 16px; padding:18px; border-
 .settings-routing-card p { margin:0; color:#aaa; font-size:13px; line-height:1.7; }
 .settings-routing-details { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px 24px; margin:18px 0 0; }
 .settings-routing-details dt { color:#999; font-size:12px; line-height:1.5; }
-.settings-routing-details dd { margin:4px 0 0; color:#ddd; font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
+.settings-routing-details dd { margin:4px 0 0; color:#ddd; font-size:13px; line-height:1.6; word-break:normal; overflow-wrap:break-word; }
 @media(max-width:520px) { .settings-routing-details { grid-template-columns:1fr; gap:14px; } }
 body, body.dark { --ui-bg:#080808; --ui-surface:var(--core-surface); --ui-surface-elevated:var(--core-raised); --ui-text:var(--core-text); --ui-text-muted:var(--core-muted); --header-bg:#080808; --composer-bg:var(--core-surface); font-family:var(--app-font-family); font-size:16px; line-height:1.5; }
 body #text-input { font-size:16px; line-height:1.4; font-weight:400; min-height:28px; padding:4px 4px; max-height:min(36dvh, 240px); overflow-y:auto; color:var(--core-text); caret-color:var(--core-text); background:transparent; border:0; border-radius:0; resize:none; appearance:none; box-shadow:none; }
 /* The enclosing composer supplies the focus indicator for this embedded field. */
 body #text-input:focus-visible { outline:none; }
 body #text-input::placeholder { color:#a0a0a0; opacity:1; }
-body .assistant-message-text, body .chat-bubble-user p { font-size:var(--chat-message-font-size); line-height:var(--chat-message-line-height); font-weight:400; letter-spacing:normal; overflow-wrap:anywhere; }
+body .assistant-message-text, body .chat-bubble-user p { font-size:var(--chat-message-font-size); line-height:var(--chat-message-line-height); font-weight:400; letter-spacing:normal; word-break:normal; overflow-wrap:break-word; }
 
 .assistant-message-text {
     --response-gap:.9em;
@@ -431,7 +432,11 @@ body .assistant-message-text, body .chat-bubble-user p { font-size:var(--chat-me
 }
 .assistant-message-text blockquote > p + p { margin-block-start:.6em; }
 .assistant-message-text .assistant-md-inline-code { font-size:.875em; line-height:inherit; }
-.assistant-message-text .assistant-md-table :is(th,td) { font-size:.875em; line-height:1.5; vertical-align:top; }
+.assistant-message-text .assistant-md-table :is(th,td) { min-inline-size:0; font-size:.875em; line-height:1.5; vertical-align:top; word-break:normal; overflow-wrap:break-word; }
+.assistant-message-text .science-value { word-break:normal; overflow-wrap:break-word; }
+.thinking-cot-text, .thinking-step-text, .thinking-raw-content { min-width:0; word-break:normal; overflow-wrap:break-word; }
+.loc-meta-value, .chat-bubble-user, .jarvis-visual-title, .jarvis-visual-step-title, .jarvis-visual-step-detail, .source-card-title, .research-source-card-title, .notable-work-name, .entity-hero-name, .entity-hero-desc { word-break:normal; overflow-wrap:break-word; }
+.jarvis-visual-badge, .jarvis-visual-btn, .thinking-title, .source-carousel-title, .source-carousel-count, .notable-work-year { white-space:nowrap; }
 .assistant-message-text :where(figcaption,.assistant-table-badge,.assistant-md-code-lines) { font-size:var(--response-caption-size); }
 .assistant-message-text > :last-child { margin-block-end:0; }
 body:not(.dark) .assistant-message-text {
@@ -440,7 +445,7 @@ body:not(.dark) .assistant-message-text {
     --response-quote-text:#393939;
 }
 body #help-modal .settings-row-title { margin:0; font-size:14.5px; line-height:1.4; font-weight:600; letter-spacing:normal; word-break:normal; overflow-wrap:break-word; color:var(--core-text); }
-body #help-modal .settings-modal-heading { font-size:18px; line-height:1.35; font-weight:600; white-space:normal; overflow:visible; text-overflow:clip; text-align:center; }
+body #help-modal .settings-modal-heading { font-size:clamp(14.5px, 4vw, 18px); line-height:1.35; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center; max-width:100%; }
 body #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn) { min-height:var(--core-hit-area); border-radius:var(--core-radius); font-size:13px; font-weight:500; line-height:1.35; padding:8px 12px; background:var(--core-raised); border:1px solid var(--core-border); color:var(--core-text); white-space:nowrap; }
 body #help-modal .settings-danger-btn { min-height:var(--core-hit-area); border-radius:var(--core-radius); font-size:13px; font-weight:500; line-height:1.35; padding:8px 14px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.35); color:#f87171; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; box-shadow:none; }
 body #help-modal .settings-danger-btn:hover { background:rgba(239,68,68,0.18); border-color:rgba(239,68,68,0.5); color:#fca5a5; }
@@ -450,10 +455,10 @@ body #help-modal .settings-action-danger { color:#efb1b1; border-color:#593333; 
 body :where(button, a, input, textarea, select):focus-visible { outline:2px solid #d8d8d8; outline-offset:3px; }
 .person-photo { width:fit-content; max-width:min(100%,360px); margin:0 0 20px; }
 .person-photo-image { display:block; width:auto; height:auto; max-width:100%; max-height:320px; object-fit:contain; border-radius:10px; }
-.person-photo figcaption { max-width:360px; margin-top:8px; color:var(--core-muted); font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
+.person-photo figcaption { max-width:360px; margin-top:8px; color:var(--core-muted); font-size:12px; line-height:1.5; word-break:normal; overflow-wrap:break-word; }
 .person-photo figcaption a { text-decoration:underline; text-underline-offset:2px; }
 .person-photo-credit { display:block; margin-top:3px; }
-body .assistant-model-badge { grid-column:1/-1; margin:0 0 4px; margin-inline-start:13px; padding:0; background:transparent; border:0; border-radius:0; color:var(--core-muted); font-size:12px; line-height:1.5; font-weight:400; white-space:normal; overflow-wrap:anywhere; }
+body .assistant-model-badge { grid-column:1/-1; margin:0 0 4px; margin-inline-start:13px; padding:0; background:transparent; border:0; border-radius:0; color:var(--core-muted); font-size:12px; line-height:1.5; font-weight:400; white-space:normal; word-break:normal; overflow-wrap:break-word; }
 body .assistant-action-row { display:grid; grid-template-columns:repeat(4,44px); gap:0; width:max-content; max-width:100%; margin-inline-start:-13px; padding:4px 0 0; }
 body .assistant-action-icon { width:44px; height:44px; min-width:44px; min-height:44px; padding:0; -webkit-tap-highlight-color:transparent; }
 body .assistant-action-icon:focus,
@@ -482,7 +487,11 @@ body:not(.dark) .composer-disclaimer-btn { text-decoration-color:rgba(15,23,42,0
 }
 @media(max-width:480px) {
     body .assistant-action-row { grid-template-columns:repeat(4,44px); }
-    body #help-modal .settings-modal-heading { font-size:16px; }
+    body #help-modal .settings-modal-heading { font-size:clamp(14px, 4.2vw, 16px); }
+    body #help-modal .settings-row-interactive { grid-template-columns:minmax(0,1fr); gap:8px; align-items:flex-start; }
+    body #help-modal .settings-row-interactive .settings-row-right { width:100%; justify-self:stretch; justify-content:space-between; padding-inline-start:46px; }
+    body #help-modal :is(.compliance-policy-row, .storage-card-heading),
+    body #help-modal #settings-view-byok .flex.items-center.justify-between { flex-wrap:wrap; gap:8px; }
     body #help-modal .settings-presets-pills { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
 
@@ -767,7 +776,7 @@ body #memory-manager-btn-clear:hover {
 .quality-dialog::backdrop { background: rgb(0 0 0 / 65%); }
 .quality-dialog h2, .quality-dialog h3 { font-weight: 650; margin: .5rem 0; }
 .quality-dialog dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: .35rem 1rem; margin: 1rem 0; }
-.quality-dialog dd { margin: 0; overflow-wrap: anywhere; }
+.quality-dialog dd { margin: 0; word-break: normal; overflow-wrap: break-word; }
 .quality-dialog button, .quality-dialog select { min-height: 44px; padding: .35rem .65rem; border: 1px solid GrayText; border-radius: .45rem; }
 .quality-dialog label { display: block; margin: .75rem 0; }
 .quality-dialog textarea { display: block; width: 100%; border: 1px solid GrayText; padding: .5rem; color: inherit; background: transparent; }
@@ -778,7 +787,7 @@ body #memory-manager-btn-clear:hover {
 .math-inline { max-width: 100%; }
 
 .clarification-actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
-.clarification-actions button { min-height:44px; max-width:100%; padding:8px 12px; text-align:start; overflow-wrap:anywhere; color:var(--ui-text); background:var(--core-surface); border:1px solid var(--core-border); border-radius:9px; }
+.clarification-actions button { min-height:44px; max-width:100%; padding:8px 12px; text-align:start; word-break:normal; overflow-wrap:break-word; color:var(--ui-text); background:var(--core-surface); border:1px solid var(--core-border); border-radius:9px; }
 .clarification-actions button:not(:disabled):hover { background:var(--core-raised); }
 .clarification-actions button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
 .clarification-actions button:disabled { opacity:.6; }
