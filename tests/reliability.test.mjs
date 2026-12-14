@@ -338,7 +338,7 @@ test('Configured Gemini-first chat uses everyday Flash, reserves Groq fallback, 
             globalThis.fetch = async (input, init) => { calls.push({ url: String(input), body: JSON.parse(init.body) }); return Response.json({}, { status: 503 }); };
             const run = selected => streaming ? chat.streamModelWithFallback('Actor Example Person', {}, () => {}, selected, undefined, keys) : chat.runModelWithFallback('Actor Example Person', {}, selected, undefined, keys);
             const automatic = await run(null);
-            assert.equal(calls.length, 3); assert.match(calls[0].url, /models\/gemini-3\.5-flash-lite:/); assert.match(calls[1].url, /models\/gemini-3\.6-flash:/); assert.match(calls[2].url, /groq\.com/);
+            assert.equal(calls.length, 3); assert.match(calls[0].url, /models\/gemini-3\.6-flash:/); assert.match(calls[1].url, /models\/gemini-3\.5-flash-lite:/); assert.match(calls[2].url, /groq\.com/);
             assert.equal(automatic.payload.upstreamAttempts[0].provider, 'gemini');
             assert.equal(automatic.payload.upstreamAttempts[0].status, 503);
             assert.equal(calls[0].body.tools, undefined, 'Automatic chat does not enable billed Google Search tools');
@@ -346,6 +346,7 @@ test('Configured Gemini-first chat uses everyday Flash, reserves Groq fallback, 
             assert.equal(calls.length, 2); assert.match(calls[0].url, /groq\.com/);
         }
         assert.equal(chat.getPreferredGeminiCandidates('', null, { tier: 'deep' })[0], 'gemini-4-hydrogen');
+        assert.equal(chat.getPreferredGeminiCandidates('', null, { tier: 'standard' })[0], 'gemini-3.6-flash');
         for (const tier of ['instant', 'standard']) assert.equal(chat.getPreferredGeminiCandidates('', null, { tier, preferSpeed: true })[0], 'gemini-3.5-flash-lite');
         assert.equal(chat.getPreferredGeminiCandidates('', 'gemini-2.5-flash')[0], 'gemini-2.5-flash');
         const groqFallback = chat.getPreferredGroqCandidates('gemini-4-hydrogen', { userSelectedModel: 'gemini-4-hydrogen' });

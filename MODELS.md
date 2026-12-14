@@ -6,7 +6,7 @@ This document details all AI models, inference providers, routing hierarchies, f
 
 ## 1. Primary Model Routing & Provider Hierarchy
 
-Automatic keeps Groq and Google eligible. Simple text can use Groq GPT-OSS 20B. Standard Google turns start with Gemini 3.5 Flash-Lite. Deep Google turns start with Gemini 4 Hydrogen and can fall back to 3.8 Flash. Vision uses current multimodal Gemini models or Groq Qwen. Web research retrieves public passages before a structured answer is accepted.
+Automatic keeps Groq and Google eligible. Simple text can use Groq GPT-OSS 20B. Fast/instant and router turns start with Gemini 3.5 Flash-Lite. Standard Google turns start with Gemini 3.6 Flash. Deep Google turns start with Gemini 4 Hydrogen and can fall back to 3.8 Flash. Vision uses current multimodal Gemini models or Groq Qwen. Web research retrieves public passages before a structured answer is accepted.
 
 ## 2. Model inventory and comparison
 
@@ -15,8 +15,8 @@ Automatic keeps Groq and Google eligible. Simple text can use Groq GPT-OSS 20B. 
 | Groq GPT-OSS 20B | `openai/gpt-oss-20b` | 131,072 | 65,536 | Fast text and routing |
 | Groq GPT-OSS 120B | `openai/gpt-oss-120b` | 131,072 | 65,536 | Complex text, coding and first research synthesis attempt |
 | Groq Qwen 3.8 27B | `qwen/qwen3.8-27b` | 131,072 | 16,384 | Vision and alternate reasoning |
-| Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | 1,048,576 | 65,536 | Everyday Google chat, fast OCR and research fallback |
-| Gemini 3.6 Flash | `gemini-3.6-flash` | 1,048,576 | 65,536 | Standard reasoning and multimodal fallback |
+| Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | 1,048,576 | 65,536 | Fast/instant Google turns, router, fast OCR and research planner/fallback |
+| Gemini 3.6 Flash | `gemini-3.6-flash` | 1,048,576 | 65,536 | Primary standard Google chat, standard research synthesis and multimodal fallback |
 | Gemini 3.8 Flash | `gemini-3.8-flash` | 1,048,576 | 65,536 | Coding, longer reasoning and vision fallback |
 | Gemini 4 Hydrogen | `gemini-4-hydrogen` | 1,048,576 shared | 65,536 | Deep reasoning and complex vision |
 | Gemma 4 31B | `gemma-4-31b-it` | 262,144 | 32,768 | Selectable Google text model |
@@ -64,7 +64,7 @@ For a custom model, set the known context and completion limits in `JARVIS_TOKEN
 ## 3. Real-Time Web RAG, Chronological Ranking & Research Synthesis
 
 1. **Research Synthesis Priority (`api/_lib/research-model.js`)**:
-   - Automatic research synthesis starts with GPT-OSS 120B. Eligible Groq fallbacks include Qwen 3.8 27B and GPT-OSS 20B. The Google pool starts with Flash-Lite, then tries 3.6 or 3.8 Flash as availability permits. Named Google choices put that provider first.
+   - Automatic research synthesis starts with GPT-OSS 120B. Eligible Groq fallbacks include Qwen 3.8 27B and GPT-OSS 20B. The Google pool starts with Gemini 3.6 Flash for standard research synthesis (keeping 3.5 Flash-Lite for fast/instant planning) and falls back across 3.5 Flash-Lite and 3.8 Flash. Named Google choices put that provider first.
 2. **Chronological Date Inference & Decay (`api/_lib/hybrid-reranker.js`, `api/_lib/research-evidence.js`, `api/search.js`)**:
    - Partial dates (`Month DD`) infer explicit years present in URLs/titles/snippets instead of defaulting to the current year, preventing 2014/legacy pages from masquerading as fresh updates.
    - Exponential recency decay (`exp(-ageDays / 45)`) and staleness penalties (`>365d` / `>540d`) ensure current reporting outranks stale archives.

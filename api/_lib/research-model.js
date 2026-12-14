@@ -36,12 +36,14 @@ export function researchModelProviders(options = {}) {
     const allowedGroq = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
     const allowedGemini = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-pro'];
 
+    const isFastResearch = options?.complexity === 'instant' || options?.preferSpeed === true || options?.stage === 'plan';
+    const defaultGeminiOrder = isFastResearch
+        ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']
+        : ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
     const geminiModels = gemini
         ? [...new Set([
             allowedGemini.includes(selected) ? selected : '',
-            'gemini-3.5-flash-lite',
-            'gemini-3.6-flash',
-            'gemini-3.8-flash',
+            ...defaultGeminiOrder,
             configuredGemini.startsWith('gemini-') && allowedGemini.includes(configuredGemini) ? configuredGemini : '',
             'gemini-4-hydrogen'
         ].filter(Boolean))]
@@ -116,7 +118,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
     const allowance = Math.min(maxAttempts, Math.max(0, ledger.maxCalls - ledger.calls - reserveAttempts));
     if (!allowance || signal?.aborted) return null;
     const deadline = Date.now() + Math.max(1, timeoutMs);
-    const initialProviders = researchModelProviders(options);
+    const initialProviders = researchModelProviders({ ...options, stage });
     if (!initialProviders.length) {
         ledger.attempts.push({ stage, outcome: 'no_available_credentials', durationMs: 0 });
         return null;
@@ -128,7 +130,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         const available = deadline - Date.now();
         if (available <= 0) break;
         const avoidSet = new Set(Array.isArray(options.avoidModels) ? options.avoidModels : []);
-        const rawCandidates = researchModelProviders({ ...options, excludeModels: tried }).filter(p => !tried.has(`${p.name}:${p.model}:${p.key}`));
+        const rawCandidates = researchModelProviders({ ...options, stage, excludeModels: tried }).filter(p => !tried.has(`${p.name}:${p.model}:${p.key}`));
         const preferredPool = avoidSet.size ? rawCandidates.filter(p => !avoidSet.has(`${p.name}:${p.model}`)) : rawCandidates;
         const candidates = preferredPool.length ? preferredPool : rawCandidates;
         if (!candidates.length) break;

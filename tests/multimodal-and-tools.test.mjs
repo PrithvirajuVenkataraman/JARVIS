@@ -3036,6 +3036,8 @@ const geminiInstant = chatTest.getPreferredGeminiCandidates('', null, { tier: 'i
 assert.equal(geminiInstant[0], 'gemini-3.5-flash-lite', 'Automatic instant tier must prioritize Gemini 3.5 Flash-Lite');
 assert.equal(chatTest.getPreferredGeminiCandidates('', null, { tier: 'deep' })[0], 'gemini-4-hydrogen', 'Deep thinking tier must prioritize Gemini 4 Hydrogen');
 assert.deepEqual(geminiInstant.slice(0, 3), ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']);
+const geminiStandard = chatTest.getPreferredGeminiCandidates('', null, { tier: 'standard' });
+assert.deepEqual(geminiStandard.slice(0, 3), ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash']);
 assert.ok(geminiInstant.includes('gemma-4-26b-a4b-it'));
 console.log('  [PASS] 1.2 Automatic Gemini uses Flash-Lite before the larger models');
 

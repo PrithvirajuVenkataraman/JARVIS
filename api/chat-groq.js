@@ -649,7 +649,7 @@ async function getInstantFactHelper() {
         return [...new Set([userSelected, configured, 'qwen/qwen3.8-27b'].filter(Boolean))];
     }
 
-    function getPreferredGeminiCandidates(configuredModel = '', userSelectedModel = null, { tier = 'standard' } = {}) {
+    function getPreferredGeminiCandidates(configuredModel = '', userSelectedModel = null, { tier = 'standard', preferSpeed = false } = {}) {
         const configured = String(configuredModel || '').trim();
         const userSelected = String(userSelectedModel || '').trim();
         let mappedGemini = '';
@@ -664,7 +664,9 @@ async function getInstantFactHelper() {
         }
         const tierFallbacks = tier === 'deep'
             ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', ...GEMMA_CHAT_MODELS]
-            : ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', ...GEMMA_CHAT_MODELS];
+            : (tier === 'instant' || preferSpeed)
+                ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', ...GEMMA_CHAT_MODELS]
+                : ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', ...GEMMA_CHAT_MODELS];
         const geminiList = !userSelected || userSelected === 'auto'
             ? answerInferenceMode() === 'native'
                 ? [configured, ...tierFallbacks]
@@ -2051,7 +2053,7 @@ async function handler(req, res) {
         }, selectedModel || null, undefined, {
             systemPrompt: system,
             structuredMessages: [{ role: 'system', content: system }, { role: 'user', content: currentTurn }],
-            webMode: 'off', tier: 'standard', intent: 'chat', minimalThinking: true,
+            webMode: 'off', tier: 'standard', preferSpeed: false, intent: 'chat', minimalThinking: true,
             userMessage: work.question, effectiveMessage: work.question,
             response_format: true, workAttributionFormat: true, customGroqKey, customGeminiKey
         });
@@ -3479,7 +3481,7 @@ async function handler(req, res) {
             const visionLane = hasImages ? (options?.visionLane || queryComplexity.visionLane || classifyVisionLane(routingQuery, true)) : 'none';
             const rawGeminiCandidates = hasImages
                 ? getPreferredGeminiVisionCandidates(geminiConfiguredModel, userSelectedModel, { visionLane })
-                : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { tier: routingTier });
+                : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { tier: routingTier, preferSpeed: speedPreferred });
             const availableGemini = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
             const geminiCandidates = hasImages ? availableGemini : orderQualityCandidates(availableGemini, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel);
 
@@ -3827,7 +3829,7 @@ async function handler(req, res) {
             const visionLane = hasImages ? (options?.visionLane || queryComplexity.visionLane || classifyVisionLane(routingQuery, true)) : 'none';
             const rawGeminiCandidates = hasImages
                 ? getPreferredGeminiVisionCandidates(geminiConfiguredModel, userSelectedModel, { visionLane })
-                : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { tier: routingTier });
+                : getPreferredGeminiCandidates(geminiConfiguredModel, userSelectedModel, { tier: routingTier, preferSpeed: speedPreferred });
             const availableGemini = filterAvailableModelCandidates('gemini', rawGeminiCandidates);
             const geminiCandidates = (hasImages ? availableGemini : orderQualityCandidates(availableGemini, options.routeDecision?.qualityHint, options.routeDecision?.qualityContext, userSelectedModel))
                 .filter(model => !options.continuationOf || model === options.continuationOf.model);
