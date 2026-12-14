@@ -2163,7 +2163,7 @@ async function handler(req, res) {
 
     function supportsGeminiThinking(modelName = '') {
         const m = String(modelName || '').toLowerCase();
-        return m.includes('thinking') || m.includes('2.5-pro') || m.includes('3.7') || m.includes('3.8') || m.includes('4-hydrogen') || m.includes('gemini-4');
+        return m.includes('thinking') || m.includes('2.5-pro') || m.includes('3.6') || m.includes('3.7') || m.includes('3.8') || m.includes('4-hydrogen') || m.includes('gemini-4');
     }
 
     function isExplicitReasoningIntent(intent = '', message = '') {
@@ -4072,8 +4072,10 @@ async function handler(req, res) {
             };
             if (supportsGroqReasoningFormat(model)) {
                 groqPayload.reasoning_format = suppressThoughts ? 'hidden' : 'parsed';
-            } else if (/^openai\/gpt-oss/i.test(model) && suppressThoughts) {
-                groqPayload.reasoning_effort = 'low';
+            } else if (/^openai\/gpt-oss/i.test(model)) {
+                groqPayload.include_reasoning = !suppressThoughts;
+                if (suppressThoughts) groqPayload.reasoning_effort = 'low';
+                
             }
             const groqSystemText = Array.isArray(messages) ? (messages.find(m => m.role === 'system')?.content || '') : '';
             if (groqSystemText) noteCacheMetadata(computePrefixCacheFingerprint({ provider: 'groq', model, systemText: groqSystemText }));

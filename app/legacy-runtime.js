@@ -4810,7 +4810,7 @@ async function streamChatCompletion(payload, options = {}) {
             updateStreamingAssistantMessage(ensureStreamMessage(), accumulated, {
                 userMessage, streaming: true, canonical: true,
                 thought: accumulatedThought || undefined,
-                modelUsed: streamMeta.modelUsed || streamMeta.model || '', provider: streamMeta.provider || ''
+                modelUsed: streamMeta.modelUsed || streamMeta.model || '', provider: streamMeta.provider || '', minimalThinking: streamMinimalThinking, forceReasoning: streamForceReasoning
             });
             return;
         }
@@ -5124,7 +5124,13 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
     let requestSettled = false;
     let data = null;
     let requestPayload = null;
-    const minimalThinking = requestOptions?.minimalThinking === true || shouldUseMinimalThinking(normalizedUserMessage, requestOptions?.intent || '');
+    const isDeepReasoningRequested = (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ||
+        requestOptions?.forceReasoning === true ||
+        requestOptions?.intent === 'deep_reasoning' ||
+        requestOptions?.tier === 'deep';
+    const minimalThinking = isDeepReasoningRequested
+        ? false
+        : (requestOptions?.minimalThinking === true || shouldUseMinimalThinking(normalizedUserMessage, requestOptions?.intent || ''));
     if (!hadExistingThinkingIndicator && !minimalThinking) {
         showThinkingIndicator('Thinking...');
         autoIndicatorShown = true;
@@ -11400,7 +11406,7 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
 
             if (isThinkingStream || thinkingCard) {
                 const isStopped = meta?.stopped === true;
-                const isFinished = isStopped || !meta?.streaming || Boolean(cleanAnswer && cleanAnswer.length > 0);
+                const isFinished = isStopped || !meta?.streaming;
                 const elapsed = meta?.latency 
                     ? (meta.latency / 1000).toFixed(1) 
                     : (row.__thinkingStartedAt ? ((performance.now() - row.__thinkingStartedAt) / 1000).toFixed(1) : '1.8');
@@ -22476,6 +22482,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
     }
 
     const isWebForced = Boolean(options?.isWebForced ?? (typeof getWebSearchMode === 'function' ? getWebSearchMode() === 'force' : _composerWebMode === 'force'));
+    const isDeepReasoning = Boolean(options?.forceReasoning ?? (typeof isDeepReasoningActive === 'function' ? isDeepReasoningActive() : false));
     const shouldBypassSearchCache = Boolean(options?.skipCache || options?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress));
     return new Promise((resolve) => {
         let pendingFallbackPromise = null;
@@ -22493,7 +22500,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     query: researchQuery,
                     context: researchContext,
                     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-                    maxResults: 8,
+                    maxResults: 8, forceReasoning: isDeepReasoning,
                     selectedModel: model && model !== 'auto' ? model : undefined,
                     userLocation: globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined,
                     skipCache: shouldBypassSearchCache,
@@ -22506,7 +22513,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 const isDeepSearch = Boolean(controller.isDeepResearch);
                 return fetchLiveSearchJson(fetchQuery || query, {
                     signal,
-                    maxResults: 8,
+                    maxResults: 8, forceReasoning: isDeepReasoning,
                     answer: false,
                     mode: 'rag',
                     deepResearch: isDeepSearch,
@@ -22524,7 +22531,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
             streamSynthesisFn: async ({ prompt, sources, signal, timeoutMs, onToken, context: synthesisContext }) => {
                 const currentModel = typeof getSelectedModel === 'function' ? getSelectedModel() : 'auto';
                 const selectedModel = currentModel && currentModel !== 'auto' ? currentModel : undefined;
-                return streamChatCompletion({
+                const streamResult = await streamChatCompletion({
                     message: userDisplayQuery,
                     context: Array.isArray(synthesisContext) && synthesisContext.length > 0
                         ? synthesisContext
@@ -22540,7 +22547,10 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     selectedModel,
                     sources: sources || [],
                     ragText: prompt,
-                    intent: isWebForced ? 'deep_reasoning' : 'chat',
+                    intent: (isDeepReasoning || isWebForced) ? 'deep_reasoning' : 'chat',
+                    tier: isDeepReasoning ? 'deep' : undefined,
+                    forceReasoning: isDeepReasoning,
+                    minimalThinking: isDeepReasoning ? false : undefined,
                     voiceMode: Boolean(activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled),
                     webMode: isWebForced ? 'force' : 'auto',
                     isWebForced,
@@ -22553,6 +22563,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     onToken,
                     preserveMessageOnAbort: true
                 });
+                if (streamResult?.thought) controller._streamedThought = String(streamResult.thought).trim();
+                return streamResult;
             },
             uiCallbacks: {
                 onStateTransition: ({ state, meta }) => {
@@ -22671,6 +22683,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                                 hybridLiveGrounded: true,
                                 webMode: 'force', skipCache: Boolean(options?.skipCache || options?.isRetry), forceLive: Boolean(options?.skipCache || options?.isRetry), isRetry: Boolean(options?.isRetry),
                                 assistantMessageId,
+                                forceReasoning: isDeepReasoning,
                                 preserveMessageOnAbort: true,
                                 displayUserMessage: effectiveRawUserText || effectiveCleanText,
                                 intent: 'hybrid_grounded'
@@ -22716,7 +22729,10 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         }
                     }
 
+                    const preservedThought = controller._streamedThought || (typeof getAssistantMessageMeta === 'function' ? getAssistantMessageMeta(assistantMessageId)?.thought : '') || '';
                     updateStreamingAssistantMessage(assistantMessageId, content, {
+                        ...(preservedThought ? { thought: preservedThought } : {}),
+                        forceReasoning: isDeepReasoning || isWebForced,
                         turnId: controller.turnId,
                         streaming: false,
                         sources: sources || [],
@@ -22730,7 +22746,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         isFallback: !isVerified
                     });
                     renderLiveResearchAnswerStatus(row, answerStatus);
-                    recordActiveChatMessage('assistant', content, controller.turnId, { answerStatus, verified: isVerified, sources });
+                    recordActiveChatMessage('assistant', content, controller.turnId, { ...(preservedThought ? { thought: preservedThought } : {}), answerStatus, verified: isVerified, sources });
 
                     // Live web search follow-up questions section completely removed per user request
 
@@ -22865,7 +22881,7 @@ async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) 
         sources,
         ragText,
         hybridLiveGrounded: true,
-        liveSourcesEmpty: sources.length === 0,
+        liveSourcesEmpty: sources.length === 0, forceReasoning: typeof isDeepReasoningActive === 'function' ? isDeepReasoningActive() : Boolean(options?.forceReasoning), tier: (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ? 'deep' : undefined,
         webMode: 'force', skipCache: Boolean(options?.skipCache || options?.isRetry), forceLive: Boolean(options?.skipCache || options?.isRetry), isRetry: Boolean(options?.isRetry),
         displayUserMessage: rawUserText || query,
         intent: 'hybrid_grounded'
@@ -23890,7 +23906,7 @@ function detectInputLanguageHint(text) {
                 return;
             }
 
-            if (answerPath === 'default_model' && isUniversalExplainerRequest(cleanText)) {
+            if (answerPath === 'default_model' && !(typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) && isUniversalExplainerRequest(cleanText)) {
                 logRoutingDebug('processCommand -> explainer', cleanText, {
                     selectedHandler: 'handleUniversalExplainerQuery',
                     answerPath,
@@ -26868,7 +26884,7 @@ function buildFrontendRouteContext(text, options = {}) {
     const entityIntent = (isWebOff || (isMcq && !isExplicitWeb)) ? { isLiveRequired: false } : extractUniversalEntityIntent(value, liveIntent);
     const risk = getRiskTierForQuery(value, liveIntent, entityIntent);
     return {
-        webMode,
+        webMode, forceReasoning: Boolean(options?.forceReasoning ?? (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive())),
         turnSource: options?.turnSource || options?.source || activeResponseRenderContext?.source || '',
         liveIntent,
         entityIntent,
@@ -26894,7 +26910,7 @@ function decideFrontendRoute(text, context = {}) {
     if (globalThis.JarvisFrontendRouting?.decideFrontendRoute) {
         return globalThis.JarvisFrontendRouting.decideFrontendRoute(text, routeContext);
     }
-    const speakResponse = false;
+    const speakResponse = false; if (routeContext.forceReasoning === true) { return routeContext.requiresSources || routeContext.liveRetrieval || routeContext.placeGrounded ? { route: 'live_required', reason: 'deep_reasoning_with_sources', risk: routeContext.risk || 'medium_risk', requiresSources: true, minimalThinking: false, speakResponse, sourcePolicy: 'required' } : { route: 'chat_direct', reason: 'deep_reasoning_requested', risk: routeContext.risk || 'low_risk', requiresSources: false, minimalThinking: false, speakResponse, sourcePolicy: 'none' }; }
     if (routeContext.webMode === 'off') {
         if (isFastSimpleQuery(text)) {
             return { route: 'fast_simple', reason: 'web_off_stable_fact', risk: 'low_risk', requiresSources: false, minimalThinking: true, speakResponse, sourcePolicy: 'none' };

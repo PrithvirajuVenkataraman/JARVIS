@@ -1681,3 +1681,65 @@ test('Location grounding: normalizes device coordinates, rewrites near-me querie
         }
     }
 });
+
+test('Think mode (forceReasoning) prevents frontend fast_simple downgrade and sets Groq gpt-oss include_reasoning cleanly', async () => {
+    const { decideFrontendRoute, shouldUseMinimalThinking } = await import('../app/frontend-routing.js');
+    const routeOff = decideFrontendRoute('Explain photosynthesis.', { webMode: 'auto', forceReasoning: false });
+    assert.equal(routeOff.route, 'fast_simple');
+    const routeOn = decideFrontendRoute('Explain photosynthesis.', { webMode: 'auto', forceReasoning: true });
+    assert.equal(routeOn.route, 'chat_direct');
+    assert.equal(routeOn.minimalThinking, false);
+    assert.equal(shouldUseMinimalThinking('Explain photosynthesis.', 'deep_reasoning', { forceReasoning: true }), false);
+
+    const { default: chatHandler, __test: chatApi } = await import('../api/chat-groq.js');
+    const { resetTokenBudgetState } = await import('../api/_lib/token-budget.js');
+    chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+    const originalFetch = globalThis.fetch;
+    const saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER };
+    process.env.GROQ_API_KEY = 'test-groq-key';
+    delete process.env.GEMINI_API_KEY;
+    process.env.JARVIS_CHAT_PROVIDER_ORDER = 'groq';
+    let capturedGroqBody = null;
+    try {
+        globalThis.fetch = async (input, init = {}) => {
+            if (String(input).includes('api.groq.com')) {
+                capturedGroqBody = JSON.parse(String(init.body || '{}'));
+                return new Response(
+                    'data: {"choices":[{"delta":{"reasoning":"Step A: analyze chloroplasts."}}]}\n\n' +
+                    'data: {"choices":[{"delta":{"content":"Photosynthesis converts sunlight."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+                    { headers: { 'content-type': 'text/event-stream' } }
+                );
+            }
+            return Response.json({}, { status: 404 });
+        };
+        const req = Object.assign(new EventEmitter(), {
+            method: 'POST',
+            headers: { host: 'localhost', 'content-type': 'application/json' },
+            socket: { remoteAddress: '127.0.0.99' },
+            body: { useLlmRouter: false, message: 'Explain photosynthesis.', stream: true, webMode: 'off', forceReasoning: true, preferences: { selectedModel: 'openai/gpt-oss-120b' } }
+        });
+        const chunks = [];
+        const res = {
+            statusCode: 200,
+            headers: {},
+            setHeader(k, v) { this.headers[k.toLowerCase()] = v; },
+            status(c) { this.statusCode = c; return this; },
+            write(c) { chunks.push(String(c)); },
+            end(c) { if (c) chunks.push(String(c)); this.writableEnded = true; },
+            json(p) { this.data = p; this.writableEnded = true; return this; }
+        };
+        await chatHandler(req, res);
+        assert.equal(res.statusCode, 200);
+        assert.equal(capturedGroqBody?.include_reasoning, true);
+        const sse = chunks.join('');
+        assert.match(sse, /event: thinking[\s\S]*Step A: analyze chloroplasts\./);
+        assert.match(sse, /event: delta[\s\S]*Photosynthesis converts sunlight\./);
+    } finally {
+        chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+        globalThis.fetch = originalFetch;
+        for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    }
+});

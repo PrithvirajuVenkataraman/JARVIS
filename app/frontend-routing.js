@@ -1320,7 +1320,8 @@ export function decideFrontendRoute(text, context = {}) {
     }
 
     const threadKey = context.contextResolution?.activeThread?.entity || context.contextResolution?.activeThread?.topic || context.activeThread?.entity || context.activeThread?.topic || '';
-    const cacheKey = `${raw.toLowerCase()}::${context.webMode || ''}::${Boolean(context.placeGrounded)}::${Boolean(context.safetySensitive)}::${turnSource}::${threadKey}`;
+    const isForceReasoning = context.forceReasoning === true;
+    const cacheKey = `${raw.toLowerCase()}::${context.webMode || ''}::${Boolean(context.placeGrounded)}::${Boolean(context.safetySensitive)}::${isForceReasoning}::${turnSource}::${threadKey}`;
     const cached = FRONTEND_ROUTE_CACHE.get(cacheKey);
     if (cached) return cached;
 
@@ -1437,7 +1438,7 @@ export function decideFrontendRoute(text, context = {}) {
         }
     }
 
-    if (isTransformFastQuery(raw) || isStudyCommand(raw)) {
+    if (!isForceReasoning && (isTransformFastQuery(raw) || isStudyCommand(raw))) {
 
         const res = {
             ...base,
@@ -1465,7 +1466,7 @@ export function decideFrontendRoute(text, context = {}) {
         return res;
     }
 
-    if (isCasualConversationQuery(raw)) {
+    if (!isForceReasoning && isCasualConversationQuery(raw)) {
         const res = {
             ...base,
             route: 'fast_simple',
@@ -1480,7 +1481,7 @@ export function decideFrontendRoute(text, context = {}) {
     }
 
     const isFollowUp = Boolean(context?.isFollowUp || context?.contextResolution?.isFollowUp || (context?.activeThread?.lastAssistantText && raw.length < 120));
-    const isComplex = isComplexTechnicalQuery(raw);
+    const isComplex = isForceReasoning || isComplexTechnicalQuery(raw);
 
     if (isWebOff) {
         if (!isComplex && !isFollowUp && (isStableGeographyOrGeneralFactQuery(raw) || isSimpleStableQuestion(raw, { ...context, webMode: 'off' }))) {
@@ -1499,7 +1500,7 @@ export function decideFrontendRoute(text, context = {}) {
         const res = {
             ...base,
             route: 'chat_direct',
-            reason: 'web_off_direct_chat',
+            reason: isForceReasoning ? 'deep_reasoning_requested' : 'web_off_direct_chat',
             requiresSources: false,
             sourcePolicy: 'none'
         };
@@ -1507,7 +1508,7 @@ export function decideFrontendRoute(text, context = {}) {
         return res;
     }
 
-    if (context.ambiguousContext) {
+    if (!isForceReasoning && context.ambiguousContext) {
         return {
             ...base,
             route: 'clarify',
@@ -1520,7 +1521,7 @@ export function decideFrontendRoute(text, context = {}) {
         const res = {
             ...base,
             route: 'chat_direct',
-            reason: isFollowUp ? 'conversational_follow_up' : 'complex_technical_query',
+            reason: isForceReasoning ? 'deep_reasoning_requested' : (isFollowUp ? 'conversational_follow_up' : 'complex_technical_query'),
             risk: 'low_risk',
             minimalThinking: false,
             requiresSources: false,
@@ -1572,6 +1573,7 @@ export function decideFrontendRoute(text, context = {}) {
 
 export function shouldUseMinimalThinking(text, intent = '', context = {}) {
     const normalizedIntent = String(intent || '');
+    if (context?.forceReasoning === true || normalizedIntent === 'deep_reasoning') return false;
     return isFastSimpleQuery(text, context) ||
         ['fast_simple', 'casual_conversation', 'fast_explainer'].includes(normalizedIntent);
 }

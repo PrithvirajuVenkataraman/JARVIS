@@ -957,3 +957,59 @@ test('explicit Today query auto-triggers live web search even when Web Search pi
     await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 5000 });
     await expect(page.locator('.assistant-message-text').first()).toContainText('Top updates today');
 });
+
+
+test('Think mode streams Chain of Thought card for explainer queries and keeps it expanded until stream finishes', async ({ page }) => {
+    await page.evaluate(() => {
+        window.__capturedChatRequests = [];
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input?.url || '');
+            if (url.endsWith('/api/chat-groq') && String(init?.method || 'GET').toUpperCase() === 'POST') {
+                const body = JSON.parse(init?.body || '{}');
+                window.__capturedChatRequests.push(body);
+                const enc = new TextEncoder();
+                const stream = new ReadableStream({
+                    async start(controller) {
+                        const sendEvent = (event, data) => {
+                            controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+                        };
+                        sendEvent('meta', { provider: 'gemini', modelUsed: 'gemini-3.6-flash', forceReasoning: Boolean(body.forceReasoning) });
+                        sendEvent('thinking', { text: '1. Recall light-dependent reactions and Calvin cycle.' });
+                        sendEvent('delta', { text: 'Photosynthesis converts light energy ' });
+                        await new Promise(r => setTimeout(r, 650));
+                        sendEvent('delta', { text: 'into chemical energy stored in glucose.' });
+                        sendEvent('done', {
+                            response: 'Photosynthesis converts light energy into chemical energy stored in glucose.',
+                            provider: 'gemini',
+                            modelUsed: 'gemini-3.6-flash'
+                        });
+                        controller.close();
+                    }
+                });
+                return new Response(stream, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' }
+                });
+            }
+            return origFetch(input, init);
+        };
+    });
+
+    await page.getByRole('button', { name: 'Deep Reasoning (Think)' }).click();
+    await page.locator('#text-input').fill('Explain photosynthesis.');
+    await page.locator('#text-input').press('Enter');
+
+    const thinkingCard = page.locator('.thinking-process-card').first();
+    await expect(thinkingCard).toBeVisible();
+    await expect(thinkingCard).toHaveClass(/is-active/);
+    await expect(thinkingCard).toHaveClass(/is-expanded/);
+    await expect(thinkingCard.locator('.thinking-raw-content')).toContainText('1. Recall light-dependent reactions and Calvin cycle.');
+
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect(thinkingCard).toHaveClass(/is-finished/);
+    const reqBody = await page.evaluate(() => window.__capturedChatRequests.find(r => r.intent !== 'chat_title'));
+    expect(reqBody?.forceReasoning).toBe(true);
+    expect(reqBody?.minimalThinking).toBe(false);
+    expect(reqBody?.stream).toBe(true);
+});
