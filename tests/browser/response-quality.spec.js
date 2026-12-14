@@ -312,6 +312,7 @@ test('Edit message moves focus before hiding the dialog and persists the revised
 
 test('a chat 503 displays an honest failure, skips web fallback when off, and allows retry', async ({ page }) => {
     let attempts = 0, searches = 0;
+    await page.evaluate(() => window.setWebSearchMode('off'));
     await page.route('**/api/search', route => { searches++; return route.fulfill({ status: 503 }); });
     await page.route('**/api/chat-groq', route => {
         if (route.request().postDataJSON()?.intent === 'chat_title') return route.fulfill({ json: { response: 'History' } });

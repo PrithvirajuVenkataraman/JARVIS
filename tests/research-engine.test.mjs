@@ -1187,6 +1187,8 @@ test('search stays enabled after canonical completion and persists through stora
     ctx.restoreChatSession('chat_a');
     assert.equal(ctx.getWebSearchMode(), 'force');
     ctx.cycleWebSearchMode();
+    assert.equal(ctx.chatSessions[0].webSearchMode, 'auto');
+    ctx.setWebSearchMode('off');
     assert.equal(ctx.chatSessions[0].webSearchMode, 'off');
 });
 
@@ -1198,7 +1200,7 @@ test('an empty conversation draft retains its mode across reload', () => {
     assert.equal(ctx.loadActiveEmptyChatDraft().webSearchMode, 'force');
 });
 
-test('new conversations cancel remote research, clear context and start with search off', async () => {
+test('new conversations cancel remote research, clear context and start with smart auto search', async () => {
     let aborted = false;
     const { ctx } = uiHarness({ stream: ({ signal }) => new Promise(resolve => signal.addEventListener('abort', () => { aborted = true; resolve({ content: 'late' }); }, { once: true })) });
     ctx.setWebSearchMode('force');
@@ -1206,8 +1208,8 @@ test('new conversations cancel remote research, clear context and start with sea
     const fresh = ctx.startNewChatSession({ forceNew: true });
     assert.equal(aborted, true);
     assert.equal(await pending, false, 'The outer UI promise must settle on cancellation');
-    assert.equal(fresh.webSearchMode, 'off');
-    assert.equal(ctx.getWebSearchMode(), 'off');
+    assert.equal(fresh.webSearchMode, 'auto');
+    assert.equal(ctx.getWebSearchMode(), 'auto');
     assert.equal(ctx.conversationContext.length, 0);
 });
 

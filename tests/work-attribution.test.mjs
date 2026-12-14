@@ -280,3 +280,153 @@ test('Gemini JSON mode, prose-wrapped drafts, combined quoted clues, and online 
         }
     }
 });
+
+test('Tamil Kural quote on Groq GPT-OSS 120B sets reasoning_effort low and escalates cleanly when webMode is auto', async t => {
+    installTestKeys(t);
+    resetTokenBudgetState();
+    resetIntegrationHealth();
+    let sawLowReasoningEffort = false;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+        const u = new URL(url);
+        if (u.hostname === 'api.groq.com' || u.hostname === 'generativelanguage.googleapis.com') {
+            const body = JSON.parse(init?.body || '{}');
+            const promptText = JSON.stringify(body);
+            if (u.hostname === 'api.groq.com' && body?.model === 'openai/gpt-oss-120b' && body?.reasoning_effort === 'low') {
+                sawLowReasoningEffort = true;
+            }
+            if (promptText.includes('fragment_match')) {
+                return u.hostname === 'api.groq.com'
+                    ? Response.json({ choices: [{ message: { content: '{"match":"unknown","title":"","clue":"","clues":[]}' }, finish_reason: 'stop' }] })
+                    : Response.json({ candidates: [{ content: { parts: [{ text: '{"match":"unknown","title":"","clue":"","clues":[]}' }] }, finishReason: 'STOP' }] });
+            }
+            const userText = u.hostname === 'generativelanguage.googleapis.com'
+                ? (body?.contents?.[body.contents.length - 1]?.parts?.[0]?.text || '')
+                : (body?.messages?.[body.messages.length - 1]?.content || '');
+            let reqIds = ['r1'];
+            let sourceId = 1;
+            let quote = 'Thirukkural is a classic Tamil text by Thiruvalluvar opening with Agara Mudhala Ezhuthellam Aadhi Bhagavan Mudhatre Ulagu.';
+            try {
+                const parsedPrompt = JSON.parse(userText);
+                if (Array.isArray(parsedPrompt?.requirements) && parsedPrompt.requirements.length) {
+                    reqIds = parsedPrompt.requirements.map(r => r?.id).filter(Boolean);
+                }
+                if (parsedPrompt?.sourceExcerpts) {
+                    const firstExcerpt = String(Array.isArray(parsedPrompt.sourceExcerpts) ? parsedPrompt.sourceExcerpts[0] : parsedPrompt.sourceExcerpts);
+                    const idMatch = firstExcerpt.match(/^\[(\d+)\]/);
+                    if (idMatch) sourceId = Number(idMatch[1]);
+                    const lines = firstExcerpt.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                    const excerptBody = lines.filter(l => !/^\[\d+\]|^URL:|^Evidence:|^Subject Scope:/i.test(l)).join(' ').trim();
+                    if (excerptBody) quote = excerptBody.slice(0, 400);
+                }
+            } catch {}
+            const answerPayload = userText.includes('"sourceExcerpts"')
+                ? JSON.stringify({ facts: reqIds.map((requirementId, idx) => ({ id: `f${idx + 1}`, requirementId, value: quote, quote, sourceId })), gaps: [] })
+                : 'Thirukkural by Thiruvalluvar.';
+            return u.hostname === 'api.groq.com'
+                ? Response.json({ choices: [{ message: { content: answerPayload }, finish_reason: 'stop' }] })
+                : Response.json({ candidates: [{ content: { parts: [{ text: answerPayload }] }, finishReason: 'STOP' }] });
+        }
+        if (u.hostname === 'lite.duckduckgo.com' || u.hostname === 'html.duckduckgo.com') {
+            return new Response(
+                '<a class="result-link" href="https://en.wikipedia.org/wiki/Tirukkural">Tirukkural - Wikipedia</a>' +
+                '<td class="result-snippet">Tirukkural (Thirukkural / திருக்குறள்) by Thiruvalluvar opens with அகர முதல எழுத்தெல்லாம் ஆதி பகவன் முதற்றே உலகு.</td>',
+                { headers: { 'content-type': 'text/html' } }
+            );
+        }
+        if (u.hostname === 'en.wikipedia.org') {
+            if (u.pathname.includes('api/rest_v1/page/summary')) {
+                return Response.json({
+                    title: 'Tirukkural',
+                    extract: 'Thirukkural (Tirukkural) is a classic Tamil sangam work by Thiruvalluvar beginning with அகர முதல எழுத்தெல்லாம் ஆதி பகவன் முதற்றே உலகு.',
+                    content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Tirukkural' } }
+                });
+            }
+            return new Response('<html><head><title>Tirukkural - Wikipedia</title></head><body><article><p>Thirukkural (Tirukkural) is a classic Tamil text authored by Thiruvalluvar opening with அகர முதல எழுத்தெல்லாம் ஆதி பகவன் முதற்றே உலகு.</p></article></body></html>', { headers: { 'content-type': 'text/html' } });
+        }
+        return new Response('', { status: 200, headers: { 'content-type': 'text/plain' } });
+    });
+
+    const response = mockResponse();
+    try {
+        await chat(mockRequest({
+            message: '“அகர முதல” மற்றும் “ஆதி பகவன்” என்ற வரிகள் எந்த நூலில் வருகின்றன?',
+            stream: true,
+            preferences: { webMode: 'auto', selectedModel: 'openai/gpt-oss-120b' }
+        }), response);
+        assert.equal(response.statusCode, 200);
+        assert.equal(sawLowReasoningEffort, true);
+        const done = frames(response).find(e => e.event === 'done');
+        assert.match(done?.response || '', /Thirukkural|Tirukkural|Thiruvalluvar/i);
+    } finally {
+        t.mock.restoreAll();
+    }
+});
+
+test('streaming direct chat tries LLM first and auto-triggers web search when LLM says information is insufficient', async t => {
+    installTestKeys(t);
+    for (const scenario of [
+        { query: 'What is the capital city of France?', llmReply: 'Paris is the capital of France.', expectSearch: false, expectText: /Paris/i },
+        { query: 'Explain the core mechanism of the fictional-sounding Deep Archive Protocol.', llmReply: 'I am not sure and do not have enough information to verify that protocol.', expectSearch: true, expectText: /Elena Vance/i }
+    ]) {
+        resetTokenBudgetState();
+        resetIntegrationHealth();
+        let searchCalls = 0;
+        t.mock.method(globalThis, 'fetch', async (url, init) => {
+            const u = new URL(url);
+            if (u.hostname === 'generativelanguage.googleapis.com' || u.hostname === 'api.groq.com') {
+                const body = JSON.parse(init?.body || '{}');
+                const userText = u.hostname === 'generativelanguage.googleapis.com'
+                    ? (body?.contents?.[body.contents.length - 1]?.parts?.[0]?.text || '')
+                    : (body?.messages?.[body.messages.length - 1]?.content || '');
+                if (userText.includes('"sourceExcerpts"')) {
+                    const parsedPrompt = JSON.parse(userText);
+                    const reqIds = (parsedPrompt.requirements || []).map(r => r.id).filter(Boolean);
+                    const firstExcerpt = String(Array.isArray(parsedPrompt.sourceExcerpts) ? parsedPrompt.sourceExcerpts[0] : parsedPrompt.sourceExcerpts);
+                    const lines = firstExcerpt.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                    const quote = lines.filter(l => !/^\[\d+\]|^URL:|^Evidence:|^Subject Scope:/i.test(l)).join(' ').trim().slice(0, 400);
+                    const payload = JSON.stringify({ facts: (reqIds.length ? reqIds : ['r1']).map((requirementId, idx) => ({ id: `f${idx + 1}`, requirementId, value: quote, quote, sourceId: 1 })), gaps: [] });
+                    return u.hostname === 'generativelanguage.googleapis.com'
+                        ? Response.json({ candidates: [{ content: { parts: [{ text: payload }] }, finishReason: 'STOP' }] })
+                        : Response.json({ choices: [{ message: { content: payload }, finish_reason: 'stop' }] });
+                }
+                if (u.hostname === 'generativelanguage.googleapis.com' && String(url).includes('streamGenerateContent')) {
+                    return new Response(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: scenario.llmReply }] }, finishReason: 'STOP' }] })}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+                }
+                return u.hostname === 'generativelanguage.googleapis.com'
+                    ? Response.json({ candidates: [{ content: { parts: [{ text: scenario.llmReply }] }, finishReason: 'STOP' }] })
+                    : Response.json({ choices: [{ message: { content: scenario.llmReply }, finish_reason: 'stop' }] });
+            }
+            if (u.hostname === 'lite.duckduckgo.com' || u.hostname === 'html.duckduckgo.com') {
+                searchCalls++;
+                return new Response(
+                    '<a class="result-link" href="https://en.wikipedia.org/wiki/Deep_Archive_Protocol">Deep Archive Protocol</a>' +
+                    '<td class="result-snippet">Deep Archive Protocol operates via Elena Vance phase-locked hashing in 2024.</td>',
+                    { headers: { 'content-type': 'text/html' } }
+                );
+            }
+            if (u.hostname === 'en.wikipedia.org' && u.pathname.includes('Deep_Archive_Protocol')) {
+                searchCalls++;
+                return new Response('<html><head><title>Deep Archive Protocol</title></head><body><article><p>Deep Archive Protocol operates via Elena Vance phase-locked hashing in 2024 for resilient archival storage.</p></article></body></html>', { headers: { 'content-type': 'text/html' } });
+            }
+            return new Response('', { status: 200, headers: { 'content-type': 'text/plain' } });
+        });
+
+        const response = mockResponse();
+        try {
+            await chat(mockRequest({
+                message: scenario.query,
+                stream: true,
+                useLlmRouter: false,
+                preferences: { webMode: 'auto', selectedModel: 'gemini-3.6-flash' }
+            }), response);
+            assert.equal(response.statusCode, 200);
+            const events = frames(response);
+            const done = events.find(e => e.event === 'done');
+            assert.equal(searchCalls > 0, scenario.expectSearch);
+            assert.equal(events.some(e => e.event === 'reset'), scenario.expectSearch);
+            assert.match(done?.response || '', scenario.expectText);
+        } finally {
+            t.mock.restoreAll();
+        }
+    }
+});

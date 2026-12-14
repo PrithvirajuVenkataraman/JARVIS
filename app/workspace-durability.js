@@ -365,7 +365,7 @@ export function cloneDurableSession(session) {
         autoTitle: session.autoTitle !== false,
         titleEdited: session.titleEdited === true,
         pinned: session.pinned === true,
-        webSearchMode: session.webSearchMode === 'force' ? 'force' : 'off',
+        webSearchMode: session.webSearchMode === 'force' ? 'force' : (session.webSearchMode === 'off' ? 'off' : 'auto'),
         deleted: false
     };
 }

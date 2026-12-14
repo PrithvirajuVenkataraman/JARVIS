@@ -43,7 +43,7 @@ export function install() {
     const outline = document.createElement('div'); outline.className = 'composer-web-outline'; outline.setAttribute('aria-hidden', 'true'); shell.append(outline);
     const button = document.createElement('button'); button.id = 'composer-web-search-active'; button.type = 'button'; button.hidden = true; button.className = 'composer-web-search-active'; button.setAttribute('aria-label', 'Turn off Web search');
     button.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>Web search</span>';
-    button.onclick = () => { window.setWebSearchMode('off'); document.getElementById('text-input').focus(); };
+    button.onclick = () => { window.setWebSearchMode('auto'); document.getElementById('text-input').focus(); };
     shell.querySelector('.composer-leading').append(button);
     const menu = document.getElementById('composer-actions-menu'), plus = document.getElementById('composer-plus-btn');
     document.body.append(menu); // Fixed popovers must escape the composer's backdrop-filter containing block.

@@ -14443,17 +14443,18 @@ ${code}
         /* ==========================================================================
            3-State Smart Web Search Controller (Auto / ON / OFF)
            ========================================================================== */
-        let _composerWebMode = 'off'; // 'force' | 'off' — live web search is OFF by default
+        let _composerWebMode = 'auto'; // 'auto' | 'force' | 'off' — smart auto search is ON by default
 
         function getWebSearchMode() {
-            return _composerWebMode || 'off';
+            return _composerWebMode || 'auto';
         }
 
-        function setWebSearchMode(mode = 'off', options = {}) {
-            // Normalize: 'auto' treated as 'off' — allow force unless server explicitly disabled search
+        function setWebSearchMode(mode = 'auto', options = {}) {
             const searchCap = window.JarvisCapabilities?.getCapability?.('search');
             const explicitlyDisabled = Boolean(window.JarvisCapabilities?.hasLoaded?.() && searchCap && !searchCap.available);
-            const normalized = mode === 'force' && !explicitlyDisabled ? 'force' : 'off';
+            const normalized = mode === 'force' && !explicitlyDisabled
+                ? 'force'
+                : (mode === 'off' || explicitlyDisabled ? 'off' : 'auto');
             _composerWebMode = normalized;
             if (normalized === 'force') _activeCapabilityPill = 'live_search';
             else if (_activeCapabilityPill === 'live_search') _activeCapabilityPill = null;
@@ -14472,9 +14473,9 @@ ${code}
         }
 
         function cycleWebSearchMode() {
-            // Simple two-state toggle: ON (force) ↔ OFF
+            // Toggle between ON (force) ↔ AUTO (LLM first, auto Web/MCP fallback)
             if (_composerWebMode === 'force') {
-                setWebSearchMode('off');
+                setWebSearchMode('auto');
             } else {
                 setWebSearchMode('force');
             }
@@ -14490,13 +14491,18 @@ ${code}
             if (_composerWebMode === 'force') {
                 btn.classList.add('is-web-forced');
                 if (label) label.textContent = 'ON';
-                btn.title = 'Live Web Search: Deep-Synthesis Research (ON — click to turn off)';
+                btn.title = 'Live Web Search: Always ON — click for Auto';
                 btn.setAttribute('aria-label', 'Live Web Search ON — Deep-Synthesis Research');
-            } else {
+            } else if (_composerWebMode === 'off') {
                 btn.classList.add('is-web-disabled');
                 if (label) label.textContent = 'OFF';
                 btn.title = 'Live Web Search (OFF — click to turn on)';
                 btn.setAttribute('aria-label', 'Live Web Search OFF');
+            } else {
+                btn.classList.add('is-web-disabled');
+                if (label) label.textContent = 'AUTO';
+                btn.title = 'Live Web Search: Auto (LLM first, Web/MCP if needed — click to always turn ON)';
+                btn.setAttribute('aria-label', 'Live Web Search Auto');
             }
             if (typeof updateComposerModeIndicatorUi === 'function') {
                 updateComposerModeIndicatorUi();
@@ -15371,7 +15377,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                         const isWebForced = (typeof getWebSearchMode === 'function' ? getWebSearchMode() === 'force' : _composerWebMode === 'force') || Boolean(submission?.forceWebSearch);
                         const completionCheck = isWebForced ? parseWebSearchCompletionCommand(normalizedOutgoingText) : null;
                         if (completionCheck?.completed) {
-                            if (typeof setWebSearchMode === 'function') setWebSearchMode('off');
+                            if (typeof setWebSearchMode === 'function') setWebSearchMode('auto');
                             if (!completionCheck.remainder) {
                                 await publishResolvedModelMessage(outgoingText, 'Live web search completed and turned off. Ask me anything in standard chat mode, or re-enable Web search anytime.', {
                                     label: 'Web search',
@@ -23620,7 +23626,7 @@ function detectInputLanguageHint(text) {
             if (await handlePlaceRelativeTouristQuery(text, boundPlace)) {
                 return;
             }
-            const _activeWebMode = typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'off';
+            const _activeWebMode = typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto';
             const isWebForced = _activeWebMode === 'force';
             const frontendRoute = decideFrontendRoute(text, {
                 turnSource: activeResponseRenderContext?.source || 'text',
@@ -28072,7 +28078,7 @@ function createChatSession(title = 'New chat') {
         autoTitle: true,
         titleEdited: false,
         pinned: false,
-        webSearchMode: 'off',
+        webSearchMode: 'auto',
         deleted: false
     };
 }
@@ -28126,7 +28132,7 @@ function normalizeChatSession(raw) {
         autoTitle: titleIsInvalid ? true : (raw.autoTitle !== false && raw.titleEdited !== true),
         titleEdited: titleIsInvalid ? false : (raw.titleEdited === true),
         pinned: raw.pinned === true,
-        webSearchMode: raw.webSearchMode === 'force' ? 'force' : 'off',
+        webSearchMode: raw.webSearchMode === 'force' ? 'force' : (raw.webSearchMode === 'off' ? 'off' : 'auto'),
         deleted: raw.deleted === true
     };
 }
@@ -28527,7 +28533,7 @@ function compactChatSessionForStorage(session, options = {}) {
         autoTitle: session.autoTitle !== false,
         titleEdited: session.titleEdited === true,
         pinned: session.pinned === true,
-        webSearchMode: session.webSearchMode === 'force' ? 'force' : 'off',
+        webSearchMode: session.webSearchMode === 'force' ? 'force' : (session.webSearchMode === 'off' ? 'off' : 'auto'),
         deleted: false
     };
 }
@@ -28584,7 +28590,7 @@ function rememberActiveEmptyChatDraft(session) {
             updatedAt: session.updatedAt,
             autoTitle: session.autoTitle !== false,
             titleEdited: session.titleEdited === true,
-            webSearchMode: session.webSearchMode === 'force' ? 'force' : 'off'
+            webSearchMode: session.webSearchMode === 'force' ? 'force' : (session.webSearchMode === 'off' ? 'off' : 'auto')
         }));
     } catch (_) {}
 }
@@ -28607,7 +28613,7 @@ function loadActiveEmptyChatDraft() {
         session.updatedAt = String(parsed?.updatedAt || session.updatedAt);
         session.autoTitle = parsed?.autoTitle !== false;
         session.titleEdited = parsed?.titleEdited === true;
-        session.webSearchMode = parsed?.webSearchMode === 'force' ? 'force' : 'off';
+        session.webSearchMode = parsed?.webSearchMode === 'force' ? 'force' : (parsed?.webSearchMode === 'off' ? 'off' : 'auto');
         return session;
     } catch (_) {
         return null;
@@ -28761,7 +28767,7 @@ function startNewChatSession(options = {}) {
     window.JarvisSpeechInput?.stop?.({ cancelled: true, disableConverse: true });
     stopActiveGeneration('new_chat');
     conversationContext = [];
-    setWebSearchMode('off', { persist: false });
+    setWebSearchMode('auto', { persist: false });
     const existingEmptySession = chatSessions.find(item =>
         item &&
         item.id === activeChatSessionId &&
@@ -28769,7 +28775,7 @@ function startNewChatSession(options = {}) {
         !chatSessionHasUserMessage(item)
     );
     if (existingEmptySession && options.forceNew !== true) {
-        existingEmptySession.webSearchMode = 'off';
+        existingEmptySession.webSearchMode = 'auto';
         conversationHistory = [];
         if (!options.keepVisible) {
             const chatContainer = document.getElementById('chat-container');

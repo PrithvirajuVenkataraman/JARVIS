@@ -1621,10 +1621,11 @@ async function handler(req, res) {
             let selectedPass = firstPass;
             let continuationInput = { prompt: firstPrompt, images: imagesToPass, options: firstModelOptions };
             let liveRag = preloadedLiveRag;
-            const escalation = isAttachmentGrounding
-                ? { escalate: false, reason: 'attachment_grounded_direct' }
+            const escalation = (isAttachmentGrounding || preferences?.webMode === 'off')
+                ? { escalate: false, reason: isAttachmentGrounding ? 'attachment_grounded_direct' : 'web_off' }
                 : resolveRouteEscalation(routeDecision, routingMessage, firstPass.parsedResponse?.response || '', {
-                    strictMode: isStrictSinglePassRouter()
+                    strictMode: isStrictSinglePassRouter(),
+                    webMode: preferences?.webMode
                 });
             let webEscalationReason = escalation.reason;
             let webEscalationExtractor = '';
@@ -1638,11 +1639,15 @@ async function handler(req, res) {
                 webEscalationReason = 'live_retrieval_no_usable_sources';
             }
 
-            // Pass 2: do live search only when strategy allows second-pass escalation.
-            if (escalation.escalate) {
+            // Pass 2: do live search only when strategy & webMode allow second-pass escalation.
+            if (escalation.escalate && preferences?.webMode !== 'off') {
                 liveRag = escalation.reason === 'unknown_general_knowledge_answer'
                     ? await buildCrawl4AiFallbackContext(routingMessage, context)
                     : await buildLiveRagContext(routingMessage, req, context, routeDecision?.llmRoute?.searchQueries);
+                if (!liveRag.ragText && escalation.reason === 'unknown_general_knowledge_answer') {
+                    const freeRag = await buildLiveRagContext(routingMessage, req, context, routeDecision?.llmRoute?.searchQueries);
+                    if (freeRag?.ragText) liveRag = { ...freeRag, extractor: freeRag.extractor || 'live_search' };
+                }
                 if (liveRag.extractor) {
                     webEscalationExtractor = liveRag.extractor;
                     webEscalationReason = liveRag.ragText ? 'crawl4ai_grounding_used' : 'crawl4ai_unavailable';
@@ -2604,6 +2609,57 @@ async function handler(req, res) {
                 })();
             timing.qualityMs = Date.now() - qualityStartedAt;
             let finalText = evaluationText;
+            let autoEscalatedFactual = null;
+            const canAutoEscalateStream = completionStatus === 'complete'
+                && options?.webMode === 'auto'
+                && !requiresLiveRetrievalBeforeStream
+                && !liveRag.ragText
+                && !hasStreamImagesInput
+                && !isAttachmentGroundingPayload(grounding, intent)
+                && intent !== 'chat_title'
+                && !options?.needsContextClarification
+                && !isContinuation
+                && !['moderation_refusal', 'clarification'].includes(String(streamResult?.parsedResponse?.intent || ''));
+            if (canAutoEscalateStream) {
+                const streamEsc = getUnknownGeneralKnowledgeEscalationDecision(finalText);
+                if (streamEsc.escalate && !currentRequestSignal()?.aborted) {
+                    writeSse(res, 'status', { state: 'SEARCHING', label: 'Searching web & MCPs for verified details…' });
+                    const reqPrefs = req?.body?.preferences || { selectedModel, webMode: options?.webMode || 'auto' };
+                    const factualResult = await factualAnswer(streamUserQuery, {
+                        context,
+                        preferences: reqPrefs,
+                        customGroqKey,
+                        customGeminiKey,
+                        userLocation,
+                        precomputedRoute: options?.routeDecision?.llmRoute || null,
+                        timeZone: req?.body?.timeZone,
+                        skipCache: req?.body?.skipCache === true || req?.body?.forceLive === true,
+                        forceLive: req?.body?.forceLive === true,
+                        strictNoFallback: reqPrefs?.strictNoFallback === true,
+                        onEvent: (event, data) => {
+                            if (event === 'status') writeSse(res, 'status', { state: 'SEARCHING', label: data.message, stage: data.status, queries: Array.isArray(data.queries) ? data.queries : undefined, readingUrls: Array.isArray(data.readingUrls) ? data.readingUrls : undefined, round: data.round, tier: data.tier });
+                            if (event === 'entity') writeSse(res, 'entity', data);
+                        }
+                    }).catch(() => null);
+                    if (currentRequestSignal()?.aborted || res.destroyed || res.writableEnded) return;
+                    const usableFactual = Boolean(
+                        factualResult &&
+                        factualResult.response &&
+                        (factualResult.facts?.length > 0 || factualResult.verified === true || (Array.isArray(factualResult.sources) && factualResult.sources.length > 0 && factualResult.answerStatus !== 'unavailable'))
+                    );
+                    if (usableFactual) {
+                        autoEscalatedFactual = factualResult;
+                        writeSse(res, 'reset', { reason: 'auto_web_escalation' });
+                        finalText = factualResult.response;
+                        streamedText = finalText;
+                        if (Array.isArray(factualResult.sources) && factualResult.sources.length > 0) {
+                            liveRag = { sources: factualResult.sources, ragText: 'verified' };
+                            writeSse(res, 'sources', { sources: factualResult.sources });
+                        }
+                        writeSse(res, 'delta', { text: finalText });
+                    }
+                }
+            }
 
             let streamCritiqueMetadata = null;
             const isMcqStreamQuery = isMultipleChoiceQuestion(effectiveMessage);
@@ -2662,17 +2718,18 @@ async function handler(req, res) {
                 visionModel: streamResult.visionModel,
                 initialModel: selectedModel || 'auto',
                 failover: Boolean(streamResult.failover),
-                verified: false,
-                verificationScope: 'none',
-                provenance: streamImages?.length ? 'supplied_material' : 'model_knowledge',
-                modelUsed: streamResult.modelUsed,
+                verified: autoEscalatedFactual ? Boolean(autoEscalatedFactual.verified) : false,
+                verificationScope: autoEscalatedFactual ? (autoEscalatedFactual.verificationScope || 'retrieved_passages') : 'none',
+                answerStatus: autoEscalatedFactual?.answerStatus || undefined,
+                provenance: autoEscalatedFactual ? (autoEscalatedFactual.provenance || 'web_grounded') : (streamImages?.length ? 'supplied_material' : 'model_knowledge'),
+                modelUsed: autoEscalatedFactual?.modelUsed || streamResult.modelUsed,
                 upstreamAttempts: streamResult.upstreamAttempts,
                 routing: {
                     mode: CHAT_ROUTER_MODE,
                     qualityContext: routeDecision.qualityContext, routeSource: routeDecision.qualityRouteSource,
-                    strategy: routeDecision.strategy,
-                    reason: routeDecision.reason,
-                    webEligible: routeDecision.webEligible,
+                    strategy: autoEscalatedFactual ? 'auto_web_escalation' : routeDecision.strategy,
+                    reason: autoEscalatedFactual ? 'unknown_or_insufficient_llm_answer' : routeDecision.reason,
+                    webEligible: autoEscalatedFactual ? true : routeDecision.webEligible,
                     preloadedSources: 0
                 },
                 webEscalation: {
@@ -3435,16 +3492,18 @@ async function handler(req, res) {
                     } else if (hasStructuredOutputConstraint(options?.systemPrompt || '', groqPrompt) || options?.response_format) {
                         requestBody.response_format = { type: 'json_object' };
                     }
+                    const isTrivialGreeting = scoreChatIntent(String(options?.effectiveMessage || groqPrompt || '').toLowerCase(), 'trivial_greeting') >= 0.28;
+                    const isReasoning = isExplicitReasoningIntent(options?.intent, groqPrompt) || String(userSelectedModel || '').toLowerCase().includes('r1') || options?.tier === 'deep' || options?.forceReasoning === true;
+                    const isSuppressedIntent = ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) || isTrivialGreeting;
+                    const shouldSuppress = options?.minimalThinking === true || (isSuppressedIntent && !isReasoning);
                     if (supportsGroqReasoningFormat(model)) {
-                        const isTrivialGreeting = scoreChatIntent(String(options?.effectiveMessage || groqPrompt || '').toLowerCase(), 'trivial_greeting') >= 0.28;
-                        const isReasoning = isExplicitReasoningIntent(options?.intent, groqPrompt) || String(userSelectedModel || '').toLowerCase().includes('r1') || options?.tier === 'deep' || options?.forceReasoning === true;
-                        const isSuppressedIntent = ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) || isTrivialGreeting;
-                        const shouldSuppress = options?.minimalThinking === true || (isSuppressedIntent && !isReasoning);
                         if (shouldSuppress) {
                             requestBody.reasoning_format = 'hidden';
                         } else {
                             requestBody.reasoning_format = 'parsed';
                         }
+                    } else if (/^openai\/gpt-oss/i.test(model) && shouldSuppress) {
+                        requestBody.reasoning_effort = 'low';
                     }
 
                     try {
@@ -4013,6 +4072,8 @@ async function handler(req, res) {
             };
             if (supportsGroqReasoningFormat(model)) {
                 groqPayload.reasoning_format = suppressThoughts ? 'hidden' : 'parsed';
+            } else if (/^openai\/gpt-oss/i.test(model) && suppressThoughts) {
+                groqPayload.reasoning_effort = 'low';
             }
             const groqSystemText = Array.isArray(messages) ? (messages.find(m => m.role === 'system')?.content || '') : '';
             if (groqSystemText) noteCacheMetadata(computePrefixCacheFingerprint({ provider: 'groq', model, systemText: groqSystemText }));
@@ -4631,14 +4692,19 @@ async function handler(req, res) {
 
     function resolveRouteEscalation(routeDecision, message, firstAnswer, options = {}) {
         const strictMode = Boolean(options?.strictMode);
+        const webMode = String(options?.webMode || '').trim().toLowerCase();
         const strategy = String(routeDecision?.strategy || 'direct');
         const reason = String(routeDecision?.reason || '');
         if (strategy === 'live_first') {
             return { escalate: false, reason: 'live_preloaded_first_pass' };
         }
         if (strategy === 'direct') {
+            if (webMode === 'off' || reason === 'offline_forced_by_user' || reason === 'context_clarification') {
+                return { escalate: false, reason: 'web_disabled_for_turn' };
+            }
             if (
-                reason.startsWith('static_')
+                webMode === 'auto'
+                || reason.startsWith('static_')
                 || reason === 'stable_factual_query'
                 || reason === 'casual_or_non_factual'
                 || (routeDecision?.llmRoute?.source === 'llm_router' && !routeDecision?.llmRoute?.webDisabled)
@@ -4665,6 +4731,11 @@ async function handler(req, res) {
         const genericAdviceScore = scoreChatIntent(answer, 'evasive_generic_advice');
         if (genericAdviceScore >= 0.28) {
             return { escalate: true, reason: 'unknown_general_knowledge_answer', trigger: 'generic_advice_answer' };
+        }
+
+        const explicitInsufficiency = answer.length <= 700 && !answer.includes('```') && /\b(?:i\s+(?:do\s+not|don['’]t|lack)\s+(?:know|have\s+(?:enough|sufficient|any|reliable|verified)\s+(?:information|details|data))|i['’]?m\s+not\s+(?:sure|certain)|i\s+am\s+not\s+(?:sure|certain)|(?:i\s+)?(?:can['’]?t|cannot|am\s+unable\s+to)\s+(?:verify|confirm|identify|determine|find\s+(?:enough|verified|reliable)))\b/i.test(answer);
+        if (explicitInsufficiency) {
+            return { escalate: true, reason: 'unknown_general_knowledge_answer', trigger: 'explicit_insufficiency' };
         }
 
         const uncertainScore = scoreChatIntent(answer, 'model_uncertainty_staleness');
