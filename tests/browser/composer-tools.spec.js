@@ -377,3 +377,69 @@ test('mobile and tablet slides, tables, Chain of Thought, and settings never spl
         expect(richMetrics).toEqual({ splits: [], singleLineWrap: [], overflowX: false });
     }
 });
+
+test('renders mermaid fences interactively with zoom, code toggle, SVG download, and error fallback', async ({ page }) => {
+    test.setTimeout(60000);
+    await page.route('**/api/chat-groq', async route => {
+        const bodyText = [
+            'Architecture flow:',
+            '',
+            '```mermaid',
+            'flowchart LR',
+            '  User["User App"] --> API["Gateway"]',
+            '```',
+            '',
+            'Broken syntax example:',
+            '',
+            '```mermaid',
+            'flowchart LR',
+            '  A ---> ((("invalid',
+            '```'
+        ].join('\n');
+        const sse = [
+            'event: meta',
+            `data: ${JSON.stringify({ provider: 'groq', model: 'openai/gpt-oss-120b', modelUsed: 'openai/gpt-oss-120b', requestId: 'mmd-test-1' })}`,
+            '',
+            'event: delta',
+            `data: ${JSON.stringify({ text: bodyText })}`,
+            '',
+            'event: done',
+            `data: ${JSON.stringify({ response: bodyText, completionStatus: 'complete', provider: 'groq', modelUsed: 'openai/gpt-oss-120b' })}`,
+            ''
+        ].join('\n');
+        await route.fulfill({ status: 200, contentType: 'text/event-stream; charset=utf-8', body: sse });
+    });
+
+    const input = page.locator('#text-input');
+    await input.fill('Show architecture diagram');
+    await input.press('Enter');
+
+    const validCard = page.locator('.jarvis-mermaid-card').nth(0);
+    await expect(validCard).toBeVisible();
+    await expect(validCard.locator('[data-mermaid-stage] svg')).toBeVisible({ timeout: 20000 });
+    await expect(validCard).toHaveAttribute('data-mermaid-mounted', 'true');
+
+    await validCard.locator('[data-mermaid-action="zoom-in"]').click();
+    await expect(validCard.locator('[data-mermaid-zoom-label]')).toHaveText('125%');
+
+    await validCard.locator('[data-mermaid-action="toggle-code"]').click();
+    await expect(validCard.locator('[data-mermaid-source]')).toBeVisible();
+    await validCard.locator('[data-mermaid-action="toggle-code"]').click();
+    await expect(validCard.locator('[data-mermaid-stage]')).toBeVisible();
+
+    const downloadPromise = page.waitForEvent('download');
+    await validCard.locator('[data-mermaid-action="download-svg"]').click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe('jarvis-diagram.svg');
+
+    const pngDownloadPromise = page.waitForEvent('download');
+    await validCard.locator('[data-mermaid-action="download-png"]').click();
+    const pngDownload = await pngDownloadPromise;
+    expect(pngDownload.suggestedFilename()).toBe('jarvis-diagram.png');
+
+    const brokenCard = page.locator('.jarvis-mermaid-card').nth(1);
+    await expect(brokenCard).toHaveAttribute('data-mermaid-mounted', 'error', { timeout: 20000 });
+    await expect(brokenCard.locator('[data-mermaid-error-banner]')).toBeVisible();
+    await expect(brokenCard.locator('[data-mermaid-action="copy-error"]')).toBeVisible();
+    await expect(brokenCard.locator('[data-mermaid-source]')).toBeVisible();
+});

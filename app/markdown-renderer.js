@@ -8,6 +8,7 @@ import { assistantAction } from './trusted-ui.js';
 import { highlightCode } from './code-highlighter.js';
 import { formatLatexExpression, scanResponseSyntax, reportRenderFailure } from './math-renderer.js';
 import { renderInteractiveVisualMarkup } from './interactive-illustrations.js';
+import { renderMermaidDiagramMarkup } from './mermaid-diagrams.js';
 import { renderVideoPreviewButton } from './integrations/video-player.js';
 import { markdownHeading, markdownIndent, markdownListItem, markdownTableRow, markdownTableSeparator } from './response-stream.js';
 
@@ -406,7 +407,7 @@ export function renderMarkdown(rawText = '', options = {}) {
                 const code = options.streaming === true && !token.complete && !original.endsWith('\n')
                     ? token.body.replace(/(?:^|\n)[ \t]*(?:\x60{1,2}|~{1,2})$/, '') : token.body;
                 text += block('@@JARVIS_CODE_BLOCK_' + (codeBlocks.push({
-                    lang: token.lang, code, offset: token.start
+                    lang: token.lang, code, complete: Boolean(token.complete), offset: token.start
                 }) - 1) + '@@', prefix, suffix);
             }
         } else if (!token.complete) {
@@ -712,6 +713,16 @@ export function renderMarkdown(rawText = '', options = {}) {
             }
             const visualHtml = renderInteractiveVisualMarkup(block.code, blockId);
             return visualHtml || '';
+        }
+        const isMermaidBlock = /^mermaid$/i.test(block.lang || '');
+        if (isMermaidBlock) {
+            const trimmedMermaid = String(block.code || '').trim();
+            if (!trimmedMermaid) return '';
+            if (options?.streaming === true && block.complete !== true) {
+                return '<div class="assistant-md-p text-xs text-neutral-400">Preparing Mermaid diagram...</div>';
+            }
+            const mermaidHtml = renderMermaidDiagramMarkup(block.code, blockId);
+            if (mermaidHtml) return mermaidHtml;
         }
         const langLabel = block.lang ? escapeHtml(block.lang.toUpperCase()) : 'CODE';
         const isPython = /^(python|py|python3)$/i.test(block.lang || '');

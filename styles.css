@@ -11572,6 +11572,127 @@ body:not(.dark) .jarvis-visual-step-detail {
     color: #334155;
 }
 
+/* ==========================================================================
+   Mermaid Diagram Card & Interactive Controls
+   ========================================================================== */
+.jarvis-mermaid-card {
+    margin: 14px 0;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0.82), rgba(9, 13, 24, 0.94));
+    overflow: hidden;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+
+body:not(.dark) .jarvis-mermaid-card {
+    border-color: rgba(15, 23, 42, 0.12);
+    background: linear-gradient(180deg, rgba(248, 250, 252, 0.96), rgba(241, 245, 249, 0.98));
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+}
+
+.jarvis-mermaid-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex-wrap: wrap;
+}
+
+body:not(.dark) .jarvis-mermaid-header {
+    border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+.jarvis-mermaid-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.jarvis-mermaid-type {
+    font-size: 13px;
+    font-weight: 600;
+    color: #e2e8f0;
+}
+
+body:not(.dark) .jarvis-mermaid-type {
+    color: #0f172a;
+}
+
+.jarvis-mermaid-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.jarvis-mermaid-zoom-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #94a3b8;
+    min-width: 36px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.jarvis-mermaid-stage {
+    padding: 14px 12px;
+    overflow: auto;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    max-height: 540px;
+}
+
+.jarvis-mermaid-canvas {
+    transform-origin: top center;
+    transition: transform 140ms ease;
+    max-width: 100%;
+}
+
+.jarvis-mermaid-canvas svg {
+    max-width: 100%;
+    height: auto;
+    display: block;
+}
+
+.jarvis-mermaid-loading {
+    font-size: 12px;
+    color: #94a3b8;
+    padding: 16px 8px;
+}
+
+.jarvis-mermaid-source {
+    padding: 0 12px 12px;
+}
+
+.jarvis-mermaid-error-pill {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 9999px;
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.16);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.jarvis-mermaid-copy-error-btn {
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #fecaca;
+}
+
+.jarvis-mermaid-error-banner {
+    margin: 10px 12px 6px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    font-size: 12px;
+    color: #fecaca;
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.28);
+}
+
 /* Shared interaction rules: preserve compact icons with generous touch hit areas. */
 [hidden] { display: none !important; }
 :where(button, a, input, textarea, select):focus-visible { outline: 2px solid #7dd3fc; outline-offset: 3px; }

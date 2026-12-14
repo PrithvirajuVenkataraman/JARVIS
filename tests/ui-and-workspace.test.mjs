@@ -1053,6 +1053,16 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
         setItem: (k, v) => { fakeStoreMap.set(k, v); }
     });
     assert.equal(memStore.getEnabled().length, 1, 'UnifiedMemoryStore.getEnabled() must lazily hydrate saved memories on first turn without prior init() call');
+
+    // Test 11: Standard Mermaid Diagram Rendering, Unicode Source Encoding, and Streaming Placeholder
+    const { encodeMermaidSource, decodeMermaidSource, detectMermaidDiagramType } = await import('../app/mermaid-diagrams.js');
+    const streamingMermaid = renderMarkdown('Here is the flow:\n\n```mermaid\nflowchart LR\n  A --> B', { streaming: true });
+    assert.ok(streamingMermaid.includes('Preparing Mermaid diagram...'), 'Unclosed streaming mermaid block must render clean placeholder');
+    const completeMermaid = renderMarkdown('Here is the flow:\n\n```mermaid\nsequenceDiagram\n  User->>API: Request\n```', { streaming: false });
+    assert.ok(completeMermaid.includes('jarvis-mermaid-card') && completeMermaid.includes('Sequence') && completeMermaid.includes('data-mermaid-action="download-svg"') && completeMermaid.includes('data-mermaid-action="download-png"'), 'Completed mermaid fence must render interactive Mermaid card with export buttons');
+    const unicodeSample = 'flowchart TD\n  A["தமிழ் (Start)"] --> B["Done"]';
+    assert.equal(decodeMermaidSource(encodeMermaidSource(unicodeSample)), unicodeSample, 'Mermaid UTF-8 source round-trip must preserve Unicode characters');
+    assert.equal(detectMermaidDiagramType('erDiagram\n  USER ||--o{ ORDER : places'), 'ER Diagram');
 }
 
 console.log('================================================================');
