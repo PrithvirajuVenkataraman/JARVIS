@@ -520,3 +520,66 @@ test('Converse voice cues reuse persistent AudioContext without creating seconda
     expect(afterState.creates).toBe(1);
     expect(afterState.closes).toBe(1);
 });
+
+
+test('end-to-end Converse Stop button, Converse-to-VTT handoff during TTS, and VTT error recovery work cleanly', async ({ page }) => {
+    test.setTimeout(60000);
+    await setupBrowserConverseFixture(page);
+
+    await page.route('**/api/stt', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, text: 'explain browser voice handoff' }) }));
+    await page.route('**/api/chat-groq', async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        const response = 'Testing active Converse speech interruption.';
+        await route.fulfill({
+            status: 200,
+            contentType: 'text/event-stream',
+            body: `event: delta\ndata: ${JSON.stringify({ text: response })}\n\nevent: done\ndata: ${JSON.stringify({ success: true, response, provider: 'fixture', completionStatus: 'complete' })}\n\n`
+        });
+    });
+
+    await page.evaluate(() => {
+        const active = new Map();
+        window.__speechCancels = 0;
+        Object.defineProperty(speechSynthesis, 'speaking', { configurable: true, get: () => active.size > 0 });
+        speechSynthesis.cancel = () => {
+            window.__speechCancels += 1;
+            active.clear();
+        };
+        speechSynthesis.speak = utterance => {
+            active.set(utterance, true);
+            setTimeout(() => utterance.onstart?.(), 0);
+        };
+    });
+
+    // 1. Start Converse Mode and trigger a turn that enters SPEAKING state
+    await page.locator('#send-message-btn').click();
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
+    await page.evaluate(() => window.__audioDriver.speakUtterance(650));
+
+    const interruptBtn = page.locator('#converse-live-interrupt-btn');
+    await expect(interruptBtn).toBeVisible();
+
+    // 2. Manual Stop button (#converse-live-interrupt-btn) halts TTS and returns cleanly to LISTENING
+    await interruptBtn.click();
+    await expect(interruptBtn).toBeHidden();
+    await expect.poll(() => page.evaluate(() => {
+        const s = window.JarvisSpeechInput?.getState?.();
+        return Boolean(s?.converseEnabled && s?.listening && !window.isConverseSpeechActive?.());
+    })).toBe(true);
+    expect(await page.evaluate(() => window.__speechCancels)).toBeGreaterThanOrEqual(1);
+
+    // 3. Clicking Voice-to-Text (#voice-to-text-btn) while Converse is speaking cancels TTS and enters VTT cleanly
+    await page.evaluate(() => window.__audioDriver.speakUtterance(650));
+    await expect(interruptBtn).toBeVisible();
+    await page.locator('#voice-to-text-btn').click();
+    await expect.poll(() => page.evaluate(() => {
+        const s = window.JarvisSpeechInput?.getState?.();
+        return Boolean(s && !s.converseEnabled && s.mode === 'dictation');
+    })).toBe(true);
+    await expect(page.locator('#converse-live-bar')).toHaveClass(/hidden/);
+    expect(await page.evaluate(() => Boolean(window.isConverseSpeechActive?.()))).toBe(false);
+
+    // Cancel VTT cleanly back to idle
+    await page.locator('#dictation-cancel').click();
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().mode)).toBe('idle');
+});

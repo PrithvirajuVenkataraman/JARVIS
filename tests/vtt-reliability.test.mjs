@@ -548,3 +548,50 @@ test('VTT waveform animates smoothly with byte-sample fallback, silent sink, and
         }
     });
 });
+
+
+test('Whisper dictation maps non-JSON 413 responses safely and VTT stops active Converse TTS immediately', async () => recorderEnvironment(async () => {
+    const prevFetch = globalThis.fetch;
+    const errors = [];
+    globalThis.fetch = async () => new Response('Request Entity Too Large', { status: 413, headers: { 'content-type': 'text/plain' } });
+    const rec = createWhisperRecorder({
+        onError: err => errors.push(err)
+    });
+    try {
+        await rec.start('en-US');
+        await rec.stop();
+        await tick();
+        assert.ok(errors.some(e => e.code === 'audio_too_large'), 'Expected non-JSON 413 proxy body to map to audio_too_large');
+    } finally {
+        rec.cancel();
+        globalThis.fetch = prevFetch;
+    }
+
+    let stoppedSpeechReason = null;
+    const prevStopConverseSpeech = globalThis.stopConverseSpeech;
+    const prevAudioContext = globalThis.AudioContext;
+    globalThis.AudioContext = class TestAudioContext {
+        constructor() { this.state = 'running'; this.sampleRate = 48000; this.destination = {}; }
+        resume() { this.state = 'running'; return Promise.resolve(); }
+        close() { this.state = 'closed'; return Promise.resolve(); }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createAnalyser() { return { fftSize: 1024, smoothingTimeConstant: 0.25, connect() {}, disconnect() {}, getFloatTimeDomainData() {} }; }
+        createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+    };
+    globalThis.stopConverseSpeech = reason => { stoppedSpeechReason = reason; };
+    const controller = createSpeechInputController({ Recognition: null });
+    try {
+        await controller.start({ converse: true });
+        assert.equal(controller.getState().converseEnabled, true);
+        await controller.toggleDictation();
+        assert.equal(stoppedSpeechReason, 'dictation_started');
+        assert.equal(controller.getState().converseEnabled, false);
+        assert.equal(controller.getState().mode, 'dictation');
+    } finally {
+        controller.stop({ disableConverse: true, cancelled: true });
+        if (prevAudioContext === undefined) delete globalThis.AudioContext;
+        else globalThis.AudioContext = prevAudioContext;
+        if (prevStopConverseSpeech === undefined) delete globalThis.stopConverseSpeech;
+        else globalThis.stopConverseSpeech = prevStopConverseSpeech;
+    }
+}));

@@ -51,3 +51,35 @@ test('disconnecting a transcription request cancels its upstream work without wr
     req.aborted = true; req.emit('aborted'); await task;
     assert.equal(signal.aborted, true); assert.equal(res.data, undefined);
 }));
+
+
+test('BYOK Groq key is prioritized ahead of server keys, works without server env keys, and rejects corrupt sealed tokens', async () => environment(async () => {
+    const authHeaders = [];
+    globalThis.fetch = async (_url, init) => {
+        authHeaders.push(init.headers.Authorization);
+        return Response.json({ text: 'BYOK transcription succeeded.', language: 'english', duration: 2 });
+    };
+    delete process.env.GROQ_KEY;
+    const byokReq = Object.assign(new EventEmitter(), {
+        method: 'POST',
+        headers: { host: 'localhost', 'content-type': 'application/json', 'x-groq-api-key': 'gsk_personal_test_key' },
+        socket: { remoteAddress: '127.0.0.1' },
+        body: { audioBase64: 'YXVkaW8=', mimeType: 'audio/wave', language: 'en-US' }
+    });
+    const okRes = response();
+    await handler(byokReq, okRes);
+    assert.equal(okRes.statusCode, 200);
+    assert.equal(okRes.data.text, 'BYOK transcription succeeded.');
+    assert.deepEqual(authHeaders, ['Bearer gsk_personal_test_key']);
+
+    const badSealedReq = Object.assign(new EventEmitter(), {
+        method: 'POST',
+        headers: { host: 'localhost', 'content-type': 'application/json', 'x-groq-api-key': 'jarvis_sealed_v1:corrupt:payload' },
+        socket: { remoteAddress: '127.0.0.1' },
+        body: { audioBase64: 'YXVkaW8=', mimeType: 'audio/mpga' }
+    });
+    const badRes = response();
+    await handler(badSealedReq, badRes);
+    assert.equal(badRes.statusCode, 400);
+    assert.equal(badRes.data.error.code, 'byok_reconfiguration_required');
+}));

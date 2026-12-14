@@ -560,11 +560,13 @@ export function createWhisperRecorder(options = {}) {
                                     })
                                 });
                             } finally { if (sttFallbackTimer) clearTimeout(sttFallbackTimer); }
-                            const data = await res.json();
+                            const data = await res.json().catch(() => ({}));
                             if (id !== captureId || requestController.signal.aborted) return;
                             onState({ recording: false, processing: false });
                             if (res.ok && data?.success && data.text) {
                                 onTranscribed(data.text);
+                            } else if (res.status === 413 || data?.error?.code === 'request_too_large') {
+                                onError({ code: 'audio_too_large', error: data?.error });
                             } else if (data?.fallbackToBrowser) {
                                 onError({ code: 'fallback_to_browser', error: data.error });
                             } else {
@@ -718,7 +720,7 @@ export function createSpeechInputController(options = {}) {
         cancelDictation: () => dictation.cancelActive(),
         setLanguage: value => current().setLanguage(value),
         toggleDictation(settings) {
-            if (converseActive) { converse?.stop({ disableConverse: true, cancelled: true }); converseActive = false; }
+            if (converseActive) { globalThis.stopConverseSpeech?.('dictation_started'); converse?.stop({ disableConverse: true, cancelled: true }); converseActive = false; }
             if (dictation.getState().mode !== 'dictation' && isMicBlockedSync()) return Promise.resolve(false);
             return dictation.toggleDictation(settings);
         },

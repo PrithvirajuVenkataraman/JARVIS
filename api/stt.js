@@ -1,6 +1,6 @@
 export const config = { maxDuration: 30 };
 
-import { applyApiSecurity } from './_lib/security.js';
+import { applyApiSecurity, unsealSecret } from './_lib/security.js';
 import { withRequestLifecycle, fetchWithLifecycle as fetch } from './_lib/request-lifecycle.js';
 import { MAX_JSON_REQUEST_BYTES } from '../app/request-payload.js';
 
@@ -57,11 +57,27 @@ async function handler(req, res) {
     if (audioBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(audioBase64)) {
         return res.status(400).json({ success: false, error: { code: 'invalid_audio', message: 'Audio must be valid base64.' } });
     }
-    const audioTypes = { 'audio/webm': 'webm', 'video/webm': 'webm', 'audio/mp4': 'm4a', 'video/mp4': 'mp4', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/flac': 'flac', 'audio/x-flac': 'flac' };
+    const audioTypes = { 'audio/webm': 'webm', 'video/webm': 'webm', 'audio/mp4': 'm4a', 'video/mp4': 'mp4', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mpga': 'mp3', 'audio/flac': 'flac', 'audio/x-flac': 'flac' };
     const extension = audioTypes[mimeType.toLowerCase().split(';')[0].trim()];
     if (!extension) return res.status(415).json({ success: false, error: { code: 'unsupported_audio', message: 'This audio format is not supported.' } });
 
-    const apiKeys = getGroqApiKeys();
+    const rawGroq = String(
+        req.headers?.['x-groq-api-key'] ||
+        req.headers?.['x-byok-groq'] ||
+        body?.customKeys?.groqKey ||
+        body?.customKeys?.groq ||
+        ''
+    ).trim();
+    const customGroqKey = unsealSecret(rawGroq);
+    if (rawGroq.startsWith('jarvis_sealed_v1:') && !customGroqKey) {
+        return res.status(400).json({
+            success: false,
+            error: { code: 'byok_reconfiguration_required', message: 'Saved credentials could not be decrypted. Reconfigure the server keypair and save your API key again.' }
+        });
+    }
+
+    const serverKeys = getGroqApiKeys();
+    const apiKeys = customGroqKey ? [customGroqKey, ...serverKeys.filter(k => k !== customGroqKey)] : serverKeys;
     if (!apiKeys.length) {
         return res.status(503).json({
             success: false,
