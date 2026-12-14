@@ -84,8 +84,8 @@ assert.ok(!indexHtml.includes('vtt-waveform-container'), 'Legacy request state n
 console.log('  [PASS] 4. Client-side permanent dark mode, persistent empty state and dictation controls verified');
 
 // Next Steps & Action Plan Dynamic Engine Verification
-assert.ok(indexHtml.includes('function extractContextualEntities('), 'Contextual entity extractor must exist');
-assert.ok(indexHtml.includes('suggested-followups-card'), 'Suggested followups card class must exist');
+assert.ok(!indexHtml.includes('function extractContextualEntities('), 'Dead Suggested Next Steps contextual entity helper must be removed');
+assert.ok(!indexHtml.includes('function buildNextStepsActionPlan('), 'Dead Suggested Next Steps builder must be removed');
 assert.ok(!indexHtml.includes('class="quick-pivot-btn"'), 'Quick pivot buttons must be removed from assistant action row');
 assert.ok(!indexHtml.includes('data-assistant-action="transform_deeper"'), 'Deep Dive button must be removed from assistant action row');
 assert.ok(!indexHtml.includes('data-assistant-action="transform_shorter"'), 'Summary button must be removed from assistant action row');

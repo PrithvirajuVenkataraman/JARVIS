@@ -232,7 +232,7 @@ export function findBestMatchingMessage(session, query = '') {
 /**
  * Performs a hybrid search over conversation sessions.
  */
-export function hybridSearchConversations(conversations = [], query = '', options = {}) {
+export function hybridSearchConversations(conversations = [], query = '', _options = {}) {
     const list = Array.isArray(conversations) ? conversations.filter(s => s && !s.deleted) : [];
     const q = String(query || '').trim();
 

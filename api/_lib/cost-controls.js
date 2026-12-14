@@ -12,7 +12,7 @@ function clampInt(value, fallback, min, max) {
 
 export function getCostControls() {
     return {
-        qualityCriticEnabled: readBool('JARVIS_QUALITY_CRITIC_ENABLED', true),
+        qualityCriticEnabled: readBool('JARVIS_QUALITY_CRITIC_ENABLED', false),
         streamQualityReviewEnabled: readBool('JARVIS_STREAM_QUALITY_REVIEW', false),
         defaultMaxTokens: clampInt(process.env.JARVIS_DEFAULT_MAX_TOKENS, 65536, 256, 65536),
         fastMaxTokens: clampInt(process.env.JARVIS_FAST_MAX_TOKENS, 65536, 256, 65536),

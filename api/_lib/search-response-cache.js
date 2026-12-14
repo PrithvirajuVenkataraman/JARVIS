@@ -70,7 +70,7 @@ export function getSearchResponseCache(key, query = '', options = {}) {
     return null;
 }
 
-export function setSearchResponseCache(key, data, options = {}, query = '', customTtlMs = null) {
+export function setSearchResponseCache(key, data, options = {}, _query = '', customTtlMs = null) {
     if (!isResponseCacheEnabled(options) || !key || !data) return;
 
     // Prune oldest if at capacity

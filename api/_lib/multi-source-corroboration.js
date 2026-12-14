@@ -149,7 +149,7 @@ function shingleFingerprint(terms) {
  * @param {{ now?: number }} [opts]
  * @returns {Array<object>}  Same documents, mutated with corroboration fields
  */
-export function annotateCorroboration(docs, query, opts = {}) {
+export function annotateCorroboration(docs, query, _opts = {}) {
     if (!Array.isArray(docs) || docs.length < 2) {
         // Nothing to corroborate against — assign baseline
         if (Array.isArray(docs)) {

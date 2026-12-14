@@ -254,7 +254,7 @@ export function evidenceText(source) {
     let base = String(source.fullArticleText || source.text || source.snippet || source.description || '').trim();
     if (source.infobox && typeof source.infobox === 'object') {
         const infoboxEntries = Object.entries(source.infobox)
-            .filter(([k, v]) => v && typeof v === 'string')
+            .filter(([, v]) => v && typeof v === 'string')
             .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`)
             .join('; ');
         if (infoboxEntries && !base.includes(infoboxEntries)) {

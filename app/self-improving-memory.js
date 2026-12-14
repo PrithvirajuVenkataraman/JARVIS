@@ -312,7 +312,7 @@ export class SelfImprovingMemoryEngine {
      * Records positive (thumbs-up) feedback, reinforcing active learned directives
      * and updating satisfaction telemetry.
      */
-    async recordPositiveFeedback({ messageId = '', turnId = '', query = '', response = '', modelUsed = '' } = {}) {
+    async recordPositiveFeedback({ messageId = '', turnId = '', query = '', response: _response = '', modelUsed = '' } = {}) {
         const now = Date.now();
         this.feedbackStats.positive = Number(this.feedbackStats.positive || 0) + 1;
         this.feedbackStats.history = [
@@ -355,7 +355,7 @@ export class SelfImprovingMemoryEngine {
     /**
      * Inspects the user's message for explicit feedback, corrections, or preference declarations.
      */
-    detectCorrectionOrPreference(userMessage = '', previousAssistantMessage = '') {
+    detectCorrectionOrPreference(userMessage = '', _previousAssistantMessage = '') {
         const raw = String(userMessage || '').trim();
         if (!raw || raw.length < 4 || raw.length > 500) return null;
 
@@ -661,7 +661,7 @@ export class SelfImprovingMemoryEngine {
         }
     }
 
-    async assignTurnOutcome({ turnId = '', query = '', score = 1, weight = 1.0, signal = 'explicit', modelUsed = '', intent = 'general' } = {}) {
+    async assignTurnOutcome({ turnId = '', query: _query = '', score = 1, weight = 1.0, signal = 'explicit', modelUsed: _modelUsed = '', intent: _intent = 'general' } = {}) {
         const w = Math.max(0.1, Math.min(2.0, Number(weight) || 1.0));
         const matchedTurn = turnId ? this.turnInjections.find(turn => turn.turnId === turnId) : null;
 

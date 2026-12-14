@@ -34,9 +34,7 @@ import {
     applyCostCapToLengthPolicy
 } from './_lib/cost-controls.js';
 import {
-    extractHostname as extractEntityHostname,
     isTrustedDomain as isTrustedEntityDomain,
-    extractEntityTarget,
     validateEntityResponse,
     stripInlineCitationMarkers
 } from './_lib/entity-verifier.js';
@@ -55,14 +53,12 @@ import {
     estimateTokens
 } from '../app/document-rag.js';
 import {
-    extractQueryConstraints,
-    detectLogicalContradictions,
     evaluateDraftSolution,
     needsRefinement,
     buildRefinementPrompt,
     synthesizeSelfCritiqueMetadata
 } from './_lib/self-critique-loop.js';
-import { resolveEntityVisuals, discoverNotableWorks } from './_lib/visual-answer-engine.js';
+import { resolveEntityVisuals } from './_lib/visual-answer-engine.js';
 import { extractTextFromImage, extractDocumentWithGemini } from './_lib/vision-extract.js';
 import { ingestAttachmentPayload } from './_lib/attachment-ingest.js';
 
@@ -327,18 +323,9 @@ async function getCrawl4AiHelper() {
     }
 }
 
-async function getInstantFactHelper() {
-    try {
-        return await import('./_lib/instant-fact-layer.js');
-    } catch (_) {
-        return { resolveInstantFact: async () => null };
-    }
-}
-
     const MODEL_FETCH_TIMEOUT_MS = 25_000;
     const STREAM_MODEL_FETCH_TIMEOUT_MS = 7_000;
     const FAST_FAILOVER_TIMEOUT_MS = 3_500;
-    const INTERNAL_FETCH_TIMEOUT_MS = 4_000;
     const CHAT_ROUTER_MODE = String(process.env.CHAT_ROUTER_MODE || 'strict_single_pass').trim().toLowerCase();
     const USER_SELECTABLE_MODELS = new Set([
         'openai/gpt-oss-120b',
@@ -1527,7 +1514,7 @@ async function handler(req, res) {
             const hasStructuredContext = Array.isArray(request.value.structuredMessages) && request.value.structuredMessages.length > 0 && (hasAssistantInStructured || !hasAssistantInContext);
             const firstStructured = composeProviderConversation({
                     systemPrompt,
-                    contextDirective: needsContextClarification ? contextDirective : '', messages: hasStructuredContext ? request.value.structuredMessages : null,
+                    messages: hasStructuredContext ? request.value.structuredMessages : null,
                     ragText: preloadedLiveRag.ragText,
                     context,
                     contextDirective, retrievedTurns: request.value.retrievedTurns || [],
@@ -1673,7 +1660,7 @@ async function handler(req, res) {
                     );
                     const secondStructured = composeProviderConversation({
                             systemPrompt,
-                            contextDirective: needsContextClarification ? contextDirective : '', messages: hasStructuredContext ? request.value.structuredMessages : null,
+                            messages: hasStructuredContext ? request.value.structuredMessages : null,
                             ragText: liveRag.ragText,
                             context,
                             contextDirective, retrievedTurns: request.value.retrievedTurns || [],
@@ -1742,7 +1729,7 @@ async function handler(req, res) {
                     contextBlock,
                     routeDecision,
                     webEscalation: escalation,
-                    forceReview: false
+                    forceReview: false, customGroqKey, customGeminiKey
                 });
             timing.qualityMs = Date.now() - qualityStartedAt;
             if (qualityResult.correctedResponse) {
@@ -2213,65 +2200,6 @@ async function handler(req, res) {
         return bindAnswerConversation({ ...options, systemPrompt: [options.systemPrompt, buildIntentPromptHint(options.intent, options.routingMessage || options.message, options), buildReasoningInstruction(options.intent, options.model, options.userSelectedModel, options.message, options)].filter(Boolean).join('\n\n') });
     }
 
-    function composeStructuredChatMessages({ systemPrompt, ragBlock = '', contextBlock = '', context = [], retrievedTurns = [], rollingSummary = '', message = '', lengthGuidance = '', intent = 'chat', model = '', userSelectedModel = null, forceReasoning = false }) {
-        const messages = [];
-
-        const systemParts = [
-            systemPrompt,
-            buildIntentPromptHint(intent),
-            lengthGuidance ? `Length guidance:\n${lengthGuidance}` : '',
-            buildReasoningInstruction(intent, model, userSelectedModel, message, { forceReasoning }),
-            'Accuracy rules: Be clear, thorough, well-structured, and accurate. If unsure about a fact, say so directly. Never invent person names, locations, affiliations, URLs, or citations. When asked for a specific count of people or entities, extract the exact individuals named in the sources without replacing, substituting, or omitting them with unmentioned figures from memory. Resolve pronouns and follow-up references strictly from the conversation context and retrieved sources. If a person\'s name or place is not explicitly confirmed in the sources, state that it is unreleased or unconfirmed rather than guessing. Maintain conversational continuity across turns without repeating previous statements unnecessarily. EXCEPTION FOR ASTROLOGY, HOROSCOPES, FICTION & SPECULATIVE/CREATIVE TOPICS: When the user asks for astrology, horoscopes, zodiac readings, mythology, hypothetical scenarios, creative writing, science fiction, or speculative concepts, do NOT refuse or claim lack of sources. Answer freely, engagingly, and conversationally in the appropriate creative/astrological tradition without requiring empirical verification.'
-        ];
-
-        if (rollingSummary && typeof rollingSummary === 'string' && rollingSummary.trim()) {
-            systemParts.push(`[Key Context & Milestones from earlier in conversation:\n${rollingSummary.trim()}]`);
-        }
-
-        if (Array.isArray(retrievedTurns) && retrievedTurns.length > 0) {
-            const retrievedLines = retrievedTurns
-                .map(t => `${t?.role === 'user' ? 'User' : 'Assistant'}: ${String(t?.text || '')}`)
-                .join('\n');
-            systemParts.push(`[Relevant Background Context from Earlier in this Conversation:\n${retrievedLines}]`);
-        }
-
-        if (ragBlock && typeof ragBlock === 'string' && ragBlock.trim()) {
-            systemParts.push(`Retrieved context (RAG):\n${ragBlock.trim()}`);
-        }
-
-        const fullSystemContent = systemParts.filter(Boolean).join('\n\n');
-        if (fullSystemContent) {
-            messages.push({ role: 'system', content: fullSystemContent });
-        }
-
-        if (Array.isArray(context) && context.length > 0) {
-            for (const turn of context) {
-                const text = String(turn?.text || '').trim();
-                if (text) {
-                    messages.push({
-                        role: turn?.role === 'assistant' ? 'assistant' : 'user',
-                        content: text
-                    });
-                }
-            }
-        }
-
-        // Ensure first dialogue message after system prompt is not an orphaned assistant turn
-        const firstNonSystemIdx = messages.findIndex(m => m.role !== 'system');
-        if (firstNonSystemIdx >= 0 && messages[firstNonSystemIdx].role === 'assistant') {
-            messages.splice(firstNonSystemIdx, 0, {
-                role: 'user',
-                content: '[Prior conversation context]'
-            });
-        }
-
-        if (message) {
-            messages.push({ role: 'user', content: String(message).trim() });
-        }
-
-        return messages;
-    }
-
     function continuationSuffix(previous, next) {
         if (!next || previous.endsWith(next)) return '';
         if (next.startsWith(previous)) return next.slice(previous.length);
@@ -2316,7 +2244,7 @@ async function handler(req, res) {
             systemPrompt,
             contextBlock,
             context = [],
-            retrievedTurns = [], contextDirective = '',
+            retrievedTurns = [],
             structuredMessages = null,
             effectiveMessage,
             intent,
@@ -2594,7 +2522,7 @@ async function handler(req, res) {
                             contextBlock,
                             routeDecision,
                             webEscalation: { reason: 'stream_fast_path' },
-                            forceReview: false
+                            forceReview: false, customGroqKey, customGeminiKey
                         }));
                         const timeoutPromise = new Promise((resolve) =>
                             reviewTimer = setTimeout(() => resolve({
@@ -2984,35 +2912,6 @@ async function handler(req, res) {
         return `How checked: ${how}\nSources used: ${sourceText}`;
     }
 
-    function normalizeVerificationVerdictLabels(text, sources = []) {
-        const hasLiveEvidence = Array.isArray(sources) && sources.some(source => /^https?:\/\//i.test(String(source?.url || source || '')));
-        let out = String(text || '').trim();
-        if (!out) return buildVerifyUnavailableReport('', '');
-        out = out.replace(/^(\s*Verdict:\s*)likely accurate\b/im, '$1Accurate');
-        out = out.replace(/^(\s*Verdict:\s*)incorrect\b/im, '$1Inaccurate');
-        out = out.replace(/^(\s*Verdict:\s*)unsupported\b/im, '$1Unverified');
-        out = out.replace(/^(\s*Verdict:\s*)partly accurate\b/im, '$1Misleading');
-        out = out.replace(/^(\s*Verdict:\s*)(?:accurate|inaccurate|outdated|unverified|misleading)\b/im, match => {
-            const [, prefix = 'Verdict: '] = match.match(/^(\s*Verdict:\s*)/i) || [];
-            const value = match.replace(/^(\s*Verdict:\s*)/i, '').trim().toLowerCase();
-            const normalized = {
-                accurate: 'Accurate',
-                inaccurate: 'Inaccurate',
-                outdated: 'Outdated',
-                unverified: 'Unverified',
-                misleading: 'Misleading'
-            }[value] || 'Unverified';
-            return `${prefix}${normalized}`;
-        });
-        if (!hasLiveEvidence && /\b(current|today|now|presently|incumbent|latest|live|as of today)\b/i.test(out)) {
-            out = out.replace(/^(\s*Verdict:\s*)(Accurate|Misleading|Inaccurate|Outdated)\b/im, '$1Unverified');
-        }
-        if (!/^\s*Verdict:\s*(Accurate|Inaccurate|Outdated|Unverified|Misleading)\b/im.test(out)) {
-            out = `Verdict: Unverified.\n${out}`;
-        }
-        return out;
-    }
-
     function buildGroundedUserMessage(message, intent, grounding, images = undefined) {
         let msg = message;
         let act = intent;
@@ -3354,9 +3253,6 @@ async function handler(req, res) {
         const hasGroq = getAllGroqApiKeys(options?.customGroqKey).length > 0;
         const hasGemini = Boolean(options?.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
         const docAttachCount = Array.isArray(options?.grounding?.attachments) ? options.grounding.attachments.length : (options?.isAttachmentGrounding ? 1 : 0);
-        const docContentTokens = options?.isAttachmentGrounding
-            ? estimateTokens(options?.grounding?.selectedText || options?.grounding?.sourceAnswer || effectiveMsg)
-            : 0;
         const attachmentRoute = options?.isAttachmentGrounding
             ? selectLlmProviderRoute({
                 docs: docAttachCount > 0 ? (options?.grounding?.attachments || [{ extractedText: options?.grounding?.selectedText || effectiveMsg }]) : [],
@@ -3572,7 +3468,6 @@ async function handler(req, res) {
                         contents = formatted;
                     }
                 }
-                const isDeepRequested = options?.tier === 'deep' || options?.forceReasoning === true || options?.intent === 'deep_reasoning';
                 const isMathTarget = isMathematicalOrQuantitativeQuery(effectiveMsg, { hasImages: Boolean(images?.length) });
                 const isFineGrainedVision = hasImages && visionLane === 'fine_grained_id';
                 const effectiveVisionTemp = hasImages
@@ -4090,7 +3985,6 @@ async function handler(req, res) {
                 body: JSON.stringify(groqPayload)
             });
             if (!response.ok || !response.body) {
-                const status = response?.status;
                 return { ok: false, status: response.status, upstream: await describeUpstreamFailure(response, 'groq', model) };
             }
             streaming = true;
@@ -4392,10 +4286,6 @@ async function handler(req, res) {
         return { thought, response: cleanResponse };
     }
 
-    function stripThinkingTags(text) {
-        return extractThoughtAndResponse(text).response;
-    }
-
     function parseModelText(modelText) {
         const { thought: extractedThought, response: cleanText } = extractThoughtAndResponse(modelText);
         let text = cleanText || extractedThought;
@@ -4493,10 +4383,6 @@ async function handler(req, res) {
                 ...(extractedThought ? { thought: extractedThought } : {})
             };
         }
-    }
-
-    function shouldEscalateToWeb(message, firstAnswer) {
-        return getWebEscalationDecision(message, firstAnswer).escalate;
     }
 
     function asksUserToProvideSources(text) {
@@ -4824,7 +4710,7 @@ async function handler(req, res) {
         }
     }
 
-    async function buildSilentEntityGroqContext(message = '', options = {}) {
+    async function buildSilentEntityGroqContext(message = '', _options = {}) {
         if (!isFactSearchConfigured()) return '';
         const query = String(personPhotoQuery(message) || message || '').trim();
         if (!query) return '';
@@ -5324,10 +5210,6 @@ async function handler(req, res) {
         return true;
     }
 
-    function hasLiveSearchConfiguredForChat() {
-        return true;
-    }
-
     function buildChatLiveSearchQueries(query, contextTurns = []) {
         const base = String(query || '').trim();
         const currentYear = new Date().getFullYear();
@@ -5589,17 +5471,6 @@ async function handler(req, res) {
         }
 
         return body;
-    }
-
-    function buildLiveQueries(query) {
-        const q = String(query || '').trim();
-        if (!q) return [];
-        return [
-            q,
-            `latest ${q}`,
-            `${q} official update`,
-            `${q} official source news reporting`
-        ];
     }
 
     function rankLiveSources(query, results) {
@@ -5979,7 +5850,7 @@ async function handler(req, res) {
         return '';
     }
 
-    async function reviewAnswerIfNeeded({ message, answer, intent, contextBlock, routeDecision = null, webEscalation = null, forceReview = false }) {
+    async function reviewAnswerIfNeeded({ message, answer, intent, contextBlock, routeDecision = null, webEscalation = null, forceReview = false, customGroqKey = '', customGeminiKey = '' }) {
         const startedAt = Date.now();
         const riskReasons = getQualityRiskReasons(message, answer, intent, { routeDecision, webEscalation });
         if (forceReview && !riskReasons.includes('always_on_review')) {
@@ -6055,7 +5926,7 @@ async function handler(req, res) {
 
         const firstReview = await runQualityCritic({
             message,
-            answer,
+            answer, customGroqKey, customGeminiKey,
             contextBlock,
             requestCorrection
         });
@@ -6083,7 +5954,7 @@ async function handler(req, res) {
                 message,
                 answer: correctedResponse,
                 contextBlock,
-                requestCorrection: false
+                requestCorrection: false, customGroqKey, customGeminiKey
             });
             passes = 2;
             if (secondReview?.verdict === 'revise' || secondReview?.verdict === 'uncertain') {
@@ -6106,7 +5977,7 @@ async function handler(req, res) {
         };
     }
 
-    function shouldSkipStreamQualityReview(message, answer, intent) {
+    function shouldSkipStreamQualityReview(_message, _answer, _intent) {
         // Stream responses are delivered chunk-by-chunk to the user in real time.
         // Source-dependent facts pass the evidence gate before publication; direct streams report model knowledge.
         return true;
@@ -6175,7 +6046,7 @@ async function handler(req, res) {
         return [...new Set(reasons)].slice(0, 5);
     }
 
-    async function runQualityCritic({ message, answer, contextBlock, requestCorrection }) {
+    async function runQualityCritic({ message, answer, contextBlock, requestCorrection, customGroqKey = '', customGeminiKey = '' }) {
         const criticPrompt = [
             'Review this candidate answer for internal consistency, unsupported certainty, arithmetic/code mistakes, and contradictions with the supplied conversation.',
             'Also verify that the candidate directly answers the latest user request rather than drifting to an older topic.',
@@ -6195,7 +6066,7 @@ async function handler(req, res) {
             const raw = await runSingleQualityModel(
                 criticPrompt,
                 requestCorrection ? 1800 : 500,
-                requestCorrection ? 4500 : 3000
+                requestCorrection ? 4500 : 3000, { customGroqKey, customGeminiKey }
             );
             const parsed = safeParseJsonObject(raw);
             if (!parsed) return null;
@@ -6211,7 +6082,7 @@ async function handler(req, res) {
     }
 
     async function runSingleQualityModel(prompt, maxTokens, timeoutMs, options = {}) {
-        const groqApiKey = getAllGroqApiKeys(options?.customGroqKey || customGroqKey)[0];
+        const groqApiKey = getAllGroqApiKeys(options?.customGroqKey)[0];
         if (groqApiKey) {
             const model = String(process.env.GROQ_QUALITY_MODEL || 'openai/gpt-oss-120b').trim();
             const response = await fetchModelWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
@@ -6233,7 +6104,7 @@ async function handler(req, res) {
             return String(data?.choices?.[0]?.message?.content || '').trim();
         }
 
-        const geminiApiKey = String(options?.customGeminiKey || customGeminiKey || '').trim() || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+        const geminiApiKey = String(options?.customGeminiKey || '').trim() || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
         if (!geminiApiKey) return '';
         const model = String(process.env.GEMINI_QUALITY_MODEL || 'gemini-3.5-flash-lite').trim();
         const response = await fetchModelWithTimeout(
@@ -6261,7 +6132,6 @@ async function handler(req, res) {
             'Group complex technical explanations under concise headings. Use a table when it makes a comparison easier to scan ' +
             'and numbered steps when the order matters. In math, distinguish the derivation from its result. Use emphasis sparingly. Never use em dashes in replies; use commas, periods, or parentheses instead.';
         const userName = String(preferences?.userName || '').trim().slice(0, 80);
-        const customSystemPrompt = normalizeCustomSystemPrompt(preferences?.customSystemPrompt);
         const personalizationEnabled = preferences?.personalizationEnabled !== false;
         const savedMemoryContext = personalizationEnabled ? normalizeSavedMemoryContext(preferences?.savedMemoryContext) : '';
         const personaDirective = normalizeSavedMemoryContext(preferences?.personaDirective, 600);

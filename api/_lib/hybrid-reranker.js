@@ -14,8 +14,6 @@ import { rankTextsByEmbedding, rerankTexts, hasNvidiaEmbeddingKey, isNvidiaReran
 import { classifyDomainTrustTier, normaliseDomain } from './domain-trust-registry.js';
 
 const RRF_K = 60; // Standard reciprocal rank fusion damping factor
-const BM25_K1 = 1.2;
-const BM25_B = 0.75;
 
 export function tokenize(text = '') {
     return Array.from(new Set(String(text || '').toLowerCase().match(/[a-z0-9]{2,}/g) || []));

@@ -3,7 +3,7 @@ import { decodeImageFile, cancelImageDecoding } from './image-decoder.js';
 import { formatBytes, detectImageMime, imageNameForMime } from './file-format.js';
 import { postJson as postApiJson } from './api-client.js';
 import { analyzeImageLocallyWithOnnx, isLocalVisionFallbackEnabled } from './local-vision-engine.js';
-import { jsonByteLength, MAX_JSON_REQUEST_BYTES, payloadSizeError } from './request-payload.js';
+import { payloadSizeError } from './request-payload.js';
 import * as BM25Module from './bm25.js?v=2.0.5';
 import {
     computeFileSha256,
@@ -17,7 +17,6 @@ import {
 } from './document-rag.js';
 
 const BM25Index = BM25Module.BM25Index;
-const computeBM25Scores = BM25Module.computeBM25Scores;
 
 const textToEmbeddingVector = typeof BM25Module.textToEmbeddingVector === 'function'
     ? BM25Module.textToEmbeddingVector
@@ -73,7 +72,6 @@ const MAX_FILE_BYTES = BLOB_MAX_FILE_BYTES;
 const UPLOAD_CONCURRENCY = 3; // Controlled concurrency queue (2-3 parallel attachments)
 const MAX_EXTRACT_CHARS = 2000000; // Downstream model-aware token budgeting handles window limits without premature slice
 const PDF_DIGITAL_PAGE_LIMIT = 500;
-const PDF_VISUAL_PAGE_LIMIT = 100; // OCR capped at 100 pages per document
 const LOCAL_TEXT_DIRECT_MAX_BYTES = 10 * 1024 * 1024;
 const TEXT_EXTENSIONS = /\.(txt|md|markdown|json|jsonl|csv|tsv|xml|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|java|cpp|c|h|hpp|cs|go|rs|rb|php|sh|bash|zsh|ps1|yaml|yml|toml|ini|cfg|conf|env|log|sql|tex|bib|rtf|eml|msg)$/i;
 let cachedBlobStatus = null;
@@ -699,36 +697,6 @@ export async function ingestAllForMessage(attachments = [], userText = '') {
         anyReadable
     };
 }
-async function rankAttachmentTextForQuery(query, text) {
-    const source = String(text || '').trim();
-    if (!source || source.length < 35000) return source;
-    try {
-        const data = await postJson('/api/rank-texts', {
-            query: String(query || '').trim(),
-            text: source,
-            limit: 6,
-            maxChunks: 16,
-            useRerank: true
-        }, { timeoutMs: 15000 });
-        if (!data?.available || !Array.isArray(data?.ranked) || !data.ranked.length) return source;
-        const rankedText = data.ranked
-            .map(item => String(item?.text || '').trim())
-            .filter(Boolean)
-            .join('\n\n');
-        return rankedText || source;
-    } catch (_) {
-        return source;
-    }
-}
-
-function shouldRankAttachmentText(query) {
-    const value = String(query || '').trim();
-    if (!value) return false;
-    const pinpointScore = scoreAttachmentIntent(value, 'pinpoint_extraction');
-    const globalScore = scoreAttachmentIntent(value, 'global_synthesis');
-    return pinpointScore > 0.15 && pinpointScore > globalScore;
-}
-
 export async function ingestAttachmentWithFallback(attachment, query = '') {
     const attempts = [];
     const file = attachment?.file || attachment;
@@ -849,78 +817,6 @@ export async function ingestAttachmentWithFallback(attachment, query = '') {
         attempts
     };
 }
-async function ingestPdfAttachmentWithVisuals(attachment, localText, attempts) {
-    // Fast-path: If the PDF already has a readable digital text layer (resumes, documents, reports),
-    // return it in milliseconds without running 60+ seconds of heavy visual OCR.
-    if (hasUsefulExtractedText(localText?.text) && !isMetadataOnlyExtract(localText?.text)) {
-        const text = clipText(String(localText.text || '').trim());
-        return {
-            ok: true,
-            text,
-            partial: false,
-            method: localText.method || 'client_pdf',
-            provider: localText.provider || 'client',
-            message: '',
-            attempts
-        };
-    }
-
-    let server = null;
-    server = await ingestOnServer(attachment, localResultSafe(localText)).catch(error => ({
-        ok: false,
-        text: '',
-        method: 'server',
-        provider: 'server',
-        message: String(error?.message || error),
-        attempts: [{ stage: 'server', ok: false, method: 'server_error', error: String(error?.message || error) }]
-    }));
-    attempts.push(...(server.attempts || []));
-
-    if (hasUsefulExtractedText(server?.text) && !isMetadataOnlyExtract(server?.text)) {
-        const text = clipText(String(server.text || '').trim());
-        return {
-            ok: true,
-            text,
-            partial: server?.partial === true,
-            method: server.method || 'server_pdf',
-            provider: server.provider || 'server',
-            message: '',
-            attempts
-        };
-    }
-
-    // Fallback: Image-only or scanned PDF without digital text layer requires vision OCR
-    const vision = await extractPdfViaVision(attachment).catch(error => ({
-        ok: false,
-        text: '',
-        method: 'pdf_vision_ocr',
-        provider: 'vision',
-        message: String(error?.message || error)
-    }));
-    attempts.push({
-        stage: vision?.method || 'pdf_vision_ocr',
-        ok: hasUsefulExtractedText(vision?.text) || String(vision?.text || '').trim().length >= 40,
-        method: vision?.method || 'pdf_vision_ocr'
-    });
-
-    const combined = clipText(String(vision?.text || '').trim());
-    const ok = hasUsefulExtractedText(combined) || combined.length >= 40;
-    return {
-        ok,
-        text: combined,
-        partial: vision?.partial === true,
-        method: vision?.method || 'pdf_vision_ocr',
-        provider: vision?.provider || 'vision',
-        message: ok ? '' : (vision?.message || server?.message || localText?.message || `Could not extract readable content from ${attachment?.name || 'PDF'}.`),
-        attempts
-    };
-}
-
-function localResultSafe(localText) {
-    if (hasUsefulExtractedText(localText?.text) && !isMetadataOnlyExtract(localText?.text)) return localText;
-    return { text: '', method: localText?.method || 'client' };
-}
-
 async function extractLocally(attachment, query = '', options = {}) {
     const attempts = [];
     const file = attachment?.file;
@@ -1309,68 +1205,6 @@ async function renderPdfKeyPageSnapshots(file, attachment, { maxPages = 6, maxTo
     }
     return { images, pageCount: totalPages };
 }
-async function ingestViaVision(attachment) {
-    const base64 = await resolveAttachmentBase64(attachment);
-    const mimeType = normalizeImageMime(attachment.mimeType, attachment.name, base64);
-    attachment.mimeType = mimeType;
-    notifyAttachmentProgress(attachment, `Running cloud OCR on ${attachment.name}...`);
-    try {
-        const data = await postJson('/api/vision', {
-            task: 'text_extract',
-            prompt: `Transcribe all readable text, tables, and details from this image (${attachment.name}) in clean Markdown format. Preserve layout, line breaks, bullet points, and render all tables with markdown syntax (| Col 1 | Col 2 |).`,
-            mimeType,
-            imageBase64: base64
-        }, { timeoutMs: 8000 });
-        const details = data?.details && typeof data.details === 'object' ? data.details : {};
-        const fullText = String(details?.fullText || '').trim();
-        const snippets = Array.isArray(details?.textDetected)
-            ? details.textDetected.map(item => String(item || '').trim()).filter(Boolean).join('\n').trim()
-            : '';
-        let text = fullText || snippets;
-        if (!text && !details?.fullText && (!details?.textDetected || details.textDetected.length === 0)) {
-            const rawCandidate = String(data?.response || '').replace(/^Detected text:\s*/i, '').trim();
-            if (!isMetadataOnlyExtract(rawCandidate) && !isOcrStatusMessage(rawCandidate)) {
-                text = rawCandidate;
-            }
-        }
-        if (text && hasUsefulExtractedText(text)) {
-            return {
-                ok: true,
-                text: clipText(text),
-                method: 'vision_ocr',
-                provider: 'vision'
-            };
-        }
-    } catch (serverErr) {
-        console.warn('Server vision OCR failed, attempting Tesseract fallback:', serverErr);
-    }
-
-    // Client-side Tesseract.js fallback for offline or missing cloud keys
-    if (attachment?.file && typeof window !== 'undefined') {
-        notifyAttachmentProgress(attachment, `Running local OCR fallback (Tesseract)...`);
-        const tess = await extractTextViaTesseract(attachment.file, pct => {
-            notifyAttachmentProgress(attachment, `Local OCR: ${pct}%`);
-        });
-        if (tess.ok) {
-            return tess;
-        }
-        if (isLocalVisionFallbackEnabled() && typeof Worker !== 'undefined') {
-            notifyAttachmentProgress(attachment, 'Running on-device ONNX vision fallback...');
-            const onnx = await analyzeImageLocallyWithOnnx(attachment.file, { prompt: `Describe ${attachment.name || 'this image'}` }).catch(() => ({ ok: false }));
-            if (onnx?.ok && onnx?.response) {
-                return { ok: true, text: clipText(onnx.response), method: 'onnx_browser_vision', provider: 'onnx_browser' };
-            }
-        }
-    }
-
-    return {
-        ok: false,
-        text: '',
-        method: 'vision_ocr',
-        provider: 'none'
-    };
-}
-
 async function resolveAttachmentBase64(attachment, options = {}) {
     const existing = String(attachment?.base64 || '').trim();
     if (existing) {
@@ -1401,22 +1235,6 @@ async function resolveAttachmentBase64(attachment, options = {}) {
         throw new Error(`Could not encode ${attachment?.name || file.name || 'attachment'}. Please reattach the file and try again.`);
     }
     return encoded;
-}
-
-function logAttachmentIngestDiagnostics(attachment, payload = {}) {
-    try {
-        const host = String(globalThis?.location?.hostname || '');
-        const isDev = host === 'localhost' || host === '127.0.0.1' || host.endsWith('.local');
-        if (!isDev) return;
-        console.info('[attachments] ingest request', {
-            filename: attachment?.name || 'attachment',
-            mimeType: attachment?.mimeType || '',
-            size: Number(attachment?.size) || Number(attachment?.file?.size) || 0,
-            hasBase64: Boolean(payload.base64),
-            base64Length: String(payload.base64 || '').length,
-            hasClientText: Boolean(payload.clientText)
-        });
-    } catch (_) {}
 }
 
 function validateFile(file) {
@@ -1506,7 +1324,6 @@ async function readExifOrientation(file) {
             offset += 2;
             if (marker === 0xFFE1) {
                 // APP1 segment — check for Exif header
-                const segLen = view.getUint16(offset);
                 offset += 2;
                 const exifHeader = view.getUint32(offset);
                 if (exifHeader !== 0x45786966) return 1; // 'Exif'
@@ -1801,20 +1618,6 @@ function isMetadataOnlyExtract(text) {
     return statusScore >= 0.20 && contentScore < 0.15;
 }
 
-function isDuplicateText(left, right) {
-    const a = String(left || '').replace(/\s+/g, ' ').trim().slice(0, 1200);
-    const b = String(right || '').replace(/\s+/g, ' ').trim().slice(0, 1200);
-    return Boolean(a && b && (a === b || a.includes(b.slice(0, 300)) || b.includes(a.slice(0, 300))));
-}
-
-function dedupeSections(sections = []) {
-    const out = [];
-    for (const section of sections.map(item => String(item || '').trim()).filter(Boolean)) {
-        if (!out.some(existing => isDuplicateText(existing, section))) out.push(section);
-    }
-    return out;
-}
-
 export function buildChatAttachmentMeta(attachments = []) {
     return (Array.isArray(attachments) ? attachments : []).map(item => {
         const mimeType = item?.mimeType || guessMimeFromName(item?.name || '');
@@ -2065,27 +1868,6 @@ function classifyPdfError(err, filename = 'This PDF') {
     return null;
 }
 
-function getSafeLocalOcrPageLimit() {
-    if (typeof navigator === 'undefined') return 0;
-    const mem = Number(navigator.deviceMemory || 0);
-    const ua = String(navigator.userAgent || '');
-    const isMobileOrTablet = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
-    // Mobile/tablet and <=4 GB devices risk WASM OOM past a few pages; desktops handle up to 15 local fallback pages.
-    if (isMobileOrTablet || (mem > 0 && mem <= 4)) return 4;
-    return 15;
-}
-
-function createPdfOcrState() {
-    return {
-        cloudDisabled: false,
-        consecutiveRateLimits: 0,
-        rateLimitHit: false,
-        cooldownUntil: 0,
-        localPagesAttempted: 0,
-        localOcrFailed: false,
-        tesseractWorkerPromise: null
-    };
-}
 
 function isRateLimitError(err) {
     const status = Number(err?.status || 0);
@@ -2098,7 +1880,7 @@ function isRateLimitError(err) {
         message.includes('rate limit');
 }
 
-async function extractPdfTextClient(file, attachment = null, options = {}) {
+async function extractPdfTextClient(file, attachment = null, _options = {}) {
     const pdfjs = await loadPdfJs();
     const buffer = await file.arrayBuffer();
     let doc;
@@ -2139,189 +1921,6 @@ async function extractPdfTextClient(file, attachment = null, options = {}) {
     return clipText(parts.join('\n\n'));
 }
 
-async function extractPdfViaVision(attachment) {
-    const file = attachment?.file;
-    if (!file) {
-        return { ok: false, text: '', method: 'pdf_vision_ocr', provider: 'vision', message: 'Missing PDF file.' };
-    }
-    const pdfjs = await loadPdfJs();
-    let doc;
-    try {
-        doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
-    } catch (err) {
-        const classified = classifyPdfError(err, file?.name || attachment?.name);
-        return {
-            ok: false,
-            text: '',
-            method: classified?.code || 'pdf_vision_ocr',
-            provider: 'vision',
-            message: classified?.message || 'Could not open this PDF for visual OCR.'
-        };
-    }
-    const totalPages = Number(doc.numPages || 0);
-    const pageCount = Math.min(totalPages, PDF_VISUAL_PAGE_LIMIT);
-    const ocrCapped = totalPages > PDF_VISUAL_PAGE_LIMIT;
-
-    const parts = [];
-    const ocrState = createPdfOcrState();
-    const BATCH_SIZE = 2;
-    try {
-        for (let i = 1; i <= pageCount; i += BATCH_SIZE) {
-            const batchEnd = Math.min(i + BATCH_SIZE - 1, pageCount);
-            notifyAttachmentProgress(attachment, `Scanning pages ${i}–${batchEnd} of ${pageCount}...`);
-            const batchPromises = [];
-            for (let pageNumber = i; pageNumber <= batchEnd; pageNumber++) {
-                batchPromises.push(processPdfPageVision(attachment, pdfjs, doc, pageNumber, pageCount, ocrState));
-            }
-            const results = await Promise.allSettled(batchPromises);
-            for (const res of results) {
-                if (res.status === 'fulfilled' && res.value) {
-                    parts.push(res.value);
-                }
-            }
-            // Gentle inter-batch pacing for multi-page documents to stay within vision API RPM limits
-            if (batchEnd < pageCount && pageCount > 4 && !ocrState.cloudDisabled) {
-                await new Promise(r => setTimeout(r, 150));
-            }
-        }
-    } finally {
-        if (ocrState.tesseractWorkerPromise) {
-            const w = await ocrState.tesseractWorkerPromise.catch(() => null);
-            await w?.terminate?.().catch(() => {});
-            ocrState.tesseractWorkerPromise = null;
-        }
-    }
-
-    const capNotice = ocrCapped
-        ? `\n\n[Note: Document has ${totalPages} pages; OCR is capped at the first ${PDF_VISUAL_PAGE_LIMIT} pages per document.]`
-        : '';
-    const joinedText = parts.join('\n\n').trim();
-    const text = clipText(joinedText ? `${joinedText}${capNotice}` : '');
-    const ok = hasUsefulExtractedText(text);
-    const message = ok
-        ? ''
-        : (ocrState.rateLimitHit
-            ? 'Cloud OCR rate limit reached while scanning this document. Wait a moment and retry, or upload a smaller section.'
-            : 'PDF vision OCR found little readable text.');
-    return {
-        ok,
-        partial: ocrCapped || (ok && ocrState.rateLimitHit),
-        pageCount: totalPages || pageCount,
-        text,
-        method: ok && (ocrCapped || ocrState.rateLimitHit) ? 'pdf_vision_partial_ocr' : 'pdf_vision_ocr',
-        provider: 'vision',
-        message
-    };
-}
-
-async function processPdfPageVision(attachment, pdfjs, doc, pageNumber, totalPages = 1, ocrState = createPdfOcrState()) {
-    try {
-        const page = await doc.getPage(pageNumber);
-        // High-resolution DPI scale (up to 2.0x) for crystal-clear character and table recognition
-        let scale = 1.6;
-        let viewport = page.getViewport({ scale });
-        const MAX_PAGE_DIM = 1600;
-        if (viewport.width > MAX_PAGE_DIM || viewport.height > MAX_PAGE_DIM) {
-            scale = (MAX_PAGE_DIM / Math.max(viewport.width, viewport.height)) * scale;
-            viewport = page.getViewport({ scale });
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.floor(viewport.width));
-        canvas.height = Math.max(1, Math.floor(viewport.height));
-        const context = canvas.getContext('2d', { alpha: false });
-        if (!context) return '';
-        // Fill opaque white so transparent vector/math PDFs stay dark-on-white
-        context.fillStyle = '#ffffff';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: context, viewport }).promise;
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-        // Explicitly clear canvas backbuffer to prevent memory accumulation across 100 pages
-        canvas.width = 0;
-        canvas.height = 0;
-        const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-        if (!base64) return '';
-
-        const visionPayload = {
-            task: 'text_extract',
-            prompt: `Transcribe all readable text from page ${pageNumber} of PDF "${attachment.name}". Preserve headings, bullet points, math equations in LaTeX, and render all tables in clean Markdown table format (| Col 1 | Col 2 |). For line items, capture labels, dates, and amounts accurately.`,
-            mimeType: 'image/jpeg',
-            imageBase64: base64
-        };
-
-        if (!ocrState.cloudDisabled) {
-            for (let attempt = 0; attempt < 2; attempt++) {
-                if (ocrState.cloudDisabled) break;
-                const remainingCooldown = ocrState.cooldownUntil - Date.now();
-                if (remainingCooldown > 0) {
-                    await new Promise(r => setTimeout(r, Math.min(remainingCooldown, 2500)));
-                }
-                try {
-                    const data = await postJson('/api/vision', visionPayload, { timeoutMs: 25000 });
-                    ocrState.consecutiveRateLimits = 0;
-
-                    const details = data?.details && typeof data.details === 'object' ? data.details : {};
-                    const fullText = String(details?.fullText || '').trim();
-                    const snippets = Array.isArray(details?.textDetected)
-                        ? details.textDetected.map(item => String(item || '').trim()).filter(Boolean).join('\n').trim()
-                        : '';
-                    const cleanedResponse = String(data?.response || '').replace(/^Detected text:\s*/i, '').trim();
-                    const pageText = (fullText || snippets || cleanedResponse).trim();
-
-                    if (pageText && !isOcrStatusMessage(pageText) && !isMetadataOnlyExtract(pageText) && (hasUsefulExtractedText(pageText) || pageText.length >= 20)) {
-                        return `Page ${pageNumber}:\n${pageText}`;
-                    }
-                    break;
-                } catch (cloudErr) {
-                    if (isRateLimitError(cloudErr)) {
-                        ocrState.rateLimitHit = true;
-                        ocrState.cooldownUntil = Date.now() + 1800;
-                        if (attempt === 0) {
-                            notifyAttachmentProgress(attachment, `Rate limit reached on page ${pageNumber}; retrying briefly...`);
-                            await new Promise(r => setTimeout(r, 1500));
-                            continue;
-                        }
-                        ocrState.consecutiveRateLimits += 1;
-                        if (ocrState.consecutiveRateLimits >= 2) {
-                            ocrState.cloudDisabled = true;
-                        }
-                        console.warn(`Cloud vision OCR rate-limited for page ${pageNumber}, switching to local OCR fallback.`);
-                    } else {
-                        if ([401, 403, 503].includes(Number(cloudErr?.status || 0)) || /vision_provider_unavailable|service_unavailable|missing_credentials/i.test(String(cloudErr?.code || ''))) {
-                            ocrState.cloudDisabled = true;
-                        }
-                        console.warn(`Cloud vision OCR failed for page ${pageNumber}, trying Tesseract:`, cloudErr);
-                    }
-                    break;
-                }
-            }
-        }
-
-        // Device-safe local Tesseract.js fallback (full 100-page OCR uses cloud/server pipeline)
-        const MAX_LOCAL_OCR_PAGES = Math.min(PDF_VISUAL_PAGE_LIMIT, getSafeLocalOcrPageLimit());
-        if (typeof window !== 'undefined' && !ocrState.localOcrFailed && ocrState.localPagesAttempted < MAX_LOCAL_OCR_PAGES) {
-            ocrState.localPagesAttempted += 1;
-            notifyAttachmentProgress(attachment, `Running local OCR on page ${pageNumber} of ${totalPages}...`);
-            if (!ocrState.tesseractWorkerPromise) {
-                ocrState.tesseractWorkerPromise = createTesseractOcrWorker().catch(err => {
-                    ocrState.tesseractWorkerPromise = null;
-                    throw err;
-                });
-            }
-            const tess = await extractTextViaTesseract(dataUrl, null, { workerPromise: ocrState.tesseractWorkerPromise });
-            if (tess.ok) {
-                return `Page ${pageNumber} (Local OCR):\n${tess.text}`;
-            }
-            if (tess.loadFailed) {
-                ocrState.localOcrFailed = true;
-            }
-        }
-
-        return '';
-    } catch (error) {
-        console.warn(`PDF page ${pageNumber} vision OCR failed:`, error);
-        return '';
-    }
-}
 async function extractDocxTextClient(file) {
     const JSZip = await loadJsZip();
     const buffer = await file.arrayBuffer();
@@ -2700,25 +2299,6 @@ export function setAttachmentTrayReading(container, reading = true) {
         container.innerHTML = '';
         container.classList.add('hidden');
     }
-}
-
-function detectSceneTask(attachment) {
-    const name = (attachment?.name || '').toLowerCase();
-    const mimeType = (attachment?.mimeType || '').toLowerCase();
-
-    // Score filename against document text task via BM25 & semantics
-    const nameDocScore = scoreAttachmentIntent(name, 'document_text_task');
-    const isImage = /^image\//i.test(mimeType) || IMAGE_EXTENSIONS.test(name);
-    const isLikelyPhoto = isImage && nameDocScore < 0.20;
-
-    // Check user text intent via BM25 + semantic similarity
-    const userText = String(globalThis?.currentUserText || '').trim();
-    const sceneScore = scoreAttachmentIntent(userText, 'scene_visual_analysis');
-    const docScore = scoreAttachmentIntent(userText, 'document_text_task');
-    const wantsSceneAnalysis = sceneScore > 0.25 && sceneScore >= docScore;
-
-    const isPdf = mimeType === 'application/pdf' || /\.pdf$/i.test(name);
-    return (isLikelyPhoto || wantsSceneAnalysis) && !isPdf;
 }
 
 function escapeHtml(value) {

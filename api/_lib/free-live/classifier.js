@@ -258,14 +258,6 @@ function hasDateWindowSignal(text) {
     return /\b(?:\d{4}|\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}|\p{L}{3,9}\s+\d{1,2},?\s+\d{4})\b/u.test(String(text || ''));
 }
 
-function tokenizeForIntent(text) {
-    return String(text || '').toLowerCase().match(/[a-z0-9]{2,}/g) || [];
-}
-
-function isIntentStopword(token) {
-    return String(token || '').length <= 2;
-}
-
 export const __test = {
     CATEGORY_PATTERNS,
     LLM_PATTERNS,

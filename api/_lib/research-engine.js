@@ -1,6 +1,6 @@
 import { userPreferenceDirective } from './answer-preferences.js';
 import { scanDlp } from '../../app/dlp-engine.js';
-import { allowGenerationAttempts, fetchWithLifecycle as fetch } from './request-lifecycle.js';
+import { allowGenerationAttempts } from './request-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { buildCacheKey, getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
@@ -306,7 +306,7 @@ export function formatVerifiedFactsMarkdown(validation = {}) {
     return body.trim();
 }
 
-export async function composeFluentGroundedResponse(question, validation, sources = [], options = {}) {
+export async function composeFluentGroundedResponse(question, validation, _sources = [], options = {}) {
     const facts = Array.isArray(validation?.facts) ? validation.facts : [];
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
     if (!facts.length) return null;

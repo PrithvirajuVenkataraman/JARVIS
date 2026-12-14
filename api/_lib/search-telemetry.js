@@ -76,7 +76,6 @@ export function createSearchTelemetryTracker(query = '', options = {}) {
 
     function markUsedInAnswer(finalResults = []) {
         if (!enabled || !Array.isArray(finalResults)) return;
-        const finalUrls = new Set(finalResults.map(r => String(r?.url || '').trim()).filter(Boolean));
 
         for (const [name, entry] of providers.entries()) {
             // Check if any results matched this provider

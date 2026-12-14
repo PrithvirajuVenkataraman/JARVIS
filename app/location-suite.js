@@ -443,36 +443,6 @@ export function buildDynamicLocationSuiteHtml(data = {}) {
         </div>
     `;
 
-    const mapHtml = `
-        <div class="loc-map-container" style="margin-top:14px; border-radius:12px; overflow:hidden; border:1px solid rgba(255,255,255,0.1); background:radial-gradient(circle at 50% 50%, #1e293b 0%, #0f172a 100%); position:relative; min-height:160px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:20px; box-sizing:border-box;">
-            <div style="width:48px; height:48px; border-radius:50%; background:rgba(56,189,248,0.18); border:2px solid #38bdf8; display:flex; align-items:center; justify-content:center; font-size:24px; margin-bottom:10px; box-shadow:0 0 20px rgba(56,189,248,0.35);">
-                📍
-            </div>
-            <div style="font-size:13.5px; font-weight:700; color:#f8fafc; margin-bottom:4px; text-align:center; max-width:90%;">
-                ${escapeHtmlText(exactAddress || locationTitle)}
-            </div>
-            <div style="font-size:12px; font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; color:#38bdf8; margin-bottom:12px;">
-                ${lat.toFixed(6)}, ${lon.toFixed(6)}
-            </div>
-            <div style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center;">
-                <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="background:#2563eb; color:#ffffff; padding:7px 16px; border-radius:6px; font-size:12px; font-weight:700; text-decoration:none; display:inline-flex; align-items:center; gap:6px; box-shadow:0 2px 8px rgba(37,99,235,0.4);">
-                    🗺️ Open Live Pin in Google Maps
-                </a>
-                <a href="${directionsBaseUrl}${lat},${lon}" target="_blank" rel="noopener noreferrer" style="background:rgba(255,255,255,0.1); border:1px solid rgba(255,255,255,0.2); color:#ffffff; padding:7px 14px; border-radius:6px; font-size:12px; font-weight:600; text-decoration:none; display:inline-flex; align-items:center; gap:6px;">
-                    🧭 Get Directions
-                </a>
-            </div>
-        </div>
-        <div class="loc-map-footer" style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; font-size:12px; color:#94a3b8; flex-wrap:wrap; gap:8px;">
-            <span>${isApproximate ? 'Estimated Pin' : 'Exact Pin'}: <strong style="color:#e2e8f0;">${escapeHtmlText(exactAddress || locationTitle)}</strong></span>
-            <div style="display:flex; gap:12px; align-items:center;">
-                <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8; text-decoration:none; font-weight:600; display:inline-flex; align-items:center; gap:4px; font-size:12px;">Google Maps</a>
-                <a href="https://maps.apple.com/?ll=${lat},${lon}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8; text-decoration:none; font-weight:600; display:inline-flex; align-items:center; gap:4px; font-size:12px;">Apple Maps</a>
-                <a href="https://www.openstreetmap.org/?mlat=${lat.toFixed(6)}&amp;mlon=${lon.toFixed(6)}#map=16/${lat.toFixed(6)}/${lon.toFixed(6)}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8; text-decoration:none; font-weight:600; display:inline-flex; align-items:center; gap:4px; font-size:12px;">OpenStreetMap</a>
-            </div>
-        </div>
-    `;
-
     return `
         <div class="location-suite-card location-suite-content" style="margin-top:6px; color:#f8fafc; font-family:inherit; width:100%; max-width:680px; background:transparent; border:none; padding:0; box-shadow:none;">
             ${isApproximate ? `

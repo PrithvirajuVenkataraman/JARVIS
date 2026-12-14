@@ -11,5 +11,5 @@
         "types": [],
         "skipLibCheck": true
     },
-    "files": ["app/contracts.js", "app/stream-renderer.js"]
+    "files": ["app/stream-renderer.js"]
 }

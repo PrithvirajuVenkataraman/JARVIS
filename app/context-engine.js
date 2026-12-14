@@ -976,11 +976,6 @@ function deriveEntity(text) {
     return '';
 }
 
-function resolvePronouns(text, entity) {
-    // Preserve verbatim user message without destructive pronoun replacements
-    return cleanText(text);
-}
-
 function findRecentEntityFromState(state) {
     if (!state) return '';
     if (state.activeThreadId && state.threads?.has(state.activeThreadId)) {
@@ -1002,21 +997,9 @@ function findRecentEntityFromState(state) {
     return '';
 }
 
-export function resolveFollowUpText(text, entity, state = null) {
+export function resolveFollowUpText(text, _entity, _state = null) {
     // Preserve user's exact message unchanged without regex rewrites or synthetic appendages
     return cleanText(text);
-}
-
-function isContextualExpansionCandidate(text) {
-    const raw = cleanText(text);
-    if (!raw) return false;
-    if (/^(?:why|how|when|where|who)\??$/i.test(raw)) return true;
-    if (/^(?:who|what|when|where|why|how|which)\s+(?:is|are|was|were)\s+[A-Za-z0-9][A-Za-z0-9 .'-]{2,}\??$/i.test(raw)) {
-        return false;
-    }
-    if ((PLACE_RELATIVE_FOLLOWUP.test(raw) || PLACE_CATEGORY_FOLLOWUP.test(raw)) && !hasExplicitPlaceMention(raw)) return true;
-    const vec = textToEmbeddingVector(raw);
-    return (vectorCosineSimilarity(vec, FOLLOWUP_VECTOR) >= 0.30 || /\b(?:it|its|this|that|more|continue|further|compare|latest)\b/i.test(raw)) && tokenize(raw).length <= 8;
 }
 
 function hasExplicitNewObject(text) {
@@ -1390,10 +1373,6 @@ export function truncateAtWordBoundary(text, maxChars) {
     return truncated + '...';
 }
 
-function escapeRegex(value) {
-    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 export function isStandaloneQuery(query, turns = []) {
     const q = String(query || '').trim();
     if (!q) return true;
@@ -1523,7 +1502,7 @@ export function extractThreadAntecedents(turns = [], activeThread = null) {
     };
 }
 
-export function reformulateSearchQuery(query, options = {}) {
+export function reformulateSearchQuery(query, _options = {}) {
     // In production, the client preserves the original user message verbatim without brittle regex manipulation.
     // Conversational follow-up search query reformulation is handled on the backend via /api/search using Groq.
     return String(query || '').trim();

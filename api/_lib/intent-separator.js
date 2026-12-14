@@ -600,7 +600,7 @@ export function classifyQueryIntent(rawQuery = '', context = {}) {
     };
 }
 
-export async function classifyQueryIntentSemantic(rawQuery = '', options = {}) {
+export async function classifyQueryIntentSemantic(rawQuery = '', _options = {}) {
     const query = String(rawQuery || '').trim();
     if (!query) {
         return {

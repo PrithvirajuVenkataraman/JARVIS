@@ -11,7 +11,7 @@
  *      treats extraction as failed and falls back to search snippet).
  */
 
-import { cleanSnippetText, decodeHtmlEntities } from './snippet-sanitizer.js';
+import { decodeHtmlEntities } from './snippet-sanitizer.js';
 import { researchTimeoutSignal } from '../../app/search/research-contract.mjs';
 import { fetchPublicPage, isPublicWebUrl } from './public-web-url.js';
 import { assessSourceRelevance, researchTerms } from './research-evidence.js';

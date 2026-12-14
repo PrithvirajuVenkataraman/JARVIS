@@ -19,7 +19,7 @@
  *  - Client-aborted requests are NOT recorded as failures.
  */
 
-import { SCORER_CONSTANTS, calculateHealthScore, recordInstanceOutcome, rankEligibleInstances } from './instanceScorer.mjs';
+import { calculateHealthScore, recordInstanceOutcome, rankEligibleInstances } from './instanceScorer.mjs';
 
 export const BREAKER_STATES = Object.freeze({
     CLOSED: 'CLOSED',

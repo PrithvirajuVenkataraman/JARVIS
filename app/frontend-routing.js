@@ -5,8 +5,7 @@
  * universal entity grammar, and zero static exemplar question tables.
  */
 
-import { callLLM } from './api-client.js';
-import { isCurrentPersonPhotoLookup } from './person-photo-query.js';
+
 
 // Language-agnostic IR stop-words set (kept as empty Set for API backwards compatibility)
 export const DEFAULT_SYNTAX_STOP_WORDS = new Set();
@@ -1232,9 +1231,6 @@ export function classifyQueryShape(text) {
 
     // 2. Command/action verbs at the start (explain, create, write, summarize, ...)
     const hasCommandVerb = /^\s*(?:explain|describe|define|tell\s+me\s+about|summarize|translate|rewrite|create|make|generate|draw|calculate|solve|compare|list|show|find|give\s+me|teach|help\s+me|write)\b/i.test(raw);
-
-    // 3. Freshness/liveness vocabulary (these are already handled by classifyLiveVsNormal)
-    const hasFreshnessWord = /\b(?:latest|current|today|now|price|stock|score|weather|recent|live|breaking|update)\b/i.test(lower);
 
     // 4. Conversational openers
     const isConversational = isCasualConversationQuery(raw);

@@ -4,10 +4,6 @@
  * code syntax integrity, and mathematical consistency.
  */
 
-function tokenize(text = '') {
-    return Array.from(new Set(String(text || '').toLowerCase().match(/[a-z0-9_]{2,}/g) || []));
-}
-
 function countWords(text = '') {
     return String(text || '').trim().split(/\s+/).filter(Boolean).length;
 }
@@ -116,7 +112,7 @@ export function detectLogicalContradictions(text = '') {
 /**
  * Evaluates a draft solution against query constraints and logical coherence.
  */
-export function evaluateDraftSolution(query = '', draftAnswer = '', context = {}) {
+export function evaluateDraftSolution(query = '', draftAnswer = '', _context = {}) {
     const flaws = [];
     const repairDirectives = [];
     const draftText = String(draftAnswer || '').trim();
@@ -215,7 +211,7 @@ export function needsRefinement(critiqueResult) {
 /**
  * Builds the refinement prompt for the model's self-correction pass.
  */
-export function buildRefinementPrompt(query = '', draftAnswer = '', critiqueResult = {}, originalSystemPrompt = '') {
+export function buildRefinementPrompt(_query = '', _draftAnswer = '', critiqueResult = {}, originalSystemPrompt = '') {
     const flawsList = (critiqueResult?.repairDirectives || critiqueResult?.flaws?.map(f => f.description) || [])
         .map(d => `- ${d}`)
         .join('\n');

@@ -51,14 +51,6 @@ function sanitizeColor(val, fallbackIdx = 0) {
     return PALETTE[Math.abs(fallbackIdx) % PALETTE.length];
 }
 
-function prefersReducedMotion() {
-    try {
-        return Boolean(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-    } catch (_) {
-        return false;
-    }
-}
-
 /**
  * Strictly validates and normalizes a raw JSON visual specification.
  */

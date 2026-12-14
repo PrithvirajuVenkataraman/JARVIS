@@ -8,12 +8,12 @@ import { fetchWithLifecycle as fetch } from './request-lifecycle.js';
  * (filmography, discography, bibliography, products) with ZERO hardcoded entities.
  */
 
-import { isPublicWebUrl } from './public-web-url.js';
+
 
 const WIKIPEDIA_SUMMARY_URL = 'https://en.wikipedia.org/api/rest_v1/page/summary';
 const WIKIPEDIA_SEARCH_URL = 'https://en.wikipedia.org/w/api.php';
-const WIKIDATA_SPARQL_URL = 'https://query.wikidata.org/sparql';
-const WIKIDATA_SEARCH_URL = 'https://www.wikidata.org/w/api.php';
+
+
 
 const MEDIA_TIMEOUT_MS = 4500;
 const ENTITY_CACHE_TTL_MS = 3600000; // 1 hour

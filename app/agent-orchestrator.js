@@ -182,7 +182,6 @@ export function createAgentOrchestrator(options = {}) {
                 return { dag: currentDag, outputs: {}, completed: false, ambiguous: true };
             }
             
-            const onTaskUpdate = options.onTaskUpdate;
             if (typeof options.onWorkflowStart === 'function') {
                 options.onWorkflowStart(currentDag);
             }

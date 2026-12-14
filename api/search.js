@@ -7,22 +7,22 @@ import { classifyFreeLiveIntent, routeMessage } from './_lib/latest/router.js';
 import { routeWithLlm, isLlmRouterEnabled } from './_lib/llm-router.js';
 import { searchItems } from './_lib/latest/latest-cache.js';
 import { ingestLatestSources } from './_lib/latest/latest-ingest.js';
-import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGJson, searchSearXNGRacer, searchYahooFinanceQuotes, searchExchangeRate, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
+import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGRacer, searchYahooFinanceQuotes, searchExchangeRate, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants } from './_lib/query-spelling.js';
 import { buildCacheKey, getCachedRAGEntry, setCachedRAGEntry } from './_lib/distributed-cache.js';
 import { hybridRerank, parseDocumentDate, computeTemporalScore, extractQueryDateIntent, formatDocumentDate } from './_lib/hybrid-reranker.js';
-import { buildParentChildChunks, expandChildMatchesToParentContext } from './_lib/parent-child-chunker.js';
+import { buildParentChildChunks } from './_lib/parent-child-chunker.js';
 import { computeRagTriadEvaluation } from './_lib/rag-triad-evaluator.js';
 import { cleanSnippetText, decodeHtmlEntities } from './_lib/snippet-sanitizer.js';
 import { planTemporalSearchQueries, classifyTemporalScope, resolveRegionFromTimeZone } from './_lib/temporal-query-planner.js';
-import { classifyDomainTrustTier, getDomainTrustDelta, isScraperOrContentFarm, normaliseDomain } from './_lib/domain-trust-registry.js';
+import { classifyDomainTrustTier, normaliseDomain } from './_lib/domain-trust-registry.js';
 import { annotateCorroboration, shouldCorroborate, corroborationScoreDelta } from './_lib/multi-source-corroboration.js';
 import { validateAndSanitizeTemporalClaims, stripInlineCitationMarkers } from './_lib/entity-verifier.js';
 import { isObservabilityEnabled, createSearchTelemetryTracker } from './_lib/search-telemetry.js';
-import { isResponseCacheEnabled, getSearchResponseCache, setSearchResponseCache, buildSearchCacheKey } from './_lib/search-response-cache.js';
+import { getSearchResponseCache, setSearchResponseCache, buildSearchCacheKey } from './_lib/search-response-cache.js';
 import { evaluateDeepCorroboration, isEarlyExitEnabled } from '../app/search/corroboration.mjs';
 import { getCircuitBreakerDebugState } from '../app/search/circuitBreaker.mjs';
 import { scanDlp } from '../app/dlp-engine.js';
@@ -47,8 +47,6 @@ const WIKIPEDIA_SUMMARY_URL = 'https://en.wikipedia.org/api/rest_v1/page/summary
 const WIKIDATA_SEARCH_URL = 'https://www.wikidata.org/w/api.php';
 const WIKIDATA_SPARQL_URL = 'https://query.wikidata.org/sparql';
 const REDDIT_SEARCH_URL = 'https://www.reddit.com/search.json';
-const BRITANNICA_SEARCH_URL = 'https://www.britannica.com/search';
-const ARCHIVE_TODAY_SEARCH_URL = 'https://archive.today/search/';
 const GDELT_DOC_URL = 'https://api.gdeltproject.org/api/v2/doc/doc';
 const EXA_SEARCH_URL = 'https://api.exa.ai/search';
 const GEMINI_GENERATE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -60,7 +58,6 @@ const LATEST_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 let lastLatestRefreshAt = 0;
 
 const WIKIDATA_ENTITY_CACHE = new Map();
-const WIKIDATA_ROLE_CACHE = new Map();
 
 const LOOKUP_ONLY_SOURCE_TYPES = new Set([
     'reference_lookup',
@@ -353,46 +350,6 @@ const TOPIC_AUTHORITY_REGISTRY = Object.freeze({
 export function getGroqApiKey() {
     const raw = String(process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || process.env.GROQ_KEY || '').trim();
     return raw.split(/[\s,]+/).map(k => k.trim()).find(Boolean) || '';
-}
-
-async function readSseStream(body, onPayload) {
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    const processText = (text) => {
-        buffer += text;
-        const events = buffer.split(/\r?\n\r?\n/);
-        buffer = events.pop() || '';
-        for (const eventText of events) {
-            const dataLines = eventText
-                .split(/\r?\n/)
-                .filter(line => line.startsWith('data:'))
-                .map(line => line.slice(5).trim());
-            if (!dataLines.length) continue;
-            const dataText = dataLines.join('\n');
-            if (!dataText || dataText === '[DONE]') continue;
-            try {
-                const payload = JSON.parse(dataText);
-                onPayload(payload);
-            } catch (_) {}
-        }
-    };
-
-    if (body && typeof body.getReader === 'function') {
-        const reader = body.getReader();
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            processText(decoder.decode(value, { stream: true }));
-        }
-    } else if (body && typeof body[Symbol.asyncIterator] === 'function') {
-        for await (const chunk of body) {
-            processText(typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true }));
-        }
-    }
-    const finalText = decoder.decode();
-    if (finalText) buffer += finalText;
-    if (buffer.trim()) processText('\n\n');
 }
 
 export async function planDynamicSearchQueries(rawQuery) {
@@ -2382,7 +2339,7 @@ export async function searchExa(query, options = {}) {
             throw createSearchError({
                 code: `exa_status_${response.status}`,
                 httpStatus: response.status,
-                publicMessage: `Exa search failed${detail ? `: ${sanitizeProviderDetail(detail)}` : '.'}`,
+                publicMessage: `Exa search failed${detail ? `: ${sanitizeUpstreamDetail(detail)}` : '.'}`,
                 retryable: response.status >= 500 || response.status === 429
             });
         }
@@ -3640,128 +3597,6 @@ function normalizeRedditItem(item, query, index) {
     };
 }
 
-function buildReferenceLookupResults(query, offset = 0) {
-    const cleanQuery = normalizeSearchQuery(query);
-    if (!cleanQuery) return [];
-    const encoded = encodeURIComponent(cleanQuery);
-    return [
-        {
-            title: `Britannica search: ${cleanQuery}`,
-            description: 'Reference lookup on Britannica. Use to cross-check encyclopedia-style background.',
-            url: `${BRITANNICA_SEARCH_URL}?query=${encoded}`,
-            source: 'Britannica',
-            sourceType: 'reference_lookup',
-            sourceLabel: 'Britannica',
-            qualitySignals: ['reference_lookup', 'encyclopedia_cross_check']
-        },
-        {
-            title: `archive.today search: ${cleanQuery}`,
-            description: 'Archive lookup for saved snapshots. Useful when a source page changed or disappeared.',
-            url: `${ARCHIVE_TODAY_SEARCH_URL}?q=${encoded}`,
-            source: 'archive.today',
-            sourceType: 'archive_lookup',
-            sourceLabel: 'archive.today',
-            qualitySignals: ['archive_lookup', 'snapshot_cross_check']
-        }
-    ].map((item, index) => ({
-        ...item,
-        domain: getDomainFromUrl(item.url),
-        date: '',
-        freshness: 'lookup',
-        position: offset + index + 1,
-        trusted: item.source === 'Britannica',
-        query: cleanQuery
-    }));
-}
-
-async function normalizeOfficialSourceCandidate(item, query, index) {
-    const domain = getDomainFromUrl(item.url);
-    const exactShortcutMatch = Boolean(item.pattern?.test?.(query));
-    const allowHtmlFallback = false;
-    const page = await fetchOfficialPageContent(item.url, query, { allowHtmlFallback }).catch(() => null);
-    const roleEvidence = page?.text ? extractOfficialCurrentRoleEvidence(page.text, query, item.url) : null;
-    return {
-        title: page?.title || item.label,
-        description: page?.description || `Official source for ${item.label.replace(/\s+official$/i, '')} updates and primary information.`,
-        url: item.url,
-        domain,
-        source: item.label,
-        sourceType: 'official_source',
-        sourceLabel: item.label,
-        date: '',
-        freshness: page?.fetched ? 'official_page_fetched' : 'official_homepage_unverified',
-        position: index + 1,
-        trusted: true,
-        pageFetched: Boolean(page?.fetched),
-        exactShortcutMatch,
-        evidenceLevel: roleEvidence ? 'official_current_holder' : (page?.fetched ? 'official_page' : 'unverified_link'),
-        qualitySignals: [
-            'official_source',
-            'trusted_domain',
-            page?.fetched ? 'page_fetched' : 'page_not_fetched',
-            page?.extractor,
-            item.discoverySignal,
-            roleEvidence ? 'current_office_claim' : ''
-        ].filter(Boolean),
-        officialConfidence: item.officialConfidence || inferOfficialConfidence(item.url, item),
-        holderName: roleEvidence?.holderName || '',
-        role: roleEvidence?.role || '',
-        jurisdiction: roleEvidence?.jurisdiction || '',
-        extractedClaim: roleEvidence?.claim || '',
-        extractor: page?.extractor || '',
-        query
-    };
-}
-
-async function fetchOfficialPageContent(url, query = '', options = {}) {
-    const crawled = await fetchOfficialPageContentWithCrawl4Ai(url, query).catch(() => null);
-    if (crawled) return crawled;
-    if (!options.allowHtmlFallback) return null;
-
-    const response = await fetchWithTimeout(url, {
-        headers: {
-            Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
-            'User-Agent': 'JARVISAssistant/1.0 public-source-search'
-        }
-    }, PUBLIC_SOURCE_TIMEOUT_MS);
-    if (!response.ok) return null;
-    const html = await response.text();
-    const title = extractHtmlTitle(html) || getDomainFromUrl(url) || 'Official source';
-    const description = extractHtmlDescription(html) || extractReadableHtmlText(html).slice(0, 320);
-    if (!description || description.length < 20) return null;
-    return {
-        fetched: true,
-        title: title.slice(0, 220),
-        description: description.replace(/\s+/g, ' ').trim().slice(0, 420),
-        text: extractReadableHtmlText(html).replace(/\s+/g, ' ').trim().slice(0, 4000),
-        extractor: 'html_fetched'
-    };
-}
-
-async function fetchOfficialPageContentWithCrawl4Ai(url, query = '') {
-    if (!hasCrawl4AiConfig()) return null;
-    const result = await extractWithCrawl4Ai({
-        url,
-        query,
-        textLimit: 4000,
-        timeoutMs: PUBLIC_SOURCE_TIMEOUT_MS,
-        respectRobots: true
-    });
-    const title = String(result?.title || getDomainFromUrl(url) || 'Official source').replace(/\s+/g, ' ').trim();
-    const description = String(result?.description || result?.text || result?.markdown || '')
-        .replace(/[#*_>`~\[\]()]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (!description || description.length < 20) return null;
-    return {
-        fetched: true,
-        title: title.slice(0, 220),
-        description: description.slice(0, 420),
-        text: String(result?.text || result?.markdown || description).replace(/\s+/g, ' ').trim().slice(0, 4000),
-        extractor: 'crawl4ai_extracted'
-    };
-}
-
 function normalizeSerperResults(data, query) {
     const organic = Array.isArray(data?.organic) ? data.organic : [];
     const news = Array.isArray(data?.news) ? data.news : [];
@@ -3919,7 +3754,6 @@ function buildSourceDerivedAnswer(results, metadata = {}) {
         const holder = String(officialRole.holderName || '').trim();
         const role = String(officialRole.role || '').trim();
         const jurisdiction = String(officialRole.jurisdiction || '').trim();
-        const sourceLabel = String(officialRole.sourceLabel || officialRole.domain || 'official source').trim();
         if (holder && role && jurisdiction) {
             const roleTitle = formatRoleDisplayTitle(role);
             return {
@@ -4342,7 +4176,7 @@ export function hasObviousRagConflict(evidence = [], query = '') {
         byRoleJurisdiction.get(key).push(claim);
     }
 
-    for (const [key, group] of byRoleJurisdiction.entries()) {
+    for (const [, group] of byRoleJurisdiction.entries()) {
         const distinctHolders = Array.from(new Set(group.map(item => String(item.holderName || '').toLowerCase().trim()))).filter(Boolean);
         if (distinctHolders.length <= 1) continue;
 
@@ -5314,10 +5148,6 @@ function cleanHolderName(value, jurisdiction = '', role = '') {
     return nameTokens.join(' ');
 }
 
-function rankSearchResults(query, results) {
-    return rankSources(query, results);
-}
-
 // Returns true if domain matches an international treaty organization pattern (.int TLD).
 export function isInternationalOrgDomain(domain) {
     if (!domain) return false;
@@ -5422,7 +5252,7 @@ export function isDirectPrimarySource(query, domain, title = '') {
 }
 
 // Identifies low-quality clickbait, content mills, and scraper blogs
-export function isLowQualityOrScraperDomain(domain, title = '') {
+export function isLowQualityOrScraperDomain(domain, _title = '') {
     if (!domain) return false;
     const d = String(domain).toLowerCase().replace(/^www\./, '');
     if (/(?:^|\.)(?:pinterest|quora|answers|ehow|wikihow|ezinearticles|hubpages)\.(?:com|[a-z]{2,3})$/i.test(d)) return true;
@@ -6677,7 +6507,6 @@ export function buildDeterministicSearchQueries(query) {
                 .filter(f => f.length >= 3 && !/^(?:the|of|for|in|a|an|as)$/i.test(f))
             : [];
 
-        const currentYear = new Date().getFullYear();
         const dateMatch = normalized.match(/\b(?:as of\s+\d{4}|\d{4})\b/i);
         const dateContext = dateMatch ? dateMatch[0] : '';
         const compQueries = [];
@@ -7056,26 +6885,6 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = 2500) {
 
 function stripHtml(text) {
     return String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
-}
-
-function extractHtmlTitle(html) {
-    const match = String(html || '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    return stripHtml(match?.[1] || '').trim();
-}
-
-function extractHtmlDescription(html) {
-    const raw = String(html || '');
-    const meta = raw.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["'][^>]*>/i) ||
-        raw.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["'][^>]*>/i);
-    return stripHtml(meta?.[1] || '').trim();
-}
-
-function extractReadableHtmlText(html) {
-    return stripHtml(String(html || '')
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
-        .replace(/<footer[\s\S]*?<\/footer>/gi, ' '));
 }
 
 function normalizeGdeltDate(value) {

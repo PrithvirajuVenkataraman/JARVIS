@@ -3,7 +3,7 @@ import { withRequestLifecycle, fetchWithLifecycle as fetch, allowGenerationAttem
 import { routeWithLlm, isLlmRouterEnabled } from './_lib/llm-router.js';
 export const config = { maxDuration: 60 };
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
-import { classifyImageLocally } from './_lib/local-vision-classifier.js';
+
 import { inspectInputSafety } from './_lib/safety-guard.js';
 import { inspectPromptSecurity } from './_lib/prompt-guard.js';
 import { normalizeGeminiGenerationConfig, visionFailurePayload } from './_lib/model-failure.js';
@@ -688,15 +688,6 @@ async function callGeminiText({ apiKey, configuredModel = '', systemPrompt, user
 function extractJsonFromText(text) {
     return extractVisionJson(text);
 }
-
-function normalizeMathOcrText(details = {}) { 
-    const fullText = String(details?.fullText || '').trim(); 
-    const snippets = Array.isArray(details?.textDetected) 
-        ? details.textDetected.map(v => String(v || '').trim()).filter(Boolean) 
-        : []; 
-    if (fullText) return fullText; 
-    return snippets.join('\n').trim(); 
-} 
 
 async function runFastMathOcrSolvePipeline({ providers, mimeType, imageBase64, userPrompt }) {
     const prompt = [
@@ -1402,7 +1393,7 @@ function formatVisionResponse(data, task, userPrompt = '') {
 
 function buildObjectFirstVisionAnswer({ directAnswer, summary, objects, mainSubject, subjectType, conditionOrState, likelyReason, careOrSafetyNote, brand, model, modelEvidence, distinctiveFeatures, uncertainty, compactText, includeText }) {
     const topObject = pickTopObjectLabel(objects);
-    const topObjectMeta = pickTopObjectMeta(objects);
+
     const answer = removeDetectedTextLead(compactSingleLine(directAnswer || summary));
     const parts = [];
     // Drop weak brand/model guesses that have no evidence.
@@ -1481,15 +1472,6 @@ function pickTopObjectMeta(objects) {
     return sorted[0] || null;
 }
 
-function normalizeVisionConfidence(score, uncertainty = '') {
-    if (uncertainty) return 'medium';
-    const value = Number(score);
-    if (!Number.isFinite(value)) return '';
-    if (value >= 0.82) return 'high';
-    if (value >= 0.55) return 'medium';
-    return 'low';
-}
-
 function cleanVisionDisplayText(text) {
     const trimmed = String(text || '').trim().replace(/^```(?:json|markdown|md)?\s*/i, '').replace(/\s*```$/i, '').trim();
     if (!trimmed) return '';
@@ -1507,13 +1489,6 @@ function cleanVisionDisplayText(text) {
         .replace(/\s+/g, ' ')
         .trim();
     return out.slice(0, 12000);
-}
-
-function withArticle(label) {
-    const clean = String(label || '').trim();
-    if (!clean) return 'an object';
-    if (/^(a|an|the)\s+/i.test(clean)) return clean;
-    return /^[aeiou]/i.test(clean) ? `an ${clean}` : `a ${clean}`;
 }
 
 function compactTextForMention(text) {

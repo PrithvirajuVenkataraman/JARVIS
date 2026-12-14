@@ -394,7 +394,7 @@ export function classifyEntityVitalityStatus(entityName, snippets = [], infobox 
     };
 }
 
-export function classifyTemporalStatus(entityName, role, snippets = [], calendarYear = new Date().getUTCFullYear()) {
+export function classifyTemporalStatus(entityName, role, snippets = [], _calendarYear = new Date().getUTCFullYear()) {
     const name = String(entityName || '').toLowerCase().trim();
     if (!name) return { status: 'unknown', confidence: 0, evidenceSnippet: '' };
 

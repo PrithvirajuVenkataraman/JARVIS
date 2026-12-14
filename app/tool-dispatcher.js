@@ -1,7 +1,7 @@
 import { computeMusicTheory } from './integrations/music-theory.js';
 import { evaluateArithmetic } from './arithmetic.js';
 import { callLLM } from './api-client.js';
-import { PartitionedIVFIndex, textToEmbeddingVector, vectorCosineSimilarity } from './storage.js';
+import { PartitionedIVFIndex } from './storage.js';
 /**
  * Tool schemas provided to OpenAI/Groq compatible chat completions API.
  */

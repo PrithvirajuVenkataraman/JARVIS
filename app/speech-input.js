@@ -245,15 +245,15 @@ export function isGenuineSpeech(text = '') {
     return Boolean(cleaned && /[\p{L}\p{N}]/u.test(cleaned));
 }
 
-export function normalizeVoiceInputLanguage(language = '') {
+export function normalizeVoiceInputLanguage(_language = '') {
     return 'en-US';
 }
 
-export function detectSpokenLanguage(text = '') {
+export function detectSpokenLanguage(_text = '') {
     return 'en-US';
 }
 
-export function detectLanguageSwitchCommand(text = '') {
+export function detectLanguageSwitchCommand(_text = '') {
     return null;
 }
 
@@ -773,36 +773,6 @@ export function createSpeechInputController(options = {}) {
         _callbacks: { onInterim: options.onInterim || (() => {}), onFinal: options.onFinal || (() => {}), onState: options.onState || (() => {}), onError: options.onError || (() => {}) }
     };
     return controller;
-}
-
-/**
- * Ensures SpeechSynthesis permission/support is verified before speaking.
- * @returns {Promise<void>} Resolves when speech synthesis is ready.
- */
-function ensureSpeechSynthesisPermission() {
-    return new Promise((resolve, reject) => {
-        if (!globalThis.speechSynthesis) {
-            return reject(new Error('SpeechSynthesis not supported in this browser.'));
-        }
-        resolve();
-    });
-}
-
-/**
- * Checks microphone permission using standard Permissions API when available.
- * @returns {Promise<boolean>} Resolves to true if access is allowed or unprompted.
- */
-async function ensureMicrophonePermission() {
-    if (typeof navigator !== 'undefined' && navigator.permissions && typeof navigator.permissions.query === 'function') {
-        try {
-            const status = await navigator.permissions.query({ name: 'microphone' });
-            if (status.state === 'denied') {
-                showErrorToast('Microphone access is denied. Please allow microphone in browser settings.');
-                return false;
-            }
-        } catch (_) {}
-    }
-    return true;
 }
 
 /**

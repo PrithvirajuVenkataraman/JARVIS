@@ -23,21 +23,8 @@
  *      - Fires original query immediately while rewriter executes in parallel
  */
 
-import { cleanSnippetText } from './snippet-sanitizer.js';
-import { fetchRouterWithLifecycle as fetch } from './request-lifecycle.js';
 
-/**
- * Executes a network fetch with a hard cancellation timeout.
- */
-async function fetchWithTimeout(url, init = {}, timeoutMs = 400) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-        return await fetch(url, { ...init, signal: controller.signal, jarvisBudget: { purpose: 'planner', complexity: 'instant', responseRequirements: { targetOutputTokens: 200, minOutputTokens: 32, reasoningEffort: 'none', reasoningFraction: 0 }, deadlineAt: Date.now() + timeoutMs } });
-    } finally {
-        clearTimeout(timer);
-    }
-}
+import { fetchRouterWithLifecycle as fetch } from './request-lifecycle.js';
 
 // =========================================================================
 // Model Whitelist & Configuration (STRICT: NO LLAMA ON GROQ)
@@ -107,7 +94,7 @@ const QUESTION_START_REGEX = /^(?:who|what|where|when|why|how|which|is|are|can|c
  * @param {Array} [contextTurns=[]] - Prior conversation turns
  * @returns {Object} Structured intent classification
  */
-export function classifySearchIntent(rawQuery = '', contextTurns = []) {
+export function classifySearchIntent(rawQuery = '', _contextTurns = []) {
     const text = String(rawQuery || '').trim();
     if (!text) {
         return {

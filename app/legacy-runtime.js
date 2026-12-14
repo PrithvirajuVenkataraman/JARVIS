@@ -47,7 +47,6 @@
     // Requests are owned by app/api-client.js and initialized before this compatibility runtime.
 })();
 
-const ENABLE_DUPLICATE_BAR = false;
 window.ENABLE_DUPLICATE_BAR = false;
 
 const APP_CONFIG = Object.freeze({
@@ -166,7 +165,6 @@ const APP_CONFIG = Object.freeze({
 });
 window.APP_CONFIG = APP_CONFIG;
 
-const TRUST_LEVEL = {VERIFIED: 'verified', GENERATED: 'generated'};
 const LIVE_DISABLED_MESSAGE = APP_CONFIG.strings.liveDisabled;
 
 function isLiveRetrievalEnabled() {
@@ -177,11 +175,6 @@ function isLiveRetrievalEnabled() {
 function isPublicFactSearchEnabled() {
     if (typeof getWebSearchMode === 'function' && getWebSearchMode() === 'off') return false;
     return globalThis.JARVIS_PUBLIC_FACT_SEARCH_ENABLED !== false;
-}
-
-function isStructuredCurrentFactsEnabled() {
-    if (typeof getWebSearchMode === 'function' && getWebSearchMode() === 'off') return false;
-    return globalThis.JARVIS_STRUCTURED_CURRENT_FACTS_ENABLED !== false;
 }
 
 function isFactSearchEnabled(query) {
@@ -205,11 +198,6 @@ async function syncRetrievalFlagsFromDiagnostics() {
         // Keep client defaults when diagnostics is unavailable.
     }
 }
-const SUPPORT_MODE_HINTS = {
-    balanced: 'Be clear, practical, and warm. Keep a neutral supportive tone.',
-    supportive: 'Use an empathetic and motivating tone while staying concrete and direct.',
-    debate: 'Use claim, evidence, and rebuttal structure. Be precise, direct, and avoid vague language.'
-};
 const RESPONSE_LENGTH_HINTS = {
     short: 'Respond in 2-4 concise sentences unless a list is requested.',
     normal: 'Respond with practical detail and clear structure.',
@@ -353,10 +341,6 @@ function isCurrentLocationIntentText(text) {
     return false;
 }
 
-function isTamilJokeRequest(_text) {
-    return false;
-}
-
 function isSeriesReferenceJokeRequest(text) {
     const t = String(text || '').toLowerCase();
     if (!t.trim()) return false;
@@ -399,9 +383,6 @@ function isEntityAttributionQuery(text) {
         comparativeOriginPattern.test(t) ||
         actorRepresentationPattern.test(t);
 }
-
-// Backward-compatible alias
-const isMediaAttributionQuery = isEntityAttributionQuery;
 
 function isPopCultureReferenceQuery(text) {
     const raw = String(text || '').trim();
@@ -534,51 +515,6 @@ function findPrimaryLinearEquation(text) {
         return { equation: candidate, variable, value, coefficient, constant };
     }
     return null;
-}
-
-function findAlgebraTargetExpression(text, variable) {
-    const normalized = normalizeAlgebraText(text);
-    const targetPatterns = [
-        new RegExp(`(?:what\\s+is|find|value\\s+of)\\s+([^?\\n;=]*${variable}[^?\\n;=]*)`, 'i'),
-        new RegExp(`([^\\n;?=]*${variable}[^\\n;?=]*)\\s*=\\s*\\?`, 'i')
-    ];
-    for (const pattern of targetPatterns) {
-        const match = normalized.match(pattern);
-        if (match?.[1]) {
-            const expr = match[1].replace(/^(?:what\s+is|find|value\s+of)\s+/i, '').trim();
-            if (expr && !/=/.test(expr)) return expr;
-        }
-    }
-    return variable;
-}
-
-function evaluateLinearTargetExpression(expression, variable, value) {
-    const linear = parseLinearExpression(expression, variable);
-    if (!linear) return null;
-    return (linear.coefficient * value) + linear.constant;
-}
-
-function formatAlgebraNumber(value) {
-    return Number(value.toFixed(10)).toString();
-}
-
-async function handleAlgebraEquationRequest(text) {
-    const solved = findPrimaryLinearEquation(text);
-    if (!solved) return false;
-    const targetExpression = findAlgebraTargetExpression(text, solved.variable);
-    const targetValue = evaluateLinearTargetExpression(targetExpression, solved.variable, solved.value);
-    const lines = [
-        `From ${solved.equation}:`,
-        `${formatAlgebraNumber(solved.coefficient)}${solved.variable} = ${formatAlgebraNumber(solved.constant)}`,
-        `${solved.variable} = ${formatAlgebraNumber(solved.value)}`
-    ];
-    if (targetExpression && targetExpression !== solved.variable && Number.isFinite(targetValue)) {
-        lines.push(`${targetExpression} = ${formatAlgebraNumber(targetValue)}`);
-    }
-    const msg = lines.join('\n');
-    addChatMessage(msg, false);
-    saveToHistory(text, msg);
-    return true;
 }
 
 function isStepByStepMathRequest(text) {
@@ -751,59 +687,6 @@ async function handleMathCalculationRequest(text) {
     addChatMessage(msg, false);
     saveToHistory(text, msg);
     return true;
-}
-
-async function handleMathStepByStepRequest(text) {
-    const out = evaluateScientificExpression(text);
-    if (!out.ok) {
-        // Fall through to LLM for non-trivial / symbolic / multi-clause queries
-        return false;
-    }
-
-    const symbolic = wantsSymbolicMathOutput(text);
-    const finalResult = formatScientificResult(out.value);
-    const exactResult = formatExactMathResult(out.expression, out.value, symbolic);
-    const prompt = `Solve this expression step by step for a student.
-
-Expression: ${out.expression}
-Final numeric result (already validated): ${finalResult}
-Preferred exact/symbolic final form (if available): ${exactResult}
-
-Rules:
-- Keep steps concise and correct.
-- Use numbered steps.
-- Preserve scientific function meaning (sqrt, log base 10, ln, trig).
-- End with:
-  Final answer (exact): ${exactResult}
-  Final answer (decimal): ${finalResult}
-- Do not change the final result.`;
-
-    try {
-        const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                message: prompt
-            })
-        });
-
-        if (!response.ok) throw new Error(`step_math_failed_${response.status}`);
-        const data = await response.json();
-        let answer = String(data?.response || data?.text || '').trim();
-        if (!answer) throw new Error('empty_step_math');
-
-        if (!/final answer\s*\(decimal\)\s*:/i.test(answer)) {
-            answer = `${answer}\n\nFinal answer (exact): ${exactResult}\nFinal answer (decimal): ${finalResult}`;
-        }
-        addChatMessage(answer, false);
-        saveToHistory(text, answer);
-        return true;
-    } catch (_) {
-        const fallback = `1. Start with: ${out.expression}\n2. Apply operator precedence and evaluate inner/grouped operations first.\n3. Compute scientific functions and powers.\n4. Finish remaining multiplication/division, then addition/subtraction.\nFinal answer (exact): ${exactResult}\nFinal answer (decimal): ${finalResult}`;
-        addChatMessage(fallback, false);
-        saveToHistory(text, fallback);
-        return true;
-    }
 }
 
 function normalizeIntentTypos(text) { 
@@ -1259,27 +1142,6 @@ function isStableHowExplainerQuery(text) {
         /^(?:can you\s+)?(?:explain\s+)?how\s+(?:does|do)\s+[\w"'.()\- ]{2,90}\s+work\??$/i.test(t);
 }
 
-async function handleFastExplainerQuery(userText, historyKey = '') {
-    showThinkingIndicator('Building explanation...');
-    try {
-        const result = await askGeminiAI(userText, {
-            intent: 'fast_explainer',
-            fastExplainer: true
-        });
-        if (result?.aborted) return true;
-        const answer = String(result?.response || result?.text || '').trim();
-        if (!answer) return false;
-        const assistantMessageId = addModelAssistantMessage(answer, 'Model answer', {
-            routing: result?.routing || null
-        });
-        saveToHistory(historyKey || userText, answer);
-        addFeedbackButtons(historyKey || userText, answer, assistantMessageId);
-        return true;
-    } finally {
-        hideThinkingIndicator();
-    }
-}
-
 function buildConversationRecallSummary(limit = 6) {
     const items = Array.isArray(conversationHistory) ? conversationHistory.slice(-limit) : [];
     if (!items.length) return '';
@@ -1451,12 +1313,6 @@ async function handleBudgetTripPlanner(text) {
         ].join('\n');
 
         addChatMessage(msg, false);
-        const planSummary = await composeApiReply('budget_trip_ready', {
-            destination: p.destination,
-            days: p.days
-        }, {
-            fallbackText: `Your ${p.days}-day budget plan for ${p.destination} is ready.`
-        });
     } catch (error) {
         const msg = 'Budget trip planner failed. Please try again.';
         addChatMessage(msg, false);
@@ -2186,9 +2042,6 @@ window.processUnifiedMemoryTurn = processUnifiedMemoryTurn;
 
 // ============ FEEDBACK & LEARNING SYSTEM ============
 
-// Store the last query-response pair for feedback
-let lastQueryResponse = { query: '', response: '' };
-
 // Load learned preferences from localStorage
 function loadLearnedPreferences() {
     try {
@@ -2201,15 +2054,6 @@ function loadLearnedPreferences() {
         };
     } catch (e) {
         return { positivePatterns: [], preferredTopics: {}, feedbackCount: { positive: 0, negative: 0 }, lastUpdated: null };
-    }
-}
-
-// Save learned preferences to localStorage
-function saveLearnedPreferences(prefs) {
-    try {
-        prefs.lastUpdated = new Date().toISOString();
-        localStorage.setItem('jarvis_learned_preferences', JSON.stringify(prefs));
-    } catch (e) {
     }
 }
 
@@ -2235,36 +2079,11 @@ function buildLearnedPreferenceHint() {
     ].filter(Boolean).join('\n');
 }
 
-// Extract topic keywords from a query
-function extractTopics(text) {
-    const topics = [];
-    const lowerText = text.toLowerCase();
-
-    const topicPatterns = {
-        'travel': /\b(trip|travel|visit|itinerary|vacation|holiday|tour)\b/,
-        'hotels': /\b(hotel|stay|accommodation|resort|hostel|booking)\b/,
-        'restaurants': /\b(restaurant|food|eat|dining|cuisine|cafe)\b/,
-        'weather': /\b(weather|temperature|forecast|rain|sunny|climate)\b/,
-        'activities': /\b(things to do|activities|attractions|sightseeing|places)\b/,
-        'transport': /\b(transport|bus|train|metro|taxi|uber|flight)\b/,
-        'shopping': /\b(shopping|mall|market|buy|store)\b/
-    };
-
-    for (const [topic, pattern] of Object.entries(topicPatterns)) {
-        if (pattern.test(lowerText)) {
-            topics.push(topic);
-        }
-    }
-
-    return topics;
-}
-
 // Record latest query-response pair for feedback context.
 // Note: Inline thumbs up/down already live in `.assistant-action-row` on every assistant message
 // (with persistent emerald/rose state, 7-tag popover, comments, and Fix & Regenerate), so we no
 // longer append a duplicate legacy `.feedback-container` pill beneath the message.
 function addFeedbackButtons(query, response, assistantMessageId = '') {
-    lastQueryResponse = { query, response };
     const chatContainer = document.getElementById('chat-container');
     if (chatContainer) {
         chatContainer.querySelectorAll('.feedback-container').forEach(existing => existing.remove());
@@ -2339,11 +2158,6 @@ function getLanguageDisplayName(languageKey) {
         .join(' ');
 }
 
-function getSupportedLanguageNamesText() {
-    const list = Object.values(supportedLanguages || {}).map(lang => lang.name);
-    return list.join(', ');
-}
-
 function resolveTranslatorLanguage(language) {
     const raw = String(language || '').toLowerCase().trim();
     if (!raw) return '';
@@ -2359,131 +2173,6 @@ function resolveTranslatorLanguage(language) {
         return normalized;
     }
     return '';
-}
-
-function parseOneShotTranslationRequest(text) {
-    const raw = String(text || '').trim();
-    if (!raw) return null;
-
-    let match = raw.match(/^translate\s+["“]?(.+?)["”]?\s+(?:to|into)\s+([a-zA-Z\s-]+)$/i);
-    if (match) {
-        return {
-            sourceText: match[1].trim(),
-            targetLanguage: resolveTranslatorLanguage(match[2]),
-            rawTargetLanguage: match[2].trim()
-        };
-    }
-    match = raw.match(/^(?:say|translate)\s+(?:this\s+)?(?:in|to|into)\s+([a-zA-Z\s-]+)\s*:\s*(.+)$/i);
-    if (match) {
-        return {
-            sourceText: match[2].trim(),
-            targetLanguage: resolveTranslatorLanguage(match[1]),
-            rawTargetLanguage: match[1].trim()
-        };
-    }
-    match = raw.match(/^translate\s+to\s+([a-zA-Z\s-]+)\s*:\s*(.+)$/i);
-    if (match) {
-        return {
-            sourceText: match[2].trim(),
-            targetLanguage: resolveTranslatorLanguage(match[1]),
-            rawTargetLanguage: match[1].trim()
-        };
-    }
-    match = raw.match(/^what\s+does\s+["“]?(.+?)["”]?\s+mean\s+in\s+([a-zA-Z\s-]+)\s*\??$/i);
-    if (match) {
-        return {
-            sourceText: match[1].trim(),
-            targetLanguage: resolveTranslatorLanguage(match[2]),
-            rawTargetLanguage: match[2].trim()
-        };
-    }
-    match = raw.match(/^translate\s+(?:the\s+following(?:\s+text)?(?:\s+accurately)?:\s*)?["“]?(.+?)["”]?$/i);
-    if (match && match[1] && !/\b(to|into)\s+[a-zA-Z\s-]+$/i.test(match[1])) {
-        return {
-            sourceText: match[1].trim(),
-            targetLanguage: 'english',
-            rawTargetLanguage: 'English'
-        };
-    }
-    return null;
-}
-
-async function translateTextToEnglish(sourceText) {
-    const text = String(sourceText || '').trim();
-    if (!text) return '';
-    showThinkingIndicator('Translating to English...');
-    const maxRetries = 2;
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 12000);
-            const prompt = attempt > 0
-                ? `You are an expert translator. Translate the following text accurately into natural, clear English. Do not echo the original foreign text untranslated. Return only the English translation.\n\nText:\n"${text}"`
-                : `Translate this text to clear natural English. Return only the translation.\n\nText:\n"${text}"`;
-            const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: controller.signal,
-                body: JSON.stringify({ message: prompt })
-            });
-            clearTimeout(timeoutId);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const data = await response.json();
-            const translated = String(data.response || '').trim();
-            if (!translated) throw new Error('Empty response');
-
-            const normSource = text.toLowerCase().replace(/[^a-z0-9]/g, '');
-            const normTarget = translated.toLowerCase().replace(/[^a-z0-9]/g, '');
-            const hasNonLatinSource = /[^\u0000-\u007F]/.test(text);
-            const hasNonLatinTarget = /[\u0400-\u04FF\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF\u0600-\u06FF\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F\u0D00-\u0D7F]/.test(translated);
-
-            if (hasNonLatinSource && hasNonLatinTarget) {
-                throw new Error('Model returned untranslated non-Latin script');
-            }
-            if (normSource.length > 5 && normSource === normTarget && !/^[a-z0-9\s.,!?'"-]+$/i.test(text)) {
-                throw new Error('Model echoed untranslated foreign text');
-            }
-
-            hideThinkingIndicator();
-            return translated;
-        } catch (err) {
-            if (attempt < maxRetries) {
-                await new Promise(r => setTimeout(r, 300 * (attempt + 1)));
-            }
-        }
-    }
-    hideThinkingIndicator();
-    return '';
-}
-
-async function handleOneShotTranslation(text) {
-    const request = parseOneShotTranslationRequest(text);
-    if (!request) return false;
-    if (!request.sourceText) {
-        addChatMessage('Please include the text you want translated.', false);
-        return true;
-    }
-    if (!request.targetLanguage) {
-        addChatMessage('Please specify a target language for translation.', false);
-        return true;
-    }
-    if (request.targetLanguage === 'english') {
-        const english = await translateTextToEnglish(request.sourceText);
-        const reply = english
-            ? `Translation to English:\n\n${english}`
-            : 'I could not translate that text to English at this time. Please check the text or try again.';
-        addChatMessage(reply, false);
-        saveToHistory(text, reply);
-        return true;
-    }
-    const result = await translateText(request.sourceText, request.targetLanguage);
-    const targetName = getLanguageDisplayName(request.targetLanguage);
-    const reply = result?.translation
-        ? `Translation to ${result.language.name}:\n\n${result.translation}`
-        : `I could not translate to ${targetName} right now. Please check the text or try again.`;
-    addChatMessage(reply, false);
-    saveToHistory(text, reply);
-    return true;
 }
 
 // Activate translator mode 
@@ -2511,12 +2200,6 @@ async function activateTranslatorMode(language) {
     });
 
     addChatMessage(activationMsg, false);
-    const activationSummary = await composeApiReply('translator_mode_enabled', {
-        language: langInfo.name,
-        nativeName: langInfo.nativeName
-    }, {
-        fallbackText: `Translator mode activated for ${langInfo.name}. Type what you want to say and I will translate it for you.` 
-    });
 
     return true;
 }
@@ -2539,11 +2222,6 @@ async function deactivateTranslatorMode() {
             fallbackText: '[OK] **Translator Mode Ended**\n\nSwitched back to English.'
         });
         addChatMessage(exitMsg, false);
-        const exitSummary = await composeApiReply('translator_mode_disabled', {
-            previousLanguage: prevLang
-        }, {
-            fallbackText: 'Translator mode ended. I am back to English.'
-        });
     }
 }
 
@@ -3474,10 +3152,6 @@ async function fetchAndDisplayNews(query) {
 }
 // ========== END NEWS FETCHING FUNCTION ==========
 
-async function handleTamilJokeSearch(queryText) {
-    return handleGeneralJokeRequest(queryText);
-}
-
 async function handleSeriesReferenceJokeRequest(text) {
     showThinkingIndicator('Writing a reference joke...');
     try {
@@ -3958,9 +3632,6 @@ function sanitizeWeakModelAnswer(answerText, userMessage) {
         /\b(knowledge cutoff|cutoff|cut-off)\b/.test(rawLower) ||
         /\b(i do not have (?:information|data) (?:after|beyond|for)|i cannot access (?:current|latest|live) data)\b/.test(rawLower) ||
         /\b(i (?:do not|don't) have (?:the )?(?:latest|current|recent|live)[\s\S]{0,80}(?:details|information|data|result|score|update))\b/.test(rawLower);
-    const looksLikeResearchSteps =
-        /\b(here(?:'s| are)?\s+(?:the\s+)?steps?\b|steps?\s+you\s+can\s+follow|check\s+online\b|search\s+engines\b|look\s+for\s+(?:his|her|their)\s+biography|you\s+can\s+search\b|to\s+find\s+information\s+about\b)\b/.test(rawLower) ||
-        (/(\n|^)\s*\d+\s*[\).:-]\s+/.test(raw) && /\b(check|search|look|find)\b/.test(rawLower));
     const currentFactEvasion =
         /\b(?:recommend|suggest|try)\s+checking\b[\s\S]{0,120}\b(?:current|latest|sports|news|source|website|site|updates?)\b/.test(rawLower) ||
         /\bcheck\b[\s\S]{0,120}\b(?:current|latest|sports|news|source|website|site|updates?)\b/.test(rawLower) ||
@@ -4607,7 +4278,6 @@ async function streamChatCompletion(payload, options = {}) {
     const overallDeadlineMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : 120000;
     const idleTimeoutMs = 50000;
     let streamTimedOut = false;
-    let streamTimeoutReason = '';
     let idleTimer = null;
     let deadlineTimer = null;
 
@@ -4615,14 +4285,12 @@ async function streamChatCompletion(payload, options = {}) {
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
             streamTimedOut = true;
-            streamTimeoutReason = 'idle_timeout';
             try { reader.cancel('idle_timeout'); } catch (_) {}
         }, idleTimeoutMs);
     };
 
     deadlineTimer = setTimeout(() => {
         streamTimedOut = true;
-        streamTimeoutReason = 'deadline_timeout';
         try { reader.cancel('deadline_timeout'); } catch (_) {}
     }, overallDeadlineMs);
 
@@ -5120,8 +4788,6 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         metadata: { query: normalizedUserMessage }
     });
     const hadExistingThinkingIndicator = Boolean(document.getElementById('chat-thinking-indicator'));
-    let autoIndicatorShown = false;
-    let requestSettled = false;
     let data = null;
     let requestPayload = null;
     const isDeepReasoningRequested = (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ||
@@ -5133,7 +4799,6 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         : (requestOptions?.minimalThinking === true || shouldUseMinimalThinking(normalizedUserMessage, requestOptions?.intent || ''));
     if (!hadExistingThinkingIndicator && !minimalThinking) {
         showThinkingIndicator('Thinking...');
-        autoIndicatorShown = true;
     }
     try {
         const intent = requestOptions?.intent && typeof requestOptions.intent === 'object'
@@ -5853,7 +5518,6 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             assistantMessageId: targetMessageId
         }; 
     } finally {
-        requestSettled = true;
         hideThinkingIndicator();
         clearActiveRequest(controller);
     }
@@ -5946,7 +5610,6 @@ async function handleNameCorrection(text) {
         let medicalMode = (window.APP_CONFIG || APP_CONFIG).defaults.medicalMode;
         let visionDetailLevel = 'balanced';
         let visionShowEvidence = (window.APP_CONFIG || APP_CONFIG).defaults.visionShowEvidence;
-        let recentVisionError = '';
         let supportConversationMode = (window.APP_CONFIG || APP_CONFIG).defaults.supportConversationMode;
 
 const supportedLanguages = Object.freeze({
@@ -5972,7 +5635,6 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         };
         let pendingSelectionGrounding = null;
         let lastMultimodalGrounding = null;
-        let lastVisionContext = null;
         let assistantMessageCounter = 0;
         const assistantMessageMeta = new Map();
         let conversationTurnCounter = 0;
@@ -5980,7 +5642,6 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         let activeResponseRenderContext = null;
         let regenerationInProgress = false;
         let openAssistantActionMenuId = '';
-        let lastAssistantMessageId = '';
         let lastVisibleUserMessage = '';
         const pendingAssistantVerifications = new Set();
 
@@ -5988,9 +5649,6 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         let autoScrollLocked = false;
         let lockedScrollTop = 0;
         let chatUnreadWhileScrolledUp = false;
-        let suppressScrollLockHandler = false;
-        let userInitiatedScroll = false;
-        let userScrollIntentTimer = null;
 
         let waitingForLocation = false;
         let waitingForName = false;
@@ -6053,45 +5711,8 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
                 .join('');
         };
 
-        const NOISE_THRESHOLDS = {
-            low: { confidence: 0.6, minWords: 1 },
-            medium: { confidence: 0.75, minWords: 2 },
-            high: { confidence: 0.85, minWords: 2 }
-        };
-
-        async function checkAppPermissionsState() {
-            const states = {
-                geolocation: 'prompt',
-                microphone: 'prompt',
-                camera: 'prompt'
-            };
-            if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
-                try {
-                    const geo = await navigator.permissions.query({ name: 'geolocation' }).catch(() => null);
-                    if (geo?.state) states.geolocation = geo.state;
-                } catch (_) {}
-                try {
-                    const mic = await navigator.permissions.query({ name: 'microphone' }).catch(() => null);
-                    if (mic?.state) states.microphone = mic.state;
-                } catch (_) {}
-                try {
-                    const cam = await navigator.permissions.query({ name: 'camera' }).catch(() => null);
-                    if (cam?.state) states.camera = cam.state;
-                } catch (_) {}
-            }
-            if (states.geolocation === 'granted') window.__jarvisLocationGranted = true;
-            if (states.microphone === 'granted') window.__jarvisMicGranted = true;
-            if (states.camera === 'granted') window.__jarvisCameraGranted = true;
-            return states;
-        }
-
         async function initStartupPermissions() { /* The module owns first-visit setup. */ }
 
-        function closeStartupPermissionsModal() { window.JarvisPermissions.close(); }
-
-        function showStartupPermissionsModal() { return window.JarvisPermissions.show(); }
-
-        async function requestAllStartupPermissions() { return window.JarvisPermissions.show(); }
         void initStartupPermissions();
 
         function hasAnyRenderedChatMessages() {
@@ -6200,23 +5821,12 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             setAppTheme('dark');
         }
 
-        function enforceLightMode() {
-            setAppTheme('dark');
-        }
-
         function initAppTheme() {
             setAppTheme('dark');
         }
         window.getAppTheme = getAppTheme;
         window.setAppTheme = setAppTheme;
 
-        function toggleHeaderModelDropdown() {}
-        function selectModelFromHeader(modelKey) {
-            if (typeof setSelectedModel === 'function') setSelectedModel(modelKey);
-        }
-        function selectPersonaFromHeader(personaKey) {
-            if (typeof setEnterprisePersona === 'function') setEnterprisePersona(personaKey);
-        }
         function syncHeaderModelDisplay() {}
         function syncHeaderPersonaDisplay() {}
 
@@ -6302,10 +5912,6 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         if (typeof window !== 'undefined') {
             window.toggleDeepReasoningMode = toggleDeepReasoningMode;
             window.isDeepReasoningActive = isDeepReasoningActive;
-        }
-
-        function getActiveCapabilityPill() {
-            return _activeCapabilityPill;
         }
 
         function setPreferredModelTier(tier) {
@@ -7822,7 +7428,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         const activeRequestControllers = new Set();
         globalThis.__activeRequestControllers = activeRequestControllers;
         let assistantProcessingDepth = 0;
-        let converseQueuedSubmissionSequence = 0;
         let activeConverseSpeechUtterance = null;
         let activeConverseSpeechRun = null;
         const activeConverseUtterances = new Set();
@@ -8296,27 +7901,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (announce) showTemporaryMessage(customSystemPrompt ? 'Custom instructions saved.' : 'Custom instructions cleared.');
  return persisted;
  }
-
-        function applyCustomSystemPromptAndClose() {
-            const input = document.getElementById('custom-system-prompt-input');
-            setCustomSystemPrompt(input ? input.value : customSystemPrompt, true);
-            closeHelpModal();
-        }
-
-        function resetCustomSystemPrompt() {
-            customSystemPrompt = '';
-            window.customSystemPrompt = '';
-            const input = document.getElementById('custom-system-prompt-input');
-            if (input) {
-                input.value = '';
-                updateCustomPromptCharCount(input);
-            }
-            window.JarvisConversation?.setPreferences({ customSystemPrompt: '' });
-            window.JarvisState?.setPreferences({ customSystemPrompt: '' });
-            saveAssistantModes();
-            updateCustomInstructionsStatus();
-            showTemporaryMessage('Custom instructions reset.');
-        }
 
         function applyPresetPrompt(type) {
             const input = document.getElementById('custom-system-prompt-input');
@@ -8809,50 +8393,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             hideSelectionHelperPopover();
         }
 
-        function renderSystemCheckResults(results) {
-            const panel = document.getElementById('system-check-panel');
-            const summary = document.getElementById('system-check-summary');
-            const list = document.getElementById('system-check-results');
-            if (!panel || !summary || !list) return;
-
-            const rows = Array.isArray(results) ? results : [];
-            const passed = rows.filter(r => r && r.ok).length;
-            summary.textContent = `System check: ${passed}/${rows.length} checks passed`;
-
-            list.innerHTML = rows.map((row) => {
-                const status = row.ok ? 'PASS' : 'FAIL';
-                const color = row.ok
-                    ? 'text-emerald-700 dark:text-emerald-300'
-                    : 'text-rose-700 dark:text-rose-300';
-                return `<div class="${color}"><span class="font-semibold">${status}</span> - ${escapeHtml(row.label)}${row.detail ? `: ${escapeHtml(row.detail)}` : ''}</div>`;
-            }).join('');
-
-            panel.classList.remove('hidden');
-        }
-
-        async function pingEndpoint(url, body, options = {}) {
-            try {
-                const response = await fetch(url, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(body || {})
-                });
-                const allowClientError = !!options.allowClientError;
-                const reachableClientError = allowClientError && response.status >= 400 && response.status < 500;
-                const ok = response.ok || reachableClientError;
-                return {
-                    ok,
-                    detail: reachableClientError
-                        ? `HTTP ${response.status} (reachable; rejected health payload)`
-                        : `HTTP ${response.status}`
-                };
-            } catch (error) {
-                return {
-                    ok: false,
-                    detail: String(error?.message || 'request failed')
-                };
-            }
-        }
 
 
 
@@ -9015,7 +8555,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (turn && !turn.assistantMessageIds.includes(messageId)) {
                 turn.assistantMessageIds.push(messageId);
             }
-            lastAssistantMessageId = messageId;
         }
 
         function detectPrimaryTopicLabel(text) {
@@ -9092,237 +8631,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return clean || "this topic";
         }
 
-        function extractContextualEntities(query, answer) {
-            const text = `${query} ${answer}`;
-            const entities = [];
-            const matches = text.match(/\b(?:[A-Z][a-z0-9]+(?:\s+[A-Z][a-z0-9]+)+|[A-Z][A-Za-z0-9_.-]{1,15})\b/g) || [];
-            const stopTerms = new Set(['The', 'This', 'That', 'These', 'Those', 'What', 'Where', 'When', 'Who', 'How', 'Why', 'Provide', 'Compare', 'Explain', 'User', 'Assistant']);
-            for (const match of matches) {
-                const clean = match.trim();
-                if (clean.length >= 2 && !stopTerms.has(clean) && !entities.includes(clean)) {
-                    entities.push(clean);
-                }
-            }
-            return entities;
-        }
-
-        function detectNextStepsDomain(query, answer) {
-            const combined = `${query} ${answer}`.toLowerCase();
-            if (/\b(roast|joke|funny|satire|sarcastic|humor|grandma|meme)\b/i.test(combined)) {
-                return "critique_roast";
-            }
-            if (/\b(model|models|llm|llms|agent|agents|ai lab|startup|ai ecosystem|reasoning|benchmark)\b/i.test(combined)) {
-                return "ai_ecosystem";
-            }
-            if (/\b(architecture|distributed|microservices?|monolith|event-driven|cqrs|system design|kubernetes|k8s|scalability|fault tolerance)\b/i.test(combined)) {
-                return "architecture";
-            }
-            if (/\b(function|api|endpoint|typescript|javascript|python|async|await|database|sql|nosql|schema|git|docker|testing|unit test|refactor|error handling)\b/i.test(combined) || combined.includes("```")) {
-                return "engineering";
-            }
-            if (/\b(business|strategy|roi|revenue|cost|pricing|market|startup|stakeholder|roadmap|kpi|metrics|executive)\b/i.test(combined)) {
-                return "business";
-            }
-            return "general";
-        }
-
-        function buildNextStepsActionPlan(query, answer) {
-            const q = String(query || "").trim();
-            const a = String(answer || "").trim();
-            if (!q || !a || a.length < 50) return null;
-            if (/^(hi|hello|hey|thanks|thank you|good morning|good evening|goodbye|bye)\b/i.test(q)) return null;
-            if (typeof isConciseDirectFactQuery === "function" && isConciseDirectFactQuery(q) && a.length < 160) return null;
-
-            const topic = extractCoreTopic(q, a);
-            const domain = detectNextStepsDomain(q, a);
-            const entities = extractContextualEntities(q, a);
-            const primaryEntity = entities[0] || topic;
-
-            let plan = [];
-
-            if (domain === "critique_roast" || (domain === "ai_ecosystem" && /\b(model|llm|ai|alignment|benchmark)\b/i.test(q + " " + a))) {
-                // Highly contextual follow-ups for AI industry critiques and roasts
-                plan = [
-                    {
-                        type: "compare",
-                        badge: "⚡ Compare",
-                        title: `Compare ${primaryEntity} vs Top Competitors`,
-                        prompt: `Provide an objective, technical head-to-head comparison between ${primaryEntity} and its top industry rivals, highlighting benchmarks, reasoning abilities, and real-world trade-offs.`
-                    },
-                    {
-                        type: "deepen",
-                        badge: "🔍 Deepen",
-                        title: "Constitutional AI & Safety Alignment",
-                        prompt: `Explain how Anthropic's Constitutional AI and RLAIF methodology works compared to OpenAI's standard RLHF, and whether it impacts raw model performance.`
-                    },
-                    {
-                        type: "evaluate",
-                        badge: "💡 Perspective",
-                        title: "Technical Strengths & Architecture",
-                        prompt: `What are the most legitimate, unassailable technical breakthroughs and architectural strengths of ${primaryEntity}'s latest models (like Claude 3.7)?`
-                    }
-                ];
-            } else if (domain === "ai_ecosystem") {
-                plan = [
-                    {
-                        type: "deepen",
-                        badge: "🔍 Deepen",
-                        title: `Technical Deep Dive into ${primaryEntity}`,
-                        prompt: `Explain the core architecture, training methodologies, and key differentiators of ${primaryEntity}.`
-                    },
-                    {
-                        type: "evaluate",
-                        badge: "⚡ Benchmark",
-                        title: "Performance & Latency Trade-offs",
-                        prompt: `How does ${primaryEntity} compare on standardized reasoning, coding benchmarks, and inference cost?`
-                    },
-                    {
-                        type: "implement",
-                        badge: "🛠️ Implement",
-                        title: "Integration & API Best Practices",
-                        prompt: `Show a clean, production-grade integration example with error handling and streaming for ${primaryEntity}.`
-                    }
-                ];
-            } else if (domain === "architecture") {
-                plan = [
-                    {
-                        type: "deepen",
-                        badge: "🔍 Deepen",
-                        title: `Failure Modes & Fault-Tolerance for ${topic}`,
-                        prompt: `Examine failure modes, disaster recovery patterns, and consensus bottlenecks for ${topic}.`
-                    },
-                    {
-                        type: "implement",
-                        badge: "🛠️ Implement",
-                        title: "Phased Migration & Zero-Downtime Rollout",
-                        prompt: `Provide a step-by-step phased migration and zero-downtime deployment plan for ${topic}.`
-                    },
-                    {
-                        type: "evaluate",
-                        badge: "⚖️ Trade-offs",
-                        title: "Cost, Scalability & Operational Complexity",
-                        prompt: `Evaluate operational complexity, total cost of ownership, and performance trade-offs for ${topic}.`
-                    }
-                ];
-            } else if (domain === "engineering") {
-                plan = [
-                    {
-                        type: "implement",
-                        badge: "🛠️ Unit Tests",
-                        title: `Production Unit Tests & Edge Cases for ${topic}`,
-                        prompt: `Provide comprehensive unit test coverage, mocking, and edge-case handling for ${topic}.`
-                    },
-                    {
-                        type: "evaluate",
-                        badge: "⚡ Optimize",
-                        title: "Runtime Performance & Memory Tuning",
-                        prompt: `Analyze runtime performance benchmarks, memory overhead, and optimization techniques for ${topic}.`
-                    },
-                    {
-                        type: "deepen",
-                        badge: "🔒 Security",
-                        title: "Security Boundaries & Input Sanitization",
-                        prompt: `Analyze critical edge cases, input sanitization, and security vulnerabilities related to ${topic}.`
-                    }
-                ];
-            } else if (domain === "business") {
-                plan = [
-                    {
-                        type: "implement",
-                        badge: "📊 Roadmap",
-                        title: `30-60-90 Day Action Plan for ${topic}`,
-                        prompt: `Draft an actionable 30-60-90 day milestone roadmap with resource allocations and deliverables for ${topic}.`
-                    },
-                    {
-                        type: "deepen",
-                        badge: "🎯 Strategy",
-                        title: "Competitive Moat & Market Differentiation",
-                        prompt: `Analyze sustainable competitive advantages, customer retention vectors, and market positioning for ${topic}.`
-                    },
-                    {
-                        type: "evaluate",
-                        badge: "⚖️ Risk & ROI",
-                        title: "Financial Model, KPIs & Risk Assessment",
-                        prompt: `Define measurable KPIs, target ROI models, and critical business risks regarding ${topic}.`
-                    }
-                ];
-            } else {
-                plan = [
-                    {
-                        type: "deepen",
-                        badge: "🔍 Deepen",
-                        title: `Key Nuances & Critical Factors in ${topic}`,
-                        prompt: `Deepen the analysis on non-obvious nuances, underlying mechanics, and key factors of ${topic}.`
-                    },
-                    {
-                        type: "implement",
-                        badge: "🛠️ Action Plan",
-                        title: "Concrete Execution Checklist",
-                        prompt: `Provide a concrete, step-by-step execution checklist and immediate next actions for ${topic}.`
-                    },
-                    {
-                        type: "evaluate",
-                        badge: "💡 Alternatives",
-                        title: "Pros, Cons & Viable Alternatives",
-                        prompt: `Present an objective comparison of advantages, disadvantages, and viable alternatives for ${topic}.`
-                    }
-                ];
-            }
-            return plan;
-        }
-
-        function renderNextStepsCardHtml(plan, messageId) {
-            if (!Array.isArray(plan) || plan.length === 0) return "";
-            const safeMsgId = escapeHtml(String(messageId || ""));
-            
-            const itemsHtml = plan.map(step => {
-                const safeBadge = escapeHtml(step.badge);
-                const safeTitle = escapeHtml(step.title);
-                const encodedPrompt = encodeURIComponent(step.prompt);
-                return `
-                    <div class="next-step-item" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { executeEnterpriseNextStep((String(encodedPrompt)), (String(safeMsgId))) })} role="button" tabindex="0" title="${safeTitle}">
-                        <div class="next-step-info">
-                            <span class="next-step-badge">${safeBadge}</span>
-                            <span class="next-step-title">${safeTitle}</span>
-                        </div>
-                        <span class="next-step-arrow" aria-hidden="true">&rarr;</span>
-                    </div>
-                `;
-            }).join("");
-
-            return `
-                <div class="enterprise-next-steps-card suggested-followups-card" data-message-id="${safeMsgId}">
-                    <div class="next-steps-header">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
-                        </svg>
-                        <span>Suggested Next Steps</span>
-                    </div>
-                    <div class="next-steps-list">
-                        ${itemsHtml}
-                    </div>
-                </div>
-            `;
-        }
-window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
-            const prompt = decodeURIComponent(encodedPrompt || '').trim();
-            if (!prompt) return;
-            if (regenerationInProgress || activeRequestController || isProcessing || isAssistantProcessing()) {
-                showTemporaryMessage('Please wait for the current response to finish.');
-                return;
-            }
-            if (messageId) {
-                const card = document.querySelector(`.enterprise-next-steps-card[data-message-id="${CSS.escape(messageId)}"]`);
-                if (card) {
-                    card.style.opacity = '0.55';
-                    card.style.pointerEvents = 'none';
-                }
-            }
-            await submitProgrammaticUserTurn(prompt, prompt, {
-                topicLabel: 'Next step',
-                sourceContext: { action: 'enterprise_next_step' }
-            });
-        };
 
         function injectEnterpriseNextStepsSlot(messageId, query, answer) {
             // Suggested Next Steps section removed per user request
@@ -10269,38 +9577,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             }
         }
 
-        async function submitProgrammaticUserTurn(visibleText, hiddenText, options = {}) {
-            const visible = String(visibleText || '').trim();
-            const actual = String(hiddenText || visibleText || '').trim();
-            if (!actual) return;
-            if (regenerationInProgress || activeRequestController || isProcessing || isAssistantProcessing()) {
-                showTemporaryMessage('Another response is already being generated. Please wait a moment.');
-                return;
-            }
-            closeAssistantActionMenus();
-            hideSelectionHelperPopover();
-            setLastVisibleUserMessage(visible || String(options?.displayProcessingPrompt || '').trim() || 'Programmatic action');
-            const turn = createConversationTurn(visible || actual, actual, 'programmatic', {
-                displayProcessingPrompt: String(options?.displayProcessingPrompt || visible || actual).trim(),
-                topicLabel: String(options?.topicLabel || visible || '').trim(),
-                sourceContext: options?.sourceContext || {}
-            });
-            const previousRenderContext = beginResponseRenderContext(turn);
-            addChatMessage(visible || actual, true, null, { turnId: turn.id });
-            beginAssistantProcessing();
-            try {
-                await processCommand(actual);
-            } catch (error) {
-                console.error('programmatic user turn failed:', error);
-                const fallback = 'I hit a temporary issue while processing that. Please try again.';
-                addChatMessage(fallback, false);
-            } finally {
-                restoreResponseRenderContext(previousRenderContext);
-                endAssistantProcessing();
-                resetPrimaryActionButtonWhenIdle();
-            }
-        }
-
         function askJarvisAboutMessage(messageId) {
             const meta = getAssistantMessageMeta(messageId);
             if (!meta) return;
@@ -10804,26 +10080,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             return { thought, answer: cleanAnswer };
         }
 
-        function formatThinkingStep(step) {
-            if (typeof step === 'object' && step !== null) {
-                return {
-                    title: step.title || '',
-                    body: step.body || step.text || ''
-                };
-            }
-            const str = String(step || '').trim();
-            const match = str.match(/^([A-Za-z0-9\s&,/-]{2,40}):\s*(.*)$/);
-            if (match) {
-                return {
-                    title: match[1].trim(),
-                    body: match[2].trim()
-                };
-            }
-            return {
-                title: '',
-                body: str
-            };
-        }
 
         function generateContextualThoughtSteps(_userPrompt, _phase = 'thinking') { return []; }
 
@@ -10915,7 +10171,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             const renderStartedAt = performance.now();
             const chatContainer = document.getElementById('chat-container');
             if (!chatContainer) return;
-            const shouldDelayAssistantRender = false;
             const allowEmptyAssistant = !isUser && meta?.allowEmpty === true;
             if (!isUser && !allowEmptyAssistant) hideThinkingIndicator();
             updateComposerPlaceholder();
@@ -11121,7 +10376,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
                         .find(row => row.dataset.messageId === replaceMessageId)
                     : null;
                 const existingThinking = !isUser ? document.getElementById('chat-thinking-indicator') : null;
-                const liveSpeechRow = isUser ? document.getElementById('live-speech-transcription-row') : null;
                 if (replaceTarget) {
                     const oldMeta = getAssistantMessageMeta(replaceMessageId);
                     const oldTurn = getConversationTurn(oldMeta?.turnId);
@@ -12827,94 +12081,12 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         }
 
         function clearVisionContext() {
-            lastVisionContext = null;
             if (lastMultimodalGrounding?.kind === 'vision') {
                 lastMultimodalGrounding = null;
             }
             try {
                 window.JarvisAttachments?.clearActiveSessionImages?.();
             } catch (_) {}
-        }
-
-        function compactVisionContextValue(value, limit = 220) {
-            return String(value || '')
-                .replace(/\s+/g, ' ')
-                .trim()
-                .slice(0, limit);
-        }
-
-        function pickVisionContextSubject(details = {}, answer = '') {
-            const explicit = compactVisionContextValue(details?.mainSubject || details?.summary || '', 90);
-            if (explicit) return explicit;
-            const buckets = [
-                ...(Array.isArray(details?.animals) ? details.animals : []),
-                ...(Array.isArray(details?.objects) ? details.objects : []),
-                ...(Array.isArray(details?.people) ? details.people : [])
-            ];
-            const labeled = buckets
-                .map(item => compactVisionContextValue(item?.label || item?.description || '', 80))
-                .filter(Boolean);
-            if (labeled.length) return labeled[0];
-            return compactVisionContextValue(answer, 90).replace(/^(?:likely|visible)\s+item:\s*/i, '');
-        }
-
-        function rememberVisionContext({ prompt = '', task = '', answer = '', details = {} } = {}) {
-            const subject = pickVisionContextSubject(details, answer);
-            const objects = Array.isArray(details?.objects)
-                ? details.objects.map(item => compactVisionContextValue(item?.label || item?.description || '', 60)).filter(Boolean).slice(0, 6)
-                : [];
-            const animals = Array.isArray(details?.animals)
-                ? details.animals.map(item => compactVisionContextValue(item?.label || item?.description || '', 60)).filter(Boolean).slice(0, 6)
-                : [];
-            const textDetected = Array.isArray(details?.textDetected)
-                ? details.textDetected.map(item => compactVisionContextValue(item, 80)).filter(Boolean).slice(0, 4)
-                : [];
-            lastVisionContext = {
-                prompt: compactVisionContextValue(prompt, 260),
-                task: compactVisionContextValue(task, 80),
-                subject,
-                subjectType: compactVisionContextValue(details?.subjectType || '', 80),
-                conditionOrState: compactVisionContextValue(details?.conditionOrState || '', 180),
-                likelyReason: compactVisionContextValue(details?.likelyReason || '', 220),
-                answer: compactVisionContextValue(answer, 600),
-                objects,
-                animals,
-                textDetected,
-                savedAt: Date.now()
-            };
-        }
-
-        function getActiveVisionContext() {
-            if (!lastVisionContext) return null;
-            const ttl = (window.APP_CONFIG || APP_CONFIG).timeouts.visionContextTtlMs || (10 * 60 * 1000);
-            if ((Date.now() - Number(lastVisionContext.savedAt || 0)) > ttl) {
-                lastVisionContext = null;
-                return null;
-            }
-            return lastVisionContext;
-        }
-
-        function isVisionContextFollowup(text) {
-            const t = String(text || '').toLowerCase().replace(/[?.!,;:]+$/g, '').trim();
-            if (!t) return false;
-            return /^(?:why|why is it like this|why is this like this|what is this|what's this|what is it|what's it|what is this part|what part is this|what happened here|how did this happen|is this normal|is it safe|what should i do|explain this|tell me about this|this|that|it)$/i.test(t) ||
-                /\b(?:why|what|which|how|explain|identify|normal|safe|happened|part|use|purpose)\b[\s\S]{0,40}\b(?:this|that|it|object|thing|item|part)\b/i.test(t);
-        }
-
-        function buildVisionContextNote(context = null) {
-            if (!context) return '';
-            const lines = [
-                context.subject ? `Previous visible subject: ${context.subject}` : '',
-                context.subjectType ? `Subject type: ${context.subjectType}` : '',
-                context.conditionOrState ? `Visible state: ${context.conditionOrState}` : '',
-                context.likelyReason ? `Previous likely reason: ${context.likelyReason}` : '',
-                context.objects?.length ? `Previously detected objects: ${context.objects.join(', ')}` : '',
-                context.animals?.length ? `Previously detected animals: ${context.animals.join(', ')}` : '',
-                context.textDetected?.length ? `Previously readable text: ${context.textDetected.join(' | ')}` : '',
-                context.answer ? `Previous answer: ${context.answer}` : ''
-            ].filter(Boolean);
-            if (!lines.length) return '';
-            return `Recent Live Vision context for this follow-up:\n${lines.join('\n')}\nUse this only if the current frame still appears related; otherwise answer from the current frame and say the previous context may not apply.`;
         }
 
         function getActiveMultimodalGrounding() {
@@ -13820,28 +12992,6 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
         globalThis.generateContextualFollowUpChips = generateContextualFollowUpChips;
         globalThis.applyAssistantActionBarAndFollowups = applyAssistantActionBarAndFollowups;
 
-        function isSafeAssistantUrl(url) {
-            try {
-                const parsed = new URL(String(url || ''), window.location.origin);
-                return ['http:', 'https:'].includes(parsed.protocol);
-            } catch (error) {
-                return false;
-            }
-        }
-
-        function isSafeAssistantIframeUrl(url) {
-            try {
-                const parsed = new URL(String(url || ''), window.location.origin);
-                if (!['http:', 'https:'].includes(parsed.protocol)) return false;
-                const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
-                return host === 'maps.google.com' ||
-                    host === 'google.com' ||
-                    host === 'openstreetmap.org';
-            } catch (error) {
-                return false;
-            }
-        }
-
         function sanitizeAssistantMarkup(html) {
             return globalThis.JarvisMarkupSecurity?.sanitizeAssistantMarkup(html) ?? escapeHtml(String(html || ''));
         }
@@ -14049,345 +13199,16 @@ window.executeEnterpriseNextStep = async function(encodedPrompt, messageId) {
             window.handleComposerAction = handleComposerAction;
         }
 
-        function normalizeCameraRotation(deg) {
-            const n = Number(deg || 0);
-            return ((n % 360) + 360) % 360;
-        }
 
         function normalizeFacingMode(value) {
             const v = String(value || '').toLowerCase();
             return v === 'user' ? 'user' : 'environment';
         }
 
-        function getTrackFacingMode(track) {
-            const settings = track?.getSettings?.() || {};
-            return normalizeFacingMode(settings?.facingMode || '');
-        }
 
         /*lazy-feature:vision*/
 function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLazy.loadClassic('vision').then(() => window.requestCameraStreamForFacingMode(...args)).catch(error => window.showTemporaryMessage?.(error.message)); }
 /*end-lazy-feature*/
-
-        function drawVideoFrameWithRotation(ctx, video, width, height, rotationDeg = 0, zoom = 1) {
-            const rot = normalizeCameraRotation(rotationDeg);
-            const z = Math.max(1, Number(zoom || 1));
-            const sourceW = video.videoWidth || width;
-            const sourceH = video.videoHeight || height;
-            const cropW = sourceW / z;
-            const cropH = sourceH / z;
-            const cropX = Math.max(0, (sourceW - cropW) / 2);
-            const cropY = Math.max(0, (sourceH - cropH) / 2);
-            ctx.save();
-            ctx.clearRect(0, 0, width, height);
-            if (!rot) {
-                ctx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, width, height);
-                ctx.restore();
-                return;
-            }
-
-            ctx.translate(width / 2, height / 2);
-            ctx.rotate((rot * Math.PI) / 180);
-            if (rot === 90 || rot === 270) {
-                ctx.drawImage(video, cropX, cropY, cropW, cropH, -height / 2, -width / 2, height, width);
-            } else {
-                ctx.drawImage(video, cropX, cropY, cropW, cropH, -width / 2, -height / 2, width, height);
-            }
-            ctx.restore();
-        }
-        function isSplitwiseExpenseIntent(text) {
-            const raw = String(text || '').trim();
-            if (!raw) return false;
-            const t = raw.toLowerCase();
-
-            // Must contain numeric values (financial amounts or participant count)
-            if (!/\d+/.test(t)) return false;
-
-            // 1. Explicit mention of Splitwise or debt settlement
-            if (/\b(?:splitwise|who\s+owes\s+(?:whom|who)|settle\s+up)\b/i.test(t)) {
-                return true;
-            }
-
-            // 2. Explicit financial bill/expense splitting directive
-            const hasFinancialSplit = /\bsplit\s+(?:the\s+)?(?:bill|check|receipt|dinner|lunch|trip|rent|groceries|tab|expense|expenses|cost|amount|total)\b/i.test(t);
-            const hasPersonSplit = /\bsplit\s+(?:between|among|across|with)\s+\d+\s+(?:people|persons|friends|members|roommates|ways)\b/i.test(t) ||
-                                   /\bsplit\s+(?:between|among|with)\s+[A-Za-z]+\s+(?:and|&)\s+[A-Za-z]+\b/i.test(t);
-            const hasPaymentVerb = /\b(?:paid|spent|contributed|owes?|owed)\b/i.test(t);
-            const hasCurrency = /(?:[\$€£₹]|\b(?:rs\.?|inr|usd|eur|gbp|bucks|rupees|dollars|euros)\b)/i.test(t);
-
-            if ((hasFinancialSplit || hasPersonSplit) && (hasPaymentVerb || hasCurrency)) {
-                return true;
-            }
-
-            // 3. Person-payment contributions (e.g. "Alice paid 500, Bob paid 300, split...")
-            const paymentPattern = /\b[A-Za-z]+\s+(?:paid|spent|contributed)\s*(?:[\$€£₹]|\b(?:rs\.?|inr|usd|eur)\b)?\s*\d+/i;
-            if (paymentPattern.test(raw) && /\b(?:split|owe|owes|between|among|share|total)\b/i.test(t)) {
-                return true;
-            }
-
-            return false;
-        }
-
-        function normalizeExpensePersonName(name) {
-            const raw = String(name || '').trim();
-            if (!raw) return '';
-            const compact = raw.replace(/\s+/g, ' ').trim();
-            if (/^(i|me|myself)$/i.test(compact)) return 'You';
-            return compact
-                .split(' ')
-                .filter(Boolean)
-                .map(part => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
-                .join(' ');
-        }
-
-        function extractCurrencySymbol(text, bill) {
-            const billCurrency = String(bill?.currency || '').trim();
-            if (billCurrency) return billCurrency;
-            const t = String(text || '');
-            const m = t.match(/(â‚¹|rs\.?|inr|\$|usd|eur|â‚¬|Â£)/i);
-            if (!m) return '';
-            const token = m[1].toLowerCase();
-            if (token === 'rs' || token === 'rs.' || token === 'inr') return 'INR';
-            if (token === '$' || token === 'usd') return 'USD';
-            if (token === 'â‚¬' || token === 'eur') return 'EUR';
-            if (token === 'Â£') return 'GBP';
-            return m[1];
-        }
-
-        function parseSplitwisePayload(text, bill) {
-            const raw = String(text || '').trim();
-            const lowered = raw.toLowerCase();
-            const contributions = new Map();
-
-            const addContribution = (name, amount) => {
-                const person = normalizeExpensePersonName(name);
-                const value = Number(amount);
-                if (!person || !Number.isFinite(value) || value < 0) return;
-                contributions.set(person, (contributions.get(person) || 0) + value);
-            };
-
-            // Pattern: "Alice paid 500", "I spent 300", "Bob contributed 200"
-            const verbPattern = /\b([a-z][a-z\s]{0,24}|i)\s+(?:paid|pay|spent|contributed|brought)\s*(?:rs\.?|inr|â‚¹|\$|usd|eur|â‚¬|Â£)?\s*([0-9]+(?:\.[0-9]+)?)\b/gi;
-            let match;
-            while ((match = verbPattern.exec(raw)) !== null) {
-                addContribution(match[1], match[2]);
-            }
-
-            // Pattern: "Alice 500, Bob 200"
-            const simplePairPattern = /\b([a-z][a-z\s]{0,24}|i)\s*[:=-]?\s*(?:rs\.?|inr|â‚¹|\$|usd|eur|â‚¬|Â£)?\s*([0-9]+(?:\.[0-9]+)?)\b/gi;
-            while ((match = simplePairPattern.exec(raw)) !== null) {
-                const nearby = raw.slice(Math.max(0, match.index - 14), Math.min(raw.length, match.index + match[0].length + 14));
-                if (/\b(phone|number|age|time|date)\b/i.test(nearby)) continue;
-                addContribution(match[1], match[2]);
-            }
-
-            // Total amount: explicit in text, else OCR bill total, else sum contributions.
-            let total = null;
-            const totalMatch = raw.match(/\b(?:total|bill(?:\s+amount)?|grand total)\s*(?:is|=|:)?\s*(?:rs\.?|inr|â‚¹|\$|usd|eur|â‚¬|Â£)?\s*([0-9]+(?:\.[0-9]+)?)\b/i);
-            if (totalMatch) {
-                total = Number(totalMatch[1]);
-            } else if (Number.isFinite(Number(bill?.total))) {
-                total = Number(bill.total);
-            }
-
-            const contributionSum = Array.from(contributions.values()).reduce((a, b) => a + b, 0);
-            if (!Number.isFinite(total) || total <= 0) {
-                total = contributionSum;
-            }
-            if (!Number.isFinite(total) || total <= 0) return null;
-
-            // Participant count: "split among 4", "between 3", etc.
-            let participantCount = null;
-            const countMatch = lowered.match(/\b(?:among|between|for|across)\s+([0-9]{1,2})\s+(?:people|persons|friends|members)?\b/);
-            if (countMatch) participantCount = Number(countMatch[1]);
-
-            if (!participantCount || participantCount < 1) {
-                participantCount = contributions.size > 0 ? contributions.size : null;
-            }
-            if (!participantCount || participantCount < 1) return null;
-
-            const knownParticipants = Array.from(contributions.keys());
-            while (knownParticipants.length < participantCount) {
-                knownParticipants.push(`Person ${knownParticipants.length + 1}`);
-            }
-
-            const participantContrib = knownParticipants.map(name => ({
-                name,
-                paid: Number(contributions.get(name) || 0)
-            }));
-
-            return {
-                currency: extractCurrencySymbol(raw, bill),
-                total,
-                participantCount,
-                people: participantContrib
-            };
-        }
-
-        function buildSplitwiseResult(payload) {
-            const currency = payload.currency ? `${payload.currency} ` : '';
-            const share = payload.total / payload.participantCount;
-
-            const balances = payload.people.map(p => ({
-                name: p.name,
-                paid: p.paid,
-                balance: p.paid - share
-            }));
-
-            const creditors = balances
-                .filter(p => p.balance > 0.01)
-                .map(p => ({ name: p.name, amount: p.balance }))
-                .sort((a, b) => b.amount - a.amount);
-            const debtors = balances
-                .filter(p => p.balance < -0.01)
-                .map(p => ({ name: p.name, amount: Math.abs(p.balance) }))
-                .sort((a, b) => b.amount - a.amount);
-
-            const settlements = [];
-            let i = 0;
-            let j = 0;
-            while (i < debtors.length && j < creditors.length) {
-                const pay = Math.min(debtors[i].amount, creditors[j].amount);
-                if (pay > 0.009) {
-                    settlements.push({
-                        from: debtors[i].name,
-                        to: creditors[j].name,
-                        amount: pay
-                    });
-                }
-                debtors[i].amount -= pay;
-                creditors[j].amount -= pay;
-                if (debtors[i].amount <= 0.01) i++;
-                if (creditors[j].amount <= 0.01) j++;
-            }
-
-            const lines = [];
-            lines.push(`Split summary: total ${currency}${payload.total.toFixed(2)} across ${payload.participantCount} people.`);
-            lines.push(`Each person share: ${currency}${share.toFixed(2)}`);
-            lines.push('');
-            lines.push('Paid by:');
-            for (const p of payload.people) {
-                lines.push(`- ${p.name}: ${currency}${p.paid.toFixed(2)}`);
-            }
-            lines.push('');
-            if (!settlements.length) {
-                lines.push('Everyone is settled. No one owes anything.');
-            } else {
-                lines.push('Who owes whom:');
-                for (const s of settlements) {
-                    lines.push(`- ${s.from} owes ${s.to}: ${currency}${s.amount.toFixed(2)}`);
-                }
-            }
-            return lines.join('\n');
-        }
-
-        async function handleSplitwiseExpenseRequest(text) {
-            if (!isSplitwiseExpenseIntent(text)) return false;
-            const payload = parseSplitwisePayload(text, null);
-            if (!payload) {
-                return false;
-            }
-
-            const result = buildSplitwiseResult(payload);
-            addChatMessage(result, false);
-            saveToHistory(text, result);
-            return true;
-        }
-
-        function isLikelyCodeInput(text) {
-            const raw = String(text || '');
-            if (!raw.trim()) return false;
-
-            if (/```[\s\S]*```/.test(raw)) return true;
-            if (/^\s*<(?:!doctype|html|script|style|div|span|body|head)\b/i.test(raw)) return true;
-            if (/^\s*(?:function\s+\w+\s*\(|const\s+\w+\s*=|let\s+\w+\s*=|var\s+\w+\s*=|class\s+\w+|def\s+\w+\s*\(|import\s+\w+|from\s+\w+\s+import|#include\s*[<"]|public\s+class\s+\w+)/m.test(raw)) return true;
-
-            const lines = raw.split('\n').filter(line => line.trim().length > 0);
-            const hasCodeSymbols = /[{}()[\];<>:=]/.test(raw);
-            const keywordHits = (raw.match(/\b(function|const|let|var|class|return|if|else|for|while|try|catch|async|await|def|import|from|public|private|void|static)\b/gi) || []).length;
-
-            return lines.length >= 3 && hasCodeSymbols && keywordHits >= 2;
-        }
-
-        function isCodeAnalyzerRequest(text) {
-            const raw = String(text || '').trim();
-            if (!raw) return false;
-            if (isLikelyCodeInput(raw)) return true;
-            const hasFencedCode = /```[\s\S]*?```/.test(raw);
-            const hasExplicitCodePrompt = /\b(?:analyze|review|debug|check|inspect)\s+(?:this\s+)?(?:code|snippet|script)\s*[:\n]/i.test(raw);
-            return hasFencedCode || hasExplicitCodePrompt;
-        }
-
-        function extractCodeFromRequest(text) {
-            const raw = String(text || '').trim();
-            if (!raw) return '';
-
-            const fenced = raw.match(/```(?:[a-zA-Z0-9#+-]*)?\n([\s\S]*?)```/);
-            if (fenced && fenced[1]) return fenced[1].trim();
-
-            const promptThenCode = raw.match(/\b(?:code|snippet|script)\b[\s:,-]*\n([\s\S]+)/i);
-            if (promptThenCode && promptThenCode[1]) return promptThenCode[1].trim();
-
-            if (isLikelyCodeInput(raw)) return raw;
-            return '';
-        }
-
-        async function handleCodeAnalyzerRequest(text) {
-            const code = extractCodeFromRequest(text);
-            if (!code || code.length < 8) {
-                // If no actual code body is found, fall through to normal LLM chat
-                return false;
-            }
-
-            const controller = beginAbortableRequest();
-            showThinkingIndicator('Reviewing code...');
-            try {
-                const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    signal: controller.signal,
-                    body: JSON.stringify({
-                        message: `Analyze the following code.
-
-Return in this exact structure:
-1) What this code does
-- 3 to 6 concise bullets
-
-2) Possible mistakes or risks
-- If issues exist: numbered list with concrete reason
-- If no obvious issue: write "No obvious functional mistakes found in this snippet."
-
-3) Suggested fixes or improvements
-- Actionable bullets, include short corrected snippets only when needed
-
-Code:
-\`\`\`
-${code}
-\`\`\``
-                    })
-                });
-
-                if (!response.ok) {
-                    throw new Error(`code analysis failed: status=${response.status}`);
-                }
-
-                const data = await response.json();
-                const analysis = String(data?.response || data?.text || '').trim();
-                if (!analysis) {
-                    throw new Error('empty analysis');
-                }
-
-                addChatMessage(analysis, false);
-                saveToHistory(text, analysis);
-            } catch (error) {
-                if (isAbortError(error)) return;
-                const msg = 'I could not analyze that code right now. Please try again.';
-                addChatMessage(msg, false);
-                saveToHistory(text, msg);
-            } finally {
-                hideThinkingIndicator();
-                clearActiveRequest(controller);
-            }
-        }
 
         function autoResizeComposerTextarea(element, beforeHeight) {
             const input = element || document.getElementById('text-input');
@@ -14442,7 +13263,6 @@ ${code}
             updateComposerPlaceholder();
         }
 
-        function normalizePastedPromptText(text) { return String(text || ''); }
 
         async function handleComposerPaste(event) { return window.JarvisPaste.handlePaste(event); }
 
@@ -14688,7 +13508,6 @@ async function sendTextInput(submission = {}) {
                 const state = window.JarvisSpeechInput?.getState?.();
                 return state?.converseEnabled && state.sessionId === submission.converseSessionId && state.turnToken === submission.converseTurnToken;
             };
-            const isVoice = submission?.source === 'vtt' || isConverseSubmission;
             const input = document.getElementById('text-input');
             const sendTrace = {
                 requestId: window.JarvisInteractionState?.createRequestId?.('send') || `send_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
@@ -16005,26 +14824,6 @@ try {
 } catch (_) {}
 
 
-function formatCurrentFactProviderStatus(data = {}) {
-    const statuses = Array.isArray(data?.debug?.providerStatuses) ? data.debug.providerStatuses : [];
-    const notable = statuses
-        .filter(item => item && item.status && item.status !== 'ok')
-        .slice(0, 3)
-        .map(item => `${item.provider}: ${String(item.status).replace(/_/g, ' ')}`);
-    return notable.length ? `Provider status: ${notable.join('; ')}` : '';
-}
-
-function getLiveSearchMustContainHints(intent = {}, query = '') {
-    const domain = String(intent?.domain || '').toLowerCase();
-    const factType = String(intent?.factType || '').toLowerCase();
-    const raw = String(query || '').toLowerCase();
-    if (domain === 'sports' && (factType === 'result' || /\b(score|result|winner|who won|what happened|latest)\b/.test(raw))) {
-        return ['result', 'score', 'won', 'beat', 'defeated', 'scorecard'];
-    }
-    if (factType === 'role') return ['official', 'current'];
-    return [];
-}
-
 function isVerificationRefusalText(text) {
     return /\bI cannot verify\b|\bcannot verify\b|\bRefine hint\b|\benough usable independent sources\b|\bsufficiently recent sources\b/i.test(String(text || ''));
 }
@@ -17282,13 +16081,6 @@ function startSongMoodGame() {
 
     const intro = `Let's play the situation-song game.\n\nI will ask 5 quick questions and then suggest a song that fits the moment.\n\n${formatSongMoodGameQuestion(0)}`;
     addChatMessage(intro, false);
-    void (async () => {
-        const introSummary = await composeApiReply('song_game_intro', {
-            questionCount: 5
-        }, {
-            fallbackText: 'Let us play the situation song game. Reply with the number.'
-        });
-    })();
 }
 
 function resetSongMoodGame() {
@@ -17388,12 +16180,6 @@ Rules:
 
         const finalMsg = formatSongMoodGameResult(result);
         addChatMessage(finalMsg, false);
-        const songSummary = await composeApiReply('song_game_result', {
-            song: result.song,
-            artist: result.artist || ''
-        }, {
-            fallbackText: `Your situation song is ${result.song}.`
-        });
         saveToHistory(triggerText, finalMsg);
         return true;
     } catch (error) {
@@ -17492,10 +16278,6 @@ function clampSongCount(value, fallback = 5) {
     const n = Number(value);
     if (!Number.isFinite(n)) return Math.max(1, Math.min(30, fallback));
     return Math.max(1, Math.min(30, n));
-}
-
-function getCuratedClassicSongs(language) {
-    return [];
 }
 
 
@@ -18044,11 +16826,6 @@ async function handleArtistSongRequest(text) {
             const sourceLines = formatLiveSourceLinks(verifiedSongs.sources, 7);
             const catalogMsg = `${formatMusicSongReply(artist, requestedCount, verifiedSongs.items, false, 'top')}\n\nSources:\n${sourceLines}`;
             addVerifiedAssistantMessage(catalogMsg, 'Verified music sources');
-            const catalogSummary = await composeApiReply('artist_song_verified', {
-                artist
-            }, {
-                fallbackText: `Verified music query for ${artist}.`
-            });
             saveToHistory(text, catalogMsg);
             return;
         }
@@ -18189,11 +16966,6 @@ ${snippetsBlock}`;
         const msg = formatMusicSongReply(artist, requestedCount, formattedItems, false, wantsLatest ? 'latest' : 'top');
 
         addChatMessage(msg, false);
-        const groundedSummary = await composeApiReply('artist_song_grounded', {
-            artist
-        }, {
-            fallbackText: `Here are grounded song suggestions for ${artist}.`
-        });
         saveToHistory(text, msg);
     } catch (error) {
         try {
@@ -18219,12 +16991,6 @@ ${snippetsBlock}`;
     } finally {
         hideThinkingIndicator();
     }
-}
-
-function isPoliticalQuery(text) {
-    const t = String(text || '').toLowerCase();
-    if (!t.trim()) return false;
-    return /\b(politic|political|election|vote|voting|ballot|campaign|manifesto|party|government|parliament|senate|congress|president|prime minister|pm\b|chief minister|cm\b|minister|bjp|inc\b|dmk|aiadmk|aap\b|republican|democrat|left wing|right wing|geopolitic|public policy|foreign policy|diplomacy|sanction)\b/.test(t);
 }
 
 function isStrictYesNoRequest(text) {
@@ -20231,83 +18997,6 @@ function rankSourcesByPolicy(results, domain, queryText = '') {
     return finalRanked.map(({ __policyScore, __recencyScore, ...item }) => item);
 }
 
-function buildLiveSearchQueries(userText, intent = null) {
-    const raw = String(userText || '').trim();
-    const liveIntent = intent || extractLiveQueryIntent(raw);
-    const cleaned = raw
-        .replace(/\b(what(?:'s| is)? happening|latest|recent|current|today|right now|as of now|update(?:s)? on|status of)\b/gi, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-    const topic = liveIntent.topic || cleaned || raw;
-    const expandedTopic = expandKnownQueryAliases(topic);
-
-    if (liveIntent.domain === 'sports' && liveIntent.directFact) {
-        const sportSources = 'ESPN Cricbuzz ESPNcricinfo ICC FIFA UEFA NBA NFL ATP WTA Formula 1 Olympics';
-        const isIplQuery = /\b(ipl|indian premier league)\b/i.test(raw);
-        const explicitRoleMatch = raw.match(/\b(ceo|founder|president|prime minister|captain|coach|chairman|chairperson|governor|mayor)\b/i);
-        const explicitRole = explicitRoleMatch?.[1] ? explicitRoleMatch[1].toLowerCase() : '';
-        const factHintMap = {
-            winner: 'winner champion final result',
-            score: 'score result live score',
-            stats: 'stats record numbers',
-            standings: 'standings points table rankings table',
-            qualification: 'qualified eliminated standings',
-            role: explicitRole ? `current ${explicitRole} official squad team sheet` : 'current role official team'
-        };
-        const factHints = factHintMap[liveIntent.factType] || (explicitRole ? `current ${explicitRole} official team` : 'result latest');
-        const seasonHint = liveIntent.year || '';
-        const baseQueries = [
-            raw,
-            `${topic} ${seasonHint} ${factHints}`.replace(/\s+/g, ' ').trim(),
-            `${topic} ${factHints}`.replace(/\s+/g, ' ').trim(),
-            `${topic} ${seasonHint} ${sportSources}`.replace(/\s+/g, ' ').trim(),
-            `${topic} official ${factHints}`.replace(/\s+/g, ' ').trim(),
-            explicitRole ? `${topic} ${seasonHint} ${explicitRole} site:iplt20.com`.replace(/\s+/g, ' ').trim() : '',
-            explicitRole ? `${topic} ${seasonHint} ${explicitRole} site:espncricinfo.com`.replace(/\s+/g, ' ').trim() : '',
-            expandedTopic && expandedTopic.toLowerCase() !== topic.toLowerCase() ? `${expandedTopic} ${seasonHint} ${factHints}`.replace(/\s+/g, ' ').trim() : '',
-            expandedTopic && expandedTopic.toLowerCase() !== topic.toLowerCase() ? `${expandedTopic} official ${factHints}`.replace(/\s+/g, ' ').trim() : ''
-        ];
-        if (isIplQuery) {
-            baseQueries.unshift(
-                'latest IPL match result score Cricbuzz ESPNcricinfo',
-                'IPL latest match score result today iplt20',
-                'Indian Premier League latest match result score',
-                'site:iplt20.com IPL latest match result',
-                'site:espncricinfo.com IPL latest match result',
-                'site:cricbuzz.com IPL latest match result'
-            );
-        }
-        return Array.from(new Set(baseQueries.filter(Boolean)));
-    }
-
-    if (liveIntent.domain === 'entertainment' && liveIntent.factType === 'latest_work') {
-        const subject = extractLatestWorkSubject(raw) || topic;
-        const medium = detectLatestWorkMedium(raw);
-        const currentYear = new Date().getFullYear();
-        const latestHint = medium === 'song'
-            ? 'latest song latest release discography'
-            : medium === 'album'
-                ? 'latest album latest release discography'
-                : 'latest film latest movie most recent release filmography';
-        return Array.from(new Set([
-            raw,
-            `${subject} ${currentYear} ${latestHint}`.replace(/\s+/g, ' ').trim(),
-            `${subject} ${latestHint}`.replace(/\s+/g, ' ').trim(),
-            `${subject} imdb ${latestHint}`.replace(/\s+/g, ' ').trim(),
-            `${subject} wikipedia ${medium === 'movie' ? 'filmography' : 'discography'}`.replace(/\s+/g, ' ').trim(),
-            expandedTopic && expandedTopic.toLowerCase() !== topic.toLowerCase()
-                ? `${expandedTopic} ${latestHint}`.replace(/\s+/g, ' ').trim()
-                : ''
-        ].filter(Boolean)));
-    }
-
-    return [
-        raw,
-        `latest ${topic}`,
-        `${topic} Reuters OR AP OR BBC OR Al Jazeera`
-    ];
-}
-
 function expandKnownQueryAliases(text) {
     const aliasMap = {
         ipl: 'indian premier league',
@@ -20868,22 +19557,6 @@ function sourceMatchesEntitySubject(result, entityIntent) {
 
 function escapeRegexLiteral(value) {
     return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function hasLatestWorkEvidence(result, entityIntent = null) {
-    const medium = detectLatestWorkMedium(entityIntent?.raw || '');
-    const mediumPattern = medium === 'song'
-        ? /\b(song|single|track|music|release)\b/i
-        : medium === 'album'
-            ? /\b(album|ep|record|release)\b/i
-            : medium === 'show'
-                ? /\b(show|series|episode|streaming|release)\b/i
-                : medium === 'project'
-                    ? /\b(project|upcoming|announced|release)\b/i
-                    : /\b(film|movie|cinema|release|released|upcoming)\b/i;
-    const text = `${String(result?.title || '')} ${String(result?.description || '')}`;
-    if (!text.trim()) return false;
-    return /\b(latest|recent|new|newest|upcoming|future|release|released|announced)\b/i.test(text) || mediumPattern.test(text);
 }
 
 function extractProperNameCandidates(text) {
@@ -22103,7 +20776,6 @@ async function handleUniversalEntityFactQuery(userText, liveIntent = null) {
         ? contextResolution.resolvedMessage
         : rawInput;
     const pipeline = buildUniversalFactPipelineContext(resolvedText, liveIntent);
-    const roleHolderQuery = isCurrentRoleHolderLiveQuery(pipeline.userText, pipeline.intent, pipeline.entityIntent);
     if (!isFactSearchEnabled() && !isPublicSourceSearchAllowedWhenLiveDisabled(pipeline.userText, pipeline.intent, pipeline.entityIntent)) {
         return publishLiveDisabledMessage(userText);
     }
@@ -22893,16 +21565,6 @@ async function handleLiveRetrievalQuery(userText, options = {}) {
     return handleBoundedLiveResearchQuery(userText, userText, options);
 }
 
-function exportChatHistoryJson() {
-    try {
-        const cleanHistory = sanitizeConversationHistoryRecords(conversationHistory);
-        const payload = JSON.stringify(cleanHistory, null, 2);
-        downloadTextFile(`jarvis-chat-history-${Date.now()}.json`, payload, 'application/json;charset=utf-8');
-        showTemporaryMessage('Chat history exported.');
-    } catch (_) {
-        showTemporaryMessage('Could not export chat history.');
-    }
-}
 
 function formatChatHistoryAsText(historyItems = conversationHistory) {
     const cleanHistory = sanitizeConversationHistoryRecords(historyItems);
@@ -25047,7 +23709,6 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                 
                 // Extract location
                 let cityName = '';
-                let stateName = '';
                 let fullLocation = '';
                 
                 try {
@@ -25058,7 +23719,6 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                         fullLocation = sanitizeExtractedLocation(rawFullLoc);
                         const parts = fullLocation.split(',').map(p => p.trim());
                         cityName = sanitizeExtractedLocation(parts[0]);
-                        stateName = parts.slice(1).map(p => sanitizeExtractedLocation(p)).filter(Boolean).join(', ');
                     } else {
                         // Try to extract from current text
                         const rawCity = text.match(/\bin\s+([^,?.!]+)/i)?.[1] ||
@@ -25152,12 +23812,6 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                         }
                         const transportMsg = await buildTransportMessage(resolved, rawCommandText || text || cleanText);
                         addChatMessage(transportMsg, false);
-                        const transportSummary = await composeApiReply('transport_ready', {
-                            cityName: resolved?.cityName || cityName,
-                            userPrompt: rawCommandText || text || cleanText
-                        }, {
-                            fallbackText: `Here are the transport options for ${resolved?.cityName || cityName}.`
-                        });
                         setLastResolvedTravelLocation(resolved?.fullLocation || cityName);
                         saveToHistory(text, `Transport info for ${resolved?.fullLocation || cityName}`);
                         return;
@@ -25445,7 +24099,6 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
         }
 
         async function requestLocationForFeature(action) {
-            const featureLabel = action?.type === 'weather' ? 'local weather' : 'finding where you are';
             const state = await getGeolocationPermissionState();
 
             if (state === 'unsupported' || state === 'denied') {
@@ -26393,36 +25046,6 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                 </div>
             `;
 
-            const mapHtml = `
-                <div class="loc-map-container" style="margin-top:14px; border-radius:12px; overflow:hidden; border:1px solid rgba(255,255,255,0.1); background:radial-gradient(circle at 50% 50%, #1e293b 0%, #0f172a 100%); position:relative; min-height:160px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:20px; box-sizing:border-box;">
-                    <div style="width:48px; height:48px; border-radius:50%; background:rgba(56,189,248,0.18); border:2px solid #38bdf8; display:flex; align-items:center; justify-content:center; font-size:24px; margin-bottom:10px; box-shadow:0 0 20px rgba(56,189,248,0.35);">
-                        📍
-                    </div>
-                    <div style="font-size:13.5px; font-weight:700; color:#f8fafc; margin-bottom:4px; text-align:center; max-width:90%;">
-                        ${escapeHtml(exactAddress || locationTitle)}
-                    </div>
-                    <div style="font-size:12px; font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; color:#38bdf8; margin-bottom:12px;">
-                        ${lat.toFixed(6)}, ${lon.toFixed(6)}
-                    </div>
-                    <div style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center;">
-                        <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="background:#2563eb; color:#ffffff; padding:7px 16px; border-radius:6px; font-size:12px; font-weight:700; text-decoration:none; display:inline-flex; align-items:center; gap:6px; box-shadow:0 2px 8px rgba(37,99,235,0.4);">
-                            🗺️ Open Live Pin in Google Maps
-                        </a>
-                        <a href="${directionsBaseUrl}${lat},${lon}" target="_blank" rel="noopener noreferrer" style="background:rgba(255,255,255,0.1); border:1px solid rgba(255,255,255,0.2); color:#ffffff; padding:7px 14px; border-radius:6px; font-size:12px; font-weight:600; text-decoration:none; display:inline-flex; align-items:center; gap:6px;">
-                            🧭 Get Directions
-                        </a>
-                    </div>
-                </div>
-                <div class="loc-map-footer" style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; font-size:12px; color:#94a3b8; flex-wrap:wrap; gap:8px;">
-                    <span>${isApproximate ? 'Estimated Pin' : 'Exact Pin'}: <strong style="color:#e2e8f0;">${escapeHtml(exactAddress || locationTitle)}</strong></span>
-                    <div style="display:flex; gap:12px; align-items:center;">
-                        <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8; text-decoration:none; font-weight:600; display:inline-flex; align-items:center; gap:4px; font-size:12px;">Google Maps</a>
-                        <a href="https://maps.apple.com/?ll=${lat},${lon}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8; text-decoration:none; font-weight:600; display:inline-flex; align-items:center; gap:4px; font-size:12px;">Apple Maps</a>
-                        <a href="https://www.openstreetmap.org/?mlat=${lat.toFixed(6)}&amp;mlon=${lon.toFixed(6)}#map=16/${lat.toFixed(6)}/${lon.toFixed(6)}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8; text-decoration:none; font-weight:600; display:inline-flex; align-items:center; gap:4px; font-size:12px;">OpenStreetMap</a>
-                    </div>
-                </div>
-            `;
-
             return `
                 <div class="location-suite-card location-suite-content" style="margin-top:6px; color:#f8fafc; font-family:inherit; width:100%; max-width:680px; background:transparent; border:none; padding:0; box-shadow:none;">
                     ${isApproximate ? `
@@ -26806,20 +25429,6 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
             } catch (e) {}
         }
 
-function toggleMemoryPersistence(enabled) {
-    persistMemoryToDevice = !!enabled;
-            try {
-                localStorage.setItem('jarvis_persist_memory', persistMemoryToDevice ? 'on' : 'off');
-            } catch (e) {}
-            if (!persistMemoryToDevice) {
-                showTemporaryMessage('Memory persistence disabled for this session. New memory/history will stay in-session only.');
-                return;
-            }
-    saveUserData();
-    saveConversationHistory();
-    showTemporaryMessage('Memory persistence enabled.');
-}
-
 function normalizeCasualConversationText(text) {
     if (globalThis.JarvisFrontendRouting?.normalizeCasualConversationText) {
         return globalThis.JarvisFrontendRouting.normalizeCasualConversationText(text);
@@ -26935,30 +25544,6 @@ function decideFrontendRoute(text, context = {}) {
         return { route: 'fast_simple', reason: isCasualConversationQuery(text) ? 'casual_conversation' : 'simple_stable_question', risk: 'low_risk', requiresSources: false, minimalThinking: true, speakResponse, sourcePolicy: 'none' };
     }
     return { route: 'chat_direct', reason: 'default_direct_chat', risk: routeContext.risk || 'low_risk', requiresSources: false, minimalThinking: false, speakResponse, sourcePolicy: 'none' };
-}
-
-async function handleFastSimpleQuery(text, options = {}) {
-    const userText = String(text || '').trim();
-    if (!userText) return { intent: 'fast_simple' };
-    const ai = await askGeminiAI(userText, {
-        intent: 'fast_simple',
-        fastExplainer: false,
-        stream: options?.stream === true,
-        displayUserMessage: options?.displayUserMessage || options?.historyKey || userText,
-        minimalThinking: true,
-        routeDecision: options?.routeDecision || decideFrontendRoute(userText)
-    });
-    if (ai?.aborted) return ai;
-    const answer = String(ai?.response || ai?.text || '').trim();
-    if (!answer) return ai;
-    await publishResolvedModelMessage(userText, answer, {
-        label: 'Model answer',
-        routing: ai?.routing || null,
-        existingAssistantMessageId: ai?.assistantMessageId || '',
-        fastFinalizeStreamed: true,
-        turnId: options?.turnId || activeResponseRenderContext?.turnId || ''
-    });
-    return ai;
 }
 
 function getMemoryManagerItems(query = '') {
@@ -27853,13 +26438,6 @@ if (typeof window !== 'undefined') {
                 }
             } catch (e) { console.error('Failed to load user data:', e); }
         }
-
-function hideTypingIndicator() {
-    const typingIndicator = document.getElementById('typing-indicator');
-    if (typingIndicator) {
-        typingIndicator.remove();
-    }
-}
 
 let textInputDialogResolver = null;
 let confirmActionDialogResolver = null;
@@ -29762,25 +28340,6 @@ function handleInlineRenameKeydown(event, sessionId) {
     }
 }
 
-function setSidebarViewTab(tab) {
-    currentSidebarViewTab = tab === 'bookmarks' ? 'bookmarks' : 'chats';
-    const chatsTab = document.getElementById('sidebar-tab-chats');
-    const bookmarksTab = document.getElementById('sidebar-tab-bookmarks');
-    const sectionTitle = document.getElementById('chat-sidebar-section-title');
-    if (chatsTab) {
-        chatsTab.classList.toggle('is-active', currentSidebarViewTab === 'chats');
-        chatsTab.setAttribute('aria-selected', currentSidebarViewTab === 'chats' ? 'true' : 'false');
-    }
-    if (bookmarksTab) {
-        bookmarksTab.classList.toggle('is-active', currentSidebarViewTab === 'bookmarks');
-        bookmarksTab.setAttribute('aria-selected', currentSidebarViewTab === 'bookmarks' ? 'true' : 'false');
-    }
-    if (sectionTitle) {
-        sectionTitle.textContent = currentSidebarViewTab === 'bookmarks' ? 'Saved insights' : 'Recent chats';
-    }
-    renderChatSidebarList();
-}
-
 function renderChatSidebarList(onlySessionId = '') {
     const list = document.getElementById('chat-sidebar-list');
     if (!list) return;
@@ -29929,10 +28488,6 @@ function restoreChatSessionFromSidebar(sessionId, targetMessageId = '') {
     restoreChatSession(sessionId);
 }
 
-function escapeJsString(value) {
-    return String(value || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-}
-
 function toggleChatSidebar() {
     const panel = document.getElementById('chat-sidebar-panel');
     const backdrop = document.getElementById('chat-sidebar-backdrop');
@@ -29996,7 +28551,6 @@ function openSidebarQuickAction(action) {
     });
 }
 
-let isSidebarDraggingActive = false;
 let sidebarDragLastEndedAt = 0;
 
 function initSidebarOutsideClickClose() {
@@ -30122,7 +28676,6 @@ function initSidebarDragging() {
             }
         }
 
-        isSidebarDraggingActive = true;
         panel.classList.add('is-dragging');
         document.body.classList.add('sidebar-dragging');
 
@@ -30166,7 +28719,6 @@ function initSidebarDragging() {
         const width = initialWidth || getPanelWidth();
 
         sidebarDragLastEndedAt = Date.now();
-        setTimeout(() => { isSidebarDraggingActive = false; }, 50);
 
         if (dragMode === 'close') {
             if (deltaX < -50 || velocityX < -0.32) {
@@ -30205,7 +28757,6 @@ function initSidebarDragging() {
         handle.addEventListener('pointermove', (e) => {
             if (!isTracking || dragMode !== 'resize') return;
             const deltaX = e.clientX - startX;
-            isSidebarDraggingActive = true;
 
             if (window.innerWidth >= 1024) {
                 const newWidth = Math.round(initialWidth + deltaX);
@@ -30234,7 +28785,6 @@ function initSidebarDragging() {
 
             const deltaX = e.clientX - startX;
             sidebarDragLastEndedAt = Date.now();
-            setTimeout(() => { isSidebarDraggingActive = false; }, 50);
 
             if (window.innerWidth >= 1024) {
                 const finalWidth = initialWidth + deltaX;
@@ -30403,17 +28953,6 @@ function deleteChatSessionById(sessionId) {
     const session = chatSessions.find(item => item.id === sessionId && !item.deleted);
     if (!session) return;
     deleteChatSession(session);
-}
-
-function openChatDeleteDialog(session) {
-    if (!session) return;
-    pendingChatDeleteSessionId = session.id;
-    closeChatSessionMenu();
-    const backdrop = document.getElementById('chat-delete-dialog-backdrop');
-    const text = document.getElementById('chat-delete-dialog-text');
-    if (text) text.textContent = `Delete '${session.title || 'this chat'}'`;
-    backdrop?.classList.remove('hidden');
-    setTimeout(() => backdrop?.querySelector('.chat-delete-dialog-btn.danger')?.focus(), 0);
 }
 
 function closeChatDeleteDialog(clearPending = true) {
@@ -30589,10 +29128,6 @@ function exportCurrentChat(format = 'markdown') {
     showTemporaryMessage('Conversation exported as MD');
 }
 
-
-function triggerJarvisHaptic() {
-    // Haptic feedback disabled end-to-end to avoid browser intervention errors
-}
 
 function initNetworkResilienceWatchdog() {
     try {
@@ -31036,25 +29571,6 @@ async function runJsBlockInBrowser(btn, blockId) {
 
     try {
         const logs = [];
-        const captureLog = (level, args) => {
-            const formatted = args.map(arg => {
-                if (arg === null) return 'null';
-                if (arg === undefined) return 'undefined';
-                if (typeof arg === 'object') {
-                    try { return JSON.stringify(arg, null, 2); } catch (_) { return String(arg); }
-                }
-                return String(arg);
-            }).join(' ');
-            logs.push({ level, text: formatted });
-        };
-
-        const sandboxConsole = {
-            log: (...args) => captureLog('log', args),
-            info: (...args) => captureLog('info', args),
-            warn: (...args) => captureLog('warn', args),
-            error: (...args) => captureLog('error', args),
-        };
-
         const startTime = performance.now();
         const execution = await window.JarvisCodeRunner.executeJavaScript(code);
         logs.push(...execution.logs);
@@ -32039,74 +30555,6 @@ function hideThinkingIndicator(immediate = false) {
     }, 120);
 }
 
-function formatAssistantTextForReadability(rawText, options = {}) {
-    if (typeof rawText !== 'string') return rawText;
-    rawText = normalizeAssistantTextStyle(rawText);
-    if (options?.streaming === true) return rawText;
-    if (/<(iframe|div|img|table|svg|button|a|p|section|article)\b/i.test(rawText)) return rawText;
-    rawText = normalizeItineraryTextForReadability(rawText);
-
-    if (globalThis.JarvisMarkdownRenderer?.deBulletizePseudoListIfNeeded) {
-        rawText = globalThis.JarvisMarkdownRenderer.deBulletizePseudoListIfNeeded(rawText);
-    }
-
-    if (/^\s*[-*•+]\s+/m.test(rawText) || /^\s*\d+\.\s+/m.test(rawText)) return rawText;
-
-    const proceduralText = autoBulletizeProcedureText(rawText);
-    if (proceduralText !== rawText) return proceduralText;
-
-    // If text already has paragraph breaks or headings, preserve them intact
-    if (rawText.includes('\n')) return rawText;
-    if (rawText.length < 300) return rawText;
-
-    const rawSentences = splitReadableSentences(rawText).filter(s => /[.!?]$/.test(s));
-    if (rawSentences.length < 2) return rawText;
-
-    // Consolidate short fragments / stranded initials into full coherent sentences
-    const sentences = [];
-    for (const s of rawSentences) {
-        const cleanS = s.trim();
-        if (!cleanS) continue;
-        if (sentences.length > 0 && (cleanS.length < 25 || /^[A-Za-z]\.?$/.test(cleanS))) {
-            sentences[sentences.length - 1] += ' ' + cleanS;
-        } else {
-            sentences.push(cleanS);
-        }
-    }
-
-    if (sentences.length < 2) return rawText;
-
-    let closingQuestion = '';
-    const last = sentences[sentences.length - 1] || '';
-    if (/\?$/.test(last)) {
-        closingQuestion = last;
-        sentences.pop();
-    }
-
-    if (sentences.length < 2) return rawText;
-
-    // Group sentences into natural, cohesive paragraphs (2-3 sentences each) instead of bullet points
-    const paragraphs = [];
-    let currentPara = [];
-    let currentLen = 0;
-
-    for (const s of sentences) {
-        currentPara.push(s);
-        currentLen += s.length;
-        if (currentPara.length >= 2 && (currentLen >= 200 || currentPara.length >= 3)) {
-            paragraphs.push(currentPara.join(' '));
-            currentPara = [];
-            currentLen = 0;
-        }
-    }
-    if (currentPara.length > 0) {
-        paragraphs.push(currentPara.join(' '));
-    }
-
-    const narrative = paragraphs.join('\n\n');
-    return closingQuestion ? `${narrative}\n\n${closingQuestion}` : narrative;
-}
-
 function splitReadableSentences(text) {
     const raw = String(text || '').replace(/\s+/g, ' ').trim();
     if (!raw) return [];
@@ -32166,67 +30614,6 @@ function splitReadableSentences(text) {
     return sentences;
 }
 
-function isLikelyItineraryText(text) {
-    const raw = String(text || '');
-    const dayMatches = raw.match(/\bDay\s*\d+\b/gi) || [];
-    if (dayMatches.length >= 2) return true;
-    return dayMatches.length >= 1 && /\b(itinerary|arrival|sightseeing|transit|quick tips|best season|getting around)\b/i.test(raw);
-}
-
-function normalizeItineraryTextForReadability(rawText) {
-    if (typeof rawText !== 'string') return rawText;
-    if (!isLikelyItineraryText(rawText)) return rawText;
-
-    let text = String(rawText || '')
-        .replace(/\r\n/g, '\n')
-        .replace(/[\u00a0\u202f]/g, ' ')
-        .replace(/[ \t]+/g, ' ')
-        .trim();
-
-    text = text.replace(/\s+\b(Day\s*\d+\s*[-:])/gi, (match, label, offset) => {
-        return offset === 0 ? label : `\n\n${label}`;
-    });
-
-    text = text.replace(
-        /\s+\b(Early\s+Morning|Late\s+Morning|Morning|Breakfast|Brunch|Lunch|Afternoon|Evening|Dinner|Night|Quick\s+Tips|Travel\s+Tips|Optional\s+Alternatives|Option\s+\d+)\s*[-:]\s*/gi,
-        (match, label, offset, full) => {
-            const previous = full.slice(Math.max(0, offset - 2), offset);
-            const prefix = previous.includes('\n') ? '' : '\n\n';
-            return `${prefix}${label} - `;
-        }
-    );
-
-    text = text.replace(
-        /\s+(\*{0,2}(?:Why visit|What not to miss|Best time|Time needed|Transit|Food|Tip)\*{0,2}\s*:)/gi,
-        '\n- $1'
-    );
-
-    // Keep "What not to miss" as a comma-separated line, not nested bullets.
-    text = text.replace(
-        /(What not to miss\s*:\s*)(?:\n\s*[-*•]\s*)?([\s\S]*?)(?=\n\s*(?:[-*•]\s*)?(?:\*{0,2}(?:Why visit|Best time|Time needed|Transit|Food|Tip|Morning|Afternoon|Evening|Lunch|Dinner|Day\s*\d+|Quick\s+Tips)\b)|$)/gi,
-        (match, label, body) => {
-            const items = String(body || '')
-                .split(/\n+/)
-                .map(line => line.replace(/^\s*[-*•]\s*/, '').trim())
-                .filter(Boolean)
-                .flatMap(line => line.split(/\s*,\s*/).map(part => part.trim()).filter(Boolean));
-            const unique = [];
-            for (const item of items) {
-                if (!unique.some(existing => existing.toLowerCase() === item.toLowerCase())) unique.push(item);
-            }
-            if (!unique.length) return `${label}`.trimEnd();
-            return `${label}${unique.join(', ')}`;
-        }
-    );
-
-    text = text
-        .replace(/\n{3,}/g, '\n\n')
-        .replace(/[ \t]+\n/g, '\n')
-        .trim();
-
-    return text;
-}
-
 function normalizeAssistantTextStyle(text) {
     return String(text || '')
         .replace(/[\u2014\u2013\u2012\u2015]/g, '-') // em, en, figure, horizontal bar
@@ -32234,37 +30621,6 @@ function normalizeAssistantTextStyle(text) {
         .replace(/\u00A0|\u202F/g, ' ')
         .replace(/[\u201C\u201D]/g, '"')
         .replace(/[\u2018\u2019]/g, "'");
-}
-
-function autoBulletizeProcedureText(rawText) {
-    if (typeof rawText !== 'string') return rawText;
-    const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
-    if (!text) return rawText;
-    if (/^\s*[-*•+–—]\s+/m.test(text) || /^\s*\d+\.\s+/m.test(text)) return rawText;
-
-    const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
-    if (lines.length < 4) return rawText;
-
-    const stepHint = /\b(step by step|steps?|procedure|what you can do|what to do|do this|try this)\b/i.test(text);
-    if (!stepHint) return rawText;
-
-    const stepLike = line =>
-        /^(?:step\s*\d+:?\s*)?(apply|take|keep|avoid|rest|monitor|call|seek|elevate|ice|stop|wash|clean|use|drink|move|check)\b/i.test(line);
-
-    const firstStepIdx = lines.findIndex(stepLike);
-    const stepCount = lines.filter(stepLike).length;
-    if (firstStepIdx < 0 || stepCount < 2) return rawText;
-
-    const introLines = lines.slice(0, firstStepIdx);
-    const stepLines = lines.slice(firstStepIdx).filter(line => !/^sources?\s*:/i.test(line));
-    if (stepLines.length < 2) return rawText;
-
-    const intro = introLines.length ? `${introLines.join('\n\n')}\n\n` : '';
-    const bullets = stepLines.map(line => {
-        const cleanLine = line.replace(/^[\s\-*•+–—]+(?:\s+|$)/, '');
-        return `- ${cleanLine}`;
-    }).join('\n');
-    return `${intro}${bullets}`.trim();
 }
 
 function showError(message) {
@@ -32289,339 +30645,6 @@ function showError(message) {
         errorDiv.style.opacity = '0';
         setTimeout(() => errorDiv.remove(), 300);
     }, 5000);
-}
-
-const isContinuousVisionActive = false;
-
-function extractVisionJsonObject(rawText) {
-    const raw = String(rawText || '').trim();
-    if (!raw) return null;
-    const unwrapped = raw
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-    try {
-        return JSON.parse(unwrapped);
-    } catch (_) {}
-
-    const start = unwrapped.indexOf('{');
-    const end = unwrapped.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-        try {
-            return JSON.parse(unwrapped.slice(start, end + 1));
-        } catch (_) {}
-    }
-    return null;
-}
-
-function formatVisionJsonToReadableText(payload) {
-    if (!payload || typeof payload !== 'object') return '';
-    const summary = String(payload.summary || '').trim();
-    const directAnswer = String(payload.answer || '').trim();
-    const brand = String(payload.brand || '').trim();
-    const model = String(payload.model || '').trim();
-    const modelEvidence = Array.isArray(payload.modelEvidence)
-        ? payload.modelEvidence.map(v => String(v || '').trim()).filter(Boolean)
-        : [];
-    const distinctiveFeatures = Array.isArray(payload.distinctiveFeatures)
-        ? payload.distinctiveFeatures.map(v => String(v || '').trim()).filter(Boolean)
-        : [];
-    const uncertainty = String(payload.uncertainty || '').trim();
-    const mainSubject = String(payload.mainSubject || '').trim();
-    const subjectType = String(payload.subjectType || '').trim();
-    const conditionOrState = String(payload.conditionOrState || '').trim();
-    const likelyReason = String(payload.likelyReason || '').trim();
-    const careOrSafetyNote = String(payload.careOrSafetyNote || '').trim();
-    const objects = Array.isArray(payload.objects) ? payload.objects : [];
-    const animals = Array.isArray(payload.animals) ? payload.animals : [];
-    const people = Array.isArray(payload.people) ? payload.people : [];
-    const sceneSubjects = [
-        ...animals.map(item => ({
-            label: String(item?.label || 'animal').trim(),
-            count: Math.max(1, Number(item?.count || 1)),
-            confidence: Number(item?.confidence || 0.78)
-        })),
-        ...people.map(item => ({
-            label: String(item?.description || 'person').trim() || 'person',
-            count: Math.max(1, Number(item?.count || 1)),
-            confidence: 0.7
-        })),
-        ...objects
-    ];
-    const fullText = String(payload.fullText || '').trim();
-    const textDetected = Array.isArray(payload.textDetected)
-        ? payload.textDetected.map(v => String(v || '').trim()).filter(Boolean)
-        : [];
-    const compactText = fullText || textDetected.slice(0, 12).join('\n');
-    const objectLabel = pickReadableVisionObject(sceneSubjects);
-    const subject = mainSubject.replace(/\s+/g, ' ').trim() || objectLabel;
-    const parts = [];
-    const identity = [brand, model].filter(Boolean).join(' ').trim();
-
-    if (identity) {
-        const qualified = uncertainty ? `likely ${identity}` : identity;
-        parts.push(`Likely item: ${subject ? `${qualified} (${subject})` : qualified}.`);
-    } else if (subject) {
-        const type = subjectType && !new RegExp(`\\b${escapeVisionRegex(subjectType)}\\b`, 'i').test(subject)
-            ? ` (${subjectType})`
-            : '';
-        parts.push(`Visible item: ${subject}${type}.`);
-    } else if (directAnswer) {
-        parts.push(directAnswer.replace(/\s+/g, ' ').trim().slice(0, 280));
-    } else if (summary) {
-        parts.push(summary.replace(/\s+/g, ' ').trim().slice(0, 280));
-    }
-
-    if (directAnswer && identity && !directAnswer.toLowerCase().includes(identity.toLowerCase())) {
-        parts.push(directAnswer.replace(/\s+/g, ' ').trim().slice(0, 280));
-    }
-
-    if (modelEvidence.length) {
-        parts.push(`Evidence: ${modelEvidence.slice(0, 3).join('; ')}.`);
-    }
-
-    if (distinctiveFeatures.length) {
-        parts.push(`Visible details: ${distinctiveFeatures.slice(0, 4).join('; ')}.`);
-    }
-
-    if (conditionOrState) {
-        parts.push(`Visible condition: ${conditionOrState.replace(/\s+/g, ' ').trim().slice(0, 220)}.`);
-    }
-
-    if (likelyReason) {
-        parts.push(`Likely reason: ${likelyReason.replace(/\s+/g, ' ').trim().slice(0, 260)}.`);
-    }
-
-    if (careOrSafetyNote) {
-        parts.push(`Note: ${careOrSafetyNote.replace(/\s+/g, ' ').trim().slice(0, 220)}.`);
-    }
-
-    if (uncertainty) {
-        parts.push(`Uncertainty: ${uncertainty}`);
-    }
-
-    // Prefer scene subjects over OCR; only mention text when no clear subject is present.
-    if (compactText && !subject && !animals.length) {
-        parts.push(`Readable text: "${compactVisionTextMention(compactText)}."`);
-    }
-
-    if (parts.length) return cleanVisionDisplayText(parts.join(' '));
-
-    if (animals.length) {
-        const animalLine = animals
-            .slice(0, 4)
-            .map(item => {
-                const label = String(item?.label || 'animal').trim();
-                const count = Number(item?.count || 1);
-                return `${label} x${Math.max(1, count)}`;
-            })
-            .join(', ');
-        return `Visible animals: ${animalLine}`;
-    }
-
-    if (sceneSubjects.length) {
-        const objectLine = sceneSubjects
-            .slice(0, 4)
-            .map(item => {
-                const label = String(item?.label || 'object').trim();
-                const count = Number(item?.count || 1);
-                return `${label} x${Math.max(1, count)}`;
-            })
-            .join(', ');
-        return `Visible objects: ${objectLine}`;
-    }
-
-    return '';
-}
-
-function pickReadableVisionObject(objects) {
-    return pickReadableVisionObjectMeta(objects)?.label || '';
-}
-
-function pickReadableVisionObjectMeta(objects) {
-    if (!Array.isArray(objects) || !objects.length) return '';
-    const skip = /^(text|words|lettering|logo|label|screen|display|brand|writing|document|paper|sign|poster|banner|wallpaper)$/i;
-    const candidates = objects
-        .map(item => ({
-            label: String(item?.label || '').trim(),
-            confidence: Number(item?.confidence || 0)
-        }))
-        .filter(item => item.label && !skip.test(item.label))
-        .sort((a, b) => b.confidence - a.confidence);
-    return candidates[0] || null;
-}
-
-
-
-function compactVisionTextMention(text) { 
-    return String(text || '') 
-        .replace(/\s+/g, ' ') 
-        .trim() 
-        .slice(0, 120) 
-        .replace(/["]+/g, "'"); 
-} 
-
-function isWebsiteUiVisionIntent(text) {
-    return /\b(website|web\s*site|webpage|web\s*page|site|web app|app|application|ui|interface|screen|url|domain|address bar|browser tab|logo|which site|what site|what website|what app)\b/i.test(String(text || ''));
-}
-
-function extractVisibleDomainFromVisionDetails(details = {}) {
-    const textParts = [];
-    const fullText = String(details?.fullText || '').trim();
-    if (fullText) textParts.push(fullText);
-    if (Array.isArray(details?.textDetected)) {
-        textParts.push(...details.textDetected.map(v => String(v || '').trim()).filter(Boolean));
-    }
-    const text = textParts.join('\n');
-    if (!text) return '';
-    const domainMatch = text.match(/\b(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?:\/[^\s]*)?/i);
-    if (!domainMatch?.[1]) return '';
-    return domainMatch[1]
-        .toLowerCase()
-        .replace(/^www\./, '')
-        .replace(/[).,;:!?]+$/g, '');
-}
-
-function domainToReadableName(domain = '') {
-    const clean = String(domain || '').toLowerCase().replace(/^www\./, '').trim();
-    if (!clean) return '';
-    const parts = clean.split('.').filter(Boolean);
-    if (!parts.length) return '';
-    const labels = parts.filter(label => !/^(com|org|net|io|ai|app|dev|co|in|edu|gov|www)$/.test(label));
-    const base = labels[0] || parts[0];
-    return base
-        .split(/[-_]+/)
-        .filter(Boolean)
-        .map(part => part.charAt(0).toUpperCase() + part.slice(1))
-        .join(' ');
-}
-
-function escapeVisionRegex(value) {
-    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function refineWebsiteUiVisionAnswer(answer, details = {}) {
-    const cleanAnswer = String(answer || '').trim();
-    const domain = extractVisibleDomainFromVisionDetails(details);
-    if (!domain) return cleanAnswer;
-    if (new RegExp(`\\b${escapeVisionRegex(domain)}\\b`, 'i').test(cleanAnswer)) return cleanAnswer;
-    const readableName = domainToReadableName(domain);
-    const prefix = readableName
-        ? `The visible URL suggests ${readableName} (${domain}).`
-        : `The visible URL suggests ${domain}.`;
-    if (!cleanAnswer) return prefix;
-    if (/\b(not visible|cannot identify|can't identify|unclear|not clear|no brand)\b/i.test(cleanAnswer)) {
-        return `${prefix} ${cleanAnswer}`.replace(/\s+/g, ' ').trim();
-    }
-    return cleanAnswer;
-}
-
-function normalizeVisionAnswerForChat(answer, details = {}) { 
-    const raw = String(answer || '').trim();
-    const parsed = extractVisionJsonObject(raw);
-    if (parsed) {
-        const readable = formatVisionJsonToReadableText(parsed);
-        if (readable) return refineVisionAnswer(readable);
-    }
-
-    if (!raw && details && typeof details === 'object') {
-        const readable = formatVisionJsonToReadableText(details);
-        if (readable) return refineVisionAnswer(readable);
-    }
-
-    const normalized = raw
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-    return refineVisionAnswer(cleanVisionDisplayText(normalized));
-}
-
-function applyVisionReplyPreferences(answer) {
-    let out = cleanVisionDisplayText(answer);
-    if (!out) return '';
-    if (!visionShowEvidence) {
-        out = out
-            .replace(/\s*Evidence:\s*[^.]+\.?/gi, '')
-            .replace(/\s*Visible details:\s*[^.]+\.?/gi, '')
-            .replace(/\s*Readable text:\s*"[^"]*"\.?/gi, '')
-            .replace(/\s+/g, ' ')
-            .trim();
-    }
-    if (visionDetailLevel === 'concise') {
-        const sentences = splitReadableSentences(out);
-        if (sentences.length > 2) out = sentences.slice(0, 2).join(' ');
-    }
-    return out;
-}
-
-function formatVisionTranslationAnswer(answer, details = {}) {
-    const raw = String(answer || '').trim();
-    const sourceText = String(details?.fullText || '').trim();
-    const translation = details?.translation && typeof details.translation === 'object'
-        ? details.translation
-        : null;
-    const englishText = String(translation?.englishText || '').trim();
-    const detectedLanguage = String(translation?.detectedLanguage || '').trim();
-    if (sourceText || englishText) {
-        return [
-            sourceText ? `Original text:\n${sourceText}` : '',
-            englishText ? `English translation:\n${englishText}` : '',
-            detectedLanguage ? `Language: ${detectedLanguage}` : 'Language: Unknown'
-        ].filter(Boolean).join('\n\n').trim();
-    }
-    return raw
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-}
-
-function refineVisionAnswer(text) {
-    let out = cleanVisionDisplayText(text);
-    if (!out) return '';
-    out = out
-        .replace(/^detected text:\s*/i, 'I see something written as ')
-        .replace(/^\s*person\.\s*/i, '')
-        .replace(/\bappears to be\b/gi, 'is')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-    const sentences = splitReadableSentences(out);
-    const maxSentences = /\b(Likely item:|Evidence:|Visible details:|Uncertainty:|likely\s+[A-Z0-9])/.test(out) ? 5 : 2;
-    if (sentences.length > maxSentences) {
-        out = sentences.slice(0, maxSentences).join(' ');
-    }
-    return out;
-}
-
-function cleanVisionDisplayText(text) {
-    let out = String(text || '').trim();
-    if (!out) return '';
-    out = out
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .replace(/\b"?(?:objects|people|animals|textDetected|modelEvidence|distinctiveFeatures|confidence)"?\s*:\s*(?:\[[\s\S]*?\]|\{[\s\S]*?\}|[0-9.]+|"[^"]*")\s*,?/gi, ' ')
-        .replace(/"(?:answer|summary|mainSubject|subjectType|conditionOrState|likelyReason|careOrSafetyNote|brand|model|uncertainty|fullText|label|count)"\s*:\s*"?/gi, ' ')
-        .replace(/\bConfidence:\s*[^\n.]+\.?/gi, ' ')
-        .replace(/[{}[\]]/g, ' ')
-        .replace(/"\s*,\s*"/g, ' ')
-        .replace(/"\s*:\s*"/g, ': ')
-        .replace(/(^|[\s,])"/g, '$1')
-        .replace(/"(?=[\s,.]|$)/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-    return out.slice(0, 1200);
-}
-
-function isContinuousVisionQuestion(_text) {
-    return false;
-}
-
-function isVisionTranslationIntent(text) {
-    const t = String(text || '').toLowerCase();
-    if (!t.trim()) return false;
-    return /\b(translate|translation|convert to english|to english|in english|what does this say|what is written|meaning of this text)\b/.test(t) ||
-        /\b(hindi|kannada|malayalam|telugu|tamil|urdu|marathi|bengali|gujarati|punjabi)\b[\s\S]{0,80}\b(english|translate|meaning)\b/.test(t) ||
-        /\b(english|translate|meaning)\b[\s\S]{0,80}\b(hindi|kannada|malayalam|telugu|tamil|urdu|marathi|bengali|gujarati|punjabi)\b/.test(t);
 }
 
 loadChatSessions();
@@ -32677,104 +30700,6 @@ globalThis.dispatchEvent(new CustomEvent('jarvis:app-ready'));
 ;
 
 
-/* -------- Place classification for visit duration -------- */
-function classifyPlace(name){
-    const n = String(name || "").toLowerCase();
-
-    if(n.includes("temple") || n.includes("church") || n.includes("mosque") || n.includes("shrine"))
-        return {type:"religious", time:2.5};
-
-    if(n.includes("museum"))
-        return {type:"museum", time:2};
-
-    if(n.includes("fort") || n.includes("palace") || n.includes("castle"))
-        return {type:"historical", time:2};
-
-    if(n.includes("park") || n.includes("garden"))
-        return {type:"park", time:1};
-
-    if(n.includes("market") || n.includes("bazaar"))
-        return {type:"market", time:1};
-
-    if(n.includes("beach"))
-        return {type:"beach", time:2};
-
-    if(n.includes("viewpoint") || n.includes("lookout"))
-        return {type:"viewpoint", time:0.5};
-
-    return {type:"attraction", time:1.5};
-}
-
-/* -------- Build a full realistic day (target ~8 hrs) -------- */
-function buildDayPlan(places){
-    let hours = 0;
-    const maxHours = 8;
-    const plan = [];
-
-    for(const place of places){
-        const info = classifyPlace(place);
-
-        if(hours + info.time <= maxHours){
-            plan.push({
-                name: place,
-                duration: info.time,
-                type: info.type
-            });
-
-            hours += info.time;
-        }
-    }
-
-    return plan;
-}
-
-/* -------- Automatically insert food stops -------- */
-function insertFoodStops(plan){
-    const updated = [];
-
-    plan.forEach((p,i)=>{
-        updated.push(p);
-
-        if(i === 0){
-            updated.push({name:"Breakfast nearby", duration:1, type:"food"});
-        }
-
-        if(i === 1){
-            updated.push({name:"Lunch nearby", duration:1, type:"food"});
-        }
-    });
-
-    return updated;
-}
-
-/* -------- Place validation check to avoid hallucinated listings -------- */
-function validatePlaces(aiText, allowedPlaces){
-    if(!aiText) return false;
-
-    const lines = aiText.split("\n");
-
-    for(const line of lines){
-        const containsAllowed = allowedPlaces.some(p =>
-            line.toLowerCase().includes(String(p).toLowerCase())
-        );
-
-        if(!containsAllowed && /(temple|museum|park|fort|beach|palace)/i.test(line)){
-            return false;
-        }
-    }
-
-    return true;
-}
-
-/* -------- Prepare confirmed place list from search results -------- */
-function extractConfirmedPlaces(searchResults){
-    if(!Array.isArray(searchResults)) return [];
-    return searchResults
-        .slice(0,6)
-        .map(r => r.title)
-        .filter(Boolean);
-}
-
 /* -------- Convert plan into structured list for AI formatting -------- */
 function planToPromptList(plan){
     return (plan || []).map((p, i) => {
@@ -32784,22 +30709,6 @@ function planToPromptList(plan){
         return `${i + 1}. ${title} (${duration})${travel}`;
     }).join("\n");
 }
-
-/* -------- Main builder used before sending prompt to AI -------- */
-function generateStructuredTravelPlan(searchResults){
-    const places = extractConfirmedPlaces(searchResults);
-
-    const dayPlan = buildDayPlan(places);
-    const fullPlan = insertFoodStops(dayPlan);
-
-    return {
-        allowedPlaces: places,
-        planList: planToPromptList(fullPlan)
-    };
-}
-
-
-;
 
 
 /* Haversine distance in km */
@@ -33022,128 +30931,6 @@ window.addEventListener('unhandledrejection', (event) => {
     console.warn('[JARVIS Rejection Shield] Handled promise rejection:', event?.reason);
 });
 
-/* ==========================================================================
-   Multi-Format Chat Export & Sharing Engine
-   ========================================================================== */
-function getActiveConversation() {
-    let session = null;
-    try {
-        if (typeof getActiveChatSession === 'function') {
-            session = getActiveChatSession();
-        }
-    } catch (_) {}
-
-    let messages = [];
-    if (session && Array.isArray(session.messages) && session.messages.length > 0) {
-        messages = session.messages.map(m => ({
-            role: m.role || 'user',
-            text: String(m.text || '').trim(),
-            timestamp: m.timestamp || session.createdAt || new Date().toISOString(),
-            turnId: m.turnId || ''
-        })).filter(m => m.text);
-    } else if (Array.isArray(conversationHistory) && conversationHistory.length > 0) {
-        messages = conversationHistory.map(item => ({
-            role: item.role === 'assistant' || item.ai ? 'assistant' : 'user',
-            text: String(item.text || item.content || item.user || item.ai || '').trim(),
-            timestamp: item.timestamp || new Date().toISOString(),
-            turnId: item.turnId || ''
-        })).filter(m => m.text);
-    } else if (Array.isArray(chatHistory) && chatHistory.length > 0) {
-        messages = chatHistory.map(item => ({
-            role: item.isUser ? 'user' : 'assistant',
-            text: String(item.text || '').trim(),
-            timestamp: new Date().toISOString()
-        })).filter(m => m.text);
-    }
-
-    const title = (session?.title && session.title !== 'New chat')
-        ? session.title
-        : (messages.find(m => m.role === 'user')?.text?.slice(0, 50) || 'JARVIS Conversation');
-
-    const activePersonaKey = typeof getActivePersona === 'function' ? getActivePersona() : 'general';
-    const personaName = (typeof ENTERPRISE_PERSONAS !== 'undefined' && ENTERPRISE_PERSONAS[activePersonaKey]?.name) || 'Default Assistant';
-    const selectedModel = typeof getSelectedModel === 'function' ? getSelectedModel() : 'Auto';
-
-    return {
-        id: session?.id || `chat_${Date.now()}`,
-        title,
-        turns: messages,
-        messages,
-        createdAt: session?.createdAt || new Date().toISOString(),
-        updatedAt: session?.updatedAt || new Date().toISOString(),
-        model: selectedModel,
-        persona: personaName,
-        personaKey: activePersonaKey,
-        totalTurns: messages.length
-    };
-}
-
-function exportActiveChatAsMarkdown() {
-    const activeChat = (typeof getActiveConversation === 'function' ? getActiveConversation() : null) || null;
-    const turns = activeChat?.turns || activeChat?.messages || [];
-    if (!turns.length) {
-        showTemporaryMessage('No conversation messages to export');
-        return;
-    }
-    const title = activeChat?.title || 'JARVIS Conversation';
-    const dateStr = new Date(activeChat?.createdAt || Date.now()).toLocaleString();
-    const personaStr = activeChat?.persona || 'Default Assistant';
-    const modelStr = activeChat?.model || 'Auto';
-    const lines = [
-        `# ${title}`,
-        `**Date**: ${dateStr} | **Persona**: ${personaStr} | **Model**: ${modelStr}`,
-        `**Total Turns**: ${turns.length}`,
-        '',
-        '---',
-        ''
-    ];
-    for (const turn of turns) {
-        const role = turn.role === 'user' ? 'User' : 'JARVIS';
-        const text = String(turn.text || turn.content || turn.response || '').trim();
-        lines.push(`### ${role}:`);
-        lines.push('');
-        lines.push(text);
-        lines.push('');
-        lines.push('---');
-        lines.push('');
-    }
-    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-    triggerBlobDownload(blob, `${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now()}.md`);
-    showTemporaryMessage('Exported as Markdown (.md)');
-}
-
-function exportActiveChatAsJson() {
-    const activeChat = (typeof getActiveConversation === 'function' ? getActiveConversation() : null) || null;
-    if (!activeChat || !activeChat.turns?.length) {
-        showTemporaryMessage('No active conversation to export');
-        return;
-    }
-    const blob = new Blob([JSON.stringify(activeChat, null, 2)], { type: 'application/json' });
-    triggerBlobDownload(blob, `jarvis_chat_${activeChat.id || Date.now()}.json`);
-    showTemporaryMessage('Exported as JSON');
-}
-
-function printActiveChatToPdf() {
-    window.print();
-}
-
-async function shareActiveChat() {
-    const activeChat = (typeof getActiveConversation === 'function' ? getActiveConversation() : null) || null;
-    const title = activeChat?.title || 'JARVIS Conversation';
-    const turns = activeChat?.turns || activeChat?.messages || [];
-    const summary = turns.slice(0, 2).map(t => `${t.role}: ${t.text}`).join('\n');
-    if (navigator.share) {
-        try {
-            await navigator.share({
-                title: `JARVIS: ${title}`,
-                text: summary,
-                url: window.location.href
-            });
-            return;
-        } catch (_) {}
-    }
-    exportActiveChatAsMarkdown();
-}
 
 // Initialize Enterprise Persona Selector on Startup
 (function initEnterprisePersonaStartup() {

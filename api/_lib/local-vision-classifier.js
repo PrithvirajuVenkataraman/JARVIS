@@ -3,7 +3,7 @@
  * Provides clean image metadata when multimodal vision keys are unavailable.
  */
 
-export function classifyImageLocally({ imageBase64 = '', mimeType = 'image/jpeg', prompt = '', task = 'general_vision' } = {}) {
+export function classifyImageLocally({ imageBase64 = '', mimeType = 'image/jpeg', prompt: _prompt = '', task = 'general_vision' } = {}) {
     const rawData = String(imageBase64 || '').trim();
     const byteLength = rawData ? Math.floor((rawData.length * 3) / 4) : 0;
     const kb = Math.round(byteLength / 1024);

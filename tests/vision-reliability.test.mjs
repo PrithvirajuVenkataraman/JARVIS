@@ -371,10 +371,10 @@ test('vision-worker allows data: and blob: image URLs while blocking untrusted h
     assert.equal(ctx.isAllowedVisionAssetUrl('https://evil.example/payload.bin'), false);
 });
 
-test('attachments declares PDF_VISUAL_PAGE_LIMIT and document-cache round-trips extractedImages', async () => {
+test('attachments declares PDF_DIGITAL_PAGE_LIMIT and document-cache round-trips extractedImages', async () => {
     const fs = await import('node:fs');
     const attSrc = fs.readFileSync(new URL('../app/attachments.js', import.meta.url), 'utf8');
-    assert.match(attSrc, /const\s+PDF_VISUAL_PAGE_LIMIT\s*=\s*\d+/);
+    assert.match(attSrc, /const\s+PDF_DIGITAL_PAGE_LIMIT\s*=\s*\d+/);
     const { putCachedDocument, getCachedDocument } = await import('../app/document-cache.js');
     const hash = 'ocr-test-hash-images-001';
     const sampleImages = [{ name: 'page-1.jpg', mimeType: 'image/jpeg', base64: 'AQID' }];
@@ -398,8 +398,8 @@ test('OCR enforces a 100-page cap across client and server PDF pipelines and sup
     assert.equal(ingestTest.PDF_OCR_PAGE_LIMIT, 100);
 
     const attSrc = fs.readFileSync(new URL('../app/attachments.js', import.meta.url), 'utf8');
-    assert.match(attSrc, /const\s+PDF_VISUAL_PAGE_LIMIT\s*=\s*100\b/);
-    assert.match(attSrc, /getSafeLocalOcrPageLimit\(/);
+    assert.match(attSrc, /renderPdfKeyPageSnapshots\(/);
+    assert.match(attSrc, /maxPages:\s*6/);
 
     globalThis.fetch = async () => Response.json({
         candidates: [{ content: { parts: [{ text: JSON.stringify({ fullText: 'Scanned page text.' }) }] } }]

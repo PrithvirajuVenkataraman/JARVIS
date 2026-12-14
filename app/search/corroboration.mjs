@@ -110,7 +110,6 @@ export function normalizeSourceUrl(rawUrl, sourceItem = {}) {
 
     try {
         const parsed = new URL(urlStr);
-        const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
 
         // 1. Check for query parameter redirects (e.g. google.com/url?q=... or ?url=...)
         if (parsed.searchParams.has('q')) {
