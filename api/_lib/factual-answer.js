@@ -1,4 +1,5 @@
 import { classifyQueryIntent, classifySemanticWebRoute } from './intent-separator.js';
+import { parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { hasPresupposedPastParticipant } from './llm-router.js';
 import { currentRequestSignal } from './request-lifecycle.js';
 
@@ -28,10 +29,14 @@ export function isHybridLiveAndReasoningQuery(message = '', { grounded = false, 
     return Boolean(hasGenerativeOrAnalyticalTask && hasLiveOrExternalNeed);
 }
 
-export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}, webMode = '', grounded = false, internal = false, referenceStatus = '', hybridLiveGrounded = false, precomputedRoute = null } = {}) {
+export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}, webMode = '', grounded = false, internal = false, referenceStatus = '', hybridLiveGrounded = false, precomputedRoute = null, officeCareer = false } = {}) {
     if (grounded) return { mode: 'supplied_material', required: false };
     if (hybridLiveGrounded) return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
     if (internal || intent === 'chat_title') return { mode: 'conversation', required: false };
+    if (officeCareer || parseCurrentOfficeholderQuery(message)) {
+        return webMode === 'off' ? { mode: 'evidence_unavailable', required: true }
+            : { mode: 'retrieved_passages', required: true, semanticBucket: 'LIVE_ONLY' };
+    }
     if (precomputedRoute?.historicalAttribution || (precomputedRoute?.answerScope !== 'creative' &&
         !/^(?:write|draft|imagine|invent|compose)\b/i.test(message) && hasPresupposedPastParticipant(message))) {
         return { mode: webMode === 'off' ? 'evidence_unavailable' : 'retrieved_passages', required: true };

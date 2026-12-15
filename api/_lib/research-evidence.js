@@ -4,6 +4,7 @@ import { classifyDomainTrustTier } from './domain-trust-registry.js';
 import { parseDocumentDate, extractQueryDateIntent } from './hybrid-reranker.js';
 import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMatch } from './query-spelling.js';
 import { classifyWorkAttribution } from './work-attribution.js';
+import { parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 
 const STOP = new Set(('a an the and or to of in on at for from by with without as is are was were be been being do does did can could would should will may how what which who where when why tell me please explain compare comparison between versus vs give list name names people persons three two four five six seven eight nine ten official documentation docs information details overview latest current today yesterday recent news updates year').split(' '));
 
@@ -487,6 +488,19 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
 
 /** Requirements describe the user's requested facts, independently of retrieved headlines. */
 export function buildResearchRequirements(query, _context = [], options = {}) {
+    const officeholder = options.officeholder || parseCurrentOfficeholderQuery(query);
+    if (officeholder) {
+        const { role, jurisdiction } = officeholder;
+        return [{ id: 'r1', type: 'names', entityKind: 'person', query, officeholder,
+            searchQuery: `${jurisdiction} ${role} current official profile`,
+            description: `Verify the name of the current ${role} of ${jurisdiction}. Quote evidence that identifies the present holder in the stated jurisdiction.` }];
+    }
+    if (options.personCareer?.name) {
+        const { name } = options.personCareer;
+        return [{ id: 'r1', type: 'explanation', query, careerPerson: name,
+            searchQuery: `${query} biography previous roles and work`,
+            description: `Establish ${name}’s earlier work or positions within the requested time frame.` }];
+    }
     if (options.historicalAttribution) {
         return [
             { id: 'r1', type: 'attribution', attribute: 'Reported association', query, searchQuery: `${query} historical accounts`,
@@ -566,6 +580,20 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
     const fullSourceRelevant = assessSourceRelevance(relevanceTarget, source).relevant || assessSourceRelevance(requirement.query, source).relevant;
     if (!quoteRelevant && !(requirement.type === 'explanation' && fullSourceRelevant && quoteHasTargetTerm)) return false;
     if (requirement.entities?.some(entity => !normalizedText(normalizeResearchAliases(quote)).includes(normalizedText(normalizeResearchAliases(entity))))) return false;
+    if (requirement.careerPerson) {
+        const subject = normalizedText(requirement.careerPerson);
+        if (!normalizedText(`${source.title || ''} ${evidenceText(source)}`).includes(subject)) return false;
+    }
+    if (requirement.officeholder) {
+        const { role, jurisdiction } = requirement.officeholder;
+        const label = role.toLowerCase();
+        const alias = { 'chief minister': 'cm', 'prime minister': 'pm', ceo: 'chief executive officer' }[label];
+        const scopedEvidence = normalizedText(normalizeResearchAliases(`${source.title || ''} ${quote}`));
+        const rolePattern = new RegExp(`\\b(?:${label}${alias ? `|${alias}` : ''})\\b`, 'iu');
+        const officeEvidence = normalizedText(quote);
+        if (!rolePattern.test(officeEvidence) || !scopedEvidence.includes(normalizedText(normalizeResearchAliases(jurisdiction)))) return false;
+        if (new RegExp(`\\b(?:former\\s+|previous\\s+|ex[- ]|acting\\s+|incoming\\s+)(?:${label}${alias ? `|${alias}` : ''})\\b|\\b(?:${label}${alias ? `|${alias}` : ''})[- ]elect\\b`, 'iu').test(officeEvidence)) return false;
+    }
     if (requirement.type === 'attribution') {
         // Keep the full cited statement so a qualification cannot be stripped from the value.
         if (val.length < 45 || normalizedText(val) !== normalizedText(quote)) return false;

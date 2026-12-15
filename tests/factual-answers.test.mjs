@@ -66,6 +66,61 @@ test('specific facts and challenged follow-ups use evidence while opinions, code
     assert.equal(answerEvidencePolicy({ message: 'Are they going to do any future activities?', webMode: 'off' }).required, false);
 });
 
+test('automatic officeholder lookup and streaming web follow-up share the verified research path', async t => {
+    const { default: searchHandler } = await import('../api/search.js');
+    const key = process.env.GROQ_API_KEY;
+    process.env.GROQ_API_KEY = 'fixture-office-research';
+    t.after(() => {
+        if (key === undefined) delete process.env.GROQ_API_KEY;
+        else process.env.GROQ_API_KEY = key;
+    });
+    const topic = 'Who is the current mayor of Cedar Sound?';
+    const name = 'Lena Marr';
+    const officePassage = `${name} is the current Mayor of Cedar Sound. The current administration’s public roster lists ${name} as its serving mayor.`;
+    const careerPassage = `Before taking office as Mayor of Cedar Sound, ${name} worked as a librarian and served as a city councillor. Her official biography lists both earlier roles.`;
+    const sent = [];
+    t.mock.method(globalThis, 'fetch', async (input, init) => {
+        const url = new URL(input);
+        if (url.hostname === 'api.groq.com') {
+            const model = JSON.parse(init.body);
+            const prompt = JSON.parse(model.messages.at(-1).content);
+            assert.ok(prompt.sourceExcerpts, 'These turns should use evidence synthesis directly');
+            const sourceId = Number(prompt.sourceExcerpts.match(/^\[(\d+)\]/)?.[1]);
+            const office = Boolean(prompt.requirements[0].officeholder);
+            const quote = office ? officePassage : careerPassage;
+            const value = office ? name : careerPassage.split('. Her')[0] + '.';
+            return Response.json({ choices: [{ message: { content: JSON.stringify({ facts: [{ requirementId: 'r1', sourceId, quote, value }] }) } }] });
+        }
+        if (/duckduckgo\.com$/u.test(url.hostname)) {
+            const query = url.searchParams.get('q') || new URLSearchParams(init?.body).get('q') || '';
+            sent.push(query);
+            const career = query.includes(name);
+            const title = career ? `${name} career profile` : 'Mayor of Cedar Sound';
+            const page = career ? 'Lena_Marr_career' : 'Cedar_Sound_mayor';
+            return new Response(`<a class="result-link" href="https://en.wikipedia.org/wiki/${page}">${title}</a><td class="result-snippet">${career ? careerPassage : officePassage}</td>`, { headers: { 'content-type': 'text/html' } });
+        }
+        if (url.hostname === 'en.wikipedia.org' && /^\/wiki\/(?:Lena_Marr_career|Cedar_Sound_mayor)$/u.test(url.pathname)) {
+            const career = url.pathname.includes('career');
+            return new Response(`<html><head><title>${career ? `${name} career profile` : 'Mayor of Cedar Sound'}</title></head><body><article><p>${career ? careerPassage : officePassage}</p></article></body></html>`, { headers: { 'content-type': 'text/html' } });
+        }
+        return Response.json({}, { status: 404 });
+    });
+    const request = body => Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.114' }, body });
+    const officeRes = response();
+    await handler(request({ message: topic, stream: false, preferences: { webMode: 'auto', selectedModel: 'openai/gpt-oss-120b' } }), officeRes);
+    assert.equal(officeRes.statusCode, 200);
+    assert.equal(officeRes.data.verified, true, officeRes.data.response);
+    assert.match(officeRes.data.response, /Lena Marr is the Mayor of Cedar Sound/);
+    sent.length = 0;
+    const careerRes = Object.assign(response(), { writeHead(code) { this.statusCode = code; } });
+    await searchHandler(request({ query: 'What was she doing before?', stream: true, selectedModel: 'openai/gpt-oss-120b', context: [{ role: 'user', content: topic }, { role: 'assistant', content: officeRes.data.response }] }), careerRes);
+    const terminal = careerRes.chunks.join('').split('\n\n').find(chunk => chunk.startsWith('event: done'));
+    const result = JSON.parse(terminal.split('\n')[1].slice(6));
+    assert.equal(result.verified, true, result.content);
+    assert.match(result.content, /worked as a librarian/);
+    assert.ok(sent.length && sent.every(query => query.includes(name)), sent.join('\n'));
+});
+
 test('web-off factual requests do not spend model quota or manufacture a verification', async () => {
     let called = false;
     const result = await factualAnswer('Who is the current president?', { unavailable: true }, () => { called = true; });

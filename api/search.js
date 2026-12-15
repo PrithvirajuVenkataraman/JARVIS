@@ -31,7 +31,8 @@ import { normalizeUserLocation, applyLocationToSearchQuery } from './_lib/user-l
 import { normalizeReplyPayload } from '../app/reply-style.js';
 import { classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt } from './_lib/query-rewriter.js';
 import { crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure } from './_lib/article-extractor.js';
-import { runResearch, cachedResearchSearch } from './_lib/research-engine.js';
+import { runResearch, cachedResearchSearch, resolveCareerFollowup } from './_lib/research-engine.js';
+import { parseCurrentOfficeholderQuery } from '../app/frontend-routing.js';
 import { matchesProtectedEntities, assessSourceRelevance } from './_lib/research-evidence.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../app/search/research-contract.mjs';
 import { isPublicWebUrl } from './_lib/public-web-url.js';
@@ -548,7 +549,8 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
 
     let precomputedRoute = req.body?.precomputedRoute || null;
     const contextTurns = Array.isArray(req.body?.context) ? req.body.context : [];
-    if (!precomputedRoute && isLlmRouterEnabled() && (hasGeminiKey() || Boolean(getGroqApiKey()) || customGeminiKey || customGroqKey)) {
+    const focusedPersonLookup = parseCurrentOfficeholderQuery(rawQuery) || resolveCareerFollowup(rawQuery, contextTurns);
+    if (!focusedPersonLookup && !precomputedRoute && isLlmRouterEnabled() && (hasGeminiKey() || Boolean(getGroqApiKey()) || customGeminiKey || customGroqKey)) {
         const routed = await routeWithLlm(rawQuery, {
             context: contextTurns,
             webMode: 'force',
@@ -565,7 +567,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
         await runWebResearch(rawQuery, {
             limit, customGeminiKey, customGroqKey,
             context: contextTurns,
-            precomputedRoute,
+            precomputedRoute: focusedPersonLookup ? null : precomputedRoute,
             timeZone: req.body?.timeZone,
             userLocation: normalizeUserLocation(req.body?.userLocation || req.body?.location),
             skipCache: req.body?.skipCache === true,
@@ -872,8 +874,9 @@ async function handler(req, res) {
     const contextTurns = Array.isArray(req.body?.context) ? req.body.context : (Array.isArray(req.body?.turns) ? req.body.turns : []);
     const incomingThreadState = req.body?.threadState || req.body?.ledger || null;
     const requestedMode = normalizeSearchMode(req.body?.mode || req.body?.searchMode || '');
+    const focusedPersonLookup = requestedMode === 'rag' && (parseCurrentOfficeholderQuery(groundedInputQuery) || resolveCareerFollowup(groundedInputQuery, contextTurns));
     let resolvedQuery = groundedInputQuery;
-    const shouldRewriteRagFollowUp = contextTurns.length > 0 && needsContextualReformulation(groundedInputQuery, contextTurns);
+    const shouldRewriteRagFollowUp = !focusedPersonLookup && contextTurns.length > 0 && needsContextualReformulation(groundedInputQuery, contextTurns);
     if (contextTurns.length > 0 && shouldRewriteRagFollowUp) {
         resolvedQuery = await reformulateQueryWithGroq(groundedInputQuery, contextTurns, { timeoutMs: 250, threadState: incomingThreadState });
     }

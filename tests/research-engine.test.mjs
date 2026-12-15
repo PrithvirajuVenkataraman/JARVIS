@@ -2420,3 +2420,73 @@ test('Multi-turn live research resolves assistant-named entities, personal-life/
     });
     assert.equal(routeFollowUp.route, 'live_required');
 });
+
+test('current officeholders use one evidence requirement across role aliases, rephrasing and jurisdictions', async () => {
+    const { classifyLookupIntent } = await import('../app/frontend-routing.js');
+    const { answerEvidencePolicy } = await import('../api/_lib/factual-answer.js');
+    for (const queries of [
+        ['CM of Tamil Nadu', 'Who is the current CM of Tamil Nadu?', 'Who is the CM, who is the current Chief Minister of Tamil Nadu?'],
+        ['Governor of Alaska', 'Who currently serves as Governor of Alaska?'],
+        ['Mayor of São Paulo', 'Who is the current mayor of São Paulo?']
+    ]) {
+        const expected = deterministicResearchPlan(queries[0]);
+        for (const query of queries) {
+            assert.equal(classifyLookupIntent(query), 'fresh', query);
+            assert.deepEqual(deterministicResearchPlan(query).queries, expected.queries, query);
+            assert.equal(answerEvidencePolicy({ message: query, webMode: 'auto', precomputedRoute: { source: 'llm_router', strategy: 'direct_chat' } }).required, true);
+            assert.equal(answerEvidencePolicy({ message: query, webMode: 'off' }).mode, 'evidence_unavailable');
+            assert.equal(buildResearchRequirements(query).length, 1);
+        }
+    }
+    assert.equal(deterministicResearchPlan('Who was the Chief Minister of Tamil Nadu in 2010?').officeholder, undefined);
+    assert.equal(deterministicResearchPlan('How many cm are in a meter?').officeholder, undefined);
+});
+
+test('officeholder answers include dated evidence and career follow-ups retrieve the named subject', async () => {
+    const name = 'A. Mira Vale';
+    const officeQuery = 'Who is the current governor of Alaska?';
+    const sources = [
+        { title: 'Alaska governor roster', url: 'https://alaska.example.org/governor', fullArticleText: `${name} is the current Governor of Alaska. The current officeholder is listed on the governor’s official public profile.`, pageFetched: true },
+        { title: `${name} career history`, url: 'https://alaska.example.org/governor/profile', fullArticleText: `Before taking office, ${name} worked as a teacher and served as a city councillor. The profile identifies both positions as part of her early career.`, pageFetched: true }
+    ];
+    const completed = [];
+    const searched = [];
+    const deps = {
+        search: async query => {
+            searched.push(query);
+            return [query.includes(name) ? sources[1] : sources[0]];
+        },
+        generate: async ({ requirements, sources: records }) => ({ facts: records.map(record => ({
+            requirementId: requirements[0].id,
+            sourceId: record.id,
+            quote: record.fullArticleText,
+            value: requirements[0].officeholder ? name : record.fullArticleText.split('. The profile')[0] + '.'
+        })) })
+    };
+    const run = (query, context = []) => runResearch(query, { context, finalOnly: true, onEvent: (event, payload) => { if (event === 'done') completed.push(payload); } }, deps);
+    const office = await run(officeQuery);
+    assert.equal(office.answerStatus, 'complete');
+    assert.match(office.content, /As of \d+ \w+ \d+, A\. Mira Vale is the Governor of Alaska\. \[\d+\]/);
+    const context = [{ role: 'user', content: officeQuery }, { role: 'assistant', content: office.content }];
+    searched.length = 0;
+    const career = await run('What was the particular person doing before?', context);
+    assert.equal(career.answerStatus, 'complete');
+    assert.match(career.content, /worked as a teacher and served as a city councillor/);
+    assert.ok(searched.length && searched.every(query => query.includes(name)), searched.join('\n'));
+    assert.ok(career.research.requirements.every(req => !/latest news|current status/.test(req.description)));
+    assert.equal(completed.length, 2);
+    const noReference = await run('What did she do before taking office?');
+    assert.equal(noReference.answerStatus, 'clarification');
+});
+
+test('stale or different jurisdictions do not support an incumbent claim', async () => {
+    const result = await runResearch('Who is the current mayor of New Harbor?', { finalOnly: true }, {
+        search: async () => [
+            { id: 1, title: 'New Harbor city archive', url: 'https://government.example.net/archive', fullArticleText: 'Former Mayor of New Harbor Eli Reed was interviewed about the history of the city. The article discusses his past term and the original city budget, but does not identify the current administration.', pageFetched: true }
+        ],
+        generate: async ({ sources, requirements }) => ({ facts: sources.map(record => ({ sourceId: record.id, requirementId: requirements[0].id, value: 'Eli Reed', quote: record.fullArticleText })) })
+    });
+    assert.equal(result.answerStatus, 'unavailable');
+    assert.match(result.content, /couldn’t verify who currently serves as Mayor of New Harbor/i);
+    assert.doesNotMatch(result.content, /Eli Reed/);
+});

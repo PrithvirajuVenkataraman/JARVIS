@@ -500,7 +500,7 @@ export function extractEntityTarget(text) {
     if (!raw || raw.length < 4) return null;
     if (/^(?:explain|describe|how|why|calculate|solve|list|compare|summarize|write)\b/i.test(raw)) return null;
 
-    const match = raw.match(/^(?:who\s+is|who's|tell\s+me\s+who\s+is|who\s+serves\s+as|what\s+is|who\s+was|who)?\s*(?:the\s+)?(?:current|latest|present|today|now)?\s*([a-zA-Z\s]{2,30}?)\s+of\s+([a-zA-Z0-9_\s]{2,40})$/i);
+    const match = raw.match(/^(?:who\s+is|who['’]s|tell\s+me\s+who\s+is|who\s+serves\s+as|what\s+is|who\s+was|who)?\s*(?:the\s+)?(?:(?:current|latest|present|today|now)\s+)?([\p{L}\s]{2,30}?)\s+of\s+([\p{L}\p{M}\p{N}_.'’&\s-]{2,70})$/iu);
     if (match && match[1] && match[2]) {
         const rawRole = match[1].trim();
         const rawPlace = match[2].replace(/\b(?:today|right now|currently)\b/gi, '').trim().replace(/^the\s+/i, '');
@@ -519,6 +519,31 @@ export function extractEntityTarget(text) {
     }
 
     return null;
+}
+
+export function parseCurrentOfficeholderQuery(text) {
+    const input = String(text || '').trim().replace(/^(?:\/(?:search|live|web)\s+|(?:search|browse) (?:the )?(?:web|internet) (?:for|about)\s+|please\s+)/iu, '');
+    if (/^who\s+was\b|\b(?:as of \d|in \d{4}|formerly|previously)\b/iu.test(input)) return null;
+    const [first, rest] = input.split(/[,?]\s*(?=who(?:\s|['’]s\b))/iu, 2);
+    const question = rest || first;
+    const target = extractEntityTarget(question
+        .replace(/^who currently (?:is|serves as)\b/iu, 'who serves as')
+        .replace(/\b(?:incumbent|currently)\s+(?=(?:chief|prime|cm|pm|governor|mayor|president|ceo)\b)/iu, 'current ')
+        .replace(/\s+(?:right now|at the moment|(?:as of )?today|currently)(?=[?!.,]*$)/iu, ''));
+    if (!target || /^(?:it|here|there|this|that|his|her|their|my|our|your|a|an|any)\b|\band\s+(?:who|what|where|when|how|why)\b/iu.test(target.jurisdiction)
+        || !/^(?:(?:chief|first|prime) minister|president|vice president|governor|mayor|premier|chancellor|ceo|secretary general)$/iu.test(target.role)) return null;
+    if (rest && extractEntityTarget(`${first} of ${target.jurisdiction}`)?.role !== target.role) return null;
+    return target;
+}
+
+export function parsePersonCareerFollowup(text) {
+    const question = String(text || '').trim().replace(/^(?:\/(?:search|live|web)\s+|search (?:the )?(?:web|internet) for\s+)/iu, '');
+    const prompt = question.replace(/^before that[,\s]+/iu, '').split(/\b(?:before|prior to)\b/iu, 1)[0];
+    const subject = prompt.match(/\b(?:he|she|they|his|her|their|(?:that|this|the)\s+(?:(?:particular|same)\s+)?(?:person|officeholder|minister|governor|president|mayor|leader|ceo))\b/iu)?.[0];
+    if (!subject || !/^(?:(?:and|also)\s+|before that[,\s]+)?(?:what|where|which|tell me)\b/iu.test(question)
+        || !/\b(?:before|previous(?:ly)?|prior to|earlier)\b/iu.test(question)
+        || !/\b(?:do(?:ing)?|did|does|work(?:ed|ing)?|jobs?|roles?|career|positions?|profession|occupation|serve[ds]?)\b/iu.test(question)) return null;
+    return { question, subject };
 }
 
 const INTENT_PROTOTYPES = [
@@ -1324,6 +1349,7 @@ export function classifyLookupIntent(text) {
     if (/^(?:what do you (?:think|feel)|how do you feel)\b/iu.test(instruction)) return 'conversation';
 
     const topic = instruction.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
+    if (parseCurrentOfficeholderQuery(topic)) return 'fresh';
     const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|news|scores?|flights?|open now|ceo|president|prime minister|chief minister|version|release|update|funding|funding rounds?|funds raised|valuation|investors?|ipo|controvers(?:y|ies)|scandals?|personal life|personal works)\b/iu;
     const timeQualifier = /\b(?:now|current|currently|today(?:['’]s)?|tomorrow|latest|this (?:week|morning|evening)|live|in office)\b/iu;
     const localRequest = /^(?:(?:best|nearest)\s+)?(?:restaurants?|hotels?|museums?|places|attractions?|pharmacies|hospitals?)\b.{0,70}\b(?:near|nearby|open now)|^directions to\b/iu;

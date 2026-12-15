@@ -49,3 +49,37 @@ test('partial factual answers retain uncertainty and source references without s
     await expect(page.locator('.assistant-message-text').last()).toContainText('Still unverified: ownership');
     expect(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
 });
+
+for (const webMode of ['auto', 'force']) {
+    test(`officeholder and earlier work follow-up retain context in ${webMode} mode`, async ({ page }) => {
+        const office = 'Who is the current mayor of New Harbor?';
+        const followup = 'What was that person doing before?';
+        const answer = 'As of 16 December 2026, A. Mira Vale is the Mayor of New Harbor. [1]';
+        const career = 'Before taking office, A. Mira Vale taught at a public school. [1]';
+        const source = { id: 1, title: 'New Harbor mayor’s profile', url: 'https://newharbor.example.org/mayor' };
+        const requests = [];
+        await page.evaluate(mode => window.setWebSearchMode(mode), webMode);
+        for (const path of ['chat-groq', 'search']) {
+            await page.route(`**/api/${path}`, async route => {
+                const body = route.request().postDataJSON();
+                if (body?.action || body?.intent === 'chat_title') return route.fulfill({ json: { success: true, response: 'New Harbor mayor' } });
+                requests.push({ path, body });
+                const text = requests.length === 1 ? answer : career;
+                return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ success: true, content: text, response: text, sources: [source], answerStatus: 'complete', verified: true, provenance: 'web_grounded', completionStatus: 'complete' })}\n\n` });
+            });
+        }
+        const input = page.locator('#text-input');
+        const submit = async text => { await input.fill(text); await input.press('Enter'); };
+        await submit(office);
+        await expect(page.locator('.assistant-message-text').last()).toContainText('A. Mira Vale is the Mayor');
+        await submit(followup);
+        await expect(page.locator('.assistant-message-text').last()).toContainText('taught at a public school');
+        expect(requests).toHaveLength(2);
+        const [first, second] = requests;
+        expect(first.path).toBe(webMode === 'force' ? 'search' : 'chat-groq');
+        expect(second.path).toBe(first.path);
+        expect(second.body.query || second.body.message).toBe(followup);
+        expect(JSON.stringify(second.body.context)).toContain('A. Mira Vale is the Mayor');
+        if (webMode === 'auto') expect(second.body.webMode).toBe('auto');
+    });
+}

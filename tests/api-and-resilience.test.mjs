@@ -2008,7 +2008,7 @@ assert.equal(irrelevantRagSearch.body.verified, false);
 assert.equal(irrelevantRagSearch.body.answerProvider, 'web_rag_unverified');
 assert.equal(irrelevantRagSearch.body.answerStatus, 'unavailable');
 assert.equal(irrelevantRagSearch.body.research.coverage.sufficient, false);
-assert.match(irrelevantRagSearch.body.answer, /couldn't verify the requested facts/i);
+assert.match(irrelevantRagSearch.body.answer, /couldn['’]t verify who currently serves as Chief Minister of Sample State/i);
 assert.doesNotMatch(String(irrelevantRagSearch.body.answer || ''), new RegExp(`${UNRELATED_OS_TITLE}|${UNRELATED_CHART_TITLE}|${UNRELATED_SHELL_TITLE}`, 'i'));
 globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;

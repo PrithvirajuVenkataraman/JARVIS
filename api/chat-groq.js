@@ -1,6 +1,7 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
 import { GEMMA_CHAT_MODELS, isGoogleChatModel } from '../app/model-capabilities.js';
-import { classifyLookupIntent, resolveConverseWebMode } from '../app/frontend-routing.js';
+import { classifyLookupIntent, parseCurrentOfficeholderQuery, resolveConverseWebMode } from '../app/frontend-routing.js';
+import { resolveCareerFollowup } from './_lib/research-engine.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
 import { classifyCompletion } from '../app/response-completion.js';
@@ -1056,6 +1057,7 @@ async function handler(req, res) {
             preferences.webMode = preferences.webMode || String(req.body?.webMode || '').trim().toLowerCase();
             preferences.isWebForced = Boolean(preferences.isWebForced || req.body?.isWebForced || req.body?.webMode === 'force' || preferences.webMode === 'force');
             const lookupIntent = classifyLookupIntent(sanitizedMessage);
+            const currentOfficeholder = parseCurrentOfficeholderQuery(sanitizedMessage);
             const lookupDisallowed = lookupIntent === 'assistant' || lookupIntent === 'offline';
             if (lookupDisallowed || preferences.webMode === 'off') {
                 preferences.webMode = 'off';
@@ -1066,9 +1068,11 @@ async function handler(req, res) {
             }
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
+            const personCareer = resolveCareerFollowup(sanitizedMessage, context);
             const userLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
             const locationDirective = buildUserLocationDirective(userLocation);
             const isVoiceConverse = req.body?.voiceMode === true || String(req.body?.source || '').toLowerCase() === 'converse';
+            const officeCareer = Boolean(!isVoiceConverse && personCareer?.name && personCareer.office && preferences.webMode !== 'off');
             if (isVoiceConverse) {
                 if (!preferences.isWebForced && (preferences.webMode === 'off' || req.body?.webMode === 'off')) {
                     preferences.webMode = 'off';
@@ -1091,7 +1095,7 @@ async function handler(req, res) {
                 retrievedTurns: request.value.retrievedTurns || null,
                 query: routingMessage || effectiveMessage
             });
-            let needsContextClarification = ['ambiguous', 'missing'].includes(reference?.status);
+            let needsContextClarification = !currentOfficeholder && !officeCareer && ['ambiguous', 'missing'].includes(reference?.status);
             const isInternalSummary = isInternalSummarizerPrompt(effectiveMessage, '');
             if (intent === 'verify_answer') {
                 return await handleVerifyAnswerRequest(res, {
@@ -1127,7 +1131,7 @@ async function handler(req, res) {
                 && scoreChatIntent(String(sanitizedMessage || '').toLowerCase(), 'pronominal_reference') >= 0.20
                 && !/\b(?:what did i (?:say|tell you)|how are you|who am i)\b/i.test(sanitizedMessage);
             const conversationalTurn = ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp));
-            const modelFirst = ungroundedChat && preferences.webMode === 'auto' && (lookupIntent === 'factual' || hasMultiTurnPronounFollowUp);
+            const modelFirst = ungroundedChat && preferences.webMode === 'auto' && !currentOfficeholder && !officeCareer && (lookupIntent === 'factual' || hasMultiTurnPronounFollowUp);
             if (conversationalTurn) preferences.webMode = 'off';
             const skipExternalEnrichment = preferences.webMode === 'off' || modelFirst;
             const workAttribution = !isInternalSummary && !isAttachmentGrounding && !hasRequestImages && !hasPreloadedHybridEvidence
@@ -1152,7 +1156,7 @@ async function handler(req, res) {
                 && req.body?.forceReasoning !== true
                 && intent !== 'deep_reasoning'
                 && !/\b(?:compare|versus|vs\.?|prove|derive|architect|debug)\b/i.test(routingMessage);
-            const llmRoute = (!skipVoiceLlmRouter && !conversationalTurn && !modelFirst && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
+            const llmRoute = (!skipVoiceLlmRouter && !currentOfficeholder && !officeCareer && !conversationalTurn && !modelFirst && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(applyLocationToSearchQuery(routingMessage || sanitizedMessage, userLocation).query, {
                     context,
                     attachments: grounding?.attachments,
@@ -1309,7 +1313,7 @@ async function handler(req, res) {
             }
             const evidencePolicy = (modelFirst || conversationalTurn) && !mcpToolPlan.satisfiesQueryWithoutScrape
                 ? { mode: 'model_knowledge', required: false } : answerEvidencePolicy({
-                message: routingMessage,
+                message: currentOfficeholder || officeCareer ? sanitizedMessage : routingMessage,
                 intent,
                 route: routeDecision,
                 webMode: preferences.webMode,
@@ -1317,7 +1321,8 @@ async function handler(req, res) {
                 internal: isInternalSummary,
                 referenceStatus: shouldResume || resolution?.action === 'topic_change' ? '' : reference?.status,
                 hybridLiveGrounded: hasPreloadedHybridEvidence || Boolean(mcpToolPlan?.satisfiesQueryWithoutScrape),
-                precomputedRoute: llmRoute
+                precomputedRoute: llmRoute,
+                officeCareer
             });
             if (evidencePolicy.hybrid) {
                 routeDecision.webEligible = true;

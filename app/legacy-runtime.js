@@ -2480,7 +2480,7 @@ async function processUserQuery(text, options = {}) {
     }
 
     const reference = window.JarvisConversation?.resolveReference?.(t);
-    if (['ambiguous', 'missing'].includes(reference?.status)) return await askGeminiAI(t, { ...options, skipLiveSearch: true, contextReference: reference });
+    if (['ambiguous', 'missing'].includes(reference?.status) && !hasFocusedPersonResearchTarget(t)) return await askGeminiAI(t, { ...options, skipLiveSearch: true, contextReference: reference });
     const activeWebMode = getTurnWebMode();
     const frontendRoute = decideFrontendRoute(t, {
         turnSource: options?.source || options?.turnSource || activeResponseRenderContext?.source || '',
@@ -14391,7 +14391,8 @@ Answer the user directly and conversationally based on the quoted context.`;
                         const reference = window.JarvisConversation?.resolveReference?.(queryForRoute);
                         if (await handlePendingChatClarification(queryForRoute, submission)) return;
                         const hasExplicitSearchCue = typeof isExplicitWebSearchRequest === 'function' && isExplicitWebSearchRequest(queryForRoute);
-                        if (reference?.status === 'ambiguous' || (!effectiveWebForced && !hasExplicitSearchCue && reference?.status === 'missing')) {
+                        if (!hasFocusedPersonResearchTarget(queryForRoute, activeHistoryTurns)
+                            && (reference?.status === 'ambiguous' || (!effectiveWebForced && !hasExplicitSearchCue && reference?.status === 'missing'))) {
                             await processCommand(queryForRoute);
                             sendTrace.routeEndedAt = performance.now();
                             return;
@@ -21201,6 +21202,14 @@ function getActiveResearchContext(currentQuery = '', maxTurns = Infinity) {
     }).filter(item => item.content.trim());
 }
 
+function hasFocusedPersonResearchTarget(query, history) {
+    if (getTurnWebMode() === 'off') return false;
+    const routing = window.JarvisFrontendRouting;
+    if (routing?.parseCurrentOfficeholderQuery?.(query)) return true;
+    return Boolean(routing?.parsePersonCareerFollowup?.(query)
+        && (history || getActiveResearchContext(query, 4)).some(turn => turn.role === 'assistant'));
+}
+
 function renderLiveResearchAnswerStatus(row, answerStatus) {
     if (!row) return;
     row.dataset.answerStatus = answerStatus;
@@ -22278,7 +22287,8 @@ function detectInputLanguageHint(text) {
                 });
                 return;
             }
-            if (contextResolution?.reference?.status === 'ambiguous' || (getTurnWebMode() !== 'force' && contextResolution?.reference?.status === 'missing')) {
+            if (!hasFocusedPersonResearchTarget(text)
+                && (contextResolution?.reference?.status === 'ambiguous' || (getTurnWebMode() !== 'force' && contextResolution?.reference?.status === 'missing'))) {
                 const result = await askGeminiAI(text, { stream: true, minimalThinking: true, skipLiveSearch: true, contextReference: contextResolution.reference });
                 if (result?.aborted) return;
                 const answer = String(result?.response || result?.text || '').trim();
