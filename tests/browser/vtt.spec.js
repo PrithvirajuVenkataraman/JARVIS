@@ -1049,6 +1049,7 @@ test('Web Search Off prevents retrieval for a Today query and Auto permits an ex
 test('Think mode streams Chain of Thought card for explainer queries and keeps it expanded until stream finishes', async ({ page }) => {
     await page.evaluate(() => {
         window.__capturedChatRequests = [];
+        const finishExplainer = new Promise(resolve => { window.__finishThinkExplainer = resolve; });
         const origFetch = window.fetch.bind(window);
         window.fetch = async (input, init) => {
             const url = typeof input === 'string' ? input : (input?.url || '');
@@ -1064,7 +1065,7 @@ test('Think mode streams Chain of Thought card for explainer queries and keeps i
                         sendEvent('meta', { provider: 'gemini', modelUsed: 'gemini-3.6-flash', forceReasoning: Boolean(body.forceReasoning) });
                         sendEvent('thinking', { text: '1. Recall light-dependent reactions and Calvin cycle.' });
                         sendEvent('delta', { text: 'Photosynthesis converts light energy ' });
-                        await new Promise(r => setTimeout(r, 650));
+                        await finishExplainer;
                         sendEvent('delta', { text: 'into chemical energy stored in glucose.' });
                         sendEvent('done', {
                             response: 'Photosynthesis converts light energy into chemical energy stored in glucose.',
@@ -1093,6 +1094,7 @@ test('Think mode streams Chain of Thought card for explainer queries and keeps i
     await expect(thinkingCard).toHaveClass(/is-expanded/);
     await expect(thinkingCard.locator('.thinking-raw-content')).toContainText('1. Recall light-dependent reactions and Calvin cycle.');
 
+    await page.evaluate(() => window.__finishThinkExplainer());
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
     await expect(thinkingCard).toHaveClass(/is-finished/);
     const reqBody = await page.evaluate(() => window.__capturedChatRequests.find(r => r.intent !== 'chat_title'));

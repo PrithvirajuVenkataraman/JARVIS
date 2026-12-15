@@ -186,6 +186,10 @@ for (const disableWorklet of [false, true]) {
             const active = new Map();
             Object.defineProperty(speechSynthesis, 'speaking', { configurable: true, get: () => active.size > 0 });
             speechSynthesis.speak = utterance => {
+                if (utterance.volume === 0) {
+                    queueMicrotask(() => utterance.onend?.());
+                    return;
+                }
                 window.__spokenLog.push(utterance.text);
                 const timer = setTimeout(() => { active.delete(utterance); utterance.onend?.(); }, utterance.text.trim() ? 20000 : 0);
                 active.set(utterance, timer);

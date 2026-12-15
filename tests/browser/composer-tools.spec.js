@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
+test.use({ serviceWorkers: 'block' });
+
 test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('jarvis_permission_intro_v1', 'true'));
     await page.route('https://**/*', route => route.abort());
@@ -418,6 +420,7 @@ test('renders mermaid fences interactively with zoom, code toggle, SVG download,
             '',
             'event: done',
             `data: ${JSON.stringify({ response: bodyText, completionStatus: 'complete', provider: 'groq', modelUsed: 'openai/gpt-oss-120b' })}`,
+            '',
             ''
         ].join('\n');
         await route.fulfill({ status: 200, contentType: 'text/event-stream; charset=utf-8', body: sse });

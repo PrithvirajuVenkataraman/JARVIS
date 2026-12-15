@@ -175,9 +175,6 @@ test('composer resize, drawer, menus and attachment preview have visible motion'
         for (const type of ['animationstart', 'transitionrun', 'transitionend']) document.addEventListener(type, event => {
             if (event.target.id) window.interfaceMotion.push([event.target.id, event.animationName || event.propertyName, type]);
         });
-        document.querySelector('#chat-sidebar-panel').addEventListener('transitionrun', event => {
-            if (event.propertyName === 'transform') window.sidebarDuringMotion = event.target.getBoundingClientRect().left;
-        });
     });
     const input = page.locator('#text-input');
     const before = await input.boundingBox();
@@ -195,10 +192,13 @@ test('composer resize, drawer, menus and attachment preview have visible motion'
     await page.locator('#composer-file-input').setInputFiles({ name: 'sample.txt', mimeType: 'text/plain', buffer: Buffer.from('An attachment preview.') });
     await expect(page.locator('.composer-attachment-name')).toHaveText('sample.txt');
     await expect.poll(() => page.evaluate(() => window.interfaceMotion.some(([id, name]) => id === 'composer-attachment-tray' && name === 'chat-menu-enter'))).toBe(true);
-    await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
     const sidebar = page.locator('#chat-sidebar-panel');
+    expect(await sidebar.evaluate(element => element.getBoundingClientRect().left)).toBeLessThan(-20);
+    await page.getByRole('button', { name: 'Open sidebar', exact: true }).click();
     await expect(sidebar).toHaveAttribute('aria-hidden', 'false');
-    await expect.poll(() => page.evaluate(() => window.sidebarDuringMotion)).toBeLessThan(-20);
+    await expect.poll(() => page.evaluate(() => window.interfaceMotion
+        .filter(([id, property]) => id === 'chat-sidebar-panel' && property === 'transform')
+        .map(([, , event]) => event))).toEqual(['transitionrun', 'transitionend']);
     await expect.poll(async () => Math.abs((await sidebar.boundingBox()).x)).toBeLessThan(1);
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
