@@ -4970,7 +4970,7 @@ async function handler(req, res) {
 
         const { runVerifiedWebSearch } = await getSearchHelpers();
         const searchPromises = queries.slice(0, 3).map(candidateQuery =>
-            runVerifiedWebSearch(candidateQuery, { limit: 6, retrievalOnly: true }).catch(() => null)
+            runVerifiedWebSearch(candidateQuery, { limit: 6, retrievalOnly: true, skipAutoDeepCrawl: true }).catch(() => null)
         );
         const searchSettled = await Promise.allSettled(searchPromises);
         for (let i = 0; i < searchSettled.length; i++) {
@@ -5148,7 +5148,23 @@ async function handler(req, res) {
             }).catch(() => '')
             : Promise.resolve('');
 
-        const [liveSettled, draftSettled] = await Promise.allSettled([livePromise, draftPromise]);
+        const draftSafe = Promise.resolve(draftPromise).catch(() => '');
+        const liveRagRaw = await Promise.resolve(livePromise).catch(() => null);
+        let draftResolved = '';
+        if (liveRagRaw && Array.isArray(liveRagRaw.sources) && liveRagRaw.sources.length > 0) {
+            let graceTimer;
+            const graceWait = new Promise(resolve => {
+                graceTimer = setTimeout(() => resolve('__grace_timeout__'), 350);
+                graceTimer.unref?.();
+            });
+            const raced = await Promise.race([draftSafe, graceWait]);
+            clearTimeout(graceTimer);
+            draftResolved = raced === '__grace_timeout__' ? '' : raced;
+        } else {
+            draftResolved = await draftSafe;
+        }
+        const liveSettled = { status: liveRagRaw ? 'fulfilled' : 'rejected', value: liveRagRaw };
+        const draftSettled = { status: 'fulfilled', value: draftResolved };
         const liveRag = liveSettled.status === 'fulfilled' && liveSettled.value && typeof liveSettled.value === 'object'
             ? liveSettled.value
             : { ragText: '', sources: [] };

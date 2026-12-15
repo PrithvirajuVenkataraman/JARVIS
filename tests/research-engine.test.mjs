@@ -956,6 +956,8 @@ test('paid/unknown selected models never replace the allowed existing text model
     assert.equal(providers[0].model, 'gemini-3.6-flash');
     assert.equal(researchModelProviders({ ...keys, complexity: 'instant' }).find(p => p.name === 'gemini').model, 'gemini-3.5-flash-lite');
     assert.equal(researchModelProviders({ ...keys, stage: 'plan' }).find(p => p.name === 'gemini').model, 'gemini-3.5-flash-lite');
+    assert.equal(researchModelProviders({ ...keys, complexity: 'instant' }).find(p => p.name === 'groq').model, 'openai/gpt-oss-20b');
+    assert.equal(researchModelProviders({ ...keys, preferSpeed: true }).find(p => p.name === 'groq').model, 'openai/gpt-oss-20b');
     assert.ok(providers.every(provider => !provider.model.includes('unrecognized')));
 });
 

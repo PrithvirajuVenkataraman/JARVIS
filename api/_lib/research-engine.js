@@ -337,6 +337,8 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 json: false,
                 budget: presentationLedger,
                 stage: 'fluent_answer',
+                complexity: facts.length <= 3 ? 'instant' : 'standard',
+                preferSpeed: true,
                 timeoutMs: Math.min(8000, Math.max(1500, (options.timeLeftMs ?? 8000) - 200)),
                 maxOutputTokens: 2048,
                 maxAttempts: 2,
@@ -558,6 +560,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         status('searching', 'Searching for the specific facts you asked for…');
         const isProductionRetrieval = !dependencies.search && !dependencies.generate && !dependencies.synthesize && !dependencies.extract;
         const pre = options.precomputedRoute;
+        const enrichment = new AbortController();
+        const enrichmentSignal = AbortSignal.any([scope.signal, enrichment.signal]);
+        let earlyVisualQuery = '';
+        let earlyVisualPromise = null;
         if (dependencies.plan) {
             plan = await bounded(signal => dependencies.plan(query, context, { signal }), Math.min(500, timeLeft()), scope.signal).catch(() => plan);
         } else if (pre?.source === 'llm_router') {
@@ -580,13 +586,17 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 clarification: pre.clarification || plan.clarification
             };
         } else if (isProductionRetrieval && (context.length > 0 || query.length >= 3) && timeLeft() > 6000) {
+            if (!plan.ambiguous && !hasResearchReference(query) && !isFollowUpQuery(query)) {
+                earlyVisualQuery = plan.query || query;
+                earlyVisualPromise = resolveEntityVisuals(earlyVisualQuery, { signal: enrichmentSignal, timeoutMs: 4500 }).catch(() => null);
+            }
             const planned = await bounded(signal => planResearch(query, context, {
                 signal,
                 customGroqKey: options.customGroqKey,
                 customGeminiKey: options.customGeminiKey,
                 selectedModel: options.selectedModel,
-                timeoutMs: 1400
-            }), 1500, scope.signal).catch(() => null);
+                timeoutMs: 1100
+            }), 1200, scope.signal).catch(() => null);
             if (planned && planned.query && Array.isArray(planned.queries) && planned.queries.length) {
                 plan = {
                     ...plan,
@@ -602,12 +612,14 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         plan = pre?.source === 'llm_router' && pre.strategy !== 'clarify'
             ? { ...plan, ambiguous: false }
             : resolveResearchAmbiguity(plan, query, context);
-        const enrichment = new AbortController();
-        const enrichmentSignal = AbortSignal.any([scope.signal, enrichment.signal]);
         let completedVisuals = null;
+        const finalVisualTarget = plan.query || query;
+        if (plan.ambiguous && earlyVisualPromise) enrichment.abort();
         const visualPromise = plan.ambiguous
             ? Promise.resolve(null)
-            : resolveEntityVisuals(plan.query || query, { signal: enrichmentSignal, timeoutMs: 4500 }).catch(() => null);
+            : (earlyVisualPromise && earlyVisualQuery && finalVisualTarget.toLowerCase() === earlyVisualQuery.toLowerCase()
+                ? earlyVisualPromise
+                : resolveEntityVisuals(finalVisualTarget, { signal: enrichmentSignal, timeoutMs: 4500 }).catch(() => null));
         visualPromise.then(visualData => {
             completedVisuals = visualData;
         }).catch(() => {});
@@ -846,7 +858,7 @@ export async function cachedResearchSearch(query, options = {}, search) {
         work = { scope, users: 0, promise: null };
         work.promise = Promise.resolve().then(async () => {
             if (kvEnabled && !scope.signal.aborted) {
-                const l2Hit = await getCachedRAGEntry(kvKey, { allowStale: false, timeoutMs: 450, signal: scope.signal }).catch(() => null);
+                const l2Hit = await getCachedRAGEntry(kvKey, { allowStale: false, timeoutMs: 180, signal: scope.signal }).catch(() => null);
                 const cachedResults = Array.isArray(l2Hit?.data?.results) ? l2Hit.data.results : null;
                 if (cachedResults?.length && !scope.signal.aborted) {
                     if (cache.size >= 200) cache.delete(cache.keys().next().value);

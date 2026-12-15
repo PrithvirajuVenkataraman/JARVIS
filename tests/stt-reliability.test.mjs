@@ -19,7 +19,8 @@ test('large valid audio is treated as binary while metadata still undergoes secu
         calls++; assert.equal(init.headers.Authorization, 'Bearer test-key-alias');
         assert.equal(init.body.get('file').name, 'audio.flac');
         assert.equal(init.body.get('file').size, 600000); assert.equal(init.body.get('language'), 'en');
-        return Response.json({ text: 'Recognized test speech.', language: 'english', duration: 12 });
+        assert.equal(init.body.get('response_format'), 'json');
+        return Response.json({ text: 'Recognized test speech.', language: 'english' });
     };
     const audioBase64 = Buffer.alloc(600000, 42).toString('base64');
     const res = response(); await handler(request({ audioBase64, mimeType: 'audio/flac', language: 'en-US' }), res);

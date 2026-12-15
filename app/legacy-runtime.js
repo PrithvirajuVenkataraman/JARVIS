@@ -11667,7 +11667,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 let match;
                 if (streamingConverseSpeech.enqueuedSegments.length === 0) {
                     match = text.match(/^([\s\S]*?[.?!;\n,\u2014]+\s+)([\s\S]*)$/)
-                        || text.match(/^([\s\S]{44,}?\s+)([\s\S]*)$/);
+                        || text.match(/^([\s\S]{24,}?\s+)([\s\S]*)$/);
                 } else match = text.match(/^([\s\S]*?[.?!;\n]+\s+)([\s\S]*)$/);
                 if (match && prefix) match[1] = prefix + match[1];
                 return match;

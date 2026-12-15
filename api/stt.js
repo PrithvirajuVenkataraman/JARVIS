@@ -106,7 +106,7 @@ async function handler(req, res) {
             const audioBlob = new Blob([audioBuffer], { type: mimeType });
             form.append('file', audioBlob, `audio.${extension}`);
             form.append('model', whisperModel);
-            form.append('response_format', 'verbose_json');
+            form.append('response_format', (body.includeTimestamps === true || body.includeDuration === true) ? 'verbose_json' : 'json');
             if (language) form.append('language', language.split('-')[0].toLowerCase());
             if (prompt) form.append('prompt', prompt.slice(0, 200));
 

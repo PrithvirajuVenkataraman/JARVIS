@@ -48,12 +48,13 @@ export function researchModelProviders(options = {}) {
             'gemini-4-hydrogen'
         ].filter(Boolean))]
         : [];
+    const defaultGroqOrder = isFastResearch
+        ? ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b']
+        : ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
     const groqModels = groq
         ? [...new Set([
             allowedGroq.includes(selected) ? selected : '',
-            'openai/gpt-oss-120b',
-            'qwen/qwen3.8-27b',
-            'openai/gpt-oss-20b'
+            ...defaultGroqOrder
         ].filter(Boolean))]
         : [];
 

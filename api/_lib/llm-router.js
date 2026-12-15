@@ -613,8 +613,8 @@ export async function routeWithLlm(message, options = {}) {
         groundedSelection: cleanText(options.grounding?.selectedText || '', 300) || undefined
     });
 
-    const configuredTimeout = Number(options.timeoutMs || process.env.JARVIS_ROUTER_TIMEOUT_MS || 2200);
-    const timeoutMs = Math.max(250, Math.min(8000, Number.isFinite(configuredTimeout) ? configuredTimeout : 2200));
+    const configuredTimeout = Number(options.timeoutMs || process.env.JARVIS_ROUTER_TIMEOUT_MS || 1600);
+    const timeoutMs = Math.max(250, Math.min(8000, Number.isFinite(configuredTimeout) ? configuredTimeout : 1600));
 
     let apiCalls = 0;
     const attempts = [];

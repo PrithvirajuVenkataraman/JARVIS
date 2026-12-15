@@ -1742,7 +1742,8 @@ export async function searchPublicSources(query, options = {}) {
 
     const elapsedPublicMs = performance.now() - startTime;
     const remainingCrawlBudget = Math.max(0, boundedTimeoutMs - elapsedPublicMs - 150);
-    if ((options.skipAutoDeepCrawl !== true || hasIncompleteOrTeaserSnippet || isEntityVoidBatch || options.allowDeepCrawl === true) && remainingCrawlBudget >= 400) {
+    const callerSkippedAutoCrawl = options.skipAutoDeepCrawl === true && options.allowDeepCrawl === false;
+    if (!callerSkippedAutoCrawl && (options.skipAutoDeepCrawl !== true || hasIncompleteOrTeaserSnippet || isEntityVoidBatch || options.allowDeepCrawl === true) && remainingCrawlBudget >= 400) {
         // Use a larger candidate pool when snippets are teaser-only or entity-void so articles ranked
         // further down the list also get deep-crawled. Pass the query so the relevance gate in
         // article-extractor.js can evaluate paragraphs against the actual search intent.
@@ -2420,8 +2421,8 @@ export async function runVerifiedWebSearch(query, options = {}) {
         plannedQueries: searchQueries,
         seedResults: initialGroundedResults,
         retrievalOnly: options.retrievalOnly === true,
-        skipAutoDeepCrawl: false,
-        allowDeepCrawl: true
+        skipAutoDeepCrawl: options.skipAutoDeepCrawl === true,
+        allowDeepCrawl: options.skipAutoDeepCrawl !== true
     }).catch(() => []);
 
     const allCandidateSources = [

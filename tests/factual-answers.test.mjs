@@ -1703,3 +1703,29 @@ test('Think mode (forceReasoning) prevents frontend fast_simple downgrade and se
         }
     }
 });
+
+
+test('prepareParallelHybridContext bounds stalled background drafts after live sources arrive', async () => {
+    const { __test: chatTest } = await import('../api/chat-groq.js');
+    const started = Date.now();
+    const merged = await chatTest.prepareParallelHybridContext({
+        effectiveMessage: 'Latest Acme Corp funding status',
+        routingMessage: 'Latest Acme Corp funding status',
+        liveSearchFn: async () => ({
+            sources: [{ sourceNumber: 1, title: 'News', url: 'https://news.example/acme' }],
+            ragText: '[1] Title: News\nFull Extract: Acme Corp raised $50 million in Series B funding.'
+        }),
+        draftModelFn: async () => {
+            await new Promise(resolve => {
+                const t = setTimeout(resolve, 1500);
+                t.unref?.();
+            });
+            return 'Stalled draft text';
+        }
+    });
+    const elapsedMs = Date.now() - started;
+    assert.ok(elapsedMs < 900, `Expected bounded draft grace timeout (<900ms), took ${elapsedMs}ms`);
+    assert.equal(merged.sources.length, 1);
+    assert.equal(merged.llmDraft, '');
+    assert.match(merged.ragText, /\$50 million in Series B funding/);
+});
