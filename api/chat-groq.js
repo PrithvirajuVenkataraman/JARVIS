@@ -1,5 +1,6 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
 import { GEMMA_CHAT_MODELS, isGoogleChatModel } from '../app/model-capabilities.js';
+import { classifyLookupIntent, resolveConverseWebMode } from '../app/frontend-routing.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
 import { classifyCompletion } from '../app/response-completion.js';
@@ -1054,11 +1055,28 @@ async function handler(req, res) {
 
             preferences.webMode = preferences.webMode || String(req.body?.webMode || '').trim().toLowerCase();
             preferences.isWebForced = Boolean(preferences.isWebForced || req.body?.isWebForced || req.body?.webMode === 'force' || preferences.webMode === 'force');
+            const lookupIntent = classifyLookupIntent(sanitizedMessage);
+            const lookupDisallowed = lookupIntent === 'assistant' || lookupIntent === 'offline';
+            if (lookupDisallowed || preferences.webMode === 'off') {
+                preferences.webMode = 'off';
+                preferences.isWebForced = false;
+            } else if (lookupIntent === 'explicit' && preferences.webMode === 'auto') {
+                preferences.webMode = 'force';
+                preferences.isWebForced = true;
+            }
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
             const userLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
             const locationDirective = buildUserLocationDirective(userLocation);
             const isVoiceConverse = req.body?.voiceMode === true || String(req.body?.source || '').toLowerCase() === 'converse';
+            if (isVoiceConverse) {
+                if (!preferences.isWebForced && (preferences.webMode === 'off' || req.body?.webMode === 'off')) {
+                    preferences.webMode = 'off';
+                } else {
+                    preferences.webMode = resolveConverseWebMode(sanitizedMessage, preferences.isWebForced ? 'force' : preferences.webMode);
+                }
+                preferences.isWebForced = preferences.webMode === 'force';
+            }
             const voiceDirective = isVoiceConverse ? '\nVOICE CONVERSE MODE: Reply in clear, natural spoken sentences without markdown headings, bullet lists, tables, or raw URLs. Keep replies concise (2-4 crisp sentences) unless the user asks for deep detail or code.' : '';
             const contextDirective = contextReferenceDirective(reference) + locationDirective + voiceDirective; let systemPrompt = buildServerSystemPrompt(preferences, intent);
             let effectiveMessage = buildGroundedUserMessage(sanitizedMessage, intent, grounding, images);
@@ -1085,7 +1103,8 @@ async function handler(req, res) {
                     customGeminiKey
                 });
             }
-            const hadForcedWebMode = req.body?.webMode === 'force' || req.body?.isWebForced === true || preferences?.webMode === 'force' || /^\/(?:search|live|web)\b/i.test(routingMessage);
+            const hadForcedWebMode = preferences.webMode !== 'off' && (isVoiceConverse ? preferences.isWebForced
+                : preferences.isWebForced || /^\/(?:search|live|web)\b/i.test(sanitizedMessage));
             let pendingClarification = normalizeClarification(req.body?.clarification);
             if (pendingClarification) {
                 const originalScan = scanDlp(pendingClarification.original, { maskPii });
@@ -1101,6 +1120,12 @@ async function handler(req, res) {
             if (needsContextClarification && !hadForcedWebMode && !pendingClarification) { preferences.webMode = 'off'; preferences.isWebForced = false; }
             const hasPreloadedHybridEvidence = Boolean(req.body?.hybridLiveGrounded) || (Array.isArray(req.body?.sources) && req.body.sources.length > 0);
             const hasRequestImages = Array.isArray(images) && images.length > 0;
+            const ungroundedChat = !hadForcedWebMode && !pendingClarification && !isInternalSummary && !isAttachmentGrounding
+                && !hasRequestImages && !hasPreloadedHybridEvidence && !req.body?.ragText;
+            const conversationalTurn = ungroundedChat && (lookupDisallowed || lookupIntent === 'conversation');
+            const modelFirst = ungroundedChat && preferences.webMode === 'auto' && lookupIntent === 'factual';
+            if (conversationalTurn) preferences.webMode = 'off';
+            const skipExternalEnrichment = preferences.webMode === 'off' || modelFirst;
             const workAttribution = !isInternalSummary && !isAttachmentGrounding && !hasRequestImages && !hasPreloadedHybridEvidence
                 && !isVoiceConverse && !hadForcedWebMode && !pendingClarification && !needsContextClarification && !req.body?.isContinuation
                 && !req.body?.forceReasoning && !preferences?.forceReasoning && !req.body?.ragText && !grounding?.selectedText && !grounding?.sourceAnswer
@@ -1123,7 +1148,7 @@ async function handler(req, res) {
                 && req.body?.forceReasoning !== true
                 && intent !== 'deep_reasoning'
                 && !/\b(?:compare|versus|vs\.?|prove|derive|architect|debug)\b/i.test(routingMessage);
-            const llmRoute = (!skipVoiceLlmRouter && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
+            const llmRoute = (!skipVoiceLlmRouter && !conversationalTurn && !modelFirst && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(applyLocationToSearchQuery(routingMessage || sanitizedMessage, userLocation).query, {
                     context,
                     attachments: grounding?.attachments,
@@ -1180,7 +1205,8 @@ async function handler(req, res) {
             }
             setRequestTokenProfile({ complexity: req.body?.forceReasoning === true || req.body?.tier === 'deep' ? 'deep' : llmRoute?.complexity || 'standard', responseRequirements: llmRoute?.responseRequirements, responseLength: preferences?.responseLength });
             const skipStaticProfileForLiveLlm = Boolean(llmRoute?.source === 'llm_router' && (llmRoute.evidenceRequired || llmRoute.retrievalRequired || llmRoute.strategy === 'live_web' || llmRoute.strategy === 'hybrid_live_llm'));
-            const profileReply = skipStaticProfileForLiveLlm ? null : await personProfileReply(sanitizedMessage, { intent, grounding, images, webMode: preferences.webMode, isWebForced: preferences.isWebForced });
+            const profileReply = skipExternalEnrichment || skipStaticProfileForLiveLlm ? null
+                : await personProfileReply(sanitizedMessage, { intent, grounding, images, webMode: preferences.webMode, isWebForced: preferences.isWebForced });
             if (profileReply) {
                 if (req.aborted || req.signal?.aborted || currentRequestSignal()?.aborted || res.destroyed || res.writableEnded) return;
                 const payload = { ...profileReply, requestId };
@@ -1237,7 +1263,7 @@ async function handler(req, res) {
                     userLocation,
                     locationAuthorized: Boolean(userLocation),
                     timeZone: String(req.body?.timeZone || 'UTC').trim() || 'UTC',
-                    webMode: preferences?.webMode || req.body?.webMode || 'auto',
+                    webMode: modelFirst ? 'off' : preferences?.webMode || req.body?.webMode || 'auto',
                     signal: currentRequestSignal()
                 })
                 : { contextNote: '', sources: [], ragText: '', satisfiesQueryWithoutScrape: false, results: [] };
@@ -1272,12 +1298,13 @@ async function handler(req, res) {
                 routeDecision.webEligible = true;
                 routeDecision.strategy = 'search';
                 routeDecision.reason = 'forced_by_user';
-            } else if (req.body?.webMode === 'off') {
+            } else if (skipExternalEnrichment) {
                 routeDecision.webEligible = false;
                 routeDecision.strategy = 'direct';
-                routeDecision.reason = 'offline_forced_by_user';
+                routeDecision.reason = modelFirst ? 'model_answer_first' : 'offline_forced_by_user';
             }
-            const evidencePolicy = answerEvidencePolicy({
+            const evidencePolicy = (modelFirst || conversationalTurn) && !mcpToolPlan.satisfiesQueryWithoutScrape
+                ? { mode: 'model_knowledge', required: false } : answerEvidencePolicy({
                 message: routingMessage,
                 intent,
                 route: routeDecision,
@@ -1417,6 +1444,8 @@ async function handler(req, res) {
                     isContinuation: Boolean(request.value.isContinuation),
                     continuationPreviousText: request.value.continuationPreviousText || '',
                     voiceMode: isVoiceConverse,
+                    lookupIntent,
+                    skipExternalEnrichment,
                     userLocation,
                     customGroqKey,
                     customGeminiKey
@@ -1552,6 +1581,7 @@ async function handler(req, res) {
                 prepareGroqContext: buildGroqEntityContextPreparer({
                     routingMessage,
                     intent,
+                    skipEntityLookup: skipExternalEnrichment,
                     needsContextClarification,
                     images: imagesToPass,
                     isInternalSummary,
@@ -1608,7 +1638,8 @@ async function handler(req, res) {
             let selectedPass = firstPass;
             let continuationInput = { prompt: firstPrompt, images: imagesToPass, options: firstModelOptions };
             let liveRag = preloadedLiveRag;
-            const escalation = (isAttachmentGrounding || preferences?.webMode === 'off')
+            const escalation = (isAttachmentGrounding || preferences?.webMode === 'off'
+                || (preferences?.webMode === 'auto' && lookupIntent !== 'factual'))
                 ? { escalate: false, reason: isAttachmentGrounding ? 'attachment_grounded_direct' : 'web_off' }
                 : resolveRouteEscalation(routeDecision, routingMessage, firstPass.parsedResponse?.response || '', {
                     strictMode: isStrictSinglePassRouter(),
@@ -1902,6 +1933,7 @@ async function handler(req, res) {
 
     function ensureEntityWebSearchTip(text = '', query = '', options = {}) {
         if (options.isWebForced || options.webMode === 'force' || options.hasSources) return '';
+        if (classifyLookupIntent(query) !== 'factual') return '';
         if (!isBareOrVagueEntityLookup(query, options)) return '';
         const clean = String(text || '').trim();
         if (clean.length < 40 || /\bweb\s*search\b/i.test(clean)) return '';
@@ -1911,15 +1943,17 @@ async function handler(req, res) {
 
     function buildIntentPromptHint(intent, message = '', options = {}) {
         const parts = [];
-        if (!options?.ragText && !options?.isWebForced && isBareOrVagueEntityLookup(message, { ...options, intent })) {
+        const lookupIntent = classifyLookupIntent(message);
+        if (lookupIntent === 'assistant') {
+            parts.push('JARVIS refers to this assistant. Answer questions about your identity or behavior using the available context. If the user only calls your name, acknowledge them naturally.');
+        } else if (lookupIntent === 'conversation' && isBareOrVagueEntityLookup(message, { ...options, intent })) {
+            parts.push('A name by itself may be a mention or a correction. Use the conversation to interpret it. If its purpose is unclear, ask a short question about what the user means.');
+        } else if (lookupIntent === 'factual' && !options?.ragText && !options?.isWebForced && isBareOrVagueEntityLookup(message, { ...options, intent })) {
             parts.push([
                 'PERSON & ENTITY LOOKUP POLICY:',
-                '- The user entered a bare name, brief title/role, or direct entity lookup.',
-                '- Answer directly from established knowledge by identifying and explaining who the primary notable person or entity is (their role, organization or field, and key background) without asking clarifying questions.',
-                '- Where established, also state the subject\'s known status (for a person: whether living or deceased with year if applicable; for a company/organization: private, publicly traded, or acquired; for any other subject: active, released, or discontinued state) without inventing unverified recent events.',
-                '- Do NOT ask "which [Name] are you referring to?", ask for their field, role, or company, or tell the user to turn on Web Search just to identify the person or entity.',
-                '- Never invent unverified dates, recent news, or private details.',
-                '- At the end, add one brief sentence telling the user that if they need any latest updates, they can turn on Web Search and ask a follow-up query.'
+                '- Use the question and conversation to identify the subject. Answer from established knowledge when the reference is clear.',
+                '- If several subjects fit, ask for a detail that distinguishes them. State uncertainty when the facts are unclear.',
+                '- Never invent unverified dates, works, recent news, or private details.'
             ].join('\n'));
         }
         if (String(intent || '') === 'chat_title') {
@@ -2276,7 +2310,7 @@ async function handler(req, res) {
 
         const enrichment = new AbortController();
         let resolvedVisualData = null;
-        const visualPromise = options.webMode === 'off' ? Promise.resolve(null) :
+        const visualPromise = options.skipExternalEnrichment || options.webMode === 'off' ? Promise.resolve(null) :
             runWithSignal(enrichment.signal, () => resolveEntityVisuals(options.routingMessage || effectiveMessage, { timeoutMs: 4500, reference: req?.body?.contextReference })).catch(() => null);
         visualPromise.then(visualData => {
             resolvedVisualData = visualData;
@@ -2438,6 +2472,7 @@ async function handler(req, res) {
                 prepareGroqContext: buildGroqEntityContextPreparer({
                     routingMessage: options?.routingMessage || effectiveMessage,
                     intent,
+                    skipEntityLookup: options?.skipExternalEnrichment || options?.webMode === 'off',
                     needsContextClarification: Boolean(options?.needsContextClarification),
                     images: streamImages,
                     isInternalSummary: false,
@@ -2540,6 +2575,7 @@ async function handler(req, res) {
             let autoEscalatedFactual = null;
             const canAutoEscalateStream = completionStatus === 'complete'
                 && options?.webMode === 'auto'
+                && options.lookupIntent === 'factual'
                 && !requiresLiveRetrievalBeforeStream
                 && !liveRag.ragText
                 && !hasStreamImagesInput
@@ -4612,6 +4648,9 @@ async function handler(req, res) {
     function getUnknownGeneralKnowledgeEscalationDecision(firstAnswer) {
         const answer = String(firstAnswer || '').trim();
         if (!answer) return { escalate: true, reason: 'unknown_general_knowledge_answer', trigger: 'empty_answer' };
+        if (/\b(?:(?:which|what)\s+[^?\n]{1,70}\s+(?:do you mean|are you (?:asking|referring) (?:about|to))|(?:can|could|would) you (?:clarify|specify|tell me which)|(?:who|what) do you mean)\s*\?/iu.test(answer)) {
+            return { escalate: false, reason: 'subject_clarification' };
+        }
         if (asksUserToProvideSources(answer)) {
             return { escalate: true, reason: 'unknown_general_knowledge_answer', trigger: 'model_requested_sources_from_user' };
         }
@@ -4872,7 +4911,7 @@ async function handler(req, res) {
                 if (!ocrRagText) return null;
                 return buildPreparedPayload(ocrRagText, { temperature: 0.2, hasExtractedImageText: true, visionModel: extraction.visionModels[0] });
             }
-            if (cfg.hasRagText || cfg.needsContextClarification) {
+            if (cfg.skipEntityLookup || cfg.hasRagText || cfg.needsContextClarification) {
                 return null;
             }
             if (!isBareOrVagueEntityLookup(cfg.routingMessage, {

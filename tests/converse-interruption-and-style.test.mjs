@@ -7,6 +7,7 @@ import { createConverseController } from '../app/converse-controller.js';
 import { createMediaRecorderFallback } from '../app/converse-audio-pipeline.js';
 import { createInteractionStateMachine } from '../app/interaction-state.js';
 import { normalizeReplyText } from '../app/reply-style.js';
+import { classifyLookupIntent, decideFrontendRoute, resolveConverseWebMode } from '../app/frontend-routing.js';
 import { createAnswerFilter, publicAnswer } from '../api/_lib/answer-visibility.js';
 import chatHandler, { __test as chatApi } from '../api/chat-groq.js';
 import { runResearch } from '../api/_lib/research-engine.js';
@@ -243,4 +244,94 @@ test('research removes em dashes after validation and before streaming while ret
     assert.ok(result.facts.length > 0, JSON.stringify(result.research)); assert.equal(result.facts[0].quote, quote);
     assert.doesNotMatch(result.content, /\u2014/);
     assert.equal(events.filter(([event]) => event === 'token').map(([, data]) => data.token).join(''), result.content);
+});
+
+test('Converse requires a deliberate search request to leave model-only mode', () => {
+    for (const prompt of ['Prithviraju Venkataraman', 'What happened today?', 'What does search the web mean?', 'Web search is slow today.', 'Compare AWS and Azure documentation']) {
+        assert.equal(resolveConverseWebMode(prompt, 'auto'), 'off', prompt);
+    }
+    for (const prompt of ['Could you search the web for William Blake?', 'Hey Jarvis, look that up on the internet', '/search eclipse dates', 'இணையத்தில் தேடுங்கள்']) {
+        assert.equal(resolveConverseWebMode(prompt, 'auto'), 'force', prompt);
+    }
+    assert.equal(resolveConverseWebMode('Find eclipse dates', 'force'), 'force');
+    assert.equal(resolveConverseWebMode('Explain eclipses without using the web.', 'force'), 'off');
+});
+
+test('search intent distinguishes mentions, identity, and concrete information requests', () => {
+    const cases = {
+        conversation: ['Jordan Mercer', 'I met Jordan Mercer today.', 'Weather is lovely today.', 'What do you think about the weather today?', 'What happened today?', 'What did I tell you about Jordan Mercer?', 'Who is she?', 'Web search is slow today.'],
+        assistant: ['JARVIS', 'Hey, Jarvis!', 'Who is JARVIS?', 'What is your name?', 'Why is JARVIS searching the web?', 'How does JARVIS Web Search work?'],
+        factual: ['Who is Ada Lovelace?', 'What did Ada Lovelace write?', 'Who is JARVIS in Iron Man?', 'Find the film called “News Today”', 'இந்த வரிகள் எந்த நூலில் வருகின்றன?', 'Indha varigal endha paattu la varum?'],
+        fresh: ['What is the news today?', 'Weather in Chennai', 'Hotels near Central Park', 'Bitcoin price right now', 'Are there flights from Chennai to London tomorrow?'],
+        explicit: ['Could you search the web for Jarvis Cocker?', 'Hey Jarvis, look that up on the internet', 'How does dark matter affect galaxies? Include reliable sources'],
+        offline: ['Do not search the web. Explain eclipses.']
+    };
+    for (const [intent, prompts] of Object.entries(cases)) {
+        for (const prompt of prompts) assert.equal(classifyLookupIntent(prompt), intent, prompt);
+    }
+    assert.equal(decideFrontendRoute('Jordan Mercer', { webMode: 'auto' }).requiresSources, false);
+    assert.equal(decideFrontendRoute("I'm tired today", { webMode: 'auto', activeThread: { entity: 'Tesla' } }).requiresSources, false);
+    assert.equal(decideFrontendRoute('Good night!', { webMode: 'auto' }).requiresSources, false);
+    assert.equal(resolveConverseWebMode('Who is JARVIS?', 'force'), 'off');
+});
+
+test('Converse skips external retrieval for bare names, profiles and current questions in JSON and SSE', async t => {
+    t.mock.method(console, 'info', () => {});
+    const saved = { ...process.env };
+    process.env.GROQ_API_KEY = 'converse-model-fixture';
+    process.env.LIVE_RETRIEVAL_ENABLED = 'true';
+    process.env.JARVIS_PUBLIC_FACT_SEARCH = 'true';
+    delete process.env.GROQ_API_KEYS;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_API_KEY;
+    t.after(() => {
+        for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+        Object.assign(process.env, saved);
+        chatApi.resetModelAvailabilityCache();
+        resetTokenBudgetState();
+    });
+    let index = 110;
+    const cases = [
+        ['Prithviraju Venkataraman', 'auto'],
+        ['Who is JARVIS?', 'force'],
+        ['I met Jordan Mercer today.', 'auto'],
+        ['Who is the author Jane Austen?', 'off'],
+        ['Compare AWS and Azure API documentation', 'auto'],
+        ['What is the weather in Tokyo today?', 'auto'],
+        ['Search the web for eclipse dates', 'off'],
+        ['Do not search the web. Tell me about Jane Austen.', 'force']
+    ];
+    const hosts = [];
+    t.mock.method(globalThis, 'fetch', async (input, init) => {
+        const host = new URL(input).hostname;
+        hosts.push(host);
+        if (host !== 'api.groq.com') return Response.json({}, { status: 503 });
+        const answer = 'Here is a model-only answer.';
+        if (!JSON.parse(init.body).stream) return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] });
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: answer }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, {
+            headers: { 'content-type': 'text/event-stream' }
+        });
+    });
+    for (const [message, webMode] of cases) {
+        for (const stream of [false, true]) {
+            hosts.length = 0;
+            resetTokenBudgetState();
+            const req = Object.assign(new EventEmitter(), {
+                method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: `127.0.0.${index++}` },
+                body: { message, webMode, stream, voiceMode: true, useLlmRouter: false, preferences: { selectedModel: 'openai/gpt-oss-120b' } }
+            });
+            const res = Object.assign(new EventEmitter(), {
+                chunks: [], statusCode: 200, setHeader() {}, status(code) { this.statusCode = code; return this; },
+                json(payload) { this.data = payload; return this; }, write(chunk) { this.chunks.push(chunk); },
+                end() { this.writableEnded = true; }
+            });
+            await chatHandler(req, res);
+            assert.equal(res.statusCode, 200, message);
+            assert.ok(!hosts.some(host => host !== 'api.groq.com'), `${message} fetched ${hosts.join(', ')}`);
+            if (message === cases[0][0] || message === cases[1][0]) {
+                assert.match(stream ? res.chunks.join('') : res.data?.response || '', /model-only answer/, message);
+                assert.ok(hosts.length, message);
+            }
+        }
+    }
 });

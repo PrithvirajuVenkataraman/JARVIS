@@ -5229,6 +5229,103 @@ button:hover {
     flex-shrink: 0;
 }
 
+.settings-export-buttons {
+    position: relative;
+}
+
+.settings-export-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 96px;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.settings-export-chevron {
+    transition: transform 160ms ease;
+}
+
+.settings-export-trigger.is-open .settings-export-chevron {
+    transform: rotate(180deg);
+}
+
+.settings-export-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 215px;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px;
+    border-radius: 12px;
+    background: #14171f;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+}
+
+.settings-export-menu.hidden {
+    display: none;
+}
+
+.settings-export-format-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 12px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: #f4f4f5;
+    font-size: 13px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease;
+}
+
+.settings-export-format-item:hover,
+.settings-export-format-item:focus-visible {
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.settings-export-ext {
+    font-size: 11px;
+    font-weight: 600;
+    color: #a1a1aa;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@media (max-width: 640px) {
+    .settings-export-buttons {
+        width: 100%;
+    }
+
+    .settings-export-menu {
+        position: static;
+        width: 100%;
+        min-width: 0;
+        margin-top: 6px;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+    }
+
+    .settings-export-menu.hidden {
+        display: none;
+    }
+}
+
 body:not(.dark) .help-modal-enhanced .settings-section-label {
     color: #64748b;
 }
@@ -11691,6 +11788,28 @@ body:not(.dark) .jarvis-mermaid-type {
     color: #fecaca;
     background: rgba(239, 68, 68, 0.12);
     border: 1px solid rgba(239, 68, 68, 0.28);
+}
+
+.shared-chat-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 8px 0 14px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    background: rgba(14, 165, 233, 0.1);
+    color: #e0f2fe;
+    font-size: 13px;
+}
+
+.shared-chat-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
 }
 
 /* Shared interaction rules: preserve compact icons with generous touch hit areas. */

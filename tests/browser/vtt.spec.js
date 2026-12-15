@@ -653,7 +653,9 @@ test('live web search renders animated circular source logos continuously and ho
                             controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
                         };
                         sendEvent('meta', { provider: 'groq', modelUsed: 'test-model' });
+                        const advance = event => new Promise(resolve => window.addEventListener(event, resolve, { once: true }));
                         sendEvent('status', { state: 'SEARCHING', label: 'SEARCHING' });
+                        await advance('test:chat-reading');
                         await new Promise(r => setTimeout(r, 250));
                         sendEvent('status', {
                             state: 'SEARCHING',
@@ -664,7 +666,7 @@ test('live web search renders animated circular source logos continuously and ho
                                 { title: 'BBC Coverage', domain: 'bbc.com', url: 'https://www.bbc.com/news/test' }
                             ]
                         });
-                        await new Promise(r => setTimeout(r, 320));
+                        await advance('test:chat-sources');
                         sendEvent('sources', {
                             sources: [
                                 { id: 1, domain: 'example.com', title: 'Example Reference One', url: 'https://example.com/1' },
@@ -709,8 +711,10 @@ test('live web search renders animated circular source logos continuously and ho
     await expect(page.locator('.research-source-card')).toHaveCount(0);
 
     // Stage 1b: As soon as readingUrls stream in during SEARCHING, real domain favicon logos replace placeholder icons before sources/done arrive
-    await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=reuters.com"]').first()).toBeVisible({ timeout: 2000 });
+    await page.evaluate(() => window.dispatchEvent(new Event('test:chat-reading'))); await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=reuters.com"]').first()).toBeVisible({ timeout: 2000 });
     await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=bbc.com"]').first()).toBeVisible();
+    await expect(page.locator('.research-source-card')).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new Event('test:chat-sources')));
     await expect(page.locator('.research-source-card')).toHaveCount(0);
 
     // Stage 2: Once sources + first text token arrive, logos-only strip stays active during ~1s (T-1s) hold
@@ -907,7 +911,7 @@ test('Converse supports unlimited consecutive voice turns including repeated phr
     await expect(sendBtn).not.toHaveClass(/is-converse-active/);
 });
 
-test('explicit Today query auto-triggers live web search even when Web Search pill is off', async ({ page }) => {
+test('Web Search Off prevents retrieval for a Today query and Auto permits an explicit lookup', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
         window.__todaySearchHits = 0;
@@ -949,13 +953,23 @@ test('explicit Today query auto-triggers live web search even when Web Search pi
         };
     });
 
-    // Note: web search mode remains 'off' (default)
+    await page.route('**/api/chat-groq', route => route.fulfill({
+        contentType: 'text/event-stream',
+        body: 'event: done\ndata: {"success":true,"response":"Model-only fixture answer.","completionStatus":"complete"}\n\n'
+    }));
+    await page.evaluate(() => window.setWebSearchMode('off'));
     await page.locator('#text-input').fill('What is the news today');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Model-only fixture answer');
+    expect(await page.evaluate(() => window.__todaySearchHits)).toBe(0);
+
+    await page.evaluate(() => window.setWebSearchMode('auto'));
+    await page.locator('#text-input').fill('Search the web for news today');
     await page.locator('#text-input').press('Enter');
 
     await expect.poll(() => page.evaluate(() => window.__todaySearchHits)).toBeGreaterThan(0);
     await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 5000 });
-    await expect(page.locator('.assistant-message-text').first()).toContainText('Top updates today');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Top updates today');
 });
 
 

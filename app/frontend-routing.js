@@ -4,8 +4,7 @@
  * Dynamically classifies incoming user queries using 512-dimensional vector projections,
  * universal entity grammar, and zero static exemplar question tables.
  */
-
-
+import { personPhotoSubject } from './person-photo-query.js';
 
 // Language-agnostic IR stop-words set (kept as empty Set for API backwards compatibility)
 export const DEFAULT_SYNTAX_STOP_WORDS = new Set();
@@ -360,7 +359,15 @@ export function normalizeCasualConversationText(text) {
 export function isCasualConversationQuery(text) {
     const t = normalizeCasualConversationText(text);
     if (!t) return false;
-    return /\b(?:how\s+are\s+you|how\s+you\s+doing|how's\s+it\s+going|what's\s+up|how\s+are\s+things|hi|hello|hey|good\s+(?:morning|evening|afternoon)|thank\s+you|thanks|bye|goodbye)\b/i.test(t);
+    return /\b(?:how\s+are\s+you|how\s+you\s+doing|how's\s+it\s+going|what's\s+up|how\s+are\s+things|hi|hello|hey|good\s+(?:morning|evening|afternoon|night)|thank\s+you|thanks|bye|goodbye|nice\s+to\s+meet\s+you|see\s+you(?:\s+soon|\s+later)?|take\s+care|have\s+a\s+(?:good|great|nice)\s+(?:day|night|weekend|one))\b/i.test(t)
+        || /^(?:ok|okay|cool|great|nice|alright|got it|sounds good|no problem|you're welcome|haha|lol|fine|i'?m good|i am good|good night)$/i.test(t);
+}
+
+export function isPersonalConversationalStatement(text) {
+    const raw = String(text || '').trim();
+    if (!raw || raw.length > 160) return false;
+    return /^(?:i['’]?(?:m|ve|d|ll)?\b|i\s+(?:am|was|feel|had|got|went|just|think|love|hate|need|want)\b|today\s+i\b|just\s+(?:got|chilling|relaxing|bored|tired)\b)/i.test(raw)
+        && !/\b(?:price|prices|weather|forecast|stock|shares?|score|scores|flight|flights|news|headlines?|president|ceo|pm|prime\s+minister|chief\s+minister|latest|newest|version|release|open\s+now|near\s+me|hotels?|restaurants?|directions?|bitcoin|btc|ethereum|eth|gold|silver|exchange\s+rate|search|look\s+up|find|who\s+is|who's|what\s+is|what's|capital\s+of|sources?|citations?|verify)\b/i.test(raw);
 }
 
 export function isMediaOrPopCultureQuery(_text) {
@@ -748,7 +755,7 @@ export function classifyUniversalEntityIntent(text = '', context = {}) {
         return res;
     }
 
-    if (isCasualConversationQuery(raw) || isJokeFastQuery(raw)) {
+    if (isCasualConversationQuery(raw) || isPersonalConversationalStatement(raw) || isJokeFastQuery(raw)) {
         const res = {
             isLiveRequired: false,
             isStableKnowledge: true,
@@ -920,7 +927,7 @@ export function classifyLiveVsNormal(text, context = {}) {
         };
     }
 
-    if (isCasualConversationQuery(raw) || isTransformFastQuery(raw) || isStudyCommand(raw) || isJokeFastQuery(raw)) {
+    if (isCasualConversationQuery(raw) || isPersonalConversationalStatement(raw) || isTransformFastQuery(raw) || isStudyCommand(raw) || isJokeFastQuery(raw)) {
         return {
             route: 'normal_llm',
             confidence: 0,
@@ -1035,7 +1042,8 @@ export function classifyLiveVsNormal(text, context = {}) {
     const threadEntity = String(thread?.entity || thread?.topic || '').trim();
     const threadRole = String(thread?.role || '').trim();
 
-    if (threadEntity || threadRole) {
+    const isPersonalStatement = isPersonalConversationalStatement(raw);
+    if ((threadEntity || threadRole) && !isPersonalStatement) {
         const isAnaphoricFollowup = /\b(?:he|him|she|her|it|they|them|their|its|that|this|there)\b/i.test(raw)
             || /^(?:what\s+about|and|how\s+about|who\s+about)\b/i.test(raw)
             || raw.length < 40;
@@ -1291,6 +1299,51 @@ export function classifyQueryShape(text) {
     return { shape: 'conceptual', entityCandidate: null, tokenCount, titleCaseRatio, hasQueryVerb: true, hasMediaContext, hasNonLatinScript };
 }
 
+export function classifyLookupIntent(text) {
+    const query = String(text || '').trim();
+    if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|search|browse)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(query)) return 'offline';
+    const addressed = query.replace(/^(?:(?:hi|hello|hey|okay)[\s,]+)?jarvis\s*[,!:]?\s*(?=$|(?:please|search|browse|look|check|find|verify|tell|what|who|how|can|could|would|do|are|explain)\b)/iu, '');
+    const instruction = addressed.replace(/^(?:(?:please|can you|could you|would you|actually|okay|hi|hello|hey)[\s,]+)*/iu, '');
+    const asksForSearch = isVerifyCommand(instruction) || /^\/(?:search|live|web)\b/iu.test(instruction)
+        || /^(?:(?:search|browse) (?:the )?(?:web|internet)|search (?:wikipedia|google) for|(?:live search|web search|web research) (?:for|about|on)|google (?:it|this|that|for|about)|look (?:it|this|that) up)\b/iu.test(instruction)
+        || /^(?:search|look(?: [\w ]{1,40})? up|check|find|verify)\b[^?\n]{0,100}\b(?:online|on the (?:web|internet))\b/iu.test(instruction)
+        || /^(?:(?:show|find|get|give)(?: me)?\s+)?(?:(?:the|a|an)\s+)?(?:(?:real|actual|existing|latest|recent)\s+)?(?:photos?|portraits?|pictures?) of\s+\p{L}/iu.test(instruction)
+        || /^(?:தயவுசெய்து\s+)?(?:இணையத்தில்|ஆன்லைனில்)\s+(?:தேடு|பாருங்கள்)/u.test(instruction);
+    if (asksForSearch) return 'explicit';
+    if (/^(?:(?:hi|hello|hey)[\s,]+)?jarvis[\s,.!?]*$/iu.test(query)
+        || /^(?:(?:who|what) is|tell me about)\s+(?:this |the )?jarvis(?: (?:app|assistant|bot|website))?[\s?.!]*$/iu.test(instruction)
+        || /\b(?:(?:this|our|my) jarvis(?: app| assistant| bot| website)?|jarvis(?:['’]s)? (?:converse mode|web search|settings))\b/iu.test(instruction)
+        || /^(?:(?:what can jarvis do|how can jarvis help)\b|(?:how|why) (?:does|did|is) jarvis (?:search|searching|answer|respond|listen|working)\b)/iu.test(instruction)
+        || /^(?:who are you|are you jarvis|what(?:['’]s| is) your name|what (?:is this (?:app|website)|should i call you|can you do)|tell me about yourself)[\s?.!]*$/iu.test(instruction)) return 'assistant';
+    if (/^(?:how (?:are you doing|are you\s*[?!\.]*$|have you been)|how(?:['’]s| is| was) (?:it going|your (?:day|morning|evening))|what(?:['’]s| is) up(?:\s+(?:today|jarvis))?[?!\.]*$|what (?:about you|happened(?: (?:today|there|next))?)[\s?.!]*$|(?:who|what|where) (?:am i|(?:is|are) (?:he|she|it|they|this|that))[\s?.!]*$)/iu.test(instruction)) return 'conversation';
+    if (/^(?:what (?:did (?:i|we) do|did i (?:say|tell you)|was i (?:saying|talking about))|tell me about (?:my|our) (?:day|conversation))\b/iu.test(instruction)) return 'conversation';
+    const infoRequest = /^(?:(?:who|what|where|when|which|why|how)\b|tell me about\b|(?:find|show me|give me|check|identify|name|list|explain)\b)/iu.test(instruction)
+        || /(?:^|\s)(?:யார்|எந்த|என்ன|எப்போது|எங்கே)(?=[?!.,\s]|$)/u.test(instruction)
+        || /\b(?:yaar[u]?|enna|endha|entha|eppo|enga)\b/iu.test(instruction);
+    if (infoRequest && /(?:^|[\s,])(?:with (?:reliable |cited )?sources|(?:include|cite|provide) (?:reliable )?sources)[\s?.!]*$/iu.test(instruction)) return 'explicit';
+    if (/^(?:what do you (?:think|feel)|how do you feel)\b/iu.test(instruction)) return 'conversation';
+
+    const topic = instruction.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
+    const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|news|scores?|flights?|open now|ceo|president|prime minister|chief minister|version|release|update)\b/iu;
+    const timeQualifier = /\b(?:now|current|currently|today(?:['’]s)?|tomorrow|latest|this (?:week|morning|evening)|live|in office)\b/iu;
+    const localRequest = /^(?:(?:best|nearest)\s+)?(?:restaurants?|hotels?|museums?|places|attractions?|pharmacies|hospitals?)\b.{0,70}\b(?:near|nearby|open now)|^directions to\b/iu;
+    const currentShorthand = /^(?:(?:today(?:['’]s)?|breaking|live|latest|current)\s+)?(?:weather|forecast|sunrise|sunset|news|headlines?|exchange rates?|flight status|stock prices?|share prices?|(?:prime|chief) minister)\b/iu;
+    const currentRequest = currentShorthand.test(instruction) && !/\b(?:is|was|are|were|looks?|feels?|seems?)\b/iu.test(instruction);
+    const marketRequest = /^(?:(?:current|latest)\s+)?(?:[\w.-]+\s+(?:stock price|share price|exchange rate)|(?:bitcoin|btc|ethereum|eth|gold|silver)\s+(?:price|rate)|price of (?:bitcoin|btc|ethereum|eth|gold|silver))(?:[\s?.!]*$|\s+(?:now|today|right now|in \w+|as of|on \d)\b)/iu;
+    const conversion = /^(?:convert\s+)?\d+(?:[.,]\d+)?\s*[A-Z]{3}\s+(?:to|in|into)\s+[A-Z]{3}[\s?.!]*$/u;
+    const clockRequest = /^(?:(?:what\s+(?:time\s+is\s+it|is\s+the\s+time)|(?:current\s+|local\s+)?time)(?:\s+now)?\s+(?:in|at|for)\s+\p{L})/iu;
+    if (localRequest.test(topic) || marketRequest.test(topic) || conversion.test(topic) || clockRequest.test(topic) || (infoRequest && isMeteorologicalWeatherIntent(topic))
+        || (currentTopic.test(topic) && timeQualifier.test(topic) && (infoRequest || currentRequest || /^(?:are there|is there|is it)\b/iu.test(topic)))
+        || (currentRequest && /^(?:weather|forecast|flight status)\b/iu.test(topic))) return 'fresh';
+    return infoRequest || personPhotoSubject(instruction).role ? 'factual' : 'conversation';
+}
+
+export function resolveConverseWebMode(text, mode) {
+    const lookup = classifyLookupIntent(text);
+    if (lookup === 'offline' || lookup === 'assistant') return 'off';
+    return lookup === 'explicit' || mode === 'force' ? 'force' : 'off';
+}
+
 export function decideFrontendRoute(text, context = {}) {
 
     const raw = String(text || '').trim();
@@ -1395,43 +1448,6 @@ export function decideFrontendRoute(text, context = {}) {
         };
         FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
-    }
-
-    // ── Semantic query-shape check ────────────────────────────────────────────
-    // Runs ONLY when liveDecision already returned 'normal_llm', so it catches
-    // entity-only queries that have NO live-signal vocabulary (no "latest",
-    // no "price", no freshness words) but are still clearly a lookup request:
-    //   "Nenjukkul Peidhidum"   → entity_bare     → live_required
-    //   "Inception"              → entity_bare     → live_required
-    //   "Billie Eilish"          → entity_bare     → live_required
-    //   "Who sang Nenjukkul Peidhidum?" → entity_question + media → live_required
-    // Does NOT affect: "Why?", "Explain photosynthesis", "Hi", "Translate this..."
-    if (!isWebOff && !isStableGeographyOrGeneralFactQuery(raw, context)) {
-        const qShape = classifyQueryShape(raw);
-        if (qShape.shape === 'entity_bare') {
-            const res = {
-                ...base,
-                route: 'live_required',
-                reason: 'entity_lookup',
-                risk: 'low_risk',
-                requiresSources: true,
-                sourcePolicy: 'required'
-            };
-            FRONTEND_ROUTE_CACHE.set(cacheKey, res);
-            return res;
-        }
-        if (qShape.shape === 'entity_question' && qShape.hasMediaContext) {
-            const res = {
-                ...base,
-                route: 'live_required',
-                reason: 'entity_media_question',
-                risk: 'low_risk',
-                requiresSources: true,
-                sourcePolicy: 'required'
-            };
-            FRONTEND_ROUTE_CACHE.set(cacheKey, res);
-            return res;
-        }
     }
 
     if (!isForceReasoning && (isTransformFastQuery(raw) || isStudyCommand(raw))) {

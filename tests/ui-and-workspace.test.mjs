@@ -132,11 +132,11 @@ assert.ok(indexHtml.includes('return handleBoundedLiveResearchQuery(userText, us
 console.log('  [PASS] 8. Starter shortcuts removed for zero-latency, multimodal synergy and streaming latency invariants verified');
 
 // 5. Verify Robust Live Web Search & Multi-Domain Consensus Verification
-assert.ok(indexHtml.includes('if (submission?.forceWebSearch) {'), 'sendTextInput routes forceWebSearch directly to handleLiveRetrievalQuery');
+assert.ok(indexHtml.includes('if (submission?.forceWebSearch && isWebForced) {'), 'sendTextInput dispatches one-shot live retrieval when search is allowed for the turn');
 assert.ok(!indexHtml.includes('hasConfidentSingleSource'), 'A long snippet must not be treated as proof of the answer');
 assert.ok(!indexHtml.includes('buildHybridAnswerWithSources'), 'Related links must not be attached to an unchecked model answer');
 assert.ok(indexHtml.includes('return handleBoundedLiveResearchQuery(userText, userText);'), 'Answer-then-cite now retrieves evidence before answering');
-assert.ok(indexHtml.includes('live search|web research'), 'isExplicitWebSearchRequest recognizes live search and web research intents');
+assert.ok(indexHtml.includes("classifyLookupIntent?.(text) === 'explicit'"), 'isExplicitWebSearchRequest uses the shared lookup intent classifier');
 console.log('  [PASS] 9. Multi-domain consensus verification, query optimization, and refusal-with-sources verified');
  
 // 6. Verify Anti-Hallucination & Speed Optimization Invariants (Section 10)
@@ -1034,7 +1034,7 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     const faqHtml = settingsRuntimeJs.slice(faqStart, faqEnd);
     assert.ok(!/CacheStorage|localStorage|AES-256-GCM|JSON-RPC|LibRaw|ImageMagick|WASM|ONNX|PyTorch|OpenCV|thinkingBudget/i.test(faqHtml), 'Settings FAQ must use layman terms without technical jargon');
     assert.ok(!faqHtml.includes('IndexedDB') && faqHtml.includes('Personalized Experience'), 'Settings FAQ must avoid IndexedDB jargon and explain Personalized Experience cleanly');
-    assert.ok(settingsRuntimeJs.includes("exportCurrentChat('pdf')") && settingsRuntimeJs.includes("exportCurrentChat('docx')") && settingsRuntimeJs.includes("exportCurrentChat('markdown')") && settingsRuntimeJs.includes("exportCurrentChat('txt')"), 'Export Conversation must support PDF, Word, Markdown, and Text');
+    assert.ok(settingsRuntimeJs.includes('id="settings-export-trigger"') && settingsRuntimeJs.includes('id="settings-export-menu"') && settingsRuntimeJs.includes("exportCurrentChat('pdf')") && settingsRuntimeJs.includes("exportCurrentChat('docx')") && settingsRuntimeJs.includes("exportCurrentChat('markdown')") && settingsRuntimeJs.includes("exportCurrentChat('txt')"), 'Export Conversation must expose a single Export trigger opening PDF, Word, Markdown, and Text options');
     assert.ok(indexHtml.includes("else if (viewName === 'faq')") && indexHtml.includes("document.getElementById('settings-view-faq')"), 'Settings view switcher must handle faq view navigation');
     assert.ok(indexHtml.includes('Export Markdown</button>') && indexHtml.includes('function exportUnifiedMemoriesMarkdown('), 'Saved Memories modal must export readable Markdown cleanly');
     assert.ok(coreUxCss.includes('body .memory-manager-toolbar button'), 'Saved Memories toolbar buttons must have unlayered dark pill styling');
@@ -1063,6 +1063,28 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     const unicodeSample = 'flowchart TD\n  A["தமிழ் (Start)"] --> B["Done"]';
     assert.equal(decodeMermaidSource(encodeMermaidSource(unicodeSample)), unicodeSample, 'Mermaid UTF-8 source round-trip must preserve Unicode characters');
     assert.equal(detectMermaidDiagramType('erDiagram\n  USER ||--o{ ORDER : places'), 'ER Diagram');
+
+    // Test 12: Static PNG PWA Icons, OG Tags, Android Share Target, and Zero-DB Compressed Share Links
+    const manifestJson = JSON.parse(fs.readFileSync(path.resolve('manifest.json'), 'utf8'));
+    assert.ok(Array.isArray(manifestJson.icons) && manifestJson.icons.some(i => i.src === '/icons/icon-192.png' && i.type === 'image/png'), 'manifest.json must declare static 192x192 PNG icon');
+    assert.ok(manifestJson.icons.some(i => i.src === '/icons/icon-maskable-512.png' && String(i.purpose).includes('maskable')), 'manifest.json must declare maskable 512x512 PNG icon');
+    assert.equal(manifestJson.share_target?.action, '/', 'manifest.json must declare share_target action');
+    const rawHtmlDoc = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    assert.ok(rawHtmlDoc.includes('property="og:image" content="/icons/og-image.png"') && rawHtmlDoc.includes('name="twitter:image" content="/icons/og-image.png"') && rawHtmlDoc.includes('href="/icons/apple-touch-icon.png"'), 'index.html must include static og:image, twitter:image, and apple-touch-icon');
+    const { buildShareUrl, decodeSharePayload, extractShareTokenFromUrl } = await import('../app/share-links.js');
+    const { url: shareUrl, token: shareTok } = await buildShareUrl({
+        title: 'Quantum Note',
+        messages: [
+            { role: 'user', text: 'தமிழில் விளக்கு' },
+            { role: 'assistant', text: 'இதோ எளிய விளக்கம்.', modelUsed: 'gemini-3.6-flash' }
+        ]
+    }, 'https://jarvisjr.vercel.app');
+    assert.ok(shareUrl.startsWith('https://jarvisjr.vercel.app/?s=') && shareTok.length > 5, 'buildShareUrl must produce compressed URL token');
+    assert.equal(extractShareTokenFromUrl(shareUrl), shareTok);
+    const decodedShare = await decodeSharePayload(shareTok);
+    assert.equal(decodedShare?.title, 'Quantum Note');
+    assert.equal(decodedShare?.messages?.[0]?.text, 'தமிழில் விளக்கு');
+    assert.equal(await decodeSharePayload('z.!!!invalid!!!'), null, 'Corrupt share token must fail closed cleanly');
 }
 
 console.log('================================================================');

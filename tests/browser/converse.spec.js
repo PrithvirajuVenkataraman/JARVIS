@@ -2,6 +2,48 @@ import { test, expect } from '@playwright/test';
 
 test.use({ serviceWorkers: 'block' });
 
+test('Converse keeps automatic Web search off for spoken turns and honors an explicit search', async ({ page }) => {
+    const modelTurns = [];
+    const searchTurns = [];
+    await page.addInitScript(() => localStorage.setItem('jarvis_permission_intro_v1', 'true'));
+    await page.route('https://**/*', route => route.abort());
+    await page.route('**/api/chat-groq', async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        const body = route.request().postDataJSON();
+        if (body.intent !== 'chat_title') modelTurns.push(body);
+        const answer = { success: true, response: 'I can help with that.', provider: 'fixture', completionStatus: 'complete' };
+        await route.fulfill(body.stream
+            ? { contentType: 'text/event-stream', body: `event: delta\ndata: {"text":"I can help with that."}\n\nevent: done\ndata: ${JSON.stringify(answer)}\n\n` }
+            : { json: answer });
+    });
+    await page.route('**/api/search', async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        searchTurns.push(route.request().postDataJSON());
+        await route.fulfill({
+            contentType: 'text/event-stream',
+            body: 'event: done\ndata: {"success":true,"content":"Search fixture answer.","answerStatus":"complete","sources":[]}\n\n'
+        });
+    });
+    await page.goto('/');
+    await page.waitForFunction(() => window.__jarvisModernReady);
+    await page.evaluate(() => window.setWebSearchMode('auto'));
+    const speak = text => page.evaluate(prompt => window.sendTextInput({ text: prompt, source: 'converse' }), text);
+    await speak('Prithviraju Venkataraman');
+    await speak('What happened today?');
+    await speak('Web search is slow today.');
+    await speak('Who is JARVIS?');
+    expect(modelTurns).toHaveLength(4);
+    expect(modelTurns.every(turn => turn.webMode === 'off' && turn.preferences.webMode === 'off')).toBe(true);
+    expect(searchTurns).toHaveLength(0);
+    const type = text => page.evaluate(prompt => window.sendTextInput({ text: prompt, source: 'text' }), text);
+    await type('I met Jordan Mercer today.');
+    await type('Who invented the telephone?');
+    expect(modelTurns.slice(-2).map(({ webMode }) => webMode)).toEqual(['off', 'auto']);
+    expect(searchTurns).toHaveLength(0);
+    await speak('Search the web for telescope calibration');
+    expect(searchTurns.some(turn => /telescope calibration/i.test(turn.query || turn.message || ''))).toBe(true);
+});
+
 async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}) {
     await page.addInitScript(({ disableWorklet }) => {
         localStorage.setItem('jarvis_permission_intro_v1', 'true');

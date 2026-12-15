@@ -420,7 +420,7 @@ export function createMediaRecorderFallback(options = {}) {
     let echoSuppressUntil = 0;
     let speaking = false;
     let speechStartedAt = 0;
-    let lastVoicedAt = 0;
+    let lastVoicedAt = 0; let lastTickAt = 0;
     let voicedAccumulatedMs = 0;
     let noiseFloorRms = 0.004;
     let warmupTicks = 0;
@@ -547,7 +547,7 @@ export function createMediaRecorderFallback(options = {}) {
         if (disposed) return;
         const liveCfg = readCfg();
         const rms = gateOpen ? measureRms() : 0;
-        const now = Date.now();
+        const now = Date.now(); const dt = lastTickAt > 0 ? Math.min(120, Math.max(20, now - lastTickAt)) : 25; lastTickAt = now;
         onTelemetry({ rms, noiseFloor: noiseFloorRms, speaking, gateOpen, sampleRate: audioContext?.sampleRate || 48000 });
 
         if (!gateOpen || now < echoSuppressUntil) return;
@@ -558,7 +558,7 @@ export function createMediaRecorderFallback(options = {}) {
 
         if (!speaking) {
             if (rms >= onsetThresh) {
-                onsetVoicedMs += 25;
+                onsetVoicedMs += dt;
                 if (interruptible && onsetVoicedMs < liveCfg.interruptSpeechMs) return;
                 speaking = true;
                 speechStartedAt = now - onsetVoicedMs;
@@ -582,7 +582,7 @@ export function createMediaRecorderFallback(options = {}) {
 
         if (rms >= contThresh) {
             lastVoicedAt = now;
-            voicedAccumulatedMs += 25;
+            voicedAccumulatedMs += dt;
         }
         const elapsedMs = now - speechStartedAt;
         const silenceElapsed = now - lastVoicedAt;
@@ -619,7 +619,7 @@ export function createMediaRecorderFallback(options = {}) {
         if (disposed) return false;
         if (!RecorderCtor || !stream) return false;
         if (!pollTimer) {
-            pollTimer = setInterval(tickVad, 25);
+            lastTickAt = Date.now(); pollTimer = setInterval(tickVad, 25);
         }
         if (gateOpen) startIdleCapture();
         return true;

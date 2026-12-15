@@ -9,6 +9,17 @@ test.beforeEach(async ({ page }) => {
     await page.goto('/'); await page.waitForFunction(() => window.__jarvisModernReady);
 });
 
+test('Auto mode does not send an unsolicited portrait lookup after a model answer', async ({ page }) => {
+    let requests = 0;
+    await page.route('**/api/search', route => {
+        requests++;
+        return route.fulfill({ json: { success: true, entity } });
+    });
+    await answer(page);
+    await expect(page.locator('.assistant-message-text').last()).toContainText('mathematician');
+    expect(requests).toBe(0);
+});
+
 async function answer(page, query = 'Who is Ada Lovelace?') {
     return page.evaluate(query => {
         const id = window.createStreamingAssistantMessage({ userMessage: query });
@@ -18,6 +29,7 @@ async function answer(page, query = 'Who is Ada Lovelace?') {
 }
 
 test('person photos arrive independently after the answer and retain source, date, attribution and related works', async ({ page }) => {
+    await page.evaluate(() => window.setWebSearchMode('force'));
     let release;
     const ready = new Promise(resolve => { release = resolve; }); let requests = 0;
     await page.route('**/api/search', async route => {
@@ -45,6 +57,7 @@ test('person photos arrive independently after the answer and retain source, dat
 });
 
 test('stopping a turn cancels photo enrichment and prevents a late image from changing that answer', async ({ page }) => {
+    await page.evaluate(() => window.setWebSearchMode('force'));
     let release; const ready = new Promise(resolve => { release = resolve; }); let requested = false;
     await page.route('**/api/search', async route => {
         if (route.request().postDataJSON()?.action !== 'person_photo') return route.continue();
@@ -58,6 +71,7 @@ test('stopping a turn cancels photo enrichment and prevents a late image from ch
 });
 
 test('reference portraits are labelled honestly and vague follow-ups do not request unrelated people', async ({ page }) => {
+    await page.evaluate(() => window.setWebSearchMode('force'));
     let requests = 0;
     await page.route('**/api/search', route => {
         if (route.request().postDataJSON()?.action !== 'person_photo') return route.continue();
@@ -69,6 +83,7 @@ test('reference portraits are labelled honestly and vague follow-ups do not requ
 });
 
 test('a fresh role-qualified query renders media even when there is no prior conversation reference', async ({ page }) => {
+    await page.evaluate(() => window.setWebSearchMode('force'));
     let query;
     await page.route('**/api/search', route => {
         const body = route.request().postDataJSON();

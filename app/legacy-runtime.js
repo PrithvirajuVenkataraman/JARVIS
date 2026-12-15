@@ -168,18 +168,18 @@ window.APP_CONFIG = APP_CONFIG;
 const LIVE_DISABLED_MESSAGE = APP_CONFIG.strings.liveDisabled;
 
 function isLiveRetrievalEnabled() {
-    if (typeof getWebSearchMode === 'function' && getWebSearchMode() === 'off') return false;
+    if (getTurnWebMode() === 'off') return false;
     return globalThis.JARVIS_LIVE_RETRIEVAL_ENABLED === true || isPublicFactSearchEnabled();
 }
 
 function isPublicFactSearchEnabled() {
-    if (typeof getWebSearchMode === 'function' && getWebSearchMode() === 'off') return false;
+    if (getTurnWebMode() === 'off') return false;
     return globalThis.JARVIS_PUBLIC_FACT_SEARCH_ENABLED !== false;
 }
 
 function isFactSearchEnabled(query) {
     // Strictly separate Normal LLM from Live Web Search when Web Search is OFF
-    if (typeof getWebSearchMode === 'function' && getWebSearchMode() === 'off') return false;
+    if (getTurnWebMode() === 'off') return false;
     if (query && (isExplicitWebSearchRequest(query) || isStrictLatestQuery(query))) return true;
     return isLiveRetrievalEnabled() || isPublicFactSearchEnabled();
 }
@@ -2481,7 +2481,7 @@ async function processUserQuery(text, options = {}) {
 
     const reference = window.JarvisConversation?.resolveReference?.(t);
     if (['ambiguous', 'missing'].includes(reference?.status)) return await askGeminiAI(t, { ...options, skipLiveSearch: true, contextReference: reference });
-    const activeWebMode = typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto';
+    const activeWebMode = getTurnWebMode();
     const frontendRoute = decideFrontendRoute(t, {
         turnSource: options?.source || options?.turnSource || activeResponseRenderContext?.source || '',
         webMode: activeWebMode,
@@ -3428,7 +3428,7 @@ function isGenericNonEntity(text) {
 
 
 async function buildSearchFallbackAnswer(userMessage) {
-    if (!isFactSearchEnabled()) return null;
+    if (getTurnWebMode() !== 'force' || !isFactSearchEnabled()) return null;
 
     const resolvedMessage = String(userMessage || '').trim();
     if (!resolvedMessage) return null;
@@ -3519,7 +3519,9 @@ async function buildStrictApiKnowledgeFallback(userMessage) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                message: `Answer this direct knowledge question in 2-4 sentences max.\n\nUser question: "${resolvedMessage}"\n\nNormalized subject: "${promptTarget}"\n\nRules:\n- Start with the answer immediately.\n- Do not ask for more context.\n- Do not use filler.\n- If the user misspelled a known term, answer the intended term directly.\n- If the term is still ambiguous, say what the most likely meaning is and answer that.`
+                message: `Answer this direct knowledge question in 2-4 sentences max.\n\nUser question: "${resolvedMessage}"\n\nNormalized subject: "${promptTarget}"\n\nRules:\n- Start with the answer immediately.\n- Do not ask for more context.\n- Do not use filler.\n- If the user misspelled a known term, answer the intended term directly.\n- If the term is still ambiguous, say what the most likely meaning is and answer that.`,
+                webMode: 'off',
+                voiceMode: activeResponseRenderContext?.source === 'converse'
             })
         });
         if (!response.ok) return '';
@@ -3875,7 +3877,9 @@ Rules:
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 message: prompt,
-                systemPrompt
+                systemPrompt,
+                webMode: 'off',
+                voiceMode: activeResponseRenderContext?.source === 'converse'
             })
         });
         if (!response.ok) return '';
@@ -4955,6 +4959,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             ];
         }
 
+        const requestWebMode = requestOptions?.skipLiveSearch ? 'off' : getTurnWebMode();
         requestPayload = {
             message: effectiveMessage,
             context: engineContext,
@@ -5003,11 +5008,11 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                     }
                     return requestOptions?.selectedModel || (selectedModel !== 'auto' ? selectedModel : undefined);
                 })(),
-                webMode: requestOptions?.skipLiveSearch ? 'off' : (typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode),
-                isWebForced: !requestOptions?.skipLiveSearch && (typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode) === 'force'
+                webMode: requestWebMode,
+                isWebForced: requestWebMode === 'force'
             },
-            webMode: requestOptions?.skipLiveSearch ? 'off' : (typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode),
-            isWebForced: !requestOptions?.skipLiveSearch && (typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode) === 'force',
+            webMode: requestWebMode,
+            isWebForced: requestWebMode === 'force',
             intent: requestOptions?.intent || (isDeepReasoningActive ? 'deep_reasoning' : (requestOptions?.fastExplainer === true ? 'fast_explainer' : (isFastSimpleRequest ? 'fast_simple' : 'chat'))),
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             skipCache: Boolean(requestOptions?.skipCache || requestOptions?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
@@ -8462,9 +8467,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function beginResponseRenderContext(turn, options = {}) {
             const previous = activeResponseRenderContext;
+            const source = String(turn?.source || options?.source || '');
+            const configuredWebMode = options.forceWebSearch ? 'force' : getWebSearchMode();
+            const lookupIntent = window.JarvisFrontendRouting?.classifyLookupIntent?.(turn?.rawPrompt);
+            const webMode = source === 'converse'
+                ? window.JarvisFrontendRouting?.resolveConverseWebMode?.(turn?.rawPrompt, configuredWebMode) || 'off'
+                : lookupIntent === 'assistant' || lookupIntent === 'offline' || (lookupIntent === 'conversation' && configuredWebMode === 'auto')
+                    ? 'off' : lookupIntent === 'explicit' && configuredWebMode === 'auto' ? 'force' : configuredWebMode;
+            if (turn) turn.webMode = webMode;
             activeResponseRenderContext = {
                 turnId: String(turn?.id || options?.turnId || ''),
-                source: String(turn?.source || options?.source || ''),
+                source,
+                webMode,
                 replaceMessageId: String(options?.replaceMessageId || ''),
                 isRegeneration: !!options?.isRegeneration,
                 replacementConsumed: false,
@@ -8472,6 +8486,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 pendingFeedback: null
             };
             return previous;
+        }
+
+        function canLoadPersonPhoto(turnId) {
+            const turn = getConversationTurn(turnId) || activeResponseRenderContext;
+            return (turn?.webMode ?? getTurnWebMode()) === 'force';
         }
 
         function restoreResponseRenderContext(previous) {
@@ -10503,7 +10522,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         completionStatus: meta.completionStatus, qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality
                     });
                 }
-                if (!allowEmptyAssistant && !meta?.restored && !isRestoringChatSession) void window.JarvisPersonPhotos?.enrich(messageDiv, priorUserPrompt, { reference: meta?.contextReference, failureCode: meta?.failureCode, answerText: plainMessageText, answerVerified: Boolean(meta?.verified || meta?.sourceType === 'verified' || meta?.sourceType === 'retrieved') });
+                if (!allowEmptyAssistant && !meta?.restored && !isRestoringChatSession && canLoadPersonPhoto(messageTurnId)) void window.JarvisPersonPhotos?.enrich(messageDiv, priorUserPrompt, { reference: meta?.contextReference, failureCode: meta?.failureCode, answerText: plainMessageText, answerVerified: Boolean(meta?.verified || meta?.sourceType === 'verified' || meta?.sourceType === 'retrieved') });
                 return messageId;
             }
             
@@ -10820,7 +10839,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const userPromptForHistory = String(priorUserPrompt || meta?.userMessage || activeResponseRenderContext?.userPrompt || '').trim();
                 if (userPromptForHistory) {
                     saveToHistory(userPromptForHistory, cleanText, { turnId, recordSession: false, canonical: meta.canonical });
-                    void window.JarvisPersonPhotos?.enrich(row, userPromptForHistory, { reference: meta?.contextReference, failureCode: meta?.failureCode || existing.failureCode, answerText: cleanText, answerVerified: Boolean(meta?.verified || existing.verified || meta?.sourceType === 'verified' || existing.sourceType === 'verified' || meta?.sourceType === 'retrieved' || existing.sourceType === 'retrieved') });
+                    if (canLoadPersonPhoto(turnId)) void window.JarvisPersonPhotos?.enrich(row, userPromptForHistory, { reference: meta?.contextReference, failureCode: meta?.failureCode || existing.failureCode, answerText: cleanText, answerVerified: Boolean(meta?.verified || existing.verified || meta?.sourceType === 'verified' || existing.sourceType === 'verified' || meta?.sourceType === 'retrieved' || existing.sourceType === 'retrieved') });
                 }
             }
             maybeAutoScroll(document.getElementById('chat-container'), false, !isStreaming);
@@ -13275,6 +13294,10 @@ function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLaz
             return _composerWebMode || 'auto';
         }
 
+        function getTurnWebMode() {
+            return activeResponseRenderContext?.webMode ?? getWebSearchMode();
+        }
+
         function setWebSearchMode(mode = 'auto', options = {}) {
             const searchCap = window.JarvisCapabilities?.getCapability?.('search');
             const explicitlyDisabled = Boolean(window.JarvisCapabilities?.hasLoaded?.() && searchCap && !searchCap.available);
@@ -13684,7 +13707,7 @@ async function sendTextInput(submission = {}) {
                         attachments: attachmentMeta.map(item => ({ name: item.name, mimeType: item.mimeType, size: item.size, kind: item.kind }))
                     }
                 });
-                const previousRenderContext = beginResponseRenderContext(turn);
+                const previousRenderContext = beginResponseRenderContext(turn, { forceWebSearch: submission?.forceWebSearch === true });
                 window.JarvisInteractionState?.transition?.('SUBMITTING', {
                     requestId: sendTrace.requestId,
                     turnId: turn.id
@@ -14199,10 +14222,12 @@ Answer the user directly and conversationally based on the quoted context.`;
                         });
                     } else {
                         sendTrace.routeStartedAt = performance.now();
-                        const isWebForced = (typeof getWebSearchMode === 'function' ? getWebSearchMode() === 'force' : _composerWebMode === 'force') || Boolean(submission?.forceWebSearch);
+                        const isWebForced = getTurnWebMode() === 'force';
                         const completionCheck = isWebForced ? parseWebSearchCompletionCommand(normalizedOutgoingText) : null;
                         if (completionCheck?.completed) {
                             if (typeof setWebSearchMode === 'function') setWebSearchMode('auto');
+                            turn.webMode = 'off';
+                            activeResponseRenderContext.webMode = 'off';
                             if (!completionCheck.remainder) {
                                 await publishResolvedModelMessage(outgoingText, 'Live web search completed and turned off. Ask me anything in standard chat mode, or re-enable Web search anytime.', {
                                     label: 'Web search',
@@ -14225,8 +14250,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                         } else if (typeof getCachedUserLocationSnapshot === 'function') {
                             globalThis.__jarvisActiveTurnUserLocation = getCachedUserLocationSnapshot();
                         }
-                        const autoTodayWebSearch = !completionCheck?.completed && typeof hasExplicitTodayWebSearchCue === 'function' && hasExplicitTodayWebSearchCue(queryForRoute);
-                        const effectiveWebForced = !completionCheck?.completed && (isWebForced || autoTodayWebSearch);
+                        const effectiveWebForced = !completionCheck?.completed && isWebForced;
                         const activeHistoryTurns = getActiveResearchContext(queryForRoute);
                         const reference = window.JarvisConversation?.resolveReference?.(queryForRoute);
                         if (await handlePendingChatClarification(queryForRoute, submission)) return;
@@ -14236,7 +14260,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                             return;
                         }
                         const hasExplicitSearchCue = typeof isExplicitWebSearchRequest === 'function' && isExplicitWebSearchRequest(queryForRoute);
-                        if ((effectiveWebForced || hasExplicitSearchCue) && (autoTodayWebSearch || isFactSearchEnabled(queryForRoute))) {
+                        if ((effectiveWebForced || hasExplicitSearchCue) && isFactSearchEnabled(queryForRoute)) {
                             const execMode = classifyClientWebExecutionMode(queryForRoute, {
                                 isWebForced: effectiveWebForced,
                                 hasExplicitSearchCue,
@@ -14266,7 +14290,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                                 _skipNextProcessCommandSearch = true;
                             }
                         }
-                        if (submission?.forceWebSearch) {
+                        if (submission?.forceWebSearch && isWebForced) {
                             const webHandled = await handleLiveRetrievalQuery(queryForRoute);
                             if (webHandled) {
                                 sendTrace.routeEndedAt = performance.now();
@@ -17246,19 +17270,8 @@ function isLiveRetrievalQuery(text) {
            /\b(middle[\s-]?east|ukraine|russia|israel|gaza|iran|syria|oil market|stock market|economy|inflation|forex|usd|inr|bitcoin|crypto|holiday calendar|release schedule|match schedule)\b/.test(t);
 }
 
-function hasExplicitTodayWebSearchCue(text) {
-    const t = String(text || '').trim();
-    if (!t) return false;
-    if (!/\btoday(?:'s)?\b/i.test(t)) return false;
-    if (typeof isCasualConversationQuery === 'function' && isCasualConversationQuery(t)) return false;
-    if (/^\s*(?:what\s+time\s+is\s+it|current\s+time)\b/i.test(t)) return false;
-    return true;
-}
-
 function isExplicitWebSearchRequest(text) {
-    const t = String(text || '').toLowerCase().trim();
-    if (!t) return false;
-    return /^\/(?:search|live|web)\b/i.test(t) || /\b(live search|web research|search (?:the )?(?:web|internet)|web search|search online|search web|browse (?:the )?(?:web|internet)|look ?up (?:on|in)? ?(?:the )?(?:web|internet)|find (?:on|in)? ?(?:the )?(?:web|internet)|google (?:for|about)|check online|online sources?|with sources?)\b/.test(t);
+    return window.JarvisFrontendRouting?.classifyLookupIntent?.(text) === 'explicit';
 }
 
 function normalizeExplicitWebSearchQuery(text) {
@@ -22301,10 +22314,11 @@ function detectInputLanguageHint(text) {
             if (boundPlace && !isInvalidLocationCandidate(boundPlace)) {
                 setLastResolvedTravelLocation(boundPlace);
             }
-            if (await handlePlaceRelativeTouristQuery(text, boundPlace)) {
+            const converseOffline = activeResponseRenderContext?.source === 'converse' && getTurnWebMode() === 'off';
+            if (getTurnWebMode() === 'force' && await handlePlaceRelativeTouristQuery(text, boundPlace)) {
                 return;
             }
-            const _activeWebMode = typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto';
+            const _activeWebMode = getTurnWebMode();
             const isWebForced = _activeWebMode === 'force';
             const frontendRoute = decideFrontendRoute(text, {
                 turnSource: activeResponseRenderContext?.source || 'text',
@@ -22408,7 +22422,7 @@ function detectInputLanguageHint(text) {
                 }
             }
 
-            if (frontendRoute?.route === 'chat_direct') {
+            if (converseOffline || frontendRoute?.route === 'chat_direct') {
                 logRoutingDebug('processCommand -> authoritative chat_direct', cleanText, {
                     selectedHandler: 'callAIWithTyping',
                     frontendRoute
@@ -25484,8 +25498,8 @@ function shouldUseMinimalThinking(text, intent = '') {
 function buildFrontendRouteContext(text, options = {}) {
     const value = String(text || '').trim();
     const isMcq = isMultipleChoiceQuestion(value);
-    const webMode = typeof getWebSearchMode === 'function' ? getWebSearchMode() : (options?.webMode || 'auto');
-    const isExplicit = isExplicitWebSearchRequest(value);
+    const webMode = getTurnWebMode();
+    const isExplicit = webMode === 'force' || (webMode !== 'off' && isExplicitWebSearchRequest(value));
     const isStrictLatest = isStrictLatestQuery(value);
     const isExplicitWeb = webMode === 'force' || isExplicit;
     const isWebOff = webMode === 'off' && !isExplicit;
@@ -29002,6 +29016,23 @@ async function shareChatSession(session) {
         .trim();
     closeChatSessionMenu();
     if (!body) return;
+    let shareInfo = null;
+    try {
+        shareInfo = await window.JarvisShareLinks?.buildShareUrl?.(session, window.location.origin);
+    } catch (_) {}
+    if (shareInfo?.url) {
+        if (navigator.share) {
+            try {
+                await navigator.share({ title, url: shareInfo.url });
+                return;
+            } catch (error) {
+                if (String(error?.name || '') === 'AbortError') return;
+            }
+        }
+        copyToClipboard(shareInfo.url);
+        showTemporaryMessage('Shareable link copied.');
+        return;
+    }
     if (navigator.share) {
         try {
             await navigator.share({ title, text: body });
@@ -29011,7 +29042,7 @@ async function shareChatSession(session) {
         }
     }
     copyToClipboard(body);
-    showTemporaryMessage('Chat copied for sharing.');
+    showTemporaryMessage(shareInfo?.tooLong ? 'Chat too long for link — copied text instead.' : 'Chat copied for sharing.');
 }
 
 function handleChatSessionMenuAction(action) {
@@ -29040,6 +29071,31 @@ function handleChatSessionMenuAction(action) {
     renderChatSidebarList();
     closeChatSessionMenu();
 }
+
+function toggleSettingsExportMenu(triggerEl = null, forceState = null) {
+    const trigger = triggerEl || document.getElementById('settings-export-trigger');
+    const menu = document.getElementById('settings-export-menu');
+    if (!menu) return;
+    const isHidden = menu.classList.contains('hidden');
+    const shouldOpen = typeof forceState === 'boolean' ? forceState : isHidden;
+    menu.classList.toggle('hidden', !shouldOpen);
+    menu.hidden = !shouldOpen;
+    if (trigger) {
+        trigger.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+        trigger.classList.toggle('is-open', shouldOpen);
+    }
+    if (shouldOpen && !window.__jarvisExportMenuDocBound) {
+        window.__jarvisExportMenuDocBound = true;
+        document.addEventListener('click', (event) => {
+            const activeMenu = document.getElementById('settings-export-menu');
+            if (!activeMenu || activeMenu.classList.contains('hidden')) return;
+            if (!event.target?.closest?.('.settings-export-buttons')) {
+                toggleSettingsExportMenu(null, false);
+            }
+        });
+    }
+}
+window.toggleSettingsExportMenu = toggleSettingsExportMenu;
 
 function exportCurrentChat(format = 'markdown') {
     const normalizedFormat = String(format || 'markdown').toLowerCase();
@@ -30650,6 +30706,110 @@ function showError(message) {
 loadChatSessions();
 installChatSessionPersistenceGuards();
 initializeActiveChatSessionForStartup();
+
+function stripQueryAndHashPreservePath() {
+    try {
+        if (window.history?.replaceState) {
+            window.history.replaceState({}, '', window.location.pathname || '/');
+        }
+    } catch (_) {}
+}
+
+function renderSharedChatReadOnly(shared) {
+    const chatContainer = document.getElementById('chat-container');
+    if (!chatContainer || !shared?.messages?.length) return;
+    chatContainer.innerHTML = '';
+    chatHistory = [];
+    const banner = document.createElement('div');
+    banner.id = 'shared-chat-banner';
+    banner.className = 'shared-chat-banner';
+    banner.setAttribute('role', 'region');
+    banner.setAttribute('aria-label', 'Shared conversation preview');
+    banner.innerHTML = `
+        <div><strong>Shared chat:</strong> ${escapeHtml(shared.title || 'Conversation')}</div>
+        <div class="shared-chat-banner-actions">
+            <button type="button" id="btn-import-shared-chat" class="settings-chip-btn">Save to my chats</button>
+            <button type="button" id="btn-dismiss-shared-chat" class="settings-chip-btn">New chat</button>
+        </div>
+    `;
+    chatContainer.appendChild(banner);
+    isRestoringChatSession = true;
+    try {
+        let priorUserPrompt = '';
+        shared.messages.forEach(item => {
+            if (item.role === 'user') priorUserPrompt = item.text;
+            addChatMessage(item.text, item.role === 'user', false, {
+                restored: true,
+                skipRecord: true,
+                userMessage: item.role === 'assistant' ? priorUserPrompt : '',
+                canonical: Boolean(item.modelUsed),
+                modelUsed: item.modelUsed || ''
+            });
+        });
+    } finally {
+        isRestoringChatSession = false;
+    }
+    updateChatEmptyStateVisibility();
+    banner.querySelector('#btn-import-shared-chat')?.addEventListener('click', () => {
+        const nowIso = new Date().toISOString();
+        const imported = {
+            id: `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            title: String(shared.title || 'Shared Chat').slice(0, 80),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            pinned: false,
+            deleted: false,
+            messages: shared.messages.map((m, idx) => ({
+                id: `msg_${Date.now().toString(36)}_${idx}`,
+                role: m.role,
+                text: m.text,
+                modelUsed: m.modelUsed || '',
+                timestamp: nowIso
+            }))
+        };
+        chatSessions.unshift(imported);
+        saveChatSessions();
+        stripQueryAndHashPreservePath();
+        restoreChatSession(imported.id);
+        showTemporaryMessage('Shared chat saved to your history.');
+    });
+    banner.querySelector('#btn-dismiss-shared-chat')?.addEventListener('click', () => {
+        stripQueryAndHashPreservePath();
+        startNewChatSession({ forceNew: true });
+    });
+}
+
+(async function handleStartupUrlActions() {
+    try {
+        const currentUrl = new URL(window.location.href);
+        const shareToken = window.JarvisShareLinks?.extractShareTokenFromUrl?.(window.location.href);
+        if (shareToken && window.JarvisShareLinks?.decodeSharePayload) {
+            const shared = await window.JarvisShareLinks.decodeSharePayload(shareToken);
+            if (shared) {
+                renderSharedChatReadOnly(shared);
+                return;
+            }
+        }
+        const params = currentUrl.searchParams;
+        const sharedDraft = [params.get('title'), params.get('text'), params.get('url')]
+            .map(v => String(v || '').trim())
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+        if (sharedDraft) {
+            const input = document.getElementById('text-input');
+            if (input) {
+                input.value = sharedDraft.slice(0, 4000);
+                handleComposerInput();
+                toggleSendButton();
+                input.focus();
+            }
+            stripQueryAndHashPreservePath();
+        } else if (params.get('action') === 'new') {
+            stripQueryAndHashPreservePath();
+        }
+    } catch (_) {}
+})();
 if (!document.getElementById('chat-empty-state')) {
     ensureStartupGreeting(false);
     setTimeout(() => ensureStartupGreeting(false), 900);

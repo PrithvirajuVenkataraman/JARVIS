@@ -262,6 +262,19 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768],
         await page.screenshot({ path: info.outputPath(`settings-${width}.png`) });
         const errors = (await new AxeBuilder({ page }).include('#help-modal').withTags(['wcag2a', 'wcag2aa']).analyze()).violations.filter(row => ['serious', 'critical'].includes(row.impact));
         expect(errors).toEqual([]);
+        const exportTrigger = page.locator('#settings-export-trigger');
+        const exportMenu = page.locator('#settings-export-menu');
+        await expect(exportTrigger).toBeVisible();
+        await expect(exportMenu).toBeHidden();
+        await exportTrigger.scrollIntoViewIfNeeded();
+        await exportTrigger.click();
+        await expect(exportMenu).toBeVisible();
+        await expect(exportMenu.getByRole('menuitem')).toHaveCount(4);
+        const menuBox = await exportMenu.boundingBox();
+        expect(menuBox.x).toBeGreaterThanOrEqual(0);
+        expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(width + 1);
+        await exportTrigger.click();
+        await expect(exportMenu).toBeHidden();
         await page.evaluate(() => window.switchSettingsView('custom_instructions'));
         const header = page.locator('#settings-view-custom-instructions .help-modal-header');
         await expect.poll(() => header.evaluate(element => {
@@ -442,4 +455,39 @@ test('renders mermaid fences interactively with zoom, code toggle, SVG download,
     await expect(brokenCard.locator('[data-mermaid-error-banner]')).toBeVisible();
     await expect(brokenCard.locator('[data-mermaid-action="copy-error"]')).toBeVisible();
     await expect(brokenCard.locator('[data-mermaid-source]')).toBeVisible();
+});
+
+test('supports compressed ?s= shared links, share_target draft prefill, and static PWA PNG assets', async ({ page }) => {
+    const iconResp = await page.request.get('/icons/icon-192.png');
+    expect(iconResp.status()).toBe(200);
+    expect(iconResp.headers()['content-type']).toContain('image/png');
+    const ogResp = await page.request.get('/icons/og-image.png');
+    expect(ogResp.status()).toBe(200);
+
+    const shareUrl = await page.evaluate(async () => {
+        const res = await window.JarvisShareLinks.buildShareUrl({
+            title: 'Architecture Review',
+            messages: [
+                { role: 'user', text: 'How does share work?' },
+                { role: 'assistant', text: 'Compressed cleanly inside the URL.', modelUsed: 'gemini-3.6-flash' }
+            ]
+        }, window.location.origin);
+        return res.url;
+    });
+    expect(shareUrl).toContain('?s=');
+
+    await page.goto(shareUrl);
+    await page.waitForFunction(() => window.__jarvisAppReady);
+    await expect(page.locator('#shared-chat-banner')).toBeVisible();
+    await expect(page.locator('#shared-chat-banner')).toContainText('Architecture Review');
+    await expect(page.locator('.chat-row[data-role="assistant"]')).toContainText('Compressed cleanly inside the URL.');
+
+    await page.locator('#btn-import-shared-chat').click();
+    await expect(page.locator('#shared-chat-banner')).toHaveCount(0);
+    await expect.poll(() => new URL(page.url()).search).toBe('');
+
+    await page.goto('/?title=Quarterly%20Update&text=Summarize%20this%20brief');
+    await page.waitForFunction(() => window.__jarvisAppReady);
+    await expect(page.locator('#text-input')).toHaveValue('Quarterly Update\nSummarize this brief');
+    await expect.poll(() => new URL(page.url()).search).toBe('');
 });

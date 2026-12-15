@@ -3,6 +3,7 @@ import { computeBM25Scores } from './bm25.js';
 import { classifyDomainTrustTier } from './domain-trust-registry.js';
 import { parseDocumentDate, extractQueryDateIntent } from './hybrid-reranker.js';
 import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMatch } from './query-spelling.js';
+import { classifyWorkAttribution } from './work-attribution.js';
 
 const STOP = new Set(('a an the and or to of in on at for from by with without as is are was were be been being do does did can could would should will may how what which who where when why tell me please explain compare comparison between versus vs give list name names people persons three two four five six seven eight nine ten official documentation docs information details overview latest current today yesterday recent news updates year').split(' '));
 
@@ -366,6 +367,13 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     const comparison = focusComparison.entities.length >= 2 ? focusComparison : comparisonParts(q);
     const requirements = [];
     const add = (type, description, extra = {}) => requirements.push({ id: `r${requirements.length + 1}`, type, description, query: q, ...extra });
+    const work = classifyWorkAttribution(q);
+    if (work) {
+        add('explanation', work.wantsCredit
+            ? 'Identify the work from the supplied clues and verify the requested credit for that exact work.'
+            : 'Identify the work from the supplied clues and verify the connection between the clues and its title.');
+        return requirements;
+    }
 
     const isDirectWhoIdentity = !isRole && !isEntityLookup && !count
         && /^who\s+(?:is|was)\s+(?!the\s|a\s|an\s)[^\s?!]+(?:\s+[^\s?!]+){0,3}\s*[?.,!]*$/i.test(focusQ);

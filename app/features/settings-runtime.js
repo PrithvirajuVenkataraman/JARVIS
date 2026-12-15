@@ -319,22 +319,32 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">Export Conversation</h3>
-                                            <p class="settings-row-desc">Save this chat as PDF, Word, Markdown, or plain text</p>
+                                            <p class="settings-row-desc">Download this conversation in your preferred format</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right settings-export-buttons">
-                                        <button type="button" class="settings-chip-btn" style="min-width: 68px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('pdf') })}>
-                                            <span>PDF</span>
+                                        <button type="button" id="settings-export-trigger" class="settings-action-btn settings-export-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="settings-export-menu" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { toggleSettingsExportMenu(this) })}>
+                                            <span>Export</span>
+                                            <svg class="settings-export-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
                                         </button>
-                                        <button type="button" class="settings-chip-btn" style="min-width: 72px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('docx') })}>
-                                            <span>Word</span>
-                                        </button>
-                                        <button type="button" class="settings-chip-btn" style="min-width: 92px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('markdown') })}>
-                                            <span>Markdown</span>
-                                        </button>
-                                        <button type="button" class="settings-chip-btn" style="min-width: 68px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('txt') })}>
-                                            <span>Text</span>
-                                        </button>
+                                        <div id="settings-export-menu" class="settings-export-menu hidden" role="menu" aria-label="Export conversation formats" hidden>
+                                            <button type="button" role="menuitem" class="settings-export-format-item" data-export-format="pdf" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('pdf'); toggleSettingsExportMenu(null, false) })}>
+                                                <span>PDF Document</span>
+                                                <span class="settings-export-ext">.pdf</span>
+                                            </button>
+                                            <button type="button" role="menuitem" class="settings-export-format-item" data-export-format="docx" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('docx'); toggleSettingsExportMenu(null, false) })}>
+                                                <span>Word Document</span>
+                                                <span class="settings-export-ext">.doc</span>
+                                            </button>
+                                            <button type="button" role="menuitem" class="settings-export-format-item" data-export-format="markdown" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('markdown'); toggleSettingsExportMenu(null, false) })}>
+                                                <span>Markdown</span>
+                                                <span class="settings-export-ext">.md</span>
+                                            </button>
+                                            <button type="button" role="menuitem" class="settings-export-format-item" data-export-format="txt" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { exportCurrentChat('txt'); toggleSettingsExportMenu(null, false) })}>
+                                                <span>Plain Text</span>
+                                                <span class="settings-export-ext">.txt</span>
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             </div>

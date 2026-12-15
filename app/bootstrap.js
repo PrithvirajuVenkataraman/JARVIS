@@ -40,6 +40,7 @@ import * as JarvisMarkdownRenderer from './markdown-renderer.js?v=2.5.1';
 import * as JarvisPythonWasm from './python-wasm-runner.js';
 import * as JarvisInteractiveIllustrations from './interactive-illustrations.js?v=2.4.1';
 import * as JarvisMermaidDiagrams from './mermaid-diagrams.js?v=1.0.0';
+import * as JarvisShareLinks from './share-links.js?v=1.0.0';
 import * as JarvisAgentOrchestrator from './agent-orchestrator.js?v=2.4.1';
 import * as JarvisLocationSuite from './location-suite.js?v=2.4.3';
 
@@ -86,6 +87,7 @@ globalThis.JarvisMarkdownRenderer = Object.freeze({ ...JarvisMarkdownRenderer })
 globalThis.JarvisPythonWasm = Object.freeze({ ...JarvisPythonWasm });
 globalThis.JarvisInteractiveIllustrations = Object.freeze({ ...JarvisInteractiveIllustrations });
 globalThis.JarvisMermaidDiagrams = Object.freeze({ ...JarvisMermaidDiagrams });
+globalThis.JarvisShareLinks = Object.freeze({ ...JarvisShareLinks });
 globalThis.JarvisAgentOrchestrator = Object.freeze({ ...JarvisAgentOrchestrator });
 globalThis.JarvisLocationSuite = Object.freeze({ ...JarvisLocationSuite });
 

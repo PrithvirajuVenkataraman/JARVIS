@@ -271,56 +271,32 @@ test('both providers receive new evidence in JSON and SSE requests with existing
     } finally { globalThis.fetch = original; for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 });
 
-test('bare and vague person queries receive direct lookup guidance and append the web-search tip on both Gemini 4 Hydrogen and GPT-OSS 120B', async () => {
+test('bare names in Auto go to the selected model without a lookup or unsolicited web-search tip', async () => {
     const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY };
     process.env.GROQ_API_KEY = 'test-groq'; process.env.GEMINI_API_KEY = 'test-gemini';
-    const bio = 'Jordan Mercer is an entrepreneur and the co-founder and CEO of Northbridge, a global digital services company founded in 2008.';
-    const routeJson = JSON.stringify({
-        intent: 'person biography overview',
-        intents: ['person lookup'],
-        strategy: 'direct_chat',
-        answerScope: 'person_bio',
-        entities: [{ name: 'Jordan Mercer', type: 'person', roleOrContext: 'person lookup' }],
-        requiredTools: ['knowledge_lookup'],
-        retrievalRequired: false,
-        freshness: 'none',
-        temporalWindow: 'none',
-        verticalHint: 'general',
-        slots: { location: '', assetOrTicker: '', league: '', make: '', model: '' },
-        documentScope: 'none',
-        visionLane: 'none',
-        complexity: 'standard',
-        standaloneQuery: 'Who is Jordan Mercer',
-        searchQueries: [],
-        clarification: ''
-    });
+    const reply = 'What would you like to know about Jordan Mercer?';
     try {
         for (const stream of [false, true]) for (const selectedModel of ['openai/gpt-oss-120b', 'gemini-4-hydrogen']) {
             const bodies = [];
+            const hosts = [];
             globalThis.fetch = async (input, init = {}) => {
-                if (!/generativelanguage\.googleapis\.com|api\.groq\.com/.test(String(input))) return Response.json({});
+                const host = new URL(input).hostname;
+                hosts.push(host);
+                if (!['generativelanguage.googleapis.com', 'api.groq.com'].includes(host)) return Response.json({});
                 const body = JSON.parse(init.body);
-                const systemText = String(body?.messages?.[0]?.content || body?.system_instruction?.parts?.[0]?.text || '');
-                if (systemText.includes("JARVIS's centralized semantic router")) {
-                    return String(input).includes('generativelanguage')
-                        ? Response.json({ candidates: [{ content: { parts: [{ text: routeJson }] } }] })
-                        : Response.json({ choices: [{ message: { content: routeJson } }] });
-                }
                 bodies.push(body);
-                if (String(input).includes('generativelanguage')) return stream ? new Response(`data: {"candidates":[{"content":{"parts":[{"text":${JSON.stringify(bio)}}]},"finishReason":"STOP"}]}\n\n`, { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ candidates: [{ content: { parts: [{ text: bio }] } }] });
-                return stream ? new Response(`data: {"choices":[{"delta":{"content":${JSON.stringify(bio)}},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ choices: [{ message: { content: bio } }] });
+                if (host === 'generativelanguage.googleapis.com') return stream ? new Response(`data: {"candidates":[{"content":{"parts":[{"text":${JSON.stringify(reply)}}]},"finishReason":"STOP"}]}\n\n`, { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ candidates: [{ content: { parts: [{ text: reply }] } }] });
+                return stream ? new Response(`data: {"choices":[{"delta":{"content":${JSON.stringify(reply)}},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ choices: [{ message: { content: reply } }] });
             };
-            const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: false, message: 'Jordan mercer', stream, webMode: 'auto', preferences: { selectedModel } } });
+            const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: true, message: 'Jordan mercer', stream, webMode: 'auto', preferences: { selectedModel } } });
             const res = response(); await handler(req, res);
-            assert.equal(res.statusCode, 200); assert.ok(bodies.length >= 1);
+            assert.equal(res.statusCode, 200);
+            assert.deepEqual(hosts, [selectedModel.startsWith('gemini') ? 'generativelanguage.googleapis.com' : 'api.groq.com']);
             const system = bodies[0].messages?.find(m => m.role === 'system')?.content || bodies[0].system_instruction?.parts[0].text;
-            assert.match(system, /PERSON & ENTITY LOOKUP POLICY/);
-            assert.match(system, /without asking clarifying questions/i);
-            assert.doesNotMatch(system, /State honestly that you cannot verify who they mean/i);
-            assert.doesNotMatch(system, /State uncertainty rather than inventing precise details/i);
+            assert.match(system, /A name by itself may be a mention or a correction/);
             const payload = stream ? res.chunks.flatMap(chunk => String(chunk).split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))).find(row => row.success === true) : res.data;
-            assert.match(payload.response, /Jordan Mercer is an entrepreneur/);
-            assert.match(payload.response, /turn on Web Search and ask a follow-up query/i);
+            assert.equal(payload.response, reply);
+            assert.doesNotMatch(res.chunks.join(''), /event: sources|"state":"SEARCHING"/);
         }
     } finally { globalThis.fetch = original; for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 });
@@ -387,33 +363,30 @@ test('fast Gemini uses Flash-Lite first, retries on Flash after 429 or 503 and f
     } finally { globalThis.fetch = original; for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 });
 
-test('bare entity lookups silently enrich Groq 120B (both on failover and explicit selection) without emitting sources when web search is off', async () => {
+test('Groq 120B handles a bare name without external enrichment during selection and failover with Web Search Off', async () => {
     const original = globalThis.fetch, saved = { GROQ_API_KEY: process.env.GROQ_API_KEY, GEMINI_API_KEY: process.env.GEMINI_API_KEY, JARVIS_CHAT_PROVIDER_ORDER: process.env.JARVIS_CHAT_PROVIDER_ORDER };
     process.env.GROQ_API_KEY = 'test-groq'; process.env.GEMINI_API_KEY = 'test-gemini';
     process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
     try {
         for (const [selectedModel, queryName] of [['auto', 'Morgan Vance'], ['openai/gpt-oss-120b', 'Taylor Quinn']]) {
             let groqSystemPrompt = '';
-            let lookupHit = false;
+            const lookups = [];
             globalThis.fetch = async (input, init = {}) => {
                 const url = String(input);
                 if (url.includes('generativelanguage.googleapis.com')) return Response.json({ error: { message: 'quota' } }, { status: 429 });
-                if (url.includes('en.wikipedia.org/api/rest_v1/page/summary/')) {
-                    lookupHit = true;
-                    return Response.json({ title: queryName, description: 'Co-founder and CEO of Northbridge', extract: `${queryName} is an entrepreneur and the co-founder and CEO of Northbridge.`, content_urls: { desktop: { page: `https://en.wikipedia.org/wiki/${queryName.replace(/\s+/g, '_')}` } } });
-                }
                 if (url.includes('api.groq.com')) {
                     const body = JSON.parse(init.body);
                     groqSystemPrompt = body.messages?.find(m => m.role === 'system')?.content || '';
-                    return new Response(`data: {"choices":[{"delta":{"content":"${queryName} is the co-founder and CEO of Northbridge."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+                    return new Response(`data: {"choices":[{"delta":{"content":"What would you like to know about ${queryName}?"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
                 }
+                lookups.push(url);
                 return new Response('', { status: 200 });
             };
             const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: false, message: queryName.toLowerCase(), stream: true, webMode: 'off', preferences: { selectedModel } } });
             const res = response(); await handler(req, res);
             assert.equal(res.statusCode, 200);
-            assert.equal(lookupHit, true);
-            assert.match(groqSystemPrompt, /Co-founder and CEO of Northbridge/);
+            assert.deepEqual(lookups, []);
+            assert.match(groqSystemPrompt, /A name by itself/);
             const events = res.chunks.map(chunk => String(chunk));
             assert.ok(events.every(chunk => !chunk.includes('event: sources\n')), 'Silent enrichment must not emit search sources UI when web search is off');
             assert.ok(events.every(chunk => !chunk.includes('"state":"SEARCHING"')), 'Silent enrichment must not emit SEARCHING UI status');
@@ -497,7 +470,7 @@ test('failover model badge surfaces safe upstreamAttempt reasons in its hover to
     assert.ok(runtime.includes('badge.title = safeModelInfo.title || safeModelInfo.label'));
 });
 
-test('silent entity Groq failover uses low temperature and strictly forbids inventing unverified works', async () => {
+test('model-only person answers retain attribution guidance on Groq failover', async () => {
     const original = globalThis.fetch;
     const saved = {
         GROQ_API_KEY: process.env.GROQ_API_KEY,
@@ -509,25 +482,11 @@ test('silent entity Groq failover uses low temperature and strictly forbids inve
     process.env.TAVILY_API_KEY = 'test-tavily';
     try {
         let groqBody = null;
+        const lookups = [];
         globalThis.fetch = async (input, init = {}) => {
             const url = String(input);
             if (url.includes('generativelanguage.googleapis.com')) {
                 return Response.json({ error: { message: 'Quota exceeded' } }, { status: 429 });
-            }
-            if (url.includes('en.wikipedia.org/api/rest_v1/page/summary/')) {
-                return Response.json({
-                    title: 'Harris Jayaraj',
-                    description: 'Indian film composer',
-                    extract: 'Harris Jayaraj is an Indian composer from Chennai who debuted with Minnale (2001).',
-                    content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Harris_Jayaraj' } }
-                });
-            }
-            if (url.includes('api.tavily.com')) {
-                return Response.json({
-                    results: [
-                        { title: 'Harris Jayaraj - Wikipedia', url: 'https://en.wikipedia.org/wiki/Harris_Jayaraj', content: 'Notable scores include Minnale, Kaakha Kaakha, Ghajini, and Vaaranam Aayiram.' }
-                    ]
-                });
             }
             if (url.includes('api.groq.com/openai/v1/chat/completions')) {
                 groqBody = JSON.parse(init.body);
@@ -535,22 +494,23 @@ test('silent entity Groq failover uses low temperature and strictly forbids inve
                     choices: [{ message: { content: 'Harris Jayaraj is an Indian composer from Chennai who debuted with Minnale (2001).' } }]
                 });
             }
+            lookups.push(url);
             return Response.json({}, { status: 404 });
         };
         const req = Object.assign(new EventEmitter(), {
             method: 'POST',
             headers: { host: 'localhost', 'content-type': 'application/json' },
             socket: { remoteAddress: '127.0.0.1' },
-            body: { useLlmRouter: false, message: 'Harris Jayaraj', stream: false, webMode: 'off', preferences: { selectedModel: 'auto' } }
+            body: { useLlmRouter: false, message: 'Who is Harris Jayaraj?', stream: false, webMode: 'off', preferences: { selectedModel: 'auto' } }
         });
         const res = response();
         await handler(req, res);
         assert.equal(res.statusCode, 200);
         assert.ok(groqBody, 'Expected failover to Groq');
-        assert.equal(groqBody.temperature, 0.2);
+        assert.deepEqual(lookups, []);
         const promptText = groqBody.messages.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n');
-        assert.match(promptText, /REFERENCE CONTEXT FOR DIRECT ENTITY ANSWER/);
-        assert.match(promptText, /Do NOT invent, guess, or add unverified works/);
+        assert.doesNotMatch(promptText, /REFERENCE CONTEXT FOR DIRECT ENTITY ANSWER/);
+        assert.match(promptText, /NEVER guess or conflate composers/);
     } finally {
         globalThis.fetch = original;
         for (const [key, value] of Object.entries(saved)) {

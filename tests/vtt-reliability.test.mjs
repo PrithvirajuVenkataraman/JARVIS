@@ -212,7 +212,7 @@ test('Converse MediaRecorder fallback preserves persistent stream across turns w
         signalLevel = 0.25;
         await new Promise(r => setTimeout(r, 340));
         signalLevel = 0;
-        await new Promise(r => setTimeout(r, 920));
+        const deadline = Date.now() + 1800; while (results.length === 0 && Date.now() < deadline) { await new Promise(r => setTimeout(r, 30)); }
         assert.equal(results.length, 1);
         assert.equal(results[0].source, 'converse');
         assert.equal(results[0].autoSubmit, true);

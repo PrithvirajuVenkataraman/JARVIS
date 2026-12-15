@@ -182,12 +182,19 @@ test('Gemini JSON mode, prose-wrapped drafts, combined quoted clues, and online 
     assert.equal(combinedClueRes.attributionStatus, 'possible_match');
 
     for (const scenario of [
-        { stream: false, message: 'Which poem has the lines “My name is Ozymandias, King of Kings”?', openLibraryDocs: [{ title: 'Ozymandias', author_name: ['Percy Bysshe Shelley'], first_publish_year: 1818, key: '/works/OL2W' }], attributionCandidate: { content: { parts: [{ text: '{"match":"unknown","title":"","clue":"","clues":[]}' }] }, finishReason: 'STOP' }, expectJsonMime: false },
+        { stream: false, message: 'Which poem has the lines “My name is Ozymandias, King of Kings”?', openLibraryDocs: [{ title: 'Ozymandias', author_name: ['Percy Bysshe Shelley'], first_publish_year: 1818, key: '/works/OL2W' }], attributionCandidate: { content: { parts: [{ text: '{"match":"unknown","title":"","clue":"","clues":[]}' }] }, finishReason: 'STOP' }, expectJsonMime: true },
         { stream: false, message: 'Which poem has the lines “Tyger Tyger” and “burning bright”?', openLibraryDocs: [], attributionCandidate: { content: { parts: [{ text: '{"match":"unknown","title":"","clue":"","clues":[]}' }] }, finishReason: 'STOP' }, expectJsonMime: true },
         { stream: true, message: 'Which poem has the lines “Tyger Tyger” and “burning bright”?', openLibraryDocs: [], attributionCandidate: { content: { parts: [{ text: '{"match":"unknown","title":"","clue":"","clues":[]}' }] }, finishReason: 'STOP' }, expectJsonMime: true },
         { stream: true, message: 'Which poem has the lines “Tyger Tyger” and “burning bright”?', openLibraryDocs: [], attributionCandidate: { content: { parts: [{ text: '{"match":"fragment_match"' }] }, finishReason: 'MAX_TOKENS' }, expectJsonMime: true }
     ]) {
         const { stream, message, openLibraryDocs, attributionCandidate, expectJsonMime } = scenario;
+        const [title, author, fragment] = openLibraryDocs.length
+            ? ['Ozymandias', 'Percy Bysshe Shelley', 'My name is Ozymandias, King of Kings']
+            : ['The Tyger', 'William Blake', 'Tyger Tyger, burning bright'];
+        const wikiUrl = `https://en.wikipedia.org/wiki/${title.replaceAll(' ', '_')}`;
+        const passage = openLibraryDocs.length
+            ? `${title} is a poem by ${author} with the line "${fragment}".`
+            : 'The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright" in the forests of the night, published in Songs of Experience (1794).';
         resetTokenBudgetState();
         let sawJsonMime = false;
         t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -208,17 +215,18 @@ test('Gemini JSON mode, prose-wrapped drafts, combined quoted clues, and online 
                     : (body?.messages?.[body.messages.length - 1]?.content || '');
                 let reqIds = ['r1'];
                 let sourceId = 1;
-                let quote = 'The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright".';
+                let quote = passage;
                 try {
                     const parsedPrompt = JSON.parse(userText);
                     if (Array.isArray(parsedPrompt?.requirements) && parsedPrompt.requirements.length) {
                         reqIds = parsedPrompt.requirements.map(r => r?.id).filter(Boolean);
                     }
                     if (parsedPrompt?.sourceExcerpts) {
-                        const firstExcerpt = String(Array.isArray(parsedPrompt.sourceExcerpts) ? parsedPrompt.sourceExcerpts[0] : parsedPrompt.sourceExcerpts);
-                        const idMatch = firstExcerpt.match(/^\[(\d+)\]/);
+                        const excerpts = String(parsedPrompt.sourceExcerpts).split(/\r?\n\r?\n(?=\[\d+\] )/);
+                        const relevantExcerpt = String(excerpts.find(excerpt => String(excerpt).includes(fragment)) || excerpts[0]);
+                        const idMatch = relevantExcerpt.match(/^\[(\d+)\]/);
                         if (idMatch) sourceId = Number(idMatch[1]);
-                        const lines = firstExcerpt.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                        const lines = relevantExcerpt.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
                         const excerptBody = lines.filter(l => !/^\[\d+\]|^URL:|^Evidence:|^Subject Scope:/i.test(l)).join(' ').trim();
                         if (excerptBody) quote = excerptBody.slice(0, 400);
                     }
@@ -234,29 +242,30 @@ test('Gemini JSON mode, prose-wrapped drafts, combined quoted clues, and online 
                         })),
                         gaps: []
                     })
-                    : 'The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright".';
+                    : passage;
                 return u.hostname === 'generativelanguage.googleapis.com'
                     ? Response.json({ candidates: [{ content: { parts: [{ text: answerPayload }] }, finishReason: 'STOP' }] })
                     : Response.json({ choices: [{ message: { content: answerPayload }, finish_reason: 'stop' }] });
             }
             if (u.hostname === 'lite.duckduckgo.com' || u.hostname === 'html.duckduckgo.com') {
                 return new Response(
-                    '<a class="result-link" href="https://en.wikipedia.org/wiki/The_Tyger">The Tyger - Wikipedia</a>' +
-                    '<td class="result-snippet">The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright".</td>',
+                    `<a class="result-link" href="${wikiUrl}">${title} - Wikipedia</a>` +
+                    `<td class="result-snippet">${passage}</td>`,
                     { headers: { 'content-type': 'text/html' } }
                 );
             }
             if (u.hostname === 'en.wikipedia.org') {
                 if (u.pathname.includes('api/rest_v1/page/summary')) {
                     return Response.json({
-                        title: 'The Tyger',
-                        extract: 'The Tyger is a poem by the English poet William Blake, published in 1794 as part of his Songs of Experience collection. It begins with the lines Tyger Tyger, burning bright, In the forests of the night.',
-                        content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/The_Tyger' } }
+                        title,
+                        extract: passage,
+                        content_urls: { desktop: { page: wikiUrl } }
                     });
                 }
-                return new Response('<html><head><title>The Tyger - Wikipedia</title></head><body><article><p>The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright" in the forests of the night, published in Songs of Experience (1794).</p></article></body></html>', { headers: { 'content-type': 'text/html' } });
+                return new Response(`<html><head><title>${title} - Wikipedia</title></head><body><article><p>${passage}</p></article></body></html>`, { headers: { 'content-type': 'text/html' } });
             }
             if (u.hostname === 'openlibrary.org') {
+                assert.ok(sawJsonMime, 'The model should try to identify the work before Open Library is called');
                 return Response.json({ docs: openLibraryDocs });
             }
             return new Response('', { status: 200, headers: { 'content-type': 'text/plain' } });
@@ -274,7 +283,8 @@ test('Gemini JSON mode, prose-wrapped drafts, combined quoted clues, and online 
             const events = stream ? frames(response) : [];
             const actual = stream ? events.find(e => e.event === 'done') : response.body;
             assert.doesNotMatch(actual?.response || '', /can’t identify the work reliably/i);
-            assert.match(actual?.response || '', /William Blake|The Tyger|Percy Bysshe Shelley|Ozymandias/i);
+            assert.ok(actual?.response?.includes(title), `${title} (stream ${stream}): ${actual?.response}. Sources: ${actual?.sources?.map(source => source.title).join(', ')}`);
+            assert.ok(!actual.response.includes('official office holder'), actual.response);
         } finally {
             t.mock.restoreAll();
         }
@@ -366,6 +376,7 @@ test('streaming direct chat tries LLM first and auto-triggers web search when LL
     installTestKeys(t);
     for (const scenario of [
         { query: 'What is the capital city of France?', llmReply: 'Paris is the capital of France.', expectSearch: false, expectText: /Paris/i },
+        { query: 'Who is Jordan Mercer?', llmReply: 'I am not sure which Jordan Mercer you mean. Which Jordan Mercer are you referring to?', expectSearch: false, expectText: /which Jordan Mercer/i },
         { query: 'Explain the core mechanism of the fictional-sounding Deep Archive Protocol.', llmReply: 'I am not sure and do not have enough information to verify that protocol.', expectSearch: true, expectText: /Elena Vance/i }
     ]) {
         resetTokenBudgetState();

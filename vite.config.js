@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import { minify } from 'terser';
-import { readFile, readdir, writeFile, copyFile } from 'node:fs/promises';
+import { readFile, readdir, writeFile, copyFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
@@ -21,6 +21,10 @@ export default defineConfig({
         async closeBundle() {
             for (const name of ['katex.min.js', 'science-format.js', 'manifest.json', '404.html', 'robots.txt', 'sitemap.xml']) {
                 await copyFile(name, join('dist', name));
+            }
+            await mkdir(join('dist', 'icons'), { recursive: true });
+            for (const icon of ['icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'og-image.png']) {
+                await copyFile(join('icons', icon), join('dist', 'icons', icon));
             }
             for (const name of ['LICENSE', 'NOTICE']) {
                 await copyFile(join('node_modules/@imagemagick/magick-wasm', name), join('dist', `image-decoder-${name}.txt`));
@@ -48,7 +52,7 @@ export default defineConfig({
             for (const file of files.sort()) buildId.update(file).update(await readFile(join('dist', file.slice(1))));
             const version = buildId.digest('hex').slice(0, 16);
             const manifest = JSON.parse(await readFile('dist/.vite/manifest.json', 'utf8'));
-            const core = new Set(['/index.html', '/katex.min.js', '/science-format.js', '/manifest.json', '/404.html', '/code-sandbox.html', '/code-sandbox.js', '/converse-vad-worklet.js']);
+            const core = new Set(['/index.html', '/katex.min.js', '/science-format.js', '/manifest.json', '/404.html', '/code-sandbox.html', '/code-sandbox.js', '/converse-vad-worklet.js', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-maskable-512.png', '/icons/apple-touch-icon.png']);
             const visited = new Set();
             const isLightweightAsset = (file) => !/(?:settings|vision)-runtime|image-decoder-worker|recall-worker|transformers|ort-wasm|pdf\.worker|magick|\.wasm$/i.test(file);
             const visit = key => {
