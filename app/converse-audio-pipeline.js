@@ -423,6 +423,7 @@ export function createMediaRecorderFallback(options = {}) {
     let lastVoicedAt = 0; let lastTickAt = 0;
     let voicedAccumulatedMs = 0;
     let noiseFloorRms = 0.004;
+    let preInterruptNoiseFloor = 0.004;
     let warmupTicks = 0;
     let discardNextStop = false;
     let disposed = false;
@@ -568,7 +569,11 @@ export function createMediaRecorderFallback(options = {}) {
                 onSpeechStart({ rms, noiseFloor: noiseFloorRms });
             } else {
                 onsetVoicedMs = 0;
-                if (warmupTicks < 8) {
+                if (interruptible) {
+                    if (rms < noiseFloorRms) {
+                        noiseFloorRms += 0.05 * (rms - noiseFloorRms);
+                    }
+                } else if (warmupTicks < 8) {
                     warmupTicks++;
                     noiseFloorRms = noiseFloorRms * 0.7 + rms * 0.3;
                 } else {
@@ -596,9 +601,15 @@ export function createMediaRecorderFallback(options = {}) {
 
     function setGate(open, { echoSuppressionMs = 0, interruptible: monitor = false } = {}) {
         const nextOpen = Boolean(open);
+        const wasInterruptible = interruptible;
         if (gateOpen === nextOpen && !nextOpen) return;
         gateOpen = nextOpen;
         interruptible = Boolean(monitor);
+        if (!wasInterruptible && interruptible) {
+            preInterruptNoiseFloor = noiseFloorRms;
+        } else if (wasInterruptible && !interruptible) {
+            noiseFloorRms = Math.min(noiseFloorRms, preInterruptNoiseFloor || 0.012);
+        }
         if (!nextOpen) {
             onsetVoicedMs = 0;
             speaking = false;

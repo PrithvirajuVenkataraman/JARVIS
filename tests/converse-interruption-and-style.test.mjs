@@ -355,3 +355,25 @@ test('Converse echo guardrails and company funding / controversy live routing wo
     assert.equal(classifyLookupIntent('What are the latest controversies involving Elon Musk?'), 'fresh');
     assert.equal(classifyLookupIntent('What is the current valuation of SpaceX?'), 'fresh');
 });
+
+
+test('Converse Turn 2 stays responsive to normal speech after speaker bleed during interruptible TTS mode', () => {
+    const processor = workletHarness();
+    processor.port.onmessage({ data: { type: 'gate', open: true, interruptible: false } });
+    feedFrames(processor, 240, 0.004);
+    assert.equal(processor.sent.filter(m => m.type === 'speech-segment').length, 0);
+
+    // Assistant TTS plays in interruptible mode with moderate speaker bleed at the mic (below 2.8x barge-in threshold)
+    processor.port.onmessage({ data: { type: 'gate', open: true, interruptible: true, echoSuppressionMs: 220 } });
+    feedFrames(processor, 1400, 0.032);
+    assert.equal(processor.sent.filter(m => m.type === 'speech-segment').length, 0, 'Speaker bleed must not trigger interruption');
+
+    // Return to Turn 2 normal listening and speak at normal microphone volume
+    processor.port.onmessage({ data: { type: 'gate', open: true, interruptible: false, echoSuppressionMs: 220, preserveSpeech: true } });
+    feedFrames(processor, 260, 0.002);
+    feedFrames(processor, 420, 0.04);
+    feedFrames(processor, 600, 0.002);
+    const segments = processor.sent.filter(m => m.type === 'speech-segment');
+    assert.equal(segments.length, 1, 'Turn 2 normal human voice must trigger VAD cleanly without poisoned noise floor');
+    assert.ok(segments[0].voicedMs >= 260);
+});

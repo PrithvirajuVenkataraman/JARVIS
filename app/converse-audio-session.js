@@ -533,7 +533,9 @@ export function createConverseAudioSession(options = {}) {
                 if (pipelineMode === 'worklet' && workletNode) {
                     workletNode.port.postMessage({ type: 'gate', open: gateOpen, interruptible, preserveSpeech: true });
                 } else if (pipelineMode === 'mediarecorder' && recorderFallback) {
-                    recorderFallback.setGate(gateOpen, { interruptible });
+                    if (reason !== 'speech_finished' && reason !== 'post_turn_health') {
+                        recorderFallback.setGate(gateOpen, { interruptible });
+                    }
                 }
                 onRecovered({ reason });
                 return true;

@@ -62,6 +62,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
 
         // Adaptive noise floor
         this.noiseFloorRms = 0.003;
+        this.preInterruptNoiseFloor = 0.003;
         this.noiseWarmupFrames = 0;
 
         // Software gating & lifecycle
@@ -77,18 +78,26 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             if (msg.type === 'gate') {
                 const nextOpen = msg.open === true;
                 const wasOpen = this.gateOpen;
+                const wasInterruptible = this.interruptible;
                 const modeChanged = this.interruptible !== (msg.interruptible === true);
                 const suppressMs = Number(msg.echoSuppressionMs ?? 0);
                 this.gateOpen = nextOpen;
                 this.interruptible = nextOpen && msg.interruptible === true;
+                if (!wasInterruptible && this.interruptible) {
+                    this.preInterruptNoiseFloor = this.noiseFloorRms;
+                } else if (wasInterruptible && !this.interruptible) {
+                    this.noiseFloorRms = Math.min(this.noiseFloorRms, this.preInterruptNoiseFloor || 0.012);
+                }
                 if (!nextOpen) {
                     this.resetUtteranceState(true);
                     this.echoSuppressRemaining = 0;
                 } else {
                     if (!wasOpen || (modeChanged && !msg.preserveSpeech)) this.resetUtteranceState(false);
-                    this.echoSuppressRemaining = suppressMs > 0
-                        ? Math.max(0, Math.round(suppressMs / FRAME_MS))
-                        : 0;
+                    if (msg.echoSuppressionMs !== undefined || !wasOpen) {
+                        this.echoSuppressRemaining = suppressMs > 0
+                            ? Math.max(0, Math.round(suppressMs / FRAME_MS))
+                            : 0;
+                    }
                 }
             } else if (msg.type === 'config' || msg.type === 'configure') {
                 if (Number.isFinite(msg.preSpeechBufferMs)) {
@@ -294,9 +303,13 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         const isContinueVoiced = rms >= continueThreshold && (zeroCrossings >= 2 || rms >= onsetThreshold);
 
         if (this.vadState === 'idle') {
-            // Track adaptive noise floor smoothly while background only
+            // Track adaptive noise floor smoothly while listening; prevent TTS bleed from raising noiseFloorRms
             if (!isOnsetVoiced) {
-                if (this.noiseWarmupFrames < 8) {
+                if (this.interruptible) {
+                    if (rms < this.noiseFloorRms) {
+                        this.noiseFloorRms += 0.05 * (rms - this.noiseFloorRms);
+                    }
+                } else if (this.noiseWarmupFrames < 8) {
                     this.noiseWarmupFrames++;
                     this.noiseFloorRms = this.noiseFloorRms * 0.7 + rms * 0.3;
                 } else {

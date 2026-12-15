@@ -435,6 +435,11 @@ export function createConverseController(options = {}) {
                 settled: true,
                 sttLatencyMs: result.latencyMs
             });
+            if (converseEnabled && mySession === localSessionSeq && myTurn === localTurnSeq
+                && !muted && !recovering && !sttTranscribing && !isAssistantBusyOrSpeaking()
+                && !audioSession.isGateOpen()) {
+                resumeListening({ afterSpeech: false, reason: 'post_turn_ensure' });
+            }
         } catch (err) {
             if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq) return;
             sttTranscribing = false;
