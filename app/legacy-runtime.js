@@ -5026,7 +5026,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 }
                 : (requestOptions?.grounding || null),
             voiceMode: Boolean(activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.()?.converseEnabled),
-            minimalThinking: shouldForceReasoning ? false : ((isFastSimpleRequest || activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.()?.converseEnabled) ? true : requestOptions?.minimalThinking),
+            minimalThinking: shouldForceReasoning ? false : (isFastSimpleRequest ? true : requestOptions?.minimalThinking),
             images: (() => {
                 const direct = (Array.isArray(requestOptions?.images) && requestOptions.images.length > 0)
                     ? requestOptions.images
@@ -5644,6 +5644,7 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         const assistantMessageMeta = new Map();
         let conversationTurnCounter = 0;
         const conversationTurns = new Map();
+        let lastCreatedConversationTurnId = '';
         let activeResponseRenderContext = null;
         let regenerationInProgress = false;
         let openAssistantActionMenuId = '';
@@ -7671,16 +7672,49 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
         }
 
+        function extractInterruptedPartialReply(turnId, turn) {
+            const candidates = [];
+            if (typeof turn?.partialReply === 'string' && turn.partialReply.trim()) {
+                candidates.push(turn.partialReply.trim());
+            }
+            if (streamingConverseSpeech?.turnId === turnId) {
+                const spoken = Array.isArray(streamingConverseSpeech.spokenSegments) ? streamingConverseSpeech.spokenSegments.join(' ').trim() : '';
+                if (spoken) candidates.push(spoken);
+            }
+            try {
+                const sessionMsg = getActiveChatSession?.()?.messages?.findLast?.(item => item.role === 'assistant' && item.turnId === turnId);
+                if (sessionMsg?.text && String(sessionMsg.text).trim()) candidates.push(String(sessionMsg.text).trim());
+            } catch (_) {}
+            for (const messageId of turn?.assistantMessageIds || []) {
+                try {
+                    const row = findAssistantMessageRow?.(messageId);
+                    const bodyEl = row?.querySelector?.('.assistant-answer-content, .chat-bubble-assistant');
+                    const domText = String(bodyEl?.textContent || '').replace(/Interrupted$/i, '').trim();
+                    if (domText) candidates.push(domText);
+                } catch (_) {}
+            }
+            candidates.sort((a, b) => b.length - a.length);
+            return String(candidates[0] || '').slice(0, 1800).trim();
+        }
+
         function markTurnInterrupted(turnId) {
             const turn = getConversationTurn(turnId);
             if (!turn) return;
             turn.interrupted = true;
+            const partialReply = extractInterruptedPartialReply(turnId, turn);
+            const interruptedAiText = partialReply
+                ? `${partialReply}\n[Interrupted by user mid-reply]`
+                : '[Interrupted by user before response completed]';
             window.JarvisConversation?.discardTurn?.(turnId);
-            if (turn.source === 'converse' && turn.rawPrompt) {
-                window.JarvisConversation?.recordTurn?.({ role: 'user', text: turn.rawPrompt, turnId, source: 'converse' });
+            if (turn.rawPrompt) {
+                const srcLabel = turn.source || 'text';
+                window.JarvisConversation?.recordTurn?.({ role: 'user', text: turn.rawPrompt, turnId, source: srcLabel });
+                window.JarvisConversation?.recordTurn?.({ role: 'assistant', text: interruptedAiText, turnId, source: srcLabel });
+                saveToHistory(turn.rawPrompt, interruptedAiText, { turnId, recordSession: false, recordContext: false });
+            } else {
+                conversationHistory = conversationHistory.filter(item => item.turnId !== turnId);
+                saveConversationHistory();
             }
-            conversationHistory = conversationHistory.filter(item => item.turnId !== turnId);
-            saveConversationHistory();
             for (const messageId of turn.assistantMessageIds || []) {
                 const meta = assistantMessageMeta.get(messageId);
                 if (meta) meta.interrupted = true;
@@ -7707,7 +7741,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const hadTypewriter = activeTypewriterRuns.size > 0 || activeTypewriterTimeouts.size > 0;
             const hadSpeech = isConverseSpeechActive();
             if (reason === 'converse_interruption' && hadSpeech) {
-                markTurnInterrupted(streamingConverseSpeech?.turnId || activeResponseRenderContext?.turnId);
+                const interruptedTurnId = streamingConverseSpeech?.turnId || activeConverseSpeechRun?.turnId || activeResponseRenderContext?.turnId || lastCreatedConversationTurnId;
+                markTurnInterrupted(interruptedTurnId);
             }
             const hadStateBusy = Boolean(window.JarvisInteractionState?.isBusy?.());
             if (!hadLiveResearch && !hadRequest && !hadTypewriter && !hadSpeech && !isAssistantProcessing() && !hadStateBusy) {
@@ -8461,6 +8496,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 createdAt: Date.now()
             };
             conversationTurns.set(turnId, record);
+            lastCreatedConversationTurnId = turnId;
             return record;
         }
 
@@ -10603,6 +10639,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function updateStreamingAssistantMessage(messageId, text, meta = {}) {
             text = String(text ?? '').replace(/\u2014/g, '-');
+            const activeTurnId = meta?.turnId || activeResponseRenderContext?.turnId;
+            if (activeTurnId) {
+                const turn = getConversationTurn(activeTurnId);
+                if (turn) {
+                    const parsedPartial = extractThoughtAndAnswer(text)?.answer || text;
+                    const cleanedPartial = String(parsedPartial || '').trim();
+                    if (cleanedPartial && (!meta?.streaming || cleanedPartial.length >= String(turn.partialReply || '').length)) {
+                        turn.partialReply = cleanedPartial;
+                    }
+                }
+            }
             const row = findAssistantMessageRow(messageId);
             if (!row) return;
             const motion = window.JarvisChatMotion;
@@ -11972,7 +12019,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 window.JarvisSpeechInput?.resumeListening?.();
                 return;
             }
-            const speechRun = { cancelled: false, index: 0, total: segments.length, turnId: fallbackTurn?.id || activeResponseRenderContext?.turnId || '' };
+            const runTurnId = fallbackTurn?.id || activeResponseRenderContext?.turnId || lastCreatedConversationTurnId || '';
+            const runTurn = fallbackTurn || getConversationTurn(runTurnId);
+            if (runTurn && spokenText && !runTurn.partialReply) runTurn.partialReply = String(spokenText).trim();
+            const speechRun = { cancelled: false, index: 0, total: segments.length, segments, turnId: runTurnId };
             activeConverseSpeechRun = speechRun;
             const finishSpeechRun = reason => {
                 if (activeConverseSpeechRun !== speechRun) return;

@@ -1077,7 +1077,7 @@ async function handler(req, res) {
                 }
                 preferences.isWebForced = preferences.webMode === 'force';
             }
-            const voiceDirective = isVoiceConverse ? '\nVOICE CONVERSE MODE: Reply in clear, natural spoken sentences without markdown headings, bullet lists, tables, or raw URLs. Keep replies concise (2-4 crisp sentences) unless the user asks for deep detail or code.' : '';
+            const voiceDirective = isVoiceConverse ? '\nVOICE CONVERSE MODE: The user is speaking with you live in voice conversation. Handle their request with the exact same reasoning depth, technical accuracy, code/math rigor, and completeness as text chat without oversimplifying substantive topics. Deliver answers in clear, natural spoken sentences without markdown headings, tables, horizontal rules, or raw URLs (unless they explicitly ask for code or structured formatting). Keep casual chat and quick lookups crisp, provide thorough clear explanations for complex questions, and seamlessly honor human self-corrections ("actually", "wait, I meant"), interrupted-reply context, topic pivots ("never mind", "skip that"), and follow-up steering.' : '';
             const contextDirective = contextReferenceDirective(reference) + locationDirective + voiceDirective; let systemPrompt = buildServerSystemPrompt(preferences, intent);
             let effectiveMessage = buildGroundedUserMessage(sanitizedMessage, intent, grounding, images);
             request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage, contextDirective);
@@ -1239,7 +1239,7 @@ async function handler(req, res) {
             let routeDecision = legacyDecision;
             if (llmRoute?.source === 'llm_router') {
                 const userForcedDeep = req.body?.forceReasoning === true || req.body?.tier === 'deep' || intent === 'deep_reasoning';
-                const wantsLive = Boolean(llmRoute.retrievalRequired || ['live_web', 'hybrid_live_llm'].includes(llmRoute.strategy));
+                const wantsLive = preferences.webMode !== 'off' && Boolean(llmRoute.retrievalRequired || ['live_web', 'hybrid_live_llm'].includes(llmRoute.strategy));
                 routeDecision = {
                     strategy: wantsLive ? 'search' : 'direct',
                     reason: llmRoute.intent || 'llm_semantic_router',
@@ -3665,14 +3665,14 @@ async function handler(req, res) {
         const failures = [];
         const isExplicitGeminiStream = isGoogleChatModel(userSelectedModel);
         const isExplicitGroqStream = Boolean(userSelectedModel && !isExplicitGeminiStream && userSelectedModel !== 'auto');
-        const isFastVoiceConverseStream = options?.voiceMode === true
+        const isLowLatencyVoiceStream = options?.voiceMode === true
             && !analytical
             && routingTier !== 'deep'
             && !options?.forceReasoning
             && !isReasoningQuery;
-        const isSimpleFastChatStream = isFastVoiceConverseStream || (!analytical && routingTier !== 'deep' && (llmComplexityTier ? routingTier === 'instant' :
+        const isSimpleFastChatStream = !analytical && routingTier !== 'deep' && (llmComplexityTier ? routingTier === 'instant' :
             ['fast_simple', 'casual_chat', 'chat_title', 'internal_summary'].includes(String(options?.intent || '')) ||
-            (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg))));
+            (routingTier === 'instant' && queryComplexity.reason === 'instant_fast_path' && !isStableDefinitionQuery(effectiveMsg)));
         const hasGroq = getAllGroqApiKeys(options?.customGroqKey).length > 0;
         const hasGemini = Boolean(options?.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
         const docAttachCountStream = Array.isArray(options?.grounding?.attachments) ? options.grounding.attachments.length : (options?.isAttachmentGrounding ? 1 : 0);
@@ -3689,7 +3689,7 @@ async function handler(req, res) {
         const preferCompactDocGroqStream = Boolean(attachmentRouteStream && attachmentRouteStream.provider === 'groq' && !hasImages);
         const preferFastGroq20bStream = (!hasImages && hasGroq && !isExplicitGeminiStream && (!userSelectedModel || userSelectedModel === 'auto') && isSimpleFastChatStream) || preferCompactDocGroqStream;
         const providerOrder = answerProviderOrder({ hasGroq, hasGemini, selectedModel: userSelectedModel, hasImages,
-            attachmentProvider: attachmentRouteStream?.provider, fastGroq: preferFastGroq20bStream });
+            attachmentProvider: attachmentRouteStream?.provider, fastGroq: preferFastGroq20bStream || isLowLatencyVoiceStream });
         noteAnswerRouting(providerOrder, options.tokenProfile.complexity, options.routeDecision?.qualityContext);
         const prioritizeGemini = providerOrder.order[0] === 'gemini';
         const allowTwoGeminiStreamAttempts = !hasImages && prioritizeGemini;

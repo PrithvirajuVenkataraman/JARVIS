@@ -62,7 +62,8 @@ export function evaluateTurnCompleteness(transcript = '', options = {}) {
     };
 }
 
-export function cleanSpeechFillers(text = '') {
+export function cleanSpeechFillers(text = '', options = {}) {
+    const preserveSteering = options?.preserveSteering === true;
     let s = String(text || '').replace(/^[ \t]+|[ \t]+$/g, '');
     if (!s.trim()) return '';
 
@@ -102,13 +103,18 @@ export function cleanSpeechFillers(text = '') {
 
     // 'sort of' / 'kind of' should NOT be removed if preceded by what/which/this/that/a/an/any
     s = s.replace(/(?<!\b(?:what|which|this|that|a|an|any|every|some)\s+)\b(?:sort of|kind of)\b/gi, '');
-    s = s.replace(/\b(?:i mean)\b/gi, '');
+    if (!preserveSteering) {
+        s = s.replace(/\b(?:i mean)\b/gi, '');
+    }
 
-    s = s.replace(/^(?:like|basically|literally|actually)[,\s]+/gi, '');
+    const leadingFillers = preserveSteering ? /^(?:like|basically|literally)[,\s]+/gi : /^(?:like|basically|literally|actually)[,\s]+/gi;
+    const midFillers = preserveSteering ? /[,\s]+(?:basically|literally)[,\s]+/gi : /[,\s]+(?:basically|literally|actually)[,\s]+/gi;
+    const trailingFillers = preserveSteering ? /[,\s]+(?:basically|literally)$/gi : /[,\s]+(?:basically|literally|actually)$/gi;
+    s = s.replace(leadingFillers, '');
     // 'like' is only a filler if not preceded by pronouns/verbs (I, you, we, etc.) and not followed by objects (that, this, it, etc.)
     s = s.replace(/(?<!\b(?:i|you|we|they|he|she|it|who|would|could|should|do|does|did|dont|don't|looks?|sounds?|feels?|is|was|are|were|something|anything|nothing|more|just)\s+)\b(?:like)\b(?!\s+(?:that|this|these|those|it|to|a|an|the|me|you|us|them|him|her))/gi, '');
-    s = s.replace(/[,\s]+(?:basically|literally|actually)[,\s]+/gi, ' ');
-    s = s.replace(/[,\s]+(?:basically|literally|actually)$/gi, '');
+    s = s.replace(midFillers, ' ');
+    s = s.replace(trailingFillers, '');
 
     // 3. Remove speech stutter / immediate duplicate words & phrases (e.g. "the the", "I like that i like that")
     for (let pass = 0; pass < 2; pass++) {
@@ -232,11 +238,11 @@ export function mergeTranscriptSegment(base = '', incoming = '') {
     return `${b} ${inc}`.replace(/^[ \t]+|[ \t]+$/g, '');
 }
 
-export function cleanPostStopTranscript(text = '') {
-    let s = cleanSpeechFillers(text);
+export function cleanPostStopTranscript(text = '', options = {}) {
+    let s = cleanSpeechFillers(text, options);
     if (!s) return '';
     s = s.replace(/\b([\p{L}\p{N}']+(?:\s+[\p{L}\p{N}']+){1,24})\b(?:\s*[,.;!?]?\s+)\1\b/giu, '$1');
-    return cleanSpeechFillers(s);
+    return cleanSpeechFillers(s, options);
 }
 
 export function isGenuineSpeech(text = '') {
@@ -709,7 +715,8 @@ export function createSpeechInputController(options = {}) {
         converse ||= createConverseController({
             ...options,
             vad: { ...(options.vad || {}), endOfSpeechSilenceMs: readSavedPauseMs() },
-            cleanTranscript: cleanPostStopTranscript,
+            cleanTranscript: text => cleanPostStopTranscript(text, { preserveSteering: true }),
+            evaluateTurnCompleteness,
             isGenuineSpeech,
             normalizeLanguage: normalizeVoiceInputLanguage
         });
@@ -887,7 +894,7 @@ export function installSpeechInputUI(options = {}) {
         },
         onInterim(text, state) {
             const isConverse = Boolean(state?.converseEnabled);
-            const cleaned = cleanSpeechFillers(text);
+            const cleaned = cleanSpeechFillers(text, { preserveSteering: isConverse });
 
             if (!isConverse) {
                 // VTT Dictation: words stream directly into the chatbox (input textarea), NOT on the chat window
@@ -906,8 +913,8 @@ export function installSpeechInputUI(options = {}) {
             }
         },
         async onFinal(text, event) {
-            const cleaned = cleanPostStopTranscript(text);
             const isConverse = Boolean(event?.converseEnabled || event?.source === 'converse');
+            const cleaned = cleanPostStopTranscript(text, { preserveSteering: isConverse });
 
             // Strictly clear any live speech rows on the chat window
             globalThis.clearLiveSpeechTranscriptionOnScreen?.();

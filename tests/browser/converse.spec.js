@@ -625,3 +625,80 @@ test('end-to-end Converse Stop button, Converse-to-VTT handoff during TTS, and V
     await page.locator('#dictation-cancel').click();
     await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().mode)).toBe('idle');
 });
+
+
+test('Converse preserves interrupted partial reply context and normal-LLM reasoning across mid-reply steering', async ({ page }) => {
+    await setupBrowserConverseFixture(page);
+    if (!await page.evaluate(() => window.__voiceFixtureSupported)) test.skip();
+
+    const chatPayloads = [];
+    let sttCall = 0;
+    const sttScripts = [
+        'Explain React state hooks in full detail across a large application.',
+        'Actually, uh, I mean switch that to Python decorators instead.'
+    ];
+
+    await page.route('**/api/stt', async route => {
+        const text = sttScripts[Math.min(sttCall, sttScripts.length - 1)];
+        sttCall += 1;
+        await route.fulfill({ json: { success: true, text } });
+    });
+
+    await page.route('**/api/chat-groq', async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        const body = route.request().postDataJSON();
+        if (body.intent === 'chat_title') return route.fulfill({ json: { success: true, response: 'Converse Steer' } });
+        chatPayloads.push(body);
+        const isTurn1 = chatPayloads.length === 1;
+        const response = isTurn1
+            ? 'React hooks manage local component state starting with useState and side effects with useEffect across multiple render cycles.'
+            : 'Python decorators wrap functions cleanly to add behavior like logging or caching without modifying the original function.';
+        await route.fulfill({
+            status: 200,
+            contentType: 'text/event-stream',
+            body: `event: delta\ndata: ${JSON.stringify({ text: response })}\n\nevent: done\ndata: ${JSON.stringify({ success: true, response, provider: 'fixture', completionStatus: 'complete' })}\n\n`
+        });
+    });
+
+    // Mock Web Speech synthesis so Turn 1 stays actively speaking until interrupted
+    await page.evaluate(() => {
+        const active = new Map();
+        Object.defineProperty(speechSynthesis, 'speaking', { configurable: true, get: () => active.size > 0 });
+        speechSynthesis.cancel = () => { active.clear(); };
+        speechSynthesis.speak = utterance => {
+            active.set(utterance, true);
+            setTimeout(() => utterance.onstart?.(), 0);
+            setTimeout(() => {
+                if (!active.has(utterance)) return;
+                active.delete(utterance);
+                utterance.onend?.();
+            }, utterance.text.includes('Python decorators') ? 60 : 5000);
+        };
+    });
+
+    await page.locator('#send-message-btn').click();
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
+
+    // Turn 1: Speak substantive question and enter SPEAKING state
+    await page.evaluate(() => window.__audioDriver.speakUtterance(520));
+    await expect(page.locator('#converse-live-interrupt-btn')).toBeVisible();
+
+    // Barge in / steer mid-reply with explicit self-correction cue ('Actually, I mean...')
+    await page.evaluate(() => window.__audioDriver.speakUtterance(650, 0, 0, 0.55));
+    await expect.poll(() => chatPayloads.length).toBe(2);
+
+    const turn2 = chatPayloads[1];
+    expect(turn2.voiceMode).toBe(true);
+    expect(turn2.minimalThinking).not.toBe(true);
+    expect(turn2.message).toMatch(/actually/i);
+    expect(turn2.message).toMatch(/I mean/i);
+
+    const serializedContext = JSON.stringify({ context: turn2.context || [], structured: turn2.structuredMessages || [] });
+    expect(serializedContext).toMatch(/React hooks manage local component state/);
+    expect(serializedContext).toMatch(/Interrupted by user mid-reply/);
+
+    await expect.poll(() => page.evaluate(() => {
+        const s = window.JarvisSpeechInput?.getState?.();
+        return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
+    })).toBe(true);
+});

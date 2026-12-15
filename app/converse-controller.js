@@ -42,6 +42,30 @@ export function createConverseController(options = {}) {
     let lastErrorMessage = '';
     let monitoringInterruption = false;
     let capturingInterruption = false;
+    let ttsActive = false;
+    let monitoringInterruptible = false;
+    let pendingFragment = '';
+    let pendingFragmentTimer = null;
+    const continuationGraceMs = Math.max(0, Math.min(1800, Number(options.continuationGraceMs ?? 950)));
+    const evaluateCompleteness = typeof options.evaluateTurnCompleteness === 'function' ? options.evaluateTurnCompleteness : null;
+
+    function clearPendingFragment() {
+        if (pendingFragmentTimer) {
+            clearTimeout(pendingFragmentTimer);
+            pendingFragmentTimer = null;
+        }
+        pendingFragment = '';
+    }
+
+    function shouldHoldHumanPause(text = '') {
+        const trimmed = String(text || '').trim();
+        if (!trimmed || /[.?!]\s*$/.test(trimmed)) return false;
+        const words = trimmed.split(/\s+/).filter(Boolean);
+        const endsWithIncompleteConnector = words.length >= 2 && /\b(?:and|or|but|so|because|since|while|though|although|if|when|where|which|who|whom|whose|that|about|for|from|with|into|onto|to|of|in|on|at|between|versus|vs|like|actually|mean)\s*[,\u2026]*$/i.test(trimmed);
+        const endsWithOpenLeadIn = /[,\u2026]\s*$/.test(trimmed) || /^(?:wait|sorry|actually|no)[,\s]+(?:i\s+mean|actually|wait)$/i.test(trimmed);
+        if (!endsWithIncompleteConnector && !endsWithOpenLeadIn) return false;
+        return evaluateCompleteness ? evaluateCompleteness(trimmed)?.isComplete !== true : true;
+    }
 
     const postTtsEchoSuppressionMs = Number(
         options.vad?.postTtsEchoSuppressionMs ?? CONVERSE_VAD_DEFAULTS.postTtsEchoSuppressionMs
@@ -62,7 +86,13 @@ export function createConverseController(options = {}) {
         },
         onSpeechStart: info => {
             if (!converseEnabled || muted || recovering) return;
+            if (pendingFragmentTimer) {
+                clearTimeout(pendingFragmentTimer);
+                pendingFragmentTimer = null;
+            }
             if (monitoringInterruption && !sttTranscribing) {
+                ttsActive = false;
+                monitoringInterruptible = false;
                 capturingInterruption = true;
                 monitoringInterruption = false;
                 // Change detection mode without dropping the pre-buffer or current utterance.
@@ -245,6 +275,8 @@ export function createConverseController(options = {}) {
             return false;
         }
         monitoringInterruption = false;
+        monitoringInterruptible = false;
+        ttsActive = false;
         audioSession.setGate(true, { echoSuppressionMs, preserveSpeech: true });
         if (lastSpeechEndedAt > 0) {
             lastResumptionLatencyMs = Math.max(0, Math.round(performance.now() - lastSpeechEndedAt));
@@ -416,8 +448,39 @@ export function createConverseController(options = {}) {
                 return;
             }
 
+            const submitFinalTranscript = async finalText => {
+                lastErrorMessage = '';
+                transitionMachine('SUBMITTING', {
+                    turnId: `converse_${mySession}_${myTurn}`,
+                    metadata: { mode: 'converse', sttLatencyMs: result.latencyMs }
+                });
+                emitState();
+
+                await callbacks.onFinal(finalText, {
+                    sessionId: mySession,
+                    turnToken: myTurn,
+                    source: 'converse',
+                    autoSubmit: true,
+                    converseEnabled: true,
+                    settled: true,
+                    sttLatencyMs: result.latencyMs
+                });
+                if (converseEnabled && mySession === localSessionSeq && myTurn === localTurnSeq
+                    && !muted && !recovering && !sttTranscribing && !isAssistantBusyOrSpeaking()
+                    && !audioSession.isGateOpen()) {
+                    resumeListening({ afterSpeech: false, reason: 'post_turn_ensure' });
+                }
+            };
+
+            const hadPendingFragment = Boolean(pendingFragment);
             const cleaned = cleanTranscript(result.text);
             if (!cleaned || !hasSpeechContent(cleaned)) {
+                if (hadPendingFragment) {
+                    const flushed = pendingFragment;
+                    clearPendingFragment();
+                    await submitFinalTranscript(flushed);
+                    return;
+                }
                 if (converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                     transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'empty_transcript' } });
                     openListeningGate();
@@ -427,27 +490,26 @@ export function createConverseController(options = {}) {
                 return;
             }
 
-            lastErrorMessage = '';
-            transitionMachine('SUBMITTING', {
-                turnId: `converse_${mySession}_${myTurn}`,
-                metadata: { mode: 'converse', sttLatencyMs: result.latencyMs }
-            });
-            emitState();
+            const combined = hadPendingFragment ? `${pendingFragment} ${cleaned}`.replace(/\s+/g, ' ').trim() : cleaned;
+            clearPendingFragment();
 
-            await callbacks.onFinal(cleaned, {
-                sessionId: mySession,
-                turnToken: myTurn,
-                source: 'converse',
-                autoSubmit: true,
-                converseEnabled: true,
-                settled: true,
-                sttLatencyMs: result.latencyMs
-            });
-            if (converseEnabled && mySession === localSessionSeq && myTurn === localTurnSeq
-                && !muted && !recovering && !sttTranscribing && !isAssistantBusyOrSpeaking()
-                && !audioSession.isGateOpen()) {
-                resumeListening({ afterSpeech: false, reason: 'post_turn_ensure' });
+            if (!hadPendingFragment && continuationGraceMs > 0 && shouldHoldHumanPause(combined)
+                && converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
+                pendingFragment = combined;
+                lastErrorMessage = '';
+                transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'awaiting_continuation' } });
+                openListeningGate();
+                pendingFragmentTimer = setTimeout(() => {
+                    const toFlush = pendingFragment;
+                    pendingFragmentTimer = null;
+                    pendingFragment = '';
+                    if (!toFlush || !converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || muted || recovering || sttTranscribing) return;
+                    void submitFinalTranscript(toFlush);
+                }, continuationGraceMs);
+                return;
             }
+
+            await submitFinalTranscript(combined);
         } catch (err) {
             if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq) return;
             sttTranscribing = false;
@@ -550,16 +612,20 @@ export function createConverseController(options = {}) {
 
     function pauseForSpeech() {
         if (!converseEnabled) return;
+        ttsActive = true;
+        clearPendingFragment();
         lastSpeechEndedAt = performance.now();
-        monitorForInterruption();
+        monitorForInterruption({ interruptible: true });
         emitState();
     }
 
-    function monitorForInterruption() {
+    function monitorForInterruption({ interruptible = ttsActive } = {}) {
         if (!converseEnabled || muted || recovering || sttTranscribing || capturingInterruption) return;
-        if (monitoringInterruption && audioSession.isGateOpen()) return;
+        const nextInterruptible = Boolean(interruptible);
+        if (monitoringInterruption && monitoringInterruptible === nextInterruptible && audioSession.isGateOpen()) return;
         monitoringInterruption = true;
-        audioSession.setGate(true, { interruptible: true, echoSuppressionMs: postTtsEchoSuppressionMs });
+        monitoringInterruptible = nextInterruptible;
+        audioSession.setGate(true, { interruptible: nextInterruptible, echoSuppressionMs: nextInterruptible ? postTtsEchoSuppressionMs : 0 });
     }
 
     function resumeListening(opts = {}) {
@@ -612,10 +678,12 @@ export function createConverseController(options = {}) {
         if (!converseEnabled) return;
         if (capturingInterruption) { emitState(); return; }
         if (flag) {
-            monitorForInterruption();
+            monitorForInterruption({ interruptible: ttsActive });
             emitState();
             return;
         }
+        ttsActive = false;
+        monitoringInterruptible = false;
         // Only unlock listening if neither STT nor assistant response nor TTS is active
         if (!muted && !recovering && !sttTranscribing && !isAssistantBusyOrSpeaking()) {
             resumeListening({ reason: 'processing_cleared', afterSpeech: lastSpeechEndedAt > 0 });
@@ -631,6 +699,9 @@ export function createConverseController(options = {}) {
             || stopOpts.releaseStream
         );
 
+        clearPendingFragment();
+        ttsActive = false;
+        monitoringInterruptible = false;
         if (!shouldDisable && stopOpts.mute && converseEnabled) {
             muted = true;
             monitoringInterruption = false;

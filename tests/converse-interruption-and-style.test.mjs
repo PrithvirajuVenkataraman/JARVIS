@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { createConverseController } from '../app/converse-controller.js';
+import { cleanSpeechFillers, evaluateTurnCompleteness } from '../app/speech-input.js';
 import { CONVERSE_VAD_DEFAULTS, createMediaRecorderFallback } from '../app/converse-audio-pipeline.js';
 import { createInteractionStateMachine } from '../app/interaction-state.js';
 import { normalizeReplyText } from '../app/reply-style.js';
@@ -413,4 +414,117 @@ test('Converse controller auto-heals listening gate on LISTENING state transitio
     assert.equal(gateOpen, true, 'Transitioning to LISTENING must auto-open closed listening gate');
     assert.equal(lastOpts?.interruptible, undefined, 'Transitioning to LISTENING must clear interruptible mode');
     controller.stop({ disableConverse: true, cancelled: true });
+});
+
+
+test('cleanSpeechFillers preserves self-correction and steering cues when preserveSteering is enabled', () => {
+    assert.equal(cleanSpeechFillers('basically this is literally awesome actually'), 'This is awesome');
+    assert.equal(
+        cleanSpeechFillers('uh no, i mean, actually compare React with Svelte', { preserveSteering: true }),
+        'No, i mean, actually compare React with Svelte'.replace('i mean', 'I mean')
+    );
+    assert.equal(
+        cleanSpeechFillers('um yeah wait actually use Python instead', { preserveSteering: true }),
+        'Yeah wait actually use Python instead'
+    );
+});
+
+test('Converse controller uses quiet 1x threshold during THINKING, 2.8x during SPEAKING, and joins human pause fragments', async () => {
+    const machine = createInteractionStateMachine();
+    let gateOptsHistory = [];
+    let node;
+    class Context {
+        constructor() { this.state = 'running'; this.sampleRate = 16000; this.destination = {}; this.audioWorklet = { addModule: async () => {} }; }
+        addEventListener() {} removeEventListener() {} resume() { return Promise.resolve(); } close() {}
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createAnalyser() { return { fftSize: 1024, connect() {}, disconnect() {} }; }
+        createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+    }
+    class Node {
+        constructor() { node = this; this.port = { postMessage: msg => { if (msg?.type === 'gate') gateOptsHistory.push(msg); } }; }
+        connect() {} disconnect() {}
+    }
+    const sttTexts = ['Compare React and', 'Vue'];
+    const submissions = [];
+    const controller = createConverseController({
+        stateMachine: machine,
+        AudioContext: Context,
+        AudioWorkletNode: Node,
+        frameStallMs: 0,
+        maxSttRetries: 0,
+        evaluateTurnCompleteness,
+        continuationGraceMs: 200,
+        acquireMicrophone: async () => {
+            const track = { readyState: 'live', addEventListener() {}, removeEventListener() {}, stop() {} };
+            return { active: true, getAudioTracks: () => [track], getTracks: () => [track] };
+        },
+        onInterrupt() {},
+        fetch: async () => Response.json({ success: true, text: sttTexts.shift() || 'Done' }),
+        onFinal: text => { submissions.push(text); machine.transition('LISTENING'); }
+    });
+    try {
+        await controller.start({ converse: true });
+        // During silent THINKING phase before TTS starts, interruptible must stay false for effortless quiet steering
+        machine.transition('SUBMITTING');
+        machine.transition('THINKING');
+        controller.setProcessing(true);
+        assert.equal(gateOptsHistory.at(-1)?.interruptible, false);
+        // Once TTS starts (pauseForSpeech), interruptible upgrades to true (2.8x echo floor)
+        controller.pauseForSpeech();
+        assert.equal(gateOptsHistory.at(-1)?.interruptible, true);
+        controller.setProcessing(false);
+        machine.transition('LISTENING');
+        controller.resumeListening({ afterSpeech: true, ignoreProcessing: true });
+
+        // Fragment 1 ('Compare React and') pauses briefly -> waits without submitting yet
+        const segPayload = { type: 'speech-segment', pcm16: new Int16Array(16000).fill(2000), sampleRate: 16000, durationMs: 900, voicedMs: 500, peak: 0.2, meanRms: 0.06 };
+        node.port.onmessage({ data: segPayload });
+        await wait(30);
+        assert.equal(submissions.length, 0, 'Incomplete connector fragment must wait briefly for user continuation');
+        // User continues ('Vue') -> cancels grace timer and merges into single coherent prompt
+        node.port.onmessage({ data: { type: 'speech-start' } });
+        node.port.onmessage({ data: segPayload });
+        await wait(30);
+        assert.deepEqual(submissions, ['Compare React and Vue']);
+    } finally {
+        controller.stop({ disableConverse: true, cancelled: true });
+        machine.endSession();
+    }
+});
+
+test('Voice Converse streaming uses flagship standard LLM capability (not tiny 20b) for substantive questions', async t => {
+    t.mock.method(console, 'info', () => {});
+    const saved = { ...process.env };
+    process.env.GROQ_API_KEY = 'converse-parity-fixture';
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GOOGLE_API_KEY;
+    t.after(() => {
+        for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+        Object.assign(process.env, saved);
+        chatApi.resetModelAvailabilityCache();
+        resetTokenBudgetState();
+    });
+    chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+    const seenBodies = [];
+    t.mock.method(globalThis, 'fetch', async (_url, init) => {
+        seenBodies.push(JSON.parse(init.body));
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Self-attention weighs relationships between every pair of tokens in parallel.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, {
+            headers: { 'content-type': 'text/event-stream' }
+        });
+    });
+    const req = Object.assign(new EventEmitter(), {
+        method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.145' },
+        body: { message: 'Compare transformer self-attention versus recurrent neural networks and explain their key architectural tradeoffs.', stream: true, voiceMode: true, webMode: 'off', useLlmRouter: false, preferences: { selectedModel: 'auto' } }
+    });
+    const res = Object.assign(new EventEmitter(), {
+        chunks: [], statusCode: 200, setHeader() {}, status(c) { this.statusCode = c; return this; },
+        write(c) { this.chunks.push(c); }, end() { this.writableEnded = true; }
+    });
+    await chatHandler(req, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(seenBodies.length, 1);
+    assert.equal(seenBodies[0].model, 'openai/gpt-oss-120b', 'Substantive spoken questions must not downgrade to 20b');
+    const sysPrompt = String(seenBodies[0].messages?.[0]?.content || '');
+    assert.match(sysPrompt, /VOICE CONVERSE MODE:/);
+    assert.doesNotMatch(sysPrompt, /2-4 crisp sentences/);
 });
