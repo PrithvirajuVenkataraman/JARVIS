@@ -1096,7 +1096,7 @@ export function installSpeechInputUI(options = {}) {
             if (!state.converseEnabled || (!globalThis.isConverseSpeechActive?.() && !globalThis.JarvisInteractionState?.isBusy?.())) {
                 controller.setProcessing(false);
             }
-        } else if (state.listening || state.converseEnabled) {
+        } else if ((state.listening || state.converseEnabled) && (globalThis.JarvisInteractionState?.isProcessing?.() || Number(event.detail?.depth || 0) > 0)) {
             controller.setProcessing(true);
         }
     });

@@ -166,6 +166,14 @@ export function createConverseController(options = {}) {
                 && !recovering) {
                 abortPendingStt('watchdog_timeout');
                 resumeListening({ afterSpeech: false, reason: 'watchdog_recovery' });
+            } else if (nextState === 'LISTENING'
+                && converseEnabled
+                && !muted
+                && !recovering
+                && !sttTranscribing
+                && !isSpeechActive()
+                && (!audioSession.isGateOpen() || monitoringInterruption)) {
+                openListeningGate({ echoSuppressionMs: snapshot?.metadata?.reason === 'speech_finished' ? postTtsEchoSuppressionMs : 0 });
             }
         });
     }

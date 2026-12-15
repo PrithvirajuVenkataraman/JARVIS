@@ -377,3 +377,40 @@ test('Converse Turn 2 stays responsive to normal speech after speaker bleed duri
     assert.equal(segments.length, 1, 'Turn 2 normal human voice must trigger VAD cleanly without poisoned noise floor');
     assert.ok(segments[0].voicedMs >= 260);
 });
+
+
+test('Converse controller auto-heals listening gate on LISTENING state transitions across unlimited turns', async () => {
+    const machine = createInteractionStateMachine();
+    let gateOpen = false;
+    let lastOpts = null;
+    const mockAudioSession = {
+        activateFromGesture: async () => ({ ok: true, mode: 'worklet', audioContextState: 'running', streamId: 's1' }),
+        resumeFromGesture: async () => true,
+        verifyAndRepairHealth: async () => true,
+        setGate: (open, opts = {}) => { gateOpen = Boolean(open); lastOpts = opts; },
+        isGateOpen: () => gateOpen,
+        isActive: () => true,
+        getHealthSnapshot: () => ({ pipelineMode: 'worklet' }),
+        updateVadConfig: () => {},
+        teardown: () => { gateOpen = false; }
+    };
+    const controller = createConverseController({
+        stateMachine: machine,
+        audioSession: mockAudioSession,
+        AudioContext: function () {},
+        acquireMicrophone: async () => ({ getAudioTracks: () => [{ readyState: 'live' }] }),
+        fetch: async () => Response.json({ success: true, text: 'hello' })
+    });
+    await controller.start({ converse: true });
+    assert.equal(gateOpen, true);
+
+    // Simulate interruption/closed gate left behind before transition back to LISTENING
+    controller.pauseForSpeech();
+    assert.equal(lastOpts?.interruptible, true);
+    gateOpen = false;
+    machine.transition('SPEAKING');
+    machine.transition('LISTENING', { metadata: { reason: 'speech_finished' } });
+    assert.equal(gateOpen, true, 'Transitioning to LISTENING must auto-open closed listening gate');
+    assert.equal(lastOpts?.interruptible, undefined, 'Transitioning to LISTENING must clear interruptible mode');
+    controller.stop({ disableConverse: true, cancelled: true });
+});

@@ -11127,6 +11127,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         window.playVoiceCue = playVoiceCue;
 
         let cachedVoicesList = [];
+        let converseRemoteVoiceBroken = false;
         function refreshAvailableVoices() {
             if (!('speechSynthesis' in window)) return [];
             try {
@@ -11256,7 +11257,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const preferredUri = getVoicePreferences().voiceURI;
             if (preferredUri) {
                 const chosen = voices.find(v => String(v.voiceURI || v.name || '') === preferredUri);
-                if (chosen) return chosen;
+                if (chosen && (!converseRemoteVoiceBroken || chosen.localService !== false)) return chosen;
             }
 
             const normalized = String(lang || 'en-US').toLowerCase().replace('_', '-');
@@ -11267,11 +11268,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 return vl === normalized || vl.startsWith(prefix);
             });
 
-            const candidates = langVoices.length > 0 ? langVoices : voices;
+            const allCandidates = langVoices.length > 0 ? langVoices : voices;
+            const localCandidates = allCandidates.filter(v => v.localService === true);
+            // Local OS voices start instantaneously and never hit Chrome/Edge remote TTS turn-2+ stalls.
+            const candidates = localCandidates.length > 0 ? localCandidates : allCandidates;
 
-            const naturalVoice = candidates.find(v => /\b(?:natural|online\s*\(natural\))\b/i.test(v.name)) ||
-                                 candidates.find(v => /\b(?:google|enhanced|premium|siri)\b/i.test(v.name)) ||
-                                 candidates.find(v => /\b(?:jenny|guy|aria|christopher|samantha|alex|ava|karen)\b/i.test(v.name)) ||
+            const naturalVoice = candidates.find(v => /\b(?:natural|neural|enhanced|premium|siri)\b/i.test(v.name)) ||
+                                 candidates.find(v => /\b(?:jenny|guy|aria|christopher|samantha|alex|ava|karen|daniel|david|zira|mark)\b/i.test(v.name)) ||
                                  candidates.find(v => v.lang && v.lang.toLowerCase().replace('_', '-') === normalized) ||
                                  candidates.find(v => v.default) ||
                                  candidates[0] || null;
@@ -11589,6 +11592,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         function startStreamingConverseSpeech(turnId) {
+            try { document.getElementById('converse-speech-unlock')?.remove?.(); } catch (_) {}
             stopConverseSpeech('new_stream');
             const turn = getConversationTurn(turnId);
             const telemetry = turn?.telemetry || globalThis.JarvisConverseState?.createTurnTelemetry?.(turnId) || null;
@@ -11814,6 +11818,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (startWatchdog) clearTimeout(startWatchdog);
                 activeConverseUtterances.delete(utterance);
                 if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
+                if (utterance.voice && utterance.voice.localService === false) converseRemoteVoiceBroken = true;
                 cancelWedgedSpeech();
                 streamingConverseSpeech.isPlaying = false;
                 if (!utteranceStarted) {
@@ -11839,6 +11844,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 clearTimeout(segmentWatchdog);
                 activeConverseUtterances.delete(utterance);
                 if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
+                if (utterance.voice && utterance.voice.localService === false) converseRemoteVoiceBroken = true;
                 cancelWedgedSpeech();
                 streamingConverseSpeech.isPlaying = false;
                 streamingConverseSpeech.startTimeoutCount = (streamingConverseSpeech.startTimeoutCount || 0) + 1;
@@ -11855,6 +11861,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             utterance.onstart = () => {
                 if (staleSegment()) return;
                 utteranceStarted = true;
+                window.JarvisInteractionState?.touch?.();
                 if (streamingConverseSpeech) streamingConverseSpeech.startTimeoutCount = 0;
                 if (startWatchdog) clearTimeout(startWatchdog);
                 utterance.__jarvisOnStartTelemetry?.();
@@ -11867,6 +11874,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 clearTimeout(segmentWatchdog);
                 activeConverseUtterances.delete(utterance);
                 if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
+                window.JarvisInteractionState?.touch?.();
                 streamingConverseSpeech.spokenSegments.push(nextSegment);
                 streamingConverseSpeech.isPlaying = false;
                 processStreamingSpeechQueue();
@@ -12052,6 +12060,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
                 utterance.onstart = () => {
                     segStarted = true;
+                    window.JarvisInteractionState?.touch?.();
                     if (segStartWatchdog) clearTimeout(segStartWatchdog);
                     utterance.__jarvisOnStartTelemetry?.();
                 };
@@ -12063,6 +12072,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     clearTimeout(segWatchdog);
                     activeConverseUtterances.delete(utterance);
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
+                    window.JarvisInteractionState?.touch?.();
                     speakNextSegment();
                 };
                 utterance.onerror = event => {

@@ -187,11 +187,20 @@ export function createConverseAudioSession(options = {}) {
                 if (!active || mediaStream !== stream) return;
                 void handleHealthIssue('track_ended');
             };
+            let muteCheckTimer = null;
             const onMute = () => {
                 if (!active || mediaStream !== stream) return;
                 if (track.readyState === 'ended') {
                     void handleHealthIssue('track_ended');
+                    return;
                 }
+                if (muteCheckTimer) clearTimeout(muteCheckTimer);
+                muteCheckTimer = setTimeout(() => {
+                    muteCheckTimer = null;
+                    if (active && mediaStream === stream && gateOpen && !interruptible && track.muted === true) {
+                        void handleHealthIssue('track_muted');
+                    }
+                }, 700);
             };
             const onUnmute = () => {
                 if (!active || mediaStream !== stream) return;
@@ -204,6 +213,7 @@ export function createConverseAudioSession(options = {}) {
             track.addEventListener?.('mute', onMute);
             track.addEventListener?.('unmute', onUnmute);
             trackCleanupFns.push(() => {
+                if (muteCheckTimer) { clearTimeout(muteCheckTimer); muteCheckTimer = null; }
                 track.removeEventListener?.('ended', onEnded);
                 track.removeEventListener?.('mute', onMute);
                 track.removeEventListener?.('unmute', onUnmute);
@@ -484,8 +494,13 @@ export function createConverseAudioSession(options = {}) {
                     return false;
                 }
 
-                const tracks = mediaStream?.getAudioTracks?.() || [];
-                const hasLiveTrack = Boolean(mediaStream?.active && tracks.some(t => t.readyState === 'live'));
+                let tracks = mediaStream?.getAudioTracks?.() || [];
+                if (mediaStream?.active && tracks.length > 0 && tracks.every(t => t.readyState === 'live' && t.muted === true) && gateOpen && !interruptible) {
+                    await new Promise(resolve => setTimeout(resolve, 250));
+                    if (!active || tokenAtStart !== sessionToken) return false;
+                    tracks = mediaStream?.getAudioTracks?.() || [];
+                }
+                const hasLiveTrack = Boolean(mediaStream?.active && tracks.some(t => t.readyState === 'live' && t.muted !== true));
 
                 if (!hasLiveTrack) {
                     if (!fromGesture && !fromVisibility && recoveryAttempts >= 2) {
