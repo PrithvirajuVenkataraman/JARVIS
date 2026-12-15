@@ -416,6 +416,7 @@ export function createMediaRecorderFallback(options = {}) {
     let rolloverTimer = null;
     let gateOpen = false;
     let interruptible = false;
+    let bargeIn = false;
     let onsetVoicedMs = 0;
     let echoSuppressUntil = 0;
     let speaking = false;
@@ -553,14 +554,14 @@ export function createMediaRecorderFallback(options = {}) {
 
         if (!gateOpen || now < echoSuppressUntil) return;
 
-        const thresholdScale = interruptible ? 2.8 : 1;
+        const thresholdScale = interruptible ? 2.8 : (bargeIn ? 1.65 : 1);
         const onsetThresh = Math.max(liveCfg.onsetThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierOnset + 0.0025) * thresholdScale;
         const contThresh = Math.max(liveCfg.continueThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierContinue + 0.0015) * thresholdScale;
 
         if (!speaking) {
             if (rms >= onsetThresh) {
                 onsetVoicedMs += dt;
-                if (interruptible && onsetVoicedMs < liveCfg.interruptSpeechMs) return;
+                if ((interruptible || bargeIn) && onsetVoicedMs < liveCfg.interruptSpeechMs) return;
                 speaking = true;
                 speechStartedAt = now - onsetVoicedMs;
                 lastVoicedAt = now;
@@ -599,12 +600,13 @@ export function createMediaRecorderFallback(options = {}) {
         }
     }
 
-    function setGate(open, { echoSuppressionMs = 0, interruptible: monitor = false } = {}) {
+    function setGate(open, { echoSuppressionMs = 0, interruptible: monitor = false, bargeIn: monitorBargeIn = false } = {}) {
         const nextOpen = Boolean(open);
         const wasInterruptible = interruptible;
         if (gateOpen === nextOpen && !nextOpen) return;
         gateOpen = nextOpen;
         interruptible = Boolean(monitor);
+        bargeIn = nextOpen && (monitorBargeIn === true || monitorBargeIn === 'thinking');
         if (!wasInterruptible && interruptible) {
             preInterruptNoiseFloor = noiseFloorRms;
         } else if (wasInterruptible && !interruptible) {

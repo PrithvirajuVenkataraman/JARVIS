@@ -528,3 +528,48 @@ test('Voice Converse streaming uses flagship standard LLM capability (not tiny 2
     assert.match(sysPrompt, /VOICE CONVERSE MODE:/);
     assert.doesNotMatch(sysPrompt, /2-4 crisp sentences/);
 });
+
+test('Thinking-phase bargeIn rejects brief ambient noise bursts while keeping sustained interruption responsive, and TTS retries default voice on error', () => {
+    const processor = workletHarness();
+    processor.port.onmessage({ data: { type: 'gate', open: true, interruptible: false, bargeIn: 'thinking' } });
+    // Brief 60ms burst during THINKING must NOT false-trigger interruption
+    feedFrames(processor, 60, 0.08);
+    feedFrames(processor, 200, 0.001);
+    assert.equal(processor.sent.filter(m => m.type === 'speech-start').length, 0, 'Brief burst during THINKING must not interrupt');
+    // Sustained 220ms spoken steer during THINKING triggers cleanly
+    feedFrames(processor, 220, 0.08);
+    assert.equal(processor.sent.filter(m => m.type === 'speech-start').length, 1, 'Real speech during THINKING must steer cleanly');
+
+    // TTS fallback retry with default OS voice (voice = null) when custom voice errors
+    const spokenVoices = [];
+    const ctx = loadFunctions({
+        console, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 2, clearInterval() {},
+        converseRemoteVoiceBroken: false,
+        streamingConverseSpeech: { active: true, turnId: 't_voice', queue: ['Hello there.'], spokenSegments: [], enqueuedSegments: [] },
+        activeConverseUtterances: new Set(), activeConverseSpeechUtterance: null,
+        window: {
+            SpeechSynthesisUtterance: function () {},
+            speechSynthesis: {
+                speak: u => {
+                    spokenVoices.push(u.voice);
+                    if (u.voice) setTimeout(() => u.onerror?.({ error: 'synthesis-failed' }), 0);
+                    else { u.onstart?.(); u.onend?.(); }
+                }
+            },
+            JarvisSpeechInput: { pauseForSpeech() {}, resumeListening() {} },
+            JarvisInteractionState: { transition() {}, touch() {} }
+        },
+        setConverseUiState() {}, toggleSendButton() {},
+        createConverseUtterance: text => ({ text, voice: { name: 'Flaky Voice', localService: false } }),
+        logLatencyTrace() {}, showConverseSpeechUnlockPrompt() {}, unlockConverseSpeechFromGesture: () => true
+    }, ['processStreamingSpeechQueue']);
+    // Trigger sync via inline override of setTimeout so onerror fires deterministically
+    ctx.window.speechSynthesis.speak = u => {
+        spokenVoices.push(u.voice ? u.voice.name : null);
+        if (u.voice) u.onerror?.({ error: 'synthesis-failed' });
+        else { u.onstart?.(); u.onend?.(); }
+    };
+    ctx.processStreamingSpeechQueue();
+    assert.deepEqual(spokenVoices, ['Flaky Voice', null]);
+    assert.equal(ctx.converseRemoteVoiceBroken, true);
+});

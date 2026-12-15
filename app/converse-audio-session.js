@@ -53,6 +53,7 @@ export function createConverseAudioSession(options = {}) {
     let pipelineMode = 'none'; // 'worklet' | 'mediarecorder' | 'none'
     let gateOpen = false;
     let interruptible = false;
+    let bargeIn = false;
     let previousAudioSessionType = null;
     let audioSessionConfigured = false;
 
@@ -640,6 +641,7 @@ export function createConverseAudioSession(options = {}) {
     function setGate(open, opts = {}) {
         gateOpen = Boolean(open);
         interruptible = gateOpen && opts.interruptible === true;
+        bargeIn = gateOpen && (opts.bargeIn === true || opts.bargeIn === 'thinking');
         if (gateOpen) lastTelemetryAt = Date.now();
         const suppressMs = Number(opts.echoSuppressionMs ?? 0);
         if (pipelineMode === 'worklet' && workletNode) {
@@ -649,11 +651,12 @@ export function createConverseAudioSession(options = {}) {
                     open: gateOpen,
                     echoSuppressionMs: suppressMs,
                     interruptible,
+                    bargeIn,
                     preserveSpeech: opts.preserveSpeech === true
                 });
             } catch { /* ignored */ }
         } else if (pipelineMode === 'mediarecorder' && recorderFallback) {
-            recorderFallback.setGate(gateOpen, { echoSuppressionMs: suppressMs, interruptible });
+            recorderFallback.setGate(gateOpen, { echoSuppressionMs: suppressMs, interruptible, bargeIn });
         }
     }
 

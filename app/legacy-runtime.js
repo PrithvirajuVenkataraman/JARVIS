@@ -4496,7 +4496,7 @@ async function streamChatCompletion(payload, options = {}) {
             const id = ensureStreamMessage();
 
             if (isConverseStream) {
-                finishStreamingConverseSpeech(doneResponse || '', activeTurnId);
+                finishStreamingConverseSpeech(doneResponse || accumulated || '', activeTurnId);
             }
             hideThinkingIndicator(true);
             const finalSources = Array.isArray(donePayload.sources) && donePayload.sources.length > 0
@@ -11336,7 +11336,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             utterance.lang = lang;
             const voice = getBestVoiceForLanguage(lang);
             if (voice) {
-                utterance.voice = voice;
+                try { utterance.voice = voice; } catch (_) {}
             }
             const question = /\?$/.test(text);
             const emphasis = /!$/.test(text) || /\b(important|key|remember|careful|exactly)\b/i.test(text);
@@ -11837,6 +11837,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             setConverseUiState('speaking', 'streaming_segment');
 
             const utterance = createConverseUtterance(nextSegment, streamingConverseSpeech.spokenSegments.length, 10, streamingConverseSpeech.telemetry);
+            if (streamingConverseSpeech.__forceDefaultVoice) {
+                utterance.voice = null;
+            }
             activeConverseSpeechUtterance = utterance;
             activeConverseUtterances.add(utterance);
 
@@ -11894,6 +11897,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (utterance.voice && utterance.voice.localService === false) converseRemoteVoiceBroken = true;
                 cancelWedgedSpeech();
                 streamingConverseSpeech.isPlaying = false;
+                if (utterance.voice && !streamingConverseSpeech.__forceDefaultVoice) {
+                    streamingConverseSpeech.__forceDefaultVoice = true;
+                    streamingConverseSpeech.queue.unshift(nextSegment);
+                    processStreamingSpeechQueue();
+                    return;
+                }
                 streamingConverseSpeech.startTimeoutCount = (streamingConverseSpeech.startTimeoutCount || 0) + 1;
                 if (streamingConverseSpeech.completed || streamingConverseSpeech.startTimeoutCount >= 2) {
                     streamingConverseSpeech.queue = [];
@@ -11903,7 +11912,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
                 processStreamingSpeechQueue();
             };
-            startWatchdog = setTimeout(handleStartTimeout, 2500);
+            startWatchdog = setTimeout(handleStartTimeout, streamingConverseSpeech.__forceDefaultVoice ? 1500 : 1600);
 
             utterance.onstart = () => {
                 if (staleSegment()) return;
@@ -11935,6 +11944,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 activeConverseUtterances.delete(utterance);
                 if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                 streamingConverseSpeech.isPlaying = false;
+                if (utterance.voice && !streamingConverseSpeech.__forceDefaultVoice && streamingConverseSpeech.active) {
+                    if (utterance.voice.localService === false) converseRemoteVoiceBroken = true;
+                    streamingConverseSpeech.__forceDefaultVoice = true;
+                    streamingConverseSpeech.queue.unshift(nextSegment);
+                    processStreamingSpeechQueue();
+                    return;
+                }
                 if (streamingConverseSpeech.active) {
                     processStreamingSpeechQueue();
                 } else {
@@ -12003,8 +12019,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 showConverseSpeechUnlockPrompt();
                 return;
             }
-            if (streamingConverseSpeech && streamingConverseSpeech.active && (streamingConverseSpeech.isPlaying || streamingConverseSpeech.spokenSegments?.length > 0 || streamingConverseSpeech.queue?.length > 0)) {
-                return;
+            if (streamingConverseSpeech && streamingConverseSpeech.active) {
+                if (streamingConverseSpeech.isPlaying || streamingConverseSpeech.queue?.length > 0) return;
+                streamingConverseSpeech.active = false;
             }
             const spokenText = sanitizeTextForConverseSpeech(text);
             if (!spokenText) {
@@ -12059,6 +12076,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     return;
                 }
                 const utterance = createConverseUtterance(segments[speechRun.index], speechRun.index, speechRun.total, fallbackTurn?.telemetry);
+                if (speechRun.disableCustomVoice) utterance.voice = null;
                 speechRun.index += 1;
                 activeConverseSpeechUtterance = utterance;
                 activeConverseUtterances.add(utterance);
@@ -12102,11 +12120,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     activeConverseUtterances.delete(utterance);
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                     cancelFallbackWedgedSpeech();
+                    if (utterance.voice && !speechRun.disableCustomVoice) {
+                        if (utterance.voice.localService === false) converseRemoteVoiceBroken = true;
+                        speechRun.disableCustomVoice = true;
+                        speechRun.index = Math.max(0, speechRun.index - 1);
+                        speakNextSegment();
+                        return;
+                    }
                     logLatencyTrace('speech_blocked', { stage: 'onstart_timeout', segment: speechRun.index });
                     showConverseSpeechUnlockPrompt?.();
                     finishSpeechRun('speech_start_timeout');
                 };
-                segStartWatchdog = setTimeout(handleFallbackStartTimeout, 2500);
+                segStartWatchdog = setTimeout(handleFallbackStartTimeout, speechRun.disableCustomVoice ? 1500 : 1600);
 
                 utterance.onstart = () => {
                     segStarted = true;
@@ -12133,6 +12158,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     activeConverseUtterances.delete(utterance);
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                     if (speechRun.cancelled) return;
+                    if (utterance.voice && !speechRun.disableCustomVoice) {
+                        if (utterance.voice.localService === false) converseRemoteVoiceBroken = true;
+                        speechRun.disableCustomVoice = true;
+                        speechRun.index = Math.max(0, speechRun.index - 1);
+                        speakNextSegment();
+                        return;
+                    }
                     logLatencyTrace('speech_blocked', { stage: 'synthesis', error: String(event?.error || 'unknown') });
                     finishSpeechRun(`speech_blocked:${String(event?.error || 'unknown')}`);
                     showConverseSpeechUnlockPrompt();
@@ -14358,12 +14390,12 @@ Answer the user directly and conversationally based on the quoted context.`;
                         const activeHistoryTurns = getActiveResearchContext(queryForRoute);
                         const reference = window.JarvisConversation?.resolveReference?.(queryForRoute);
                         if (await handlePendingChatClarification(queryForRoute, submission)) return;
-                        if (['ambiguous', 'missing'].includes(reference?.status)) {
+                        const hasExplicitSearchCue = typeof isExplicitWebSearchRequest === 'function' && isExplicitWebSearchRequest(queryForRoute);
+                        if (reference?.status === 'ambiguous' || (!effectiveWebForced && !hasExplicitSearchCue && reference?.status === 'missing')) {
                             await processCommand(queryForRoute);
                             sendTrace.routeEndedAt = performance.now();
                             return;
                         }
-                        const hasExplicitSearchCue = typeof isExplicitWebSearchRequest === 'function' && isExplicitWebSearchRequest(queryForRoute);
                         if ((effectiveWebForced || hasExplicitSearchCue) && isFactSearchEnabled(queryForRoute)) {
                             const execMode = classifyClientWebExecutionMode(queryForRoute, {
                                 isWebForced: effectiveWebForced,
@@ -21540,8 +21572,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     // Live web search follow-up questions section completely removed per user request
 
                     const converseActiveOnLive = Boolean(activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled);
-                    if (converseActiveOnLive && content && !isConverseSpeechActive() && typeof speakConverseReply === 'function') {
-                        speakConverseReply(content, getConversationTurn(controller.turnId));
+                    if (converseActiveOnLive && content && typeof speakConverseReply === 'function') {
+                        speakConverseReply(content, getConversationTurn(activeResponseRenderContext?.turnId || controller.turnId));
                     } else if (!isConverseSpeechActive()) {
                         window.JarvisInteractionState?.transition?.(converseActiveOnLive ? 'LISTENING' : 'IDLE');
                     }
@@ -22246,7 +22278,7 @@ function detectInputLanguageHint(text) {
                 });
                 return;
             }
-            if (['ambiguous', 'missing'].includes(contextResolution?.reference?.status)) {
+            if (contextResolution?.reference?.status === 'ambiguous' || (getTurnWebMode() !== 'force' && contextResolution?.reference?.status === 'missing')) {
                 const result = await askGeminiAI(text, { stream: true, minimalThinking: true, skipLiveSearch: true, contextReference: contextResolution.reference });
                 if (result?.aborted) return;
                 const answer = String(result?.response || result?.text || '').trim();

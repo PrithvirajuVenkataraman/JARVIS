@@ -21,8 +21,8 @@ const unique = values => [...new Set(values.map(clean).filter(Boolean))];
 const REFERENCE_START = /^(?:(?:and\s+)?(?:what|how)\s+about\s+)?(?:it|that|this|they|them|these|those|he|she|his|her|its|their)\b/i;
 const TEMPORAL_DEMONSTRATIVE = /^this\s+(?:year|month|week|morning|afternoon|evening|quarter|season|decade|century)\b/i;
 const hasResearchReference = q => (REFERENCE_START.test(q) && !TEMPORAL_DEMONSTRATIVE.test(q)) || /\b(?:this|that|it|them|these|those)[?.!]*$/i.test(q) || /\b(?:of|among|with|to|versus|vs\.?|compare|comparing)\s+(?:it|that|this|them|these|those)\b/i.test(q);
-const FOLLOWUP_OPENER = /^(?:tell me more|more\s+(?:details?|info(?:rmation)?|about|on\b)|elaborate|go deeper|expand\s+on|continue|what else|anything else|and\s+(?:when|who|where|why|how|what|any)|any\s+(?:other|more|upcoming|future|recent|latest|news|updates?))\b/i;
-const FOLLOWUP_ATTR_QUERY = /^(?:when|who|where|why|how|what|which|is|are|was|were|did|do|does|will|can|could|has|have|any)\b.*\b(?:upcoming|future|next|latest|recent|update|updates|status|plan|plans|planned|schedule|scheduled|launch|launched|release|released|cost|price|worth|award|awards|won|win|crew|cast|director|directed|founder|ceo|delayed|delay|reason|cause|sequel|season|episode|roster|lineup)\b/i;
+const FOLLOWUP_OPENER = /^(?:tell me more|more\s+(?:details?|info(?:rmation)?|about|on\b)|elaborate|go deeper|expand\s+on|continue|what else|anything else|same\s+(?:question|thing|query)\b|and\s+(?:when|who|where|why|how|what|any|for|about)|any\s+(?:other|more|upcoming|future|recent|latest|news|updates?|controvers(?:y|ies)))\b/i;
+const FOLLOWUP_ATTR_QUERY = /^(?:when|who|where|why|how|what|which|is|are|was|were|did|do|does|will|can|could|has|have|any|same)\b.*\b(?:upcoming|future|next|latest|recent|update|updates|status|plan|plans|planned|schedule|scheduled|launch|launched|release|released|cost|price|worth|net\s+worth|funding|funds|raised|investors?|valuation|revenue|ipo|acquired|acquisition|personal|life|family|wife|husband|spouse|partner|children|education|controvers(?:y|ies)|scandal|lawsuit|criticism|works|projects|books|albums|award|awards|won|win|crew|cast|director|directed|founder|ceo|delayed|delay|reason|cause|sequel|season|episode|roster|lineup|same)\b/i;
 
 function isFollowUpQuery(q = '') {
     if (!q) return false;
@@ -73,13 +73,16 @@ export function deterministicResearchPlan(query, context = []) {
     const q = normalizeQueryCompoundSplits(strippedQ) || strippedQ;
     const splitVariants = expandCompoundSplitVariants(strippedQ);
     const userTurns = [];
+    const assistantTurns = [];
     const conversationTurns = [];
     for (const t of context) {
         const role = t.role === 'assistant' || t.ai ? 'assistant' : 'user';
         const text = clean(t.content || t.text || t.user || t.ai);
         if (!text) continue;
         conversationTurns.push({ role, text });
-        if (role === 'user' && text.toLowerCase() !== q.toLowerCase()) {
+        if (role === 'assistant') {
+            assistantTurns.push(text);
+        } else if (role === 'user' && text.toLowerCase() !== q.toLowerCase()) {
             userTurns.push(text);
         }
     }
@@ -147,14 +150,31 @@ export function deterministicResearchPlan(query, context = []) {
     const contextual = (isOrdinal || Boolean(targetTurn) || isFollowUpQuery(q)) && userTurns.length > 0;
     const rootTopicTurn = [...userTurns].reverse().find(turn => !isFollowUpQuery(turn)) || userTurns[0] || '';
     const anchor = targetTurn || rootTopicTurn || userTurns.at(-1) || '';
-    const anchorEntities = protectedEntities(anchor).slice(0, 4).join(' ');
+    const extractProperEntities = (src = '') => unique(
+        (String(src || '').match(/\b[A-Z][a-zA-Z0-9.'’-]+(?:\s+[A-Z][a-zA-Z0-9.'’-]+){0,3}\b/g) || [])
+            .filter(name => !/^(?:The|This|That|These|Those|Who|What|When|Where|Why|How|Which|Here|There|Tell|Explain|Same|Compare|Any|Are|Is|Was|Were|Did|Does|Do|Can|Could|Would|Should)\b/i.test(name))
+    );
+    const lastAssistant = assistantTurns.at(-1) || '';
+    const assistantEntityList = unique([...extractProperEntities(lastAssistant).filter(n => /\s/.test(n)), ...protectedEntities(lastAssistant), ...extractProperEntities(lastAssistant)]);
+    const userEntityList = unique([...protectedEntities(anchor), ...extractProperEntities(anchor)]);
+    const prefersPersonAssistantEntity = /\b(?:he|him|his|she|her|hers|himself|herself)\b/i.test(q) && assistantEntityList.length > 0;
+    const mergedAnchorEntities = prefersPersonAssistantEntity
+        ? unique([...assistantEntityList.slice(0, 2), ...userEntityList.slice(0, 2)])
+        : unique([...userEntityList, ...(!userEntityList.length ? assistantEntityList : [])]);
+    const anchorEntities = mergedAnchorEntities.slice(0, 4).join(' ');
     const anchorFocus = anchorEntities || researchTerms(anchor).slice(0, 5).join(' ');
-    const substitutedFollowUp = contextual && anchorFocus && /\b(?:compare|comparison|versus|vs\.?|difference)\b/i.test(q) && /\b(?:it|that|this|them|these|those)\b/i.test(q)
+    const swapMatch = contextual ? q.match(/^(?:same\s+(?:question|thing|query)\s+(?:for|about|on)|(?:what|how)\s+about|and(?:\s+for|\s+about)?)\s+(?:for\s+|about\s+)?([A-Z0-9][\w\s.'&-]{1,50})[?!.]*$/i) : null;
+    const swapTarget = clean(swapMatch?.[1] || '');
+    const isEntitySwapFollowUp = Boolean(swapTarget && !hasResearchReference(swapTarget) && (protectedEntities(swapTarget).length > 0 || /^[A-Z]/.test(swapTarget)));
+    const predicateTail = isEntitySwapFollowUp ? researchTerms(anchor).filter(t => !anchorFocus.toLowerCase().includes(t.toLowerCase())).slice(0, 5).join(' ') : '';
+    const swappedFollowUp = isEntitySwapFollowUp ? clean(`${swapTarget} ${predicateTail}`.trim()) : '';
+    const substitutedFollowUp = swappedFollowUp || (contextual && anchorFocus && /\b(?:compare|comparison|versus|vs\.?|difference)\b/i.test(q) && /\b(?:it|that|this|them|these|those)\b/i.test(q)
         ? clean(q.replace(/\b(?:it|that|this|them|these|those)\b/gi, anchorFocus))
-        : '';
-    const resolved = substitutedFollowUp || (contextual && anchor ? `${anchor} — ${q}` : q);
+        : '');
+    const resolved = substitutedFollowUp || (contextual && anchor ? clean(`${anchor} - ${q}`) : q);
+    const cleanFollowUpTerms = clean(stripRhetoricalInterjections(q).replace(/^(?:what|how)\s+about\s+/i, '').replace(/\b(?:he|him|his|she|her|hers|they|them|their|theirs|it|its)\b/gi, ''));
     const focusedFollowUpQuery = substitutedFollowUp || (contextual && anchorFocus && !anchorFocus.split(/\s+/).every(t => q.toLowerCase().includes(t.toLowerCase()))
-        ? clean(`${anchorFocus} ${q}`)
+        ? clean(`${anchorFocus} ${cleanFollowUpTerms || q}`)
         : '');
     const compared = comparisonParts(resolved);
     const subQuestions = splitResearchQuestions(resolved);
@@ -585,7 +605,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 ambiguous: pre.strategy === 'clarify' && !context.length,
                 clarification: pre.clarification || plan.clarification
             };
-        } else if (isProductionRetrieval && (context.length > 0 || query.length >= 3) && timeLeft() > 6000) {
+        } else if (isProductionRetrieval && ((context.length > 0 && timeLeft() > 2200) || (query.length >= 3 && timeLeft() > 6000))) {
             if (!plan.ambiguous && !hasResearchReference(query) && !isFollowUpQuery(query)) {
                 earlyVisualQuery = plan.query || query;
                 earlyVisualPromise = resolveEntityVisuals(earlyVisualQuery, { signal: enrichmentSignal, timeoutMs: 4500 }).catch(() => null);
@@ -595,8 +615,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 customGroqKey: options.customGroqKey,
                 customGeminiKey: options.customGeminiKey,
                 selectedModel: options.selectedModel,
-                timeoutMs: 1100
-            }), 1200, scope.signal).catch(() => null);
+                timeoutMs: Math.min(1100, Math.max(500, Math.floor(timeLeft() * 0.35)))
+            }), Math.min(1200, Math.max(550, Math.floor(timeLeft() * 0.4))), scope.signal).catch(() => null);
             if (planned && planned.query && Array.isArray(planned.queries) && planned.queries.length) {
                 plan = {
                     ...plan,

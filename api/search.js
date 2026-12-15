@@ -534,14 +534,17 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
 
     let resolvedVisuals = null;
     let entityEmitted = false;
-    void resolveEntityVisuals(rawQuery, { signal: controller.signal })
-        .then(visuals => {
-            if (visuals?.entity && !controller.signal.aborted) {
-                resolvedVisuals = visuals;
-            }
-            return visuals;
-        })
-        .catch(() => null);
+    const rawContextTurns = Array.isArray(req.body?.context) ? req.body.context : [];
+    if (!rawContextTurns.length || !needsContextualReformulation(rawQuery, rawContextTurns)) {
+        void resolveEntityVisuals(rawQuery, { signal: controller.signal })
+            .then(visuals => {
+                if (visuals?.entity && !controller.signal.aborted) {
+                    resolvedVisuals = visuals;
+                }
+                return visuals;
+            })
+            .catch(() => null);
+    }
 
     let precomputedRoute = req.body?.precomputedRoute || null;
     const contextTurns = Array.isArray(req.body?.context) ? req.body.context : [];
@@ -870,10 +873,13 @@ async function handler(req, res) {
     const incomingThreadState = req.body?.threadState || req.body?.ledger || null;
     const requestedMode = normalizeSearchMode(req.body?.mode || req.body?.searchMode || '');
     let resolvedQuery = groundedInputQuery;
-    if (requestedMode !== 'rag' && contextTurns.length > 0 && needsContextualReformulation(groundedInputQuery, contextTurns)) {
+    const shouldRewriteRagFollowUp = contextTurns.length > 0 && needsContextualReformulation(groundedInputQuery, contextTurns);
+    if (contextTurns.length > 0 && shouldRewriteRagFollowUp) {
         resolvedQuery = await reformulateQueryWithGroq(groundedInputQuery, contextTurns, { timeoutMs: 250, threadState: incomingThreadState });
     }
-    const rewrite = requestedMode === 'rag' ? { query: groundedInputQuery } : buildSearchQueryRewrite(resolvedQuery, contextTurns, incomingThreadState);
+    const rewrite = (requestedMode === 'rag' && !shouldRewriteRagFollowUp)
+        ? { query: groundedInputQuery }
+        : buildSearchQueryRewrite(resolvedQuery, contextTurns, incomingThreadState);
     const query = applyLocationToSearchQuery(rewrite.query || resolvedQuery, searchUserLocation).query || rewrite.query || resolvedQuery;
     if (!query) {
         return res.status(400).json({

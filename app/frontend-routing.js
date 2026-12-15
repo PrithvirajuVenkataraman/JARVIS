@@ -1529,6 +1529,23 @@ export function decideFrontendRoute(text, context = {}) {
         };
     }
 
+    const isMetaExplanationFollowUp = isFollowUp && (
+        /\b(?:step|option|item|point|example|part|section|line)\s*(?:#?\d+|one|two|three)\b/i.test(raw)
+        || /^(?:can you |could you |please )?(?:explain|elaborate|simplify|clarify|repeat|rephrase|expand on)\s+(?:that|it|this|the\s+(?:above|previous|first|second|third|last))\b/i.test(raw)
+    );
+    const entityIntent = classifyUniversalEntityIntent(raw, context);
+    if (!isMetaExplanationFollowUp && !isComplex && entityIntent.isLiveRequired) {
+        const res = {
+            ...base,
+            route: 'live_required',
+            reason: entityIntent.reason || 'source_or_freshness_required',
+            requiresSources: true,
+            sourcePolicy: 'required'
+        };
+        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
+        return res;
+    }
+
     if (isFollowUp || isComplex) {
         const res = {
             ...base,
@@ -1538,19 +1555,6 @@ export function decideFrontendRoute(text, context = {}) {
             minimalThinking: false,
             requiresSources: false,
             sourcePolicy: 'none'
-        };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
-        return res;
-    }
-
-    const entityIntent = classifyUniversalEntityIntent(raw, context);
-    if (entityIntent.isLiveRequired) {
-        const res = {
-            ...base,
-            route: 'live_required',
-            reason: entityIntent.reason || 'source_or_freshness_required',
-            requiresSources: true,
-            sourcePolicy: 'required'
         };
         FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;

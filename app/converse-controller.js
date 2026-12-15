@@ -615,17 +615,21 @@ export function createConverseController(options = {}) {
         ttsActive = true;
         clearPendingFragment();
         lastSpeechEndedAt = performance.now();
-        monitorForInterruption({ interruptible: true });
+        monitorForInterruption({ interruptible: true, refreshEcho: true });
         emitState();
     }
 
-    function monitorForInterruption({ interruptible = ttsActive } = {}) {
+    function monitorForInterruption({ interruptible = ttsActive, refreshEcho = false } = {}) {
         if (!converseEnabled || muted || recovering || sttTranscribing || capturingInterruption) return;
         const nextInterruptible = Boolean(interruptible);
-        if (monitoringInterruption && monitoringInterruptible === nextInterruptible && audioSession.isGateOpen()) return;
+        if (!refreshEcho && monitoringInterruption && monitoringInterruptible === nextInterruptible && audioSession.isGateOpen()) return;
         monitoringInterruption = true;
         monitoringInterruptible = nextInterruptible;
-        audioSession.setGate(true, { interruptible: nextInterruptible, echoSuppressionMs: nextInterruptible ? postTtsEchoSuppressionMs : 0 });
+        audioSession.setGate(true, {
+            interruptible: nextInterruptible,
+            bargeIn: nextInterruptible ? false : 'thinking',
+            echoSuppressionMs: nextInterruptible ? postTtsEchoSuppressionMs : 120
+        });
     }
 
     function resumeListening(opts = {}) {

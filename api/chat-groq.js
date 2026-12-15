@@ -1122,8 +1122,12 @@ async function handler(req, res) {
             const hasRequestImages = Array.isArray(images) && images.length > 0;
             const ungroundedChat = !hadForcedWebMode && !pendingClarification && !isInternalSummary && !isAttachmentGrounding
                 && !hasRequestImages && !hasPreloadedHybridEvidence && !req.body?.ragText;
-            const conversationalTurn = ungroundedChat && (lookupDisallowed || lookupIntent === 'conversation');
-            const modelFirst = ungroundedChat && preferences.webMode === 'auto' && lookupIntent === 'factual';
+            const hasMultiTurnPronounFollowUp = !isVoiceConverse && preferences.webMode === 'auto'
+                && Array.isArray(request.value.context) && request.value.context.some(t => t?.role === 'assistant')
+                && scoreChatIntent(String(sanitizedMessage || '').toLowerCase(), 'pronominal_reference') >= 0.20
+                && !/\b(?:what did i (?:say|tell you)|how are you|who am i)\b/i.test(sanitizedMessage);
+            const conversationalTurn = ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp));
+            const modelFirst = ungroundedChat && preferences.webMode === 'auto' && (lookupIntent === 'factual' || hasMultiTurnPronounFollowUp);
             if (conversationalTurn) preferences.webMode = 'off';
             const skipExternalEnrichment = preferences.webMode === 'off' || modelFirst;
             const workAttribution = !isInternalSummary && !isAttachmentGrounding && !hasRequestImages && !hasPreloadedHybridEvidence

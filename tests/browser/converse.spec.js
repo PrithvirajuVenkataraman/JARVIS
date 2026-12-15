@@ -702,3 +702,57 @@ test('Converse preserves interrupted partial reply context and normal-LLM reason
         return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
     })).toBe(true);
 });
+
+test('Multi-turn web search preserves follow-up context and Converse speaks cleanly after custom voice fallback', async ({ page }) => {
+    await setupBrowserConverseFixture(page);
+    if (!await page.evaluate(() => window.__voiceFixtureSupported)) test.skip();
+
+    const searchRequests = [];
+    await page.route('**/api/search', async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        const body = route.request().postDataJSON();
+        searchRequests.push(body);
+        const isTurn2 = searchRequests.length >= 2;
+        const content = isTurn2
+            ? 'Patrick Collison co-founded Stripe with his brother John Collison and lives in San Francisco.'
+            : 'Patrick Collison is the CEO of Stripe.';
+        const payload = { success: true, content, sources: [{ id: 1, title: 'Stripe Profile', url: 'https://example.com/stripe' }], answerStatus: 'complete', verified: true };
+        await route.fulfill({
+            status: 200,
+            contentType: 'text/event-stream',
+            body: `event: sources\ndata: ${JSON.stringify({ sources: payload.sources })}\n\nevent: done\ndata: ${JSON.stringify(payload)}\n\n`
+        });
+    });
+
+    // Simulate a flaky selected voice on the first speak attempt that recovers cleanly via default OS voice
+    await page.evaluate(() => {
+        window.__spokenVoices = [];
+        const injectedVoice = { name: 'Remote Flaky', lang: 'en-US', localService: false };
+        window.SpeechSynthesisUtterance = function (text) { this.text = text; this.voice = null; this.lang = 'en-US'; this.rate = 1; this.pitch = 1; this.volume = 1; };
+        speechSynthesis.getVoices = () => [injectedVoice];
+        speechSynthesis.cancel = () => {};
+        speechSynthesis.speak = utterance => {
+            window.__spokenVoices.push(utterance.voice ? utterance.voice.name : null);
+            if (utterance.voice) {
+                setTimeout(() => utterance.onerror?.({ error: 'synthesis-failed' }), 5);
+                return;
+            }
+            window.__spokenLog.push(utterance.text);
+            setTimeout(() => utterance.onstart?.(), 0);
+            setTimeout(() => utterance.onend?.(), 20);
+        };
+    });
+
+    await page.evaluate(() => window.setWebSearchMode('force'));
+
+    await page.evaluate(() => window.sendTextInput({ text: 'Who is the CEO of Stripe?', source: 'converse' }));
+    await expect.poll(() => searchRequests.length).toBe(1);
+    await expect.poll(() => page.evaluate(() => window.__spokenLog.length)).toBeGreaterThanOrEqual(1);
+
+    // Multi-turn follow-up with pronoun reference must still hit /api/search with Turn 1 context (not skipped by reference check)
+    await page.evaluate(() => window.sendTextInput({ text: 'What about his personal life?', source: 'converse' }));
+    await expect.poll(() => searchRequests.length).toBe(2);
+    expect(JSON.stringify(searchRequests[1].context || [])).toMatch(/Patrick Collison/i);
+    await expect.poll(() => page.evaluate(() => window.__spokenLog.some(t => /John Collison|San Francisco/i.test(t)))).toBe(true);
+    expect(await page.evaluate(() => window.__spokenVoices.includes(null))).toBe(true);
+});

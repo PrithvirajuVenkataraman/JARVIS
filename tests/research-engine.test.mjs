@@ -2393,3 +2393,30 @@ test('Company funding/investors and person personal life/works/controversies fac
 
 });
 
+
+test('Multi-turn live research resolves assistant-named entities, personal-life/controversy follow-ups, and same-question entity swaps', async () => {
+    const { decideFrontendRoute } = await import('../app/frontend-routing.js');
+    const ceoContext = [
+        { role: 'user', content: 'Who is the CEO of Stripe?' },
+        { role: 'assistant', content: 'Patrick Collison is the co-founder and CEO of Stripe.' }
+    ];
+    const followUp = deterministicResearchPlan('What about his personal life and recent controversies?', ceoContext);
+    assert.match(followUp.queries.join(' '), /Patrick Collison/i);
+    assert.match(followUp.queries.join(' '), /personal life|controvers/i);
+
+    const fundingContext = [
+        { role: 'user', content: 'How much funding has Stripe raised?' },
+        { role: 'assistant', content: 'Stripe has raised billions across multiple rounds.' }
+    ];
+    const sameQuestionSwap = deterministicResearchPlan('Same question for Anthropic', fundingContext);
+    assert.match(sameQuestionSwap.query, /Anthropic/i);
+    assert.match(sameQuestionSwap.query, /funding|raised/i);
+    assert.doesNotMatch(sameQuestionSwap.query, /Stripe/i);
+
+    const routeFollowUp = decideFrontendRoute('What is the latest funding and valuation of Anthropic?', {
+        isFollowUp: true,
+        webMode: 'auto',
+        activeThread: { lastAssistantText: 'Stripe raised multiple funding rounds.' }
+    });
+    assert.equal(routeFollowUp.route, 'live_required');
+});
