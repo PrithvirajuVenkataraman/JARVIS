@@ -203,7 +203,9 @@ body #input-bar-inner.is-dictating > :is(.composer-leading,.composer-entry,.comp
     height:40px;
     color:var(--core-text, #f4f4f5);
 }
-.dictation-waveform path { stroke:var(--core-text, #f4f4f5) !important; stroke-width:1.75; }
+.dictation-waveform path { stroke:var(--core-text, #f4f4f5) !important; stroke-width:1.5; }
+.dictation-waveform-rail { opacity:.24; }
+#dictation-waveform[d="M0 20H320"] { opacity:0; }
 @media(prefers-reduced-motion:no-preference) {
     .dictation-controls,
     .dictation-has-recorded:not(.is-dictating) > :is(.composer-leading,.composer-entry,.composer-trailing) { animation:dictation-enter 150ms ease-out; }

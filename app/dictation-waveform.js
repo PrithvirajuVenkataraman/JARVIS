@@ -1,5 +1,6 @@
 const BASELINE = 'M0 20H320';
-const BARS = 52;
+const BARS = 48;
+const BAR_INTERVAL_MS = 24;
 const MIN_NOISE = 0.001;
 
 export function createWaveformEnvelope() {
@@ -28,7 +29,7 @@ export function createWaveformEnvelope() {
             noise += (targetNoise - noise) * (1 - Math.exp(-dt / calibration));
         }
         const target = speaking ? Math.min(1, Math.sqrt(Math.max(0, rms - noise) / 0.16)) : 0;
-        level += (target - level) * (1 - Math.exp(-dt / (target > level ? 14 : 95)));
+        level += (target - level) * (1 - Math.exp(-dt / (target > level ? 32 : 125)));
         if (level < 0.015) level = 0;
         return { mean, level };
     };
@@ -36,74 +37,81 @@ export function createWaveformEnvelope() {
 
 export function createWaveformPath() {
     const levels = new Float32Array(BARS);
-    return level => {
+    let head = 0;
+    let phase = 0;
+    let previous = 0;
+    return (level, elapsedMs = 1000 / 60) => {
         const clamped = Math.max(0, Math.min(1, Number(level) || 0));
-        levels.copyWithin(0, 1);
-        levels[BARS - 1] = clamped > 0 ? clamped : levels[BARS - 1] * 0.65;
-        let maxHeight = 0;
-        let path = BASELINE;
+        const elapsed = Math.min(BARS * BAR_INTERVAL_MS, Math.max(1, elapsedMs));
+        for (let offset = BAR_INTERVAL_MS - phase; offset <= elapsed; offset += BAR_INTERVAL_MS) {
+            head = (head + 1) % BARS;
+            levels[head] = previous + (clamped - previous) * offset / elapsed;
+        }
+        phase = (phase + elapsed) % BAR_INTERVAL_MS;
+        previous = clamped;
+
+        let path = '';
         for (let bar = 0; bar < BARS; bar++) {
-            const amp = clamped > 0 ? levels[bar] : (levels[bar] *= 0.78);
-            const height = Math.min(16, 16 * amp);
-            if (height > maxHeight) maxHeight = height;
-            if (height < 0.75) continue;
+            const distance = BARS - 1 - bar;
+            const index = (head + bar + 1) % BARS;
+            const sample = levels[index];
+            const amplitude = distance ? sample + (levels[(index + 1) % BARS] - sample) * phase / BAR_INTERVAL_MS : clamped;
+            const taper = Math.min(1, (bar + 1) / 8, (distance + 5) / 8);
+            const height = 16 * amplitude * taper;
+            if (height < 0.55) continue;
             const x = ((bar + 1) * 320 / (BARS + 1)).toFixed(1);
-            path += 'M' + x + ' ' + (20 - height).toFixed(1) + 'V' + (20 + height).toFixed(1);
+            path += `M${x} ${(20 - height).toFixed(1)}V${(20 + height).toFixed(1)}`;
         }
-        if (maxHeight < 0.75) {
-            levels.fill(0);
-            return BASELINE;
-        }
-        return path;
+        return path || BASELINE;
     };
 }
 
 export function createDictationWaveform(path) {
     const motion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const waveformPath = createWaveformPath();
+    let waveformPath = createWaveformPath();
     let stopMeter = null;
     let stream = null;
-    let pulseTimer = null;
+    let pulseFrame = null;
     let pulseLevel = 0;
     let lastRenderedPath = BASELINE;
 
-    function drawLevel(level) {
-        if (!path) return;
-        const next = waveformPath(level);
+    function drawLevel(level, elapsedMs) {
+        const next = waveformPath(level, elapsedMs);
         if (next !== lastRenderedPath) {
             path.setAttribute('d', next);
             lastRenderedPath = next;
         }
+        return next !== BASELINE;
     }
 
     function stopPulse() {
-        if (pulseTimer) {
-            clearInterval(pulseTimer);
-            pulseTimer = null;
+        if (pulseFrame !== null) {
+            globalThis.cancelAnimationFrame?.(pulseFrame);
+            pulseFrame = null;
         }
         pulseLevel = 0;
     }
 
     function pulse(activity = 0.55) {
-        if (!path || stopMeter || motion?.matches) return;
+        if (!path || stopMeter || motion?.matches || !globalThis.requestAnimationFrame) return;
         pulseLevel = Math.max(pulseLevel, Math.min(1, Number(activity) || 0.45));
-        if (pulseTimer) return;
-        pulseTimer = setInterval(() => {
-            if (stopMeter || !path || motion?.matches) { stopPulse(); resetBaseline(); return; }
-            drawLevel(pulseLevel);
-            pulseLevel *= 0.72;
-            if (pulseLevel < 0.02) {
-                pulseLevel = 0;
-                drawLevel(0);
-                stopPulse();
-            }
-        }, 40);
+        if (pulseFrame !== null) return;
+        let last;
+        const animate = time => {
+            const elapsed = last === undefined ? 1000 / 60 : time - last;
+            last = time;
+            const active = drawLevel(pulseLevel, elapsed);
+            pulseLevel *= Math.exp(-elapsed / 120);
+            if (pulseLevel < 0.02) pulseLevel = 0;
+            pulseFrame = active || pulseLevel > 0 ? globalThis.requestAnimationFrame(animate) : null;
+        };
+        pulseFrame = globalThis.requestAnimationFrame(animate);
     }
 
     function resetBaseline() {
-        waveformPath(0);
+        waveformPath = createWaveformPath();
+        if (lastRenderedPath !== BASELINE) path?.setAttribute('d', BASELINE);
         lastRenderedPath = BASELINE;
-        path?.setAttribute('d', BASELINE);
     }
 
     function syncMotion() {
@@ -150,8 +158,8 @@ export function createDictationWaveform(path) {
             try { analyser?.disconnect(); } catch { /* Same cleanup applies to incomplete graphs. */ }
             try { silentSink?.disconnect(); } catch { /* Same cleanup applies to sink gain node. */ }
             if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
-            lastRenderedPath = BASELINE;
-            path.setAttribute('d', BASELINE);
+            if (stopMeter === stopGraph) stopMeter = null;
+            resetBaseline();
         };
         stopMeter = stopGraph;
         let syncLoop = () => {};
@@ -159,7 +167,7 @@ export function createDictationWaveform(path) {
             ctx = new AudioContext();
             source = ctx.createMediaStreamSource(input);
             analyser = ctx.createAnalyser();
-            analyser.fftSize = 1024;
+            analyser.fftSize = 2048;
             source.connect(analyser);
             // Zero-gain sink keeps WebKit/Chromium pulling the analyser graph without audible feedback.
             if (typeof ctx.createGain === 'function' && ctx.destination) {
@@ -171,7 +179,7 @@ export function createDictationWaveform(path) {
             const samples = new Float32Array(analyser.fftSize);
             let byteSamples = null;
             const envelope = createWaveformEnvelope();
-            const minFrameMs = 32;
+            const minFrameMs = 12;
             let last = -Infinity;
             const draw = time => {
                 if (disposed) return;
@@ -187,10 +195,10 @@ export function createDictationWaveform(path) {
                     stopGraph();
                     return;
                 }
-                const elapsed = last === -Infinity ? 33 : (time - last);
+                const elapsed = last === -Infinity ? 1000 / 60 : (time - last);
                 const { level } = envelope(samples, elapsed);
                 last = time;
-                drawLevel(level);
+                drawLevel(level, elapsed);
             };
             syncLoop = () => {
                 if (!disposed && !startedLoop && ctx.state === 'running') {
@@ -200,7 +208,7 @@ export function createDictationWaveform(path) {
             };
             ctx.addEventListener?.('statechange', syncLoop);
             if (ctx.state === 'running') syncLoop();
-            else void ctx.resume().then(syncLoop).catch(() => {});
+            else void ctx.resume().then(syncLoop).catch(stopGraph);
         } catch { stopGraph(); }
     }
 

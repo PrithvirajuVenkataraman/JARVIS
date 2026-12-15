@@ -122,6 +122,28 @@ test('permission denial is terminal and does not open a second microphone captur
     } finally { controller.stop({ disableConverse: true, cancelled: true }); }
 }));
 
+test('dictation hands off to the recorder when native recognition never starts', async () => recorderEnvironment(async env => {
+    class StalledRecognition extends Recognition { start() {} }
+    const results = [];
+    const controller = createSpeechInputController({
+        Recognition: StalledRecognition, shareRecognitionTrack: true, nativeStartTimeoutMs: 20,
+        onFinal: (text, event) => { if (event.settled) results.push(text); }
+    });
+    try {
+        await controller.toggleDictation();
+        assert.equal(controller.getState().starting, true);
+        const deadline = Date.now() + 1000;
+        while (!env.recordings.length && Date.now() < deadline) await tick();
+        assert.equal(env.tracks.length, 1);
+        assert.equal(env.recordings.length, 1);
+        assert.equal(env.recordings[0].stream, env.tracks[0]);
+        assert.equal(controller.getState().listening, true);
+        controller.stop();
+        await controller.prepareSubmit();
+        assert.deepEqual(results, ['Recognized words.']);
+    } finally { controller.stop({ cancelled: true }); }
+}));
+
 test('recognition-service failure switches to recording without its abort event ending dictation', async () => recorderEnvironment(async env => {
     const controller = createSpeechInputController({ Recognition });
     try {
@@ -437,21 +459,26 @@ test('editing or starting another recording cancels the queued Send without canc
     } finally { controller.stop({ cancelled: true }); }
 }));
 
-test('a transcription timeout cancels queued Send and releases all capture resources', async () => recorderEnvironment(async env => {
-    env.respond = (_url, init) => new Promise((_resolve, reject) => {
-        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+test('a transcription timeout cancels queued Send even without AbortSignal.any', { timeout: 2000 }, async t => {
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    Object.defineProperty(AbortSignal, 'any', { value: undefined, configurable: true });
+    t.after(() => Object.defineProperty(AbortSignal, 'any', descriptor));
+    await recorderEnvironment(async env => {
+        env.respond = async (_url, init) => ({
+            json: () => new Promise((_resolve, reject) => {
+                init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+            })
+        });
+        const errors = [], controller = createSpeechInputController({ Recognition: null, transcriptionTimeoutMs: 20, onError: message => errors.push(message) });
+        try {
+            await controller.toggleDictation();
+            assert.equal(await controller.prepareSubmit(), false);
+            assert.match(errors[0], /timed out/);
+            assert.equal(controller.getState().pendingCount, 0);
+            assert.equal(env.tracks.every(item => item.track.readyState === 'ended'), true);
+        } finally { controller.stop({ cancelled: true }); }
     });
-    const errors = [], controller = createSpeechInputController({ Recognition: null, transcriptionTimeoutMs: 20, onError: message => errors.push(message) });
-    try {
-        await controller.toggleDictation();
-        const sending = controller.prepareSubmit();
-        // Keep a timer alive because AbortSignal.timeout uses an unreferenced timer in Node.
-        await new Promise(resolve => setTimeout(resolve, 50));
-        assert.equal(await sending, false); assert.match(errors[0], /timed out/);
-        assert.equal(controller.getState().pendingCount, 0);
-        assert.equal(env.tracks.every(item => item.track.readyState === 'ended'), true);
-    } finally { controller.stop({ cancelled: true }); }
-}));
+});
 
 
 test('VTT waveform animates smoothly with byte-sample fallback, silent sink, and native track retry', async () => {
@@ -463,6 +490,16 @@ test('VTT waveform animates smoothly with byte-sample fallback, silent sink, and
     assert.ok(activeSvg.includes('V'), 'Expected vertical bars when voice level > 0');
     const pausedSvg = wavePath(0);
     assert.ok(pausedSvg.includes('V'), 'Expected trailing bars to linger smoothly on brief syllable pause');
+
+    const faster = createWaveformPath();
+    const slower = createWaveformPath();
+    for (let sample = 0; sample < 80; sample++) faster(0.7, 16);
+    for (let sample = 0; sample < 40; sample++) slower(0.7, 32);
+    faster(0.35, 16);
+    assert.equal(faster(0, 16), slower(0, 32), 'Equal elapsed audio must render the same waveform at different frame rates');
+    let quiet;
+    for (let sample = 0; sample < 40; sample++) quiet = slower(0, 32);
+    assert.equal(quiet, 'M0 20H320');
 
     // createDictationWaveform works with suspended->running AudioContext and getByteTimeDomainData fallback, and stops under prefers-reduced-motion
     const savedGlobals = {

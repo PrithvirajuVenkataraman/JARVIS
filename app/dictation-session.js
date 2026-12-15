@@ -18,6 +18,7 @@ export function createDictationController(options) {
     let pendingSubmission = null;
     let language = normalizeLanguage(options.language);
     const cleanupMs = Math.max(0, Number(options.postStopCleanupMs ?? 1200));
+    const nativeStartTimeoutMs = Math.max(1, Number(options.nativeStartTimeoutMs) || 3000);
 
     function getState() {
         const pending = [...sessions.values()].filter(s => s.stopped && !s.done);
@@ -60,6 +61,7 @@ export function createDictationController(options) {
         if (hadStream && (active === s || !active)) options.onCaptureStream?.(null);
     }
     function detach(s, abort = false) {
+        clearTimeout(s.nativeStartTimer);
         const rec = s.recognition;
         s.recognition = null;
         if (!rec) return;
@@ -157,9 +159,14 @@ export function createDictationController(options) {
             const rec = new Recognition();
             s.recognition = rec;
             rec.lang = s.language; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
-            rec.onstart = () => { if (live(s) && !s.stopped) { s.phase = 'listening'; s.nativeStartedAt = Date.now(); emitState(); } };
+            rec.onstart = () => {
+                clearTimeout(s.nativeStartTimer);
+                if (live(s) && !s.stopped) { s.phase = 'listening'; s.nativeStartedAt = Date.now(); emitState(); }
+            };
             rec.onresult = event => {
                 if (!live(s)) return;
+                clearTimeout(s.nativeStartTimer);
+                if (!s.stopped && s.phase === 'starting') rec.onstart();
                 clearTimeout(s.inactivityTimer);
                 // Results are indexed snapshots. Revisions replace an interim result; they are not appended as new speech.
                 for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -210,6 +217,11 @@ export function createDictationController(options) {
                 }
             };
             const track = s.stream?.getAudioTracks().find(item => item.readyState === 'live');
+            s.nativeStartTimer = setTimeout(() => {
+                if (!live(s) || s.stopped || s.recognition !== rec) return;
+                if (globalThis.MediaRecorder && acquireMicrophone) void startRecorder(s);
+                else fail(s, 'Browser voice recognition did not start. Please try again.');
+            }, nativeStartTimeoutMs);
             if (track) {
                 try { rec.start(track); }
                 catch { rec.start(); }
@@ -286,6 +298,7 @@ export function createDictationController(options) {
         const s = active;
         if (!s) return;
         active = null; s.stopped = true;
+        clearTimeout(s.nativeStartTimer);
         clearTimeout(s.inactivityTimer); clearTimeout(s.restartTimer);
         if (s.recognition) {
             const timeout = settings.immediate ? 0 : Math.max(0, Number(settings.postStopCleanupMs ?? cleanupMs));

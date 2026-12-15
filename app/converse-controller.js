@@ -59,12 +59,13 @@ export function createConverseController(options = {}) {
 
     function shouldHoldHumanPause(text = '') {
         const trimmed = String(text || '').trim();
-        if (!trimmed || /[.?!]\s*$/.test(trimmed)) return false;
-        const words = trimmed.split(/\s+/).filter(Boolean);
-        const endsWithIncompleteConnector = words.length >= 2 && /\b(?:and|or|but|so|because|since|while|though|although|if|when|where|which|who|whom|whose|that|about|for|from|with|into|onto|to|of|in|on|at|between|versus|vs|like|actually|mean)\s*[,\u2026]*$/i.test(trimmed);
-        const endsWithOpenLeadIn = /[,\u2026]\s*$/.test(trimmed) || /^(?:wait|sorry|actually|no)[,\s]+(?:i\s+mean|actually|wait)$/i.test(trimmed);
+        if (/[?!]$/u.test(trimmed)) return false;
+        const wordsOnly = trimmed.replace(/[.,…]+$/u, '').trimEnd();
+        if (!wordsOnly) return false;
+        const endsWithIncompleteConnector = /\s/.test(wordsOnly) && /\b(?:and|or|but|so|because|since|while|though|although|if|when|where|which|who|whom|whose|that|about|for|from|with|into|onto|to|of|in|on|at|between|versus|vs|like|actually|mean)$/i.test(wordsOnly);
+        const endsWithOpenLeadIn = /(?:[,\u2026]|\.{3})$/u.test(trimmed) || /^(?:wait|sorry|actually|no)[,\s]+(?:i\s+mean|actually|wait)$/i.test(wordsOnly);
         if (!endsWithIncompleteConnector && !endsWithOpenLeadIn) return false;
-        return evaluateCompleteness ? evaluateCompleteness(trimmed)?.isComplete !== true : true;
+        return evaluateCompleteness ? evaluateCompleteness(wordsOnly)?.isComplete !== true : true;
     }
 
     const postTtsEchoSuppressionMs = Number(
@@ -490,7 +491,7 @@ export function createConverseController(options = {}) {
                 return;
             }
 
-            const combined = hadPendingFragment ? `${pendingFragment} ${cleaned}`.replace(/\s+/g, ' ').trim() : cleaned;
+            const combined = hadPendingFragment ? `${pendingFragment.replace(/[.,…]+$/u, '').trimEnd()} ${cleaned}` : cleaned;
             clearPendingFragment();
 
             if (!hadPendingFragment && continuationGraceMs > 0 && shouldHoldHumanPause(combined)
@@ -500,10 +501,10 @@ export function createConverseController(options = {}) {
                 transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'awaiting_continuation' } });
                 openListeningGate();
                 pendingFragmentTimer = setTimeout(() => {
-                    const toFlush = pendingFragment;
                     pendingFragmentTimer = null;
+                    if (!pendingFragment || !converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || muted || recovering || sttTranscribing) return;
+                    const toFlush = pendingFragment;
                     pendingFragment = '';
-                    if (!toFlush || !converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || muted || recovering || sttTranscribing) return;
                     void submitFinalTranscript(toFlush);
                 }, continuationGraceMs);
                 return;

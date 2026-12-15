@@ -444,7 +444,7 @@ test('Converse controller uses quiet 1x threshold during THINKING, 2.8x during S
         constructor() { node = this; this.port = { postMessage: msg => { if (msg?.type === 'gate') gateOptsHistory.push(msg); } }; }
         connect() {} disconnect() {}
     }
-    const sttTexts = ['Compare React and', 'Vue'];
+    const sttTexts = ['Compare React and.', 'Vue.'];
     const submissions = [];
     const controller = createConverseController({
         stateMachine: machine,
@@ -485,7 +485,7 @@ test('Converse controller uses quiet 1x threshold during THINKING, 2.8x during S
         node.port.onmessage({ data: { type: 'speech-start' } });
         node.port.onmessage({ data: segPayload });
         await wait(30);
-        assert.deepEqual(submissions, ['Compare React and Vue']);
+        assert.deepEqual(submissions, ['Compare React and Vue.']);
     } finally {
         controller.stop({ disableConverse: true, cancelled: true });
         machine.endSession();

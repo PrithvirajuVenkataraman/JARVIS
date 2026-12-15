@@ -144,6 +144,69 @@ test('a browser audio track drives the shared native meter and cancellation rele
     await page.evaluate(() => window.__fixtureAudio.context.close());
 });
 
+for (const { name, viewport, hasTouch } of [
+    { name: 'phone', viewport: { width: 320, height: 640 }, hasTouch: true },
+    { name: 'tablet', viewport: { width: 820, height: 1180 }, hasTouch: true },
+    { name: 'desktop', viewport: { width: 1440, height: 900 }, hasTouch: false }
+]) {
+    test.describe(`dictation waveform on ${name}`, () => {
+        test.use({ viewport, hasTouch });
+        test('moves continuously between the recording controls and settles on silence', async ({ page }, info) => {
+            await page.evaluate(() => localStorage.setItem('__test_recorder_only', 'true'));
+            await page.addInitScript(() => {
+                window.__waveformLevel = 0;
+                const node = () => ({ connect() {}, disconnect() {} });
+                window.AudioContext = class {
+                    state = 'running';
+                    destination = {};
+                    createMediaStreamSource() { return node(); }
+                    createGain() { return { ...node(), gain: { value: 0 } }; }
+                    createAnalyser() {
+                        return { ...node(), fftSize: 2048, getFloatTimeDomainData(samples) {
+                            const envelope = window.__waveformLevel * (0.66 + 0.33 * Math.sin(performance.now() / 67));
+                            for (let i = 0; i < samples.length; i++) samples[i] = envelope * Math.sin(i * 0.125);
+                        } };
+                    }
+                    async close() { this.state = 'closed'; }
+                };
+            });
+            await page.reload();
+            await page.waitForFunction(() => window.__jarvisModernReady);
+            const mic = page.locator('#voice-to-text-btn');
+            if (hasTouch) await mic.tap(); else await mic.click();
+            const group = page.getByRole('group', { name: 'Voice typing' });
+            const wave = group.locator('.dictation-waveform');
+            const path = wave.locator('#dictation-waveform');
+            const cancel = group.getByRole('button', { name: 'Cancel recording' });
+            const confirm = group.getByRole('button', { name: 'Finish recording' });
+            const baseline = 'M0 20H320';
+            await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
+            await expect(path).toHaveAttribute('d', baseline);
+            await expect(path).toHaveCSS('opacity', '0');
+            const [left, middle, right] = await Promise.all([cancel.boundingBox(), wave.boundingBox(), confirm.boundingBox()]);
+            expect(middle.width).toBeGreaterThan(100);
+            expect(left.x + left.width).toBeLessThan(middle.x);
+            expect(middle.x + middle.width).toBeLessThan(right.x);
+            await page.evaluate(() => { window.__waveformLevel = 0.2; });
+            await expect(path).toHaveAttribute('d', /V/);
+            const frames = await path.evaluate(async element => {
+                const samples = [];
+                for (let frame = 0; frame < 12; frame++) {
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                    samples.push(element.getAttribute('d'));
+                }
+                return samples;
+            });
+            expect(new Set(frames).size).toBeGreaterThan(4);
+            await group.screenshot({ path: info.outputPath(`dictation-waveform-${name}.png`) });
+            await page.evaluate(() => { window.__waveformLevel = 0; });
+            await expect(path).toHaveAttribute('d', baseline);
+            await cancel.click();
+            await expect(group).toBeHidden();
+        });
+    });
+}
+
 test('recording controls and composer restoration play their entrance transitions', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
@@ -224,6 +287,16 @@ test('denied microphone permission leaves an honest status and permits a single-
     await mic.click(); await expect(mic).toHaveAttribute('aria-pressed', 'true');
     expect(await page.evaluate(() => window.__recognitions.length)).toBe(2);
     await page.evaluate(() => window.JarvisSpeechInput.stop({ disableConverse: true, cancelled: true }));
+});
+
+test('voice typing falls back to transcription when native recognition never starts', async ({ page }) => {
+    await page.evaluate(() => { window.SpeechRecognition.prototype.start = function () {}; });
+    await page.route('**/api/stt', route => route.fulfill({ json: { success: true, text: 'Speech captured by the recorder.' } }));
+    await page.locator('#voice-to-text-btn').click();
+    await expect.poll(() => page.evaluate(() => window.__recorders.length), { timeout: 8000 }).toBe(1);
+    await finish(page);
+    await expect(page.locator('#text-input')).toHaveValue('Speech captured by the recorder.');
+    expect(await page.evaluate(() => window.__micRequests)).toBe(1);
 });
 
 test('fallback recording releases the mic and writes the transcript only after completion', async ({ page }) => {

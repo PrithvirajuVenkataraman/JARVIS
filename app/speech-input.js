@@ -543,6 +543,8 @@ export function createWhisperRecorder(options = {}) {
                     const reader = new FileReader();
                     reader.onloadend = async () => {
                         if (id !== captureId || requestController.signal.aborted) return;
+                        let timedOut = false;
+                        let timeout;
                         try {
                             const base64Audio = reader.result?.split(',')[1];
                             if (!base64Audio) {
@@ -550,23 +552,22 @@ export function createWhisperRecorder(options = {}) {
                                 return;
                             }
                             const sttTimeoutMs = Math.max(1, Number(options.transcriptionTimeoutMs) || 20000);
-                            const hasAbortAny = typeof AbortSignal?.any === 'function' && typeof AbortSignal?.timeout === 'function';
-                            const sttFallbackTimer = hasAbortAny ? null : setTimeout(() => requestController.abort(), sttTimeoutMs);
-                            let res;
-                            try {
-                                res = await fetch('/api/stt', {
-                                    method: 'POST',
-                                    signal: hasAbortAny ? AbortSignal.any([requestController.signal, AbortSignal.timeout(sttTimeoutMs)]) : requestController.signal,
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: serializeRequestPayload({
-                                        audioBase64: base64Audio,
-                                        mimeType: mime,
-                                        language: language || options.language || 'en-US',
-                                        model: options.model || 'whisper-large-v3-turbo'
-                                    })
-                                });
-                            } finally { if (sttFallbackTimer) clearTimeout(sttFallbackTimer); }
-                            const data = await res.json().catch(() => ({}));
+                            timeout = setTimeout(() => { timedOut = true; requestController.abort(); }, sttTimeoutMs);
+                            const res = await fetch('/api/stt', {
+                                method: 'POST',
+                                signal: requestController.signal,
+                                headers: { 'Content-Type': 'application/json' },
+                                body: serializeRequestPayload({
+                                    audioBase64: base64Audio,
+                                    mimeType: mime,
+                                    language: language || options.language || 'en-US',
+                                    model: options.model || 'whisper-large-v3-turbo'
+                                })
+                            });
+                            const data = await res.json().catch(err => {
+                                if (requestController.signal.aborted) throw err;
+                                return {};
+                            });
                             if (id !== captureId || requestController.signal.aborted) return;
                             onState({ recording: false, processing: false });
                             if (res.ok && data?.success && data.text) {
@@ -579,10 +580,11 @@ export function createWhisperRecorder(options = {}) {
                                 onError({ code: (res.status === 415 || data?.error?.code === 'unsupported_audio') ? 'unsupported_format' : 'transcription_empty', error: data?.error });
                             }
                         } catch (err) {
-                            if (id !== captureId || requestController.signal.aborted) return;
+                            if (id !== captureId || (requestController.signal.aborted && !timedOut)) return;
                             onState({ recording: false, processing: false });
-                            onError({ code: isPayloadTooLarge(err) ? 'audio_too_large' : err?.name === 'TimeoutError' ? 'transcription_timeout' : 'stt_network_error', error: err });
+                            onError({ code: timedOut ? 'transcription_timeout' : isPayloadTooLarge(err) ? 'audio_too_large' : 'stt_network_error', error: err });
                         } finally {
+                            clearTimeout(timeout);
                             if (transcription === requestController) transcription = null;
                         }
                     };
@@ -821,10 +823,8 @@ export function installSpeechInputUI(options = {}) {
     if (!input || !vttButton) return null;
 
     const visualizer = createDictationWaveform(document.getElementById('dictation-waveform'));
-    let hasControllerStream = false;
     let wasDictationUiActive = false;
     function stopWaveformMonitor() {
-        hasControllerStream = false;
         visualizer.stop();
     }
     const draftControls = composerShell?.querySelectorAll?.('.composer-leading, .composer-entry, .composer-trailing') || [];
@@ -887,7 +887,7 @@ export function installSpeechInputUI(options = {}) {
         Recognition,
         language: 'en-US',
         onSessionStart({ sessionId }) { dictationDraft.begin(sessionId, input.value); },
-        onCaptureStream(stream) { if (stream && !controller?.getState?.()?.converseEnabled) { hasControllerStream = true; visualizer.start(stream); } else { stopWaveformMonitor(); } },
+        onCaptureStream(stream) { if (stream && !controller?.getState?.()?.converseEnabled) visualizer.start(stream); else stopWaveformMonitor(); },
         onCancel(ids) {
             const value = dictationDraft.discard(ids, input.value);
             if (value !== input.value) { input.value = value; notifyDraft(); }
@@ -898,7 +898,7 @@ export function installSpeechInputUI(options = {}) {
 
             if (!isConverse) {
                 // VTT Dictation: words stream directly into the chatbox (input textarea), NOT on the chat window
-                if (!hasControllerStream) visualizer.pulse?.(0.6);
+                visualizer.pulse(0.6);
                 const fullText = dictationDraft.update(state.sessionId, cleaned, input.value);
                 if (fullText === null) return;
                 input.value = fullText;

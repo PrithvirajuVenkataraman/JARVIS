@@ -672,7 +672,7 @@ test('Converse preserves interrupted partial reply context and normal-LLM reason
                 if (!active.has(utterance)) return;
                 active.delete(utterance);
                 utterance.onend?.();
-            }, utterance.text.includes('Python decorators') ? 60 : 5000);
+            }, utterance.text.startsWith('React hooks') ? 5000 : 60);
         };
     });
 
@@ -682,9 +682,11 @@ test('Converse preserves interrupted partial reply context and normal-LLM reason
     // Turn 1: Speak substantive question and enter SPEAKING state
     await page.evaluate(() => window.__audioDriver.speakUtterance(520));
     await expect(page.locator('#converse-live-interrupt-btn')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => speechSynthesis.speaking && window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
 
     // Barge in / steer mid-reply with explicit self-correction cue ('Actually, I mean...')
-    await page.evaluate(() => window.__audioDriver.speakUtterance(650, 0, 0, 0.55));
+    await page.waitForTimeout(250);
+    await page.evaluate(() => window.__audioDriver.speakUtterance(700, 0, 0, 0.55));
     await expect.poll(() => chatPayloads.length).toBe(2);
 
     const turn2 = chatPayloads[1];
