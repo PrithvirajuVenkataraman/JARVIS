@@ -5078,7 +5078,7 @@ async function handler(req, res) {
             `User query: ${String(message || '').trim().slice(0, 500)}`,
             '1. Synthesize ONE cohesive, natural, directly structured answer integrating verified live web evidence with useful conceptual/background depth.',
             '2. STRICT CONFLICT RESOLUTION: If any detail in the LLM background draft (dates, vital status, leadership/officeholders, versions, statistics, pricing, or recent events) conflicts with or looks older than LIVE WEB EVIDENCE, LIVE WEB EVIDENCE strictly wins — never repeat the outdated claim.',
-            '3. Use uncontested conceptual or historical background from the draft only where live evidence is silent; never emit meta-commentary about drafts vs. search or emit bracket citations like [1] unless explicitly requested.'
+            "3. Use uncontested conceptual or historical background from the draft only where live evidence is silent; never emit meta-commentary about drafts vs. search or emit bracket citations like [1] unless explicitly requested.\n4. When live evidence documents a company/organization's funding rounds, total funds raised, investors, valuation, or IPO/acquisition status, include those verified figures directly; when it documents a person's personal life, personal works, or recent controversies/disputes, include those verified details concisely without speculation."
         ].join('\n'));
         return sections.join('\n\n');
     }

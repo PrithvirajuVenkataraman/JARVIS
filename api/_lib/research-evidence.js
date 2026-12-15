@@ -410,16 +410,16 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     } else if (isNamedPersonSubject) {
         const subjectLabel = matchingPersonEntity?.name || researchTerms(focusQ).slice(0, 4).join(' ') || q;
         const subjectTerms = researchTerms(matchingPersonEntity?.name || focusQ).slice(0, 5).join(' ') || q;
-        add('explanation', `Core identity, brief background introducing ${subjectLabel}, who they are, and significance`);
+        add('explanation', `Core identity, brief background introducing ${subjectLabel}, who they are, their personal life and origins (where documented), and significance`, options.compactMultiQuestion !== true && subjectTerms ? { searchQuery: `${subjectTerms} personal life biography works` } : {});
         if (options.compactMultiQuestion !== true || hasLlmPersonSignal) {
             add('explanation', hasLlmPersonSignal && q.toLowerCase() !== subjectLabel.toLowerCase()
-                ? `Specific role, involvement, notable works, and career details for ${subjectLabel} addressing: ${q}`
-                : `Notable works, career milestones, contributions, and achievements of ${subjectLabel}`, {
+                ? `Specific role, involvement, notable works, personal works, and career details for ${subjectLabel} addressing: ${q}`
+                : `Notable works, personal works, creative or professional milestones, contributions, and achievements of ${subjectLabel}`, {
                 searchQuery: q
             });
         }
-        add('explanation', `Awards, recognition, vital status (whether living or passed away/deceased, with date if reported), latest news, current status, and ongoing projects or recent developments for ${subjectLabel}`, {
-            searchQuery: `${subjectTerms} latest news recent updates ongoing`
+        add('explanation', `Awards, recognition, vital status (whether living or passed away/deceased, with date if reported), latest news, current status, ongoing projects, and any reported recent controversies or disputes if documented for ${subjectLabel}`, {
+            searchQuery: `${subjectTerms} latest news recent updates ongoing controversies`
         });
         const specificDate = !/\bwho\s+(?:is|was)\b/i.test(focusQ)
             && /\bwhen\b|\b(?:what|which)\s+(?:is\s+the\s+)?(?:date|year)|\b(?:release|birth|publication|election|founding|launch|start|end|next|upcoming)?\s*dates?\b/i.test(focusQ);
@@ -429,16 +429,18 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
         const entityType = matchingGeneralEntity.type || 'subject';
         const entityTerms = researchTerms(entityLabel).slice(0, 5).join(' ') || q;
         const statusGuidance = entityType === 'company' || entityType === 'organization'
-            ? `Current corporate and market status of ${entityLabel}: whether it is private or publicly traded, whether it has gone public recently (IPO date, exchange, and how much was raised or valuation if reported), any acquisition or shutdown, and latest news or ongoing developments`
+            ? `Current corporate, funding, and market status of ${entityLabel}: whether it has raised funding (total funds raised, funding rounds, lead investors, and valuation if reported) or is bootstrapped, whether it is private or publicly traded, whether it has gone public recently (IPO date, exchange, and how much was raised or valuation if reported), any acquisition or shutdown, and latest news, ongoing developments, or reported controversies`
             : `Current real-world status and lifecycle state of ${entityLabel}: whether it is active, available, released, upcoming, ongoing, discontinued, or changed, major recent figures/milestones (such as valuation, pricing, version, or outcome), and latest verified news or updates`;
         add('explanation', `Core identity and overview introducing ${entityLabel} (${entityType}), what it is, its background or purpose, and direct details addressing: ${q}`, {
             searchQuery: q
         });
         add('explanation', statusGuidance, {
-            searchQuery: `${entityTerms} current status latest news updates`
+            searchQuery: (entityType === 'company' || entityType === 'organization')
+                ? `${entityTerms} current status latest news updates funding raised valuation IPO`
+                : `${entityTerms} current status latest news updates`
         });
         const specificDate = /\bwhen\b|\b(?:what|which)\s+(?:is\s+the\s+)?(?:date|year)|\b(?:release|birth|publication|election|founding|launch|start|end|ipo|next|upcoming)?\s*dates?\b/i.test(focusQ);
-        const specificValue = /\bhow (?:many|much|old|long|far|fast|large|big|tall|deep|wide)\b|\b(?:price|cost|population|rate|score|temperature|gdp|net\s*worth|valuation|revenue|market\s*cap|funding|raised)\b/i.test(focusQ);
+        const specificValue = /\bhow (?:many|much|old|long|far|fast|large|big|tall|deep|wide)\b|\b(?:price|cost|population|rate|score|temperature|gdp|net\s*worth|valuation|revenue|market\s*cap|funding|raised|invest(?:ed|ment)|series\s+[a-f]\d*|ipo)\b/i.test(focusQ);
         if (specificDate) add('date', `Establish the requested date or timing for ${q}`);
         if (specificValue) add('value', `Establish the requested amount, valuation, or numerical figure for ${q}`);
     } else {
@@ -698,7 +700,7 @@ export function validateResearchAnswer(data, requirements, sources) {
             return low.length > 2 && !STOP.has(low) && !CONVERSATIONAL_FRAMING_TERMS.has(low);
         });
         const topic = (topicWords.length ? topicWords : researchTerms(repairedRaw)).slice(0, 5).join(' ');
-        if (/^Current (?:real-world|corporate and market) status/i.test(desc)) {
+        if (/^Current (?:real-world|corporate(?:, funding,)? and market) status/i.test(desc)) {
             return topic ? `current status and recent developments for ${topic}` : 'current status and recent developments';
         }
         if (/^Core identity(?: and overview|, brief background)?/i.test(desc) || /^Comprehensive overview/i.test(desc)) {

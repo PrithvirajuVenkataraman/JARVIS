@@ -19,7 +19,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.sourceSampleRate = Number(opts.sourceSampleRate || (typeof sampleRate === 'number' ? sampleRate : 48000)) || 48000;
 
         this.preSpeechFramesCount = Math.max(1, Math.round((Number(opts.preSpeechBufferMs ?? 300)) / FRAME_MS));
-        this.minSpeechFrames = Math.max(1, Math.round((Number(opts.minSpeechDurationMs ?? 250)) / FRAME_MS));
+        this.minSpeechFrames = Math.max(1, Math.round((Number(opts.minSpeechDurationMs ?? 200)) / FRAME_MS));
         this.endSilenceFrames = Math.max(1, Math.round((Number(opts.endOfSpeechSilenceMs ?? 800)) / FRAME_MS));
         this.maxUtteranceFrames = Math.max(25, Math.round((Number(opts.maxUtteranceDurationMs ?? 60000)) / FRAME_MS));
         this.defaultEchoSuppressionFrames = Math.max(0, Math.round((Number(opts.postTtsEchoSuppressionMs ?? 220)) / FRAME_MS));
@@ -283,7 +283,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             return;
         }
 
-        const thresholdScale = this.interruptible ? 1.5 : 1;
+        const thresholdScale = this.interruptible ? 2.8 : 1;
         const onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025) * thresholdScale;
         const continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015) * thresholdScale;
         const requiredOnsetFrames = this.interruptible ? this.interruptSpeechFrames : this.minOnsetFrames;

@@ -1114,7 +1114,8 @@ export function installSpeechInputUI(options = {}) {
             const state = controller.getState();
             if (event.key === 'Escape' && (state.mode === 'dictation' || state.converseEnabled || state.transcribing || state.finishing)) {
                 if (state.mode === 'dictation') controller.cancelDictation();
-                else controller.stop({ disableConverse: true });
+                else if (typeof globalThis.endConverseMode === 'function') globalThis.endConverseMode('escape');
+                else controller.stop({ disableConverse: true, cancelled: true });
             }
         });
     }

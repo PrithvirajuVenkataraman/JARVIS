@@ -975,8 +975,8 @@ export function classifyLiveVsNormal(text, context = {}) {
     // Specific ISO Date (e.g., 2023-03-15)
     const isSpecificDate = /\b\d{4}-\d{2}-\d{2}\b/.test(raw) || /\b(?:as\s+of|on)\s+\d{4}-\d{2}-\d{2}\b/i.test(raw);
 
-    // Financial & Cryptocurrency Markets (capability-driven, no hardcoded company names)
-    const isLiveMarket = /\b(?:stock|share|shares|crypto|cryptocurrency|bitcoin|btc|ethereum|eth|solana|gold|silver|crude\s+oil|forex|fx)\s+(?:price|prices|quotes?|value|rate|rates|all-time\s+high|ath|market\s*cap|trading\s+volume)\b|\b(?:market\s*cap|market\s+valuation|stock\s+price|share\s+price|quarterly\s+earnings|earnings\s+report)\s+of\s+[a-zA-Z0-9_.-]+\b|\b(?:price|quote|exchange\s+rate|market\s+valuation)\s+of\s+(?:[a-zA-Z0-9_.-]+\s+)?(?:stock|shares?|equity|crypto|cryptocurrency|coin|token|assets?|gold|silver|bitcoin|btc|eth|ethereum)\b|\b[a-zA-Z0-9_.-]+\s+(?:stock\s+price|market\s*cap)\b|\b(?:exchange\s+rate|currency\s+exchange|conversion\s+rate|market\s+valuation|quarterly\s+earnings|earnings\s+report)\b/i.test(raw);
+    // Financial, Funding & Cryptocurrency Markets (capability-driven, no hardcoded company names)
+    const isLiveMarket = /\b(?:stock|share|shares|crypto|cryptocurrency|bitcoin|btc|ethereum|eth|solana|gold|silver|crude\s+oil|forex|fx)\s+(?:price|prices|quotes?|value|rate|rates|all-time\s+high|ath|market\s*cap|trading\s+volume)\b|\b(?:market\s*cap|market\s+valuation|company\s+valuation|valuation|total\s+funding|funding|investors?|stock\s+price|share\s+price|quarterly\s+earnings|earnings\s+report)\s+(?:of|for)\s+[a-zA-Z0-9_.-]+\b|\b(?:price|quote|exchange\s+rate|market\s+valuation)\s+of\s+(?:[a-zA-Z0-9_.-]+\s+)?(?:stock|shares?|equity|crypto|cryptocurrency|coin|token|assets?|gold|silver|bitcoin|btc|eth|ethereum)\b|\b[a-zA-Z0-9_.-]+\s+(?:stock\s+price|market\s*cap|funding\s+rounds?|valuation)\b|\b(?:exchange\s+rate|currency\s+exchange|conversion\s+rate|market\s+valuation|quarterly\s+earnings|earnings\s+report|funds?\s+raised|rais(?:e|ed|ing)\s+(?:funds?|funding|capital)|seed\s+round|series\s+[a-f]\d*|total\s+funding|ipo\s+status)\b|\bhow\s+much\s+(?:has|did)\s+[a-zA-Z0-9_.,'\s-]{1,50}\s+rais(?:e|ed)\b/i.test(raw);
 
     // Weather & Real-time environmental (positive meteorological signals + semantic domain competition)
     const isLiveWeather = isMeteorologicalWeatherIntent(raw);
@@ -984,8 +984,8 @@ export function classifyLiveVsNormal(text, context = {}) {
     // Live Sports, Scores, Schedules & Standings
     const isLiveSports = /\b(?:live\s+(?:[a-z]+\s+){0,2}scores?|match\s+scores?|cricket\s+scores?|football\s+scores?|nba\s+scores?|game\s+scores?|ipl\s+scores?|current\s+scores?|who\s+won\s+yesterday|who\s+is\s+winning|match\s+status|premier\s+league\s+standings|points\s+table|who\s+won\s+(?:the\s+)?(?:latest|last|recent)\s+(?:super\s+bowl|fifa|world\s+cup|match|tournament|game))\b/i.test(raw);
 
-    // Breaking News & Current Events
-    const isLiveNews = /\b(?:breaking\s+news|latest\s+news|recent\s+news|headlines?|what\s+happened\s+today|what('?s|\s+is)\s+happening\s+in|ongoing\s+events?|current\s+events?|latest\s+updates?\s+(?:on|about))\b/i.test(raw);
+    // Breaking News, Current Events & Recent Controversies
+    const isLiveNews = /\b(?:breaking\s+news|latest\s+news|recent\s+news|headlines?|what\s+happened\s+today|what('?s|\s+is)\s+happening\s+in|ongoing\s+events?|current\s+events?|latest\s+updates?\s+(?:on|about)|recent\s+controvers(?:y|ies)|caught\s+in\s+(?:a\s+)?controvers(?:y|ies)|recent\s+scandals?|recent\s+lawsuits?|ongoing\s+controvers(?:y|ies)|controvers(?:y|ies)\s+(?:around|involving|surrounding))\b/i.test(raw);
 
     // Tech releases & changelogs
     const isTechRelease = /\b(?:what'?s\s+new\s+in|changelog|release\s+notes|new\s+features?\s+in)\s+[a-zA-Z0-9_.-]+|\b(?:latest\s+version\s+of|latest\s+release\s+of)\b/i.test(raw);
@@ -1051,7 +1051,7 @@ export function classifyLiveVsNormal(text, context = {}) {
         if (isAnaphoricFollowup) {
             const isFollowupCurrentStatus = (
                 hasUnneutralizedFreshness
-                || /\b(?:now|today|current|stock|price|weather|status|score|ceo|leader|minister|value|worth)\b/i.test(raw)
+                || /\b(?:now|today|current|stock|price|weather|status|score|ceo|leader|minister|value|worth|funding|valuation|investors?|controvers(?:y|ies)|ipo)\b/i.test(raw)
             ) && !/\b(?:before|prior|first|former|who\s+was|history)\b/i.test(raw);
 
             if (isFollowupCurrentStatus) {
@@ -1324,7 +1324,7 @@ export function classifyLookupIntent(text) {
     if (/^(?:what do you (?:think|feel)|how do you feel)\b/iu.test(instruction)) return 'conversation';
 
     const topic = instruction.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
-    const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|news|scores?|flights?|open now|ceo|president|prime minister|chief minister|version|release|update)\b/iu;
+    const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|news|scores?|flights?|open now|ceo|president|prime minister|chief minister|version|release|update|funding|funding rounds?|funds raised|valuation|investors?|ipo|controvers(?:y|ies)|scandals?|personal life|personal works)\b/iu;
     const timeQualifier = /\b(?:now|current|currently|today(?:['’]s)?|tomorrow|latest|this (?:week|morning|evening)|live|in office)\b/iu;
     const localRequest = /^(?:(?:best|nearest)\s+)?(?:restaurants?|hotels?|museums?|places|attractions?|pharmacies|hospitals?)\b.{0,70}\b(?:near|nearby|open now)|^directions to\b/iu;
     const currentShorthand = /^(?:(?:today(?:['’]s)?|breaking|live|latest|current)\s+)?(?:weather|forecast|sunrise|sunset|news|headlines?|exchange rates?|flight status|stock prices?|share prices?|(?:prime|chief) minister)\b/iu;

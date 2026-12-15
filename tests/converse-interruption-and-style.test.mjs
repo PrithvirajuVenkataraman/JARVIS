@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { createConverseController } from '../app/converse-controller.js';
-import { createMediaRecorderFallback } from '../app/converse-audio-pipeline.js';
+import { CONVERSE_VAD_DEFAULTS, createMediaRecorderFallback } from '../app/converse-audio-pipeline.js';
 import { createInteractionStateMachine } from '../app/interaction-state.js';
 import { normalizeReplyText } from '../app/reply-style.js';
 import { classifyLookupIntent, decideFrontendRoute, resolveConverseWebMode } from '../app/frontend-routing.js';
@@ -334,4 +334,24 @@ test('Converse skips external retrieval for bare names, profiles and current que
             }
         }
     }
+});
+
+test('Converse echo guardrails and company funding / controversy live routing work accurately', () => {
+    assert.ok(CONVERSE_VAD_DEFAULTS.noiseMultiplierOnset >= 2.5, 'noiseMultiplierOnset must suppress background noise');
+    assert.ok(CONVERSE_VAD_DEFAULTS.postTtsEchoSuppressionMs >= 200, 'postTtsEchoSuppressionMs must filter tail speaker echo');
+    assert.ok(CONVERSE_VAD_DEFAULTS.interruptSpeechMs <= 220, 'interruptSpeechMs must remain responsive to real barge-in');
+    assert.ok(CONVERSE_VAD_DEFAULTS.minSpeechDurationMs <= 220, 'minSpeechDurationMs must allow crisp short spoken replies');
+
+    for (const q of [
+        'Did Acme Robotics raise funding recently?',
+        'What is the latest valuation and funding of Acme Labs?',
+        'How much has Stripe raised in Series funding?',
+        'Any recent controversies surrounding Acme Corp?'
+    ]) {
+        const route = decideFrontendRoute(q, { webMode: 'auto' });
+        assert.equal(route.requiresSources, true, `Expected live sources for: ${q}`);
+        assert.equal(resolveConverseWebMode(q, 'auto'), 'off', `Converse auto stays off unless asked explicitly: ${q}`);
+    }
+    assert.equal(classifyLookupIntent('What are the latest controversies involving Elon Musk?'), 'fresh');
+    assert.equal(classifyLookupIntent('What is the current valuation of SpaceX?'), 'fresh');
 });

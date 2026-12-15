@@ -6,10 +6,10 @@ export const CONVERSE_VAD_DEFAULTS = Object.freeze({
     targetSampleRate: 16000,
     frameDurationMs: 20,
     preSpeechBufferMs: 300,
-    minSpeechDurationMs: 250,
+    minSpeechDurationMs: 200,
     endOfSpeechSilenceMs: 500,
     maxUtteranceDurationMs: 60000,
-    postTtsEchoSuppressionMs: 160,
+    postTtsEchoSuppressionMs: 220,
     onsetThresholdMin: 0.0085,
     continueThresholdMin: 0.0055,
     noiseMultiplierOnset: 2.8,
@@ -552,7 +552,7 @@ export function createMediaRecorderFallback(options = {}) {
 
         if (!gateOpen || now < echoSuppressUntil) return;
 
-        const thresholdScale = interruptible ? 1.5 : 1;
+        const thresholdScale = interruptible ? 2.8 : 1;
         const onsetThresh = Math.max(liveCfg.onsetThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierOnset + 0.0025) * thresholdScale;
         const contThresh = Math.max(liveCfg.continueThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierContinue + 0.0015) * thresholdScale;
 

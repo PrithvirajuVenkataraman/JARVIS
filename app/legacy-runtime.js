@@ -7039,7 +7039,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const sendBtn = document.getElementById('send-message-btn');
             if (!sendBtn) return;
             const speechState = window.JarvisSpeechInput?.getState?.() || {};
-            const isBusy = Boolean(window.JarvisInteractionState?.isBusy?.() || activeRequestController || isAssistantProcessing());
+            const interactionState = window.JarvisInteractionState?.getState?.(); const isRecoveringVoice = Boolean(speechState.converseEnabled && (speechState.recovering || interactionState === 'RECOVERING')); const isInitializingVoice = Boolean(speechState.converseEnabled && interactionState === 'INITIALIZING' && !activeRequestController); const isBusy = !isRecoveringVoice && !isInitializingVoice && Boolean(window.JarvisInteractionState?.isBusy?.() || activeRequestController || isAssistantProcessing());
             if (isBusy) {
                 setPrimaryActionButtonToStop();
                 return;
@@ -7161,7 +7161,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function handlePrimaryActionButtonClick() {
             const btn = document.getElementById('send-message-btn');
             const input = document.getElementById('text-input');
-            const isBusy = Boolean(window.JarvisInteractionState?.isBusy?.() || btn?.classList.contains('composer-send-stop') || activeRequestController || isAssistantProcessing());
+            const speechStateNow = window.JarvisSpeechInput?.getState?.() || {}; const interactionNow = window.JarvisInteractionState?.getState?.(); if (speechStateNow.converseEnabled && (speechStateNow.recovering || interactionNow === 'RECOVERING')) { unlockConverseSpeechFromGesture(); void window.JarvisSpeechInput?.resumeFromGesture?.(); return; } if (speechStateNow.converseEnabled && interactionNow === 'INITIALIZING' && !activeRequestController) { endConverseMode('manual'); return; } const isBusy = Boolean(window.JarvisInteractionState?.isBusy?.() || btn?.classList.contains('composer-send-stop') || activeRequestController || isAssistantProcessing());
             if (isBusy) {
                 stopActiveGeneration('manual');
                 return;
@@ -7230,7 +7230,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
             }
             const nextState = window.JarvisSpeechInput?.getState?.() || {};
-            updateLiveConverseOverlay(nextState.converseEnabled ? (nextState.muted ? 'muted' : 'listening') : 'idle');
+            updateLiveConverseOverlay(nextState.converseEnabled ? (nextState.recovering ? 'recovering' : (nextState.muted ? 'muted' : 'listening')) : 'idle');
             toggleSendButton();
             updateComposerPlaceholder();
         }
@@ -11293,13 +11293,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             utterance.pitch = question ? 1.06 : (emphasis ? 1.03 : (finalSegment ? 0.98 : 1.00));
             utterance.volume = 1;
 
-            utterance.onstart = () => {
+            utterance.__jarvisOnStartTelemetry = () => {
                 if (turnTelemetry) {
                     turnTelemetry.recordMilestone('audiblePlayback');
                     turnTelemetry.recordMilestone('firstSpokenWord');
                     logLatencyTrace('speech_audible_playback', turnTelemetry.getMetrics?.() || {});
                 }
             };
+            utterance.onstart = utterance.__jarvisOnStartTelemetry;
 
             return utterance;
         }
@@ -11550,9 +11551,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     window.speechSynthesis.resume();
                 }
                 refreshAvailableVoices();
-                if (!globalThis.__jarvisSpeechGestureUnlocked && typeof SpeechSynthesisUtterance === 'function' && !isConverseSpeechActive()) {
+                const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+                const needsWebkitUnlock = /\b(iPhone|iPad|iPod)\b/i.test(ua)
+                    || (/Safari/i.test(ua) && !/Chrome|Chromium|Edg|CriOS|FxiOS/i.test(ua));
+                if (needsWebkitUnlock && !globalThis.__jarvisSpeechGestureUnlocked && typeof SpeechSynthesisUtterance === 'function' && !isConverseSpeechActive()) {
                     globalThis.__jarvisSpeechGestureUnlocked = true;
-                    const warmup = new SpeechSynthesisUtterance(' ');
+                    const warmup = new SpeechSynthesisUtterance('.');
                     warmup.volume = 0;
                     warmup.rate = 2;
                     globalThis.__jarvisWarmupSpeaking = true;
@@ -11566,12 +11570,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         if (globalThis.__jarvisWarmupSpeaking) {
                             globalThis.__jarvisWarmupSpeaking = false;
                             globalThis.__jarvisWarmupStuck = true;
-                            if (!isConverseSpeechActive()) {
+                            if (!isConverseSpeechActive() && (window.speechSynthesis?.speaking || window.speechSynthesis?.pending)) {
                                 try { window.speechSynthesis?.cancel?.(); } catch (_) {}
                             }
                         }
-                    }, 180);
+                    }, 220);
                     window.speechSynthesis.speak(warmup);
+                } else {
+                    globalThis.__jarvisSpeechGestureUnlocked = true;
                 }
                 return true;
             } catch (error) {
@@ -11732,7 +11738,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     activeConverseSpeechUtterance = null;
                     activeConverseUtterances.clear();
                     try {
-                        if (window.speechSynthesis?.speaking || window.speechSynthesis?.paused) {
+                        if (window.speechSynthesis?.paused) {
                             window.speechSynthesis.cancel();
                         }
                     } catch (_) {}
@@ -11827,13 +11833,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     showConverseSpeechUnlockPrompt();
                 }
                 processStreamingSpeechQueue();
-            }, 1800);
+            }, 3500);
 
             utterance.onstart = () => {
                 if (staleSegment()) return;
                 utteranceStarted = true;
                 if (streamingConverseSpeech) streamingConverseSpeech.startTimeoutCount = 0;
                 if (startWatchdog) clearTimeout(startWatchdog);
+                utterance.__jarvisOnStartTelemetry?.();
             };
 
             utterance.onend = () => {
@@ -11951,7 +11958,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     streamingConverseSpeech.spokenSegments = [];
                 }
                 try {
-                    if (window.speechSynthesis?.speaking || window.speechSynthesis?.paused) {
+                    if (reason !== 'speech_finished' && (window.speechSynthesis?.speaking || window.speechSynthesis?.paused)) {
                         window.speechSynthesis.cancel();
                     }
                 } catch (_) {}
@@ -12004,12 +12011,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     activeConverseUtterances.delete(utterance);
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                     logLatencyTrace('speech_blocked', { stage: 'onstart_timeout', segment: speechRun.index });
+                    showConverseSpeechUnlockPrompt?.();
                     finishSpeechRun('speech_start_timeout');
-                }, 1800);
+                }, 3500);
 
                 utterance.onstart = () => {
                     segStarted = true;
                     if (segStartWatchdog) clearTimeout(segStartWatchdog);
+                    utterance.__jarvisOnStartTelemetry?.();
                 };
 
                 utterance.onend = () => {

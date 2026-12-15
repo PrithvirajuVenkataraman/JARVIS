@@ -2357,5 +2357,37 @@ test('split compound words, user typos, location modifiers, and explainer follow
     assert.doesNotMatch(noFactsValidated.content, /whether it is active, available, released, upcoming, ongoing, discontinued/i);
 });
 
+test('Company funding/investors and person personal life/works/controversies facets are included cleanly', () => {
+    const companyReqs = buildResearchRequirements('Tell me about Stripe', [], {
+        llmRouted: true,
+        answerScope: 'overview',
+        entities: [{ name: 'Stripe', type: 'company' }]
+    });
+    assert.equal(companyReqs.length, 2);
+    assert.match(companyReqs[1].description, /funding.*valuation.*IPO/i);
+    assert.match(companyReqs[1].searchQuery || '', /current status latest news updates funding raised valuation IPO/i);
+    const noCompanyFacts = validateResearchAnswer({ facts: [] }, companyReqs, []);
+    assert.doesNotMatch(noCompanyFacts.content, /whether it has raised funding/i);
+
+    const fundingQueries = buildDeterministicSearchQueries('Did Anthropic raise funding rounds?');
+    assert.ok(fundingQueries.some(q => /funding rounds total raised investors valuation/i.test(q)));
+
+    const personReqs = buildResearchRequirements('Who is Ada Lovelace?', [], {
+        llmRouted: true,
+        answerScope: 'person_bio',
+        entities: [{ name: 'Ada Lovelace', type: 'person' }]
+    });
+    assert.equal(personReqs.length, 3);
+    assert.match(personReqs[0].description, /personal life/i);
+    assert.match(personReqs[0].searchQuery || '', /personal life biography works/i);
+    assert.match(personReqs[1].description, /Notable works, personal works/i);
+    assert.match(personReqs[2].description, /controversies/i);
+    assert.match(personReqs[2].searchQuery || '', /latest news recent updates ongoing controversies/i);
+
+    const personQueries = buildDeterministicSearchQueries('Who is Ada Lovelace?');
+    assert.ok(personQueries.some(q => /biography personal life works/i.test(q)));
+    assert.ok(personQueries.some(q => /latest news recent controversies/i.test(q)));
+});
+
 });
 

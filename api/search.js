@@ -6648,6 +6648,19 @@ export function buildDeterministicSearchQueries(query) {
         }
     }
 
+    if (/\b(?:funding|funded|funds?\s+raised|raised|seed\s+round|series\s+[a-f]\d*|investors?|valuation|ipo)\b/i.test(normalized)) {
+        candidates.push(`${subject} funding rounds total raised investors valuation`.trim());
+        candidates.push(`${subject} funding news latest`.trim());
+    } else if (/\b(?:personal\s+life|personal\s+works|controvers(?:y|ies)|scandals?|lawsuits?)\b/i.test(normalized)) {
+        candidates.push(`${subject} personal life works`.trim());
+        candidates.push(`${subject} recent controversies news`.trim());
+    } else if (/^who\s+is\s+/i.test(normalized) && !/\b(?:c[efot]o|president|prime\s+minister|chief\s+minister|governor|mayor|founder)\s+of\b/i.test(normalized)) {
+        candidates.push(`${subject} biography personal life works`.trim());
+        candidates.push(`${subject} latest news recent controversies`.trim());
+    } else if (/\b(?:company|startup|corp|inc|ltd|llc|ai|labs|ventures|technologies|fintech|saas)\b/i.test(normalized) && !/\b(?:stock\s+price|share\s+price)\b/i.test(normalized)) {
+        candidates.push(`${subject} funding raised investors valuation`.trim());
+    }
+
     const splitVariants = expandCompoundSplitVariants(query);
     return Array.from(new Set([...candidates, ...splitVariants].map(s => s.replace(/\b(\w+)\s+\1\b/gi, '$1')).map(normalizeSearchQuery).filter(Boolean)));
 }
