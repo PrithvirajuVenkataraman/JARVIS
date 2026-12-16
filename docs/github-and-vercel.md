@@ -80,7 +80,7 @@ The Node engine warning in Vercel's logs is separate from a missing-lockfile err
 
 Commit `app/image-decoder*.js` and both package files together. Vite bundles the pinned ImageMagick WASM dependency locally, including its upstream license and third-party notices as `image-decoder-LICENSE.txt` and `image-decoder-NOTICE.txt`. Its approximately 15 MB decoder is lazy-loaded for uncommon images and excluded from the startup precache; ordinary PNG/JPEG uploads use the native browser path. RAW conversion runs on the device and does not increase Vercel Function upload limits.
 
-`npm run test:multimodal` includes real codec conversions and multimodal vision tests. For optional Nikon NEF and HEIC integration samples, run `node tools/fetch-image-test-samples.mjs`, then rerun multimodal and browser tests. Downloads remain in ignored `scratch/image-fixtures/`, with their SHA256 checksums printed; they are not committed or deployed. Without those samples, integration cases explicitly skip while generated raster fixtures still run. `JARVIS_RAW_TEST_FILE` and `JARVIS_HEIC_TEST_FILE` can point to your own samples.
+`npm run test:multimodal` includes real codec conversions and multimodal vision tests. Run `node tools/fetch-image-test-samples.mjs` to prepare the Nikon NEF and HEIC samples before running the full Quality suite locally. The downloader verifies the SHA-256 checksums and saves the files under ignored `scratch/image-fixtures/`. The RAW browser test requires its fixture. `JARVIS_RAW_TEST_FILE` and `JARVIS_HEIC_TEST_FILE` can point to your own samples.
 
 ## Public-site security configuration
 

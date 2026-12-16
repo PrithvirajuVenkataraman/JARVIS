@@ -44,8 +44,8 @@ test('Converse keeps automatic Web search off for spoken turns and honors an exp
     expect(searchTurns.some(turn => /telescope calibration/i.test(turn.query || turn.message || ''))).toBe(true);
 });
 
-async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}) {
-    await page.addInitScript(({ disableWorklet }) => {
+async function setupBrowserConverseFixture(page, { disableWorklet = false, useAvailableEncoder = false } = {}) {
+    await page.addInitScript(({ disableWorklet, useAvailableEncoder }) => {
         localStorage.setItem('jarvis_permission_intro_v1', 'true');
         window.__micRequests = 0;
         window.__speechRecInstantiations = 0;
@@ -60,10 +60,10 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}
         window.SpeechRecognition = window.webkitSpeechRecognition = DictationMockRecognition;
 
         const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
-        window.__voiceFixtureSupported = Boolean(Ctx?.prototype.createMediaStreamDestination)
-            && (!disableWorklet || typeof MediaRecorder === 'function');
+        window.__voiceFixtureSupported = Boolean(Ctx?.prototype.createMediaStreamDestination);
+        window.__hasNativeMediaRecorder = typeof MediaRecorder === 'function';
         if (!window.__voiceFixtureSupported) return;
-        if (disableWorklet) {
+        if (disableWorklet && (!useAvailableEncoder || window.__hasNativeMediaRecorder)) {
             Object.defineProperty(Ctx.prototype, 'audioWorklet', {
                 configurable: true,
                 get() { return undefined; }
@@ -154,7 +154,7 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}
                 }
             }
         });
-    }, { disableWorklet });
+    }, { disableWorklet, useAvailableEncoder });
 
     await page.route('https://**/*', route => route.abort());
     await page.goto('/');
@@ -163,9 +163,9 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false } = {}
 }
 
 for (const disableWorklet of [false, true]) {
-    test(`spoken interruption redirects an active reply with ${disableWorklet ? 'MediaRecorder' : 'AudioWorklet'}`, async ({ page }) => {
+    test(`spoken interruption redirects an active reply with ${disableWorklet ? 'MediaRecorder when available' : 'AudioWorklet'}`, async ({ page }, info) => {
         test.setTimeout(60000);
-        await setupBrowserConverseFixture(page, { disableWorklet });
+        await setupBrowserConverseFixture(page, { disableWorklet, useAvailableEncoder: true });
         const chatPayloads = [];
         let sttCount = 0;
         const question = 'Explain sorting algorithms in simple terms';
@@ -206,6 +206,9 @@ for (const disableWorklet of [false, true]) {
         });
         await page.locator('#send-message-btn').click();
         await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput.getState().listening))).toBe(true);
+        const expectedPipeline = disableWorklet && await page.evaluate(() => window.__hasNativeMediaRecorder) ? 'mediarecorder' : 'worklet';
+        await info.attach('audio-encoder', { body: expectedPipeline, contentType: 'text/plain' });
+        expect(await page.evaluate(() => window.JarvisSpeechInput.getState().pipelineMode)).toBe(expectedPipeline);
         await page.evaluate(() => window.__audioDriver.speakUtterance(650));
         await expect.poll(() => page.evaluate(() => window.__spokenLog.some(text => /First item/.test(text)))).toBe(true);
         await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
@@ -455,7 +458,7 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
     await page.getByRole('button', { name: 'Cancel recording' }).click();
 });
 
-test('Converse MediaRecorder fallback completes consecutive turns when AudioWorklet is unavailable', async ({ page }) => {
+test('Converse without AudioWorklet uses MediaRecorder or releases the mic when encoding is unavailable', async ({ page }, info) => {
     test.setTimeout(45000);
     await setupBrowserConverseFixture(page, { disableWorklet: true });
 
@@ -480,6 +483,23 @@ test('Converse MediaRecorder fallback completes consecutive turns when AudioWork
 
     const sendBtn = page.locator('#send-message-btn');
     await sendBtn.click();
+    if (!await page.evaluate(() => window.__hasNativeMediaRecorder)) {
+        await info.attach('audio-encoder', { body: 'Browser build has no MediaRecorder', contentType: 'text/plain' });
+        await expect.poll(() => page.evaluate(() => {
+            const input = window.JarvisSpeechInput;
+            const session = input.getConverseAudioSession().getHealthSnapshot();
+            const track = window.__audioDriver.dest.stream.getAudioTracks()[0];
+            return { converse: input.getState().converseEnabled, active: session.active, pipeline: session.pipelineMode, track: track.readyState };
+        })).toEqual({ converse: false, active: false, pipeline: 'none', track: 'ended' });
+        await expect(sendBtn).not.toHaveClass(/is-converse-active/);
+        expect(await page.evaluate(() => window.__micRequests)).toBe(1);
+        expect(sttCalls).toBe(0);
+        const composer = page.locator('#text-input');
+        await composer.fill('Explain how tone and pitch differ.');
+        await composer.press('Enter');
+        await expect(page.locator('#request-status')).toHaveText('Response finished.');
+        return;
+    }
     await expect.poll(() => page.evaluate(() => {
         const s = window.JarvisSpeechInput?.getState?.();
         return Boolean(s?.converseEnabled && s?.listening && s?.pipelineMode === 'mediarecorder');
@@ -633,7 +653,6 @@ test('end-to-end Converse Stop button, Converse-to-VTT handoff during TTS, and V
 
 test('Converse preserves interrupted partial reply context and normal-LLM reasoning across mid-reply steering', async ({ page }) => {
     await setupBrowserConverseFixture(page);
-    if (!await page.evaluate(() => window.__voiceFixtureSupported)) test.skip();
 
     const chatPayloads = [];
     let sttCall = 0;
@@ -711,7 +730,6 @@ test('Converse preserves interrupted partial reply context and normal-LLM reason
 
 test('Multi-turn web search preserves follow-up context and Converse speaks cleanly after custom voice fallback', async ({ page }) => {
     await setupBrowserConverseFixture(page);
-    if (!await page.evaluate(() => window.__voiceFixtureSupported)) test.skip();
 
     const searchRequests = [];
     await page.route('**/api/search', async route => {

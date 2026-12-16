@@ -37,6 +37,8 @@ See [GitHub upload and Vercel Hobby deployment](docs/github-and-vercel.md) for t
 ## Quality checks
 
 ```sh
+node tools/fetch-image-test-samples.mjs
+node tools/fetch-recall-test-model.mjs
 npm run check
 npm run build
 npm run test:browser
@@ -44,9 +46,9 @@ npm run test:browser
 
 `check` runs syntax checks, ESLint for the extracted modules, incremental JavaScript type checks, and the deterministic behavior suites. Browser tests use a local fixture backend without real provider credentials or paid API calls. Install the browser engines once with `PLAYWRIGHT_BROWSERS_PATH=0 npx playwright install chromium firefox webkit` (PowerShell: set `$env:PLAYWRIGHT_BROWSERS_PATH='0'` first).
 
-The browser suite covers Chromium, Firefox, and WebKit at 320, 390, 768, 1024, and 1440px; IME input; Stop behavior; sanitization; dialog focus; accessibility; lossless clipboard attachments; saved instructions; first-visit and partial permissions; minimal device location; conversation-scoped document recovery; offline reloads; failed worker upgrades; and math rendering. Screenshots, traces, reports, and the throttled loading baseline are saved under `scratch/`. Browser emulation does not replace testing an actual iPhone/Android software keyboard. Playwright service-worker offline network control is Chromium-only; offline emulation is explicitly skipped for Firefox/WebKit, while failed-upgrade behavior is still tested in all three engines. See https://playwright.dev/docs/service-workers.
+The browser suite covers Chromium, Firefox, and WebKit at 320, 390, 768, 1024, and 1440px, including offline shell reloads, failed worker upgrades, local RAW conversion, and real semantic recall using verified model weights. The fixture commands download only public test assets. Subsequent runs reuse the files under `scratch/`. Screenshots, traces, reports, and loading baseline measurements are also saved under `scratch/`. GitHub Quality uses browser builds with Web Audio support and requires every browser test to run.
 
-`npm run test:core` runs the clipboard, permissions, location, retrieval, credential scanning, cancellation, preference, and arithmetic regressions independently. The default browser suite does not download a model. To exercise real local inference and verified cache reuse in all three engines, set `JARVIS_REAL_MODEL_TEST=true` and run `npm run test:browser -- --grep "optional local model"` (PowerShell: `$env:JARVIS_REAL_MODEL_TEST='true'`). This opt-in test downloads public model assets without calling an inference provider.
+`npm run test:core` runs the clipboard, permissions, location, retrieval, credential scanning, cancellation, preference, and arithmetic regressions independently. Use `npm run test:browser -- --grep "local model runs"` to check just real local inference and verified cache reuse after provisioning the model assets.
 
 `npm run test:math` runs the bundled KaTeX regressions. `npm run test:math:browser -- --screenshots` also runs the focused Chrome layout check. Set `CHROME_PATH` when Chrome is not installed in a detected default location. See the [response quality guide](docs/response-quality.md) for local feedback, evaluation, adaptive routing and dataset controls.
 

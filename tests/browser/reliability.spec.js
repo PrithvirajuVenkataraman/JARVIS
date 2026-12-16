@@ -475,30 +475,46 @@ test('a failed upgrade retains the active worker and its cache', async ({ page }
     expect(await page.evaluate(() => caches.has('jarvis-cache-failed-fixture'))).toBe(false);
 });
 
-test('the shell reloads offline with supported service-worker emulation', async ({ page, context, browserName }) => {
-    test.skip(browserName !== 'chromium', 'Playwright service-worker network control is Chromium-only: https://playwright.dev/docs/service-workers');
+test('the service worker reloads the shell when the origin is unreachable', async ({ page, request }) => {
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
-    await context.setOffline(true);
-    await page.reload();
-    await page.waitForFunction(() => window.__jarvisModernReady === true);
-    await expect(page.locator('#text-input')).toBeVisible();
-    await context.setOffline(false);
+    try {
+        expect((await request.post('/__test/origin-availability?online=false')).status()).toBe(204);
+        await expect(request.get('/index.html', { timeout: 5000 })).rejects.toThrow();
+        await page.reload();
+        await page.waitForFunction(() => window.__jarvisModernReady === true);
+        await expect(page.locator('#text-input')).toBeVisible();
+    } finally {
+        expect((await request.post('/__test/origin-availability?online=true')).status()).toBe(204);
+    }
 });
 
-test('record a throttled loading baseline without making production latency claims', async ({ page, browserName }, info) => {
-    test.skip(browserName !== 'chromium', 'CPU throttling is available through Chromium CDP.');
-    const session = await page.context().newCDPSession(page);
-    await session.send('Network.enable');
-    await session.send('Network.setCacheDisabled', { cacheDisabled: true });
-    await session.send('Network.setBypassServiceWorker', { bypass: true });
-    await session.send('Emulation.setCPUThrottlingRate', { rate: 4 });
-    await session.send('Network.emulateNetworkConditions', { offline: false, latency: 150, downloadThroughput: 200000, uploadThroughput: 93750 });
-    await page.reload();
-    await page.waitForFunction(() => window.__jarvisModernReady === true);
-    const measurements = await page.evaluate(() => ({ readyMs: performance.now(), metrics: window.JarvisPerformance.getMetrics() }));
-    await info.attach('throttled-baseline', { body: JSON.stringify(measurements), contentType: 'application/json' });
-    expect(measurements.readyMs).toBeGreaterThan(0);
+test('record a loading baseline with added network latency', async ({ browser, baseURL, browserName }, info) => {
+    const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+    try {
+        const page = await context.newPage();
+        await page.addInitScript(() => localStorage.setItem('jarvis_permission_intro_v1', 'true'));
+        await context.route('https://**/*', route => route.abort());
+        const latencyMs = 150;
+        await context.route(new URL('/', baseURL).href, async route => {
+            await new Promise(resolve => setTimeout(resolve, latencyMs));
+            await route.continue();
+        });
+        const cpuThrottle = browserName === 'chromium' ? 4 : null;
+        if (cpuThrottle) {
+            const session = await context.newCDPSession(page);
+            await session.send('Emulation.setCPUThrottlingRate', { rate: cpuThrottle });
+            await session.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: 200000, uploadThroughput: 93750 });
+        }
+        await page.goto('/');
+        await page.waitForFunction(() => window.__jarvisModernReady === true);
+        const measurements = await page.evaluate(() => ({ readyMs: performance.now(), metrics: window.JarvisPerformance.getMetrics() }));
+        await info.attach('throttled-baseline', { body: JSON.stringify({ latencyMs, cpuThrottle, ...measurements }), contentType: 'application/json' });
+        expect(measurements.readyMs).toBeGreaterThanOrEqual(latencyMs);
+        await expect(page.locator('#text-input')).toBeVisible();
+    } finally {
+        await context.close();
+    }
 });
 
 test.describe('automatic location grounding across chat and live web search', () => {

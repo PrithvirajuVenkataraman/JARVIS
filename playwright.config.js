@@ -8,7 +8,11 @@ export default defineConfig({
     workers: 1,
     retries: 0,
     outputDir: development ? 'scratch/browser-dev-results' : 'scratch/browser-results',
-    reporter: [['list'], ['html', { outputFolder: development ? 'scratch/browser-dev-report' : 'scratch/browser-report', open: 'never' }]],
+    reporter: [
+        ['list'],
+        ['html', { outputFolder: development ? 'scratch/browser-dev-report' : 'scratch/browser-report', open: 'never' }],
+        ...(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE ? [['json']] : [])
+    ],
     use: { baseURL, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
     projects: ['chromium', 'firefox', 'webkit'].map(browserName => ({
         name: browserName,

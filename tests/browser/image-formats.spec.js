@@ -41,10 +41,13 @@ test('native uploads avoid the decoder, uncommon formats convert locally', async
 test('real Nikon NEF prepares as JPEG without uploading RAW', async ({ page }) => {
     test.setTimeout(90000);
     const raw = process.env.JARVIS_RAW_TEST_FILE || 'scratch/image-fixtures/nikon-d1.nef';
-    test.skip(!fs.existsSync(raw), 'Optional public RAW fixture: see tests/image-codecs.test.mjs.');
+    expect(fs.existsSync(raw), 'Prepare the Nikon fixture with node tools/fetch-image-test-samples.mjs').toBe(true);
+    const uploads = [];
+    page.on('request', request => { if (request.method() === 'POST') uploads.push(request.url()); });
     await page.locator('#composer-photo-library-input').setInputFiles({ name: 'DSC_0035.NEF', mimeType: 'image/x-nikon-nef', buffer: fs.readFileSync(raw) });
     await expect.poll(() => page.evaluate(() => window.JarvisAttachments.getPendingAttachments().map(file => file.preparedName)), { timeout: 45000 }).toEqual(['DSC_0035.jpg']);
     expect(await page.evaluate(() => window.JarvisAttachments.getPendingAttachments()[0].mimeType)).toBe('image/jpeg');
     await expect.poll(() => page.locator('.composer-attachment-thumb').evaluate(image => image.complete && image.naturalWidth === 1600)).toBe(true);
+    expect(uploads).toEqual([]);
 });
 

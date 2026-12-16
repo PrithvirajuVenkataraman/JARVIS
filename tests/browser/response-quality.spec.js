@@ -94,7 +94,6 @@ test('an interrupted draft flushes safely and replacement content resets the str
 });
 
 test('measure render work, layout shifts and frame gaps on a long structured stream', async ({ page }, info) => {
-    test.skip(info.project.name !== 'chromium', 'Use Chromium layout-shift entries for this benchmark.');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const metrics = await page.evaluate(async () => {
@@ -117,7 +116,9 @@ test('measure render work, layout shifts and frame gaps on a long structured str
         let source = '# A structured technical explanation\n\nThe first paragraph provides context.\n\n';
         window.JarvisRenderResponse(host, source, render, true);
         const first = host.firstElementChild;
-        let removedSettled = 0, layoutShift = 0, estimatedMissedFrames = 0;
+        const firstTop = first.getBoundingClientRect().top;
+        let removedSettled = 0, settledDisplacement = 0, estimatedMissedFrames = 0;
+        let layoutShift = null;
         const mutations = new MutationObserver(records => {
             removedSettled += records.filter(record => [...record.removedNodes].includes(first)).length;
         });
@@ -125,8 +126,12 @@ test('measure render work, layout shifts and frame gaps on a long structured str
         const addShifts = entries => {
             for (const entry of entries) if (!entry.hadRecentInput) layoutShift += entry.value;
         };
-        const shifts = new PerformanceObserver(list => addShifts(list.getEntries()));
-        shifts.observe({ type: 'layout-shift' });
+        let shifts;
+        if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes('layout-shift')) {
+            layoutShift = 0;
+            shifts = new PerformanceObserver(list => addShifts(list.getEntries()));
+            shifts.observe({ type: 'layout-shift' });
+        }
         last = await frame();
         for (let n = 1; n <= 40; n++) {
             source += '## Case ' + n + '\n\nA control loop with gain $k=' + n + '$ responds to the disturbance. ' +
@@ -135,20 +140,24 @@ test('measure render work, layout shifts and frame gaps on a long structured str
             window.JarvisRenderResponse(host, source, render, true);
             measured.push(performance.now() - started);
             const time = await frame();
+            settledDisplacement = Math.max(settledDisplacement, Math.abs(first.getBoundingClientRect().top - firstTop));
             estimatedMissedFrames += Math.max(0, Math.round((time - last) / frameMs) - 1);
             last = time;
         }
         await frame();
-        addShifts(shifts.takeRecords());
+        if (shifts) addShifts(shifts.takeRecords());
         mutations.disconnect();
-        shifts.disconnect();
+        shifts?.disconnect();
         measured.sort((a, b) => a - b);
         return { updates: measured.length, characters: source.length, medianMs: measured[20], p95Ms: measured[37],
-            baselineFrameMs: frameMs, estimatedMissedFrames, layoutShift, removedSettled };
+            baselineFrameMs: frameMs, estimatedMissedFrames, layoutShift, removedSettled, settledDisplacement };
     });
     await info.attach('structured-response-metrics', { body: JSON.stringify(metrics, null, 2), contentType: 'application/json' });
-    console.info('Structured response local Chromium sample', JSON.stringify(metrics));
+    console.info(`Structured response local ${info.project.name} sample`, JSON.stringify(metrics));
+    expect(metrics.updates).toBe(40);
+    expect(metrics.baselineFrameMs).toBeGreaterThan(0);
     expect(metrics.removedSettled).toBe(0);
+    expect(metrics.settledDisplacement).toBeLessThanOrEqual(1);
 });
 
 test('streamed KaTeX keeps one accessible math tree, raw source, and mobile containment', async ({ page }, info) => {
