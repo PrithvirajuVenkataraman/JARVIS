@@ -204,11 +204,13 @@ for (const disableWorklet of [false, true]) {
                 active.clear();
             };
         });
-        await page.locator('#send-message-btn').click();
-        await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput.getState().listening))).toBe(true);
         const expectedPipeline = disableWorklet && await page.evaluate(() => window.__hasNativeMediaRecorder) ? 'mediarecorder' : 'worklet';
         await info.attach('audio-encoder', { body: expectedPipeline, contentType: 'text/plain' });
-        expect(await page.evaluate(() => window.JarvisSpeechInput.getState().pipelineMode)).toBe(expectedPipeline);
+        await page.locator('#send-message-btn').click();
+        await expect.poll(() => page.evaluate(() => {
+            const { listening, pipelineMode } = window.JarvisSpeechInput.getState();
+            return listening ? pipelineMode : null;
+        })).toBe(expectedPipeline);
         await page.evaluate(() => window.__audioDriver.speakUtterance(650));
         await expect.poll(() => page.evaluate(() => window.__spokenLog.some(text => /First item/.test(text)))).toBe(true);
         await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
