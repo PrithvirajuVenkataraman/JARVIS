@@ -88,6 +88,29 @@ test('geography follows explicit multi-country intent and never language or phys
     assert.deepEqual(resolveIntegrationGeography('Compare country code IN', context).countries, ['IN']);
 });
 
+test('an authorized device region selects matching public tools for underspecified regional questions', async () => {
+    const tamilNadu = { deviceRegion: { country: 'India', state: 'Tamil Nadu' } };
+    const question = 'Show me the GSDP in 2023-24';
+    assert.deepEqual(resolveIntegrationGeography(question, tamilNadu), { countries: ['IN'], regions: ['IN-TN'], source: 'authorized_device' });
+    assert.equal(selectIntegrations(question, tamilNadu)[0].id, 'mospi');
+    assert.deepEqual(resolveIntegrationGeography('Explain GDP', tamilNadu).countries, []);
+    assert.deepEqual(resolveIntegrationGeography('What is the global GDP figure?', tamilNadu).countries, []);
+    assert.deepEqual(resolveIntegrationGeography('What is the inflation rate in Japan?', tamilNadu).countries, ['JP']);
+    assert.deepEqual(resolveIntegrationGeography('What is the latest inflation rate?', { ...tamilNadu, geographicPreference: 'Canada' }).countries, ['CA']);
+    assert.deepEqual(resolveIntegrationGeography('What about its inflation rate?', { ...tamilNadu, conversationHistory: [{ role: 'user', content: 'Tell me about Japan' }] }).countries, ['JP']);
+    assert.deepEqual(resolveIntegrationGeography(question, {}).countries, []);
+    assert.deepEqual(selectIntegrations(question, { ...tamilNadu, webMode: 'off' }), []);
+
+    const lookups = [];
+    const result = await planAndRunMcpToolsForQuery({ message: 'Passport renewal', deviceRegion: { country: 'United Kingdom' }, fetchFn: async input => {
+        lookups.push(new URL(input).hostname);
+        return json({ results: [{ title: 'Renew your passport', link: '/renew-adult-passport', description: 'Use the official passport renewal service.' }] });
+    } });
+    assert.deepEqual(lookups, ['www.gov.uk']);
+    assert.equal(result.results[0]?.args?.provider, 'uk-gov-search');
+    assert.equal(result.sources[0]?.url, 'https://www.gov.uk/renew-adult-passport');
+});
+
 test('a named ephemeris destination takes precedence over authorized coordinates', () => {
     const entry = getIntegration('sunrise-sunset');
     const context = { locationAuthorized: true, userLocation: { latitude: 13.08, longitude: 80.27 } };

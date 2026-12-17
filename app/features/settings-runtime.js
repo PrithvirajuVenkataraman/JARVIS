@@ -1,3 +1,14 @@
+function automaticRegionPlaceholder() {
+    const region = window.JarvisLocation?.getRoutingRegion?.();
+    const label = [region?.state, region?.country].filter(Boolean).join(', ');
+    return label ? `Automatic (${label})` : 'Automatic';
+}
+
+window.addEventListener('jarvis:routing-region', () => {
+    const input = document.getElementById('settings-geographic-preference');
+    if (input) input.placeholder = automaticRegionPlaceholder();
+});
+
 function showHelpModal() {
             document.getElementById('help-modal')?.remove();
             window.__helpModalReturnFocus = document.activeElement;
@@ -275,10 +286,10 @@ function showHelpModal() {
                                 <div class="settings-row settings-geography-row">
                                     <div class="settings-row-text">
                                         <label for="settings-geographic-preference" class="settings-row-title">Preferred region</label>
-                                        <p class="settings-row-desc" id="settings-geographic-preference-help">Used for relevant lookups when the chat does not name a place.</p>
+                                        <p class="settings-row-desc" id="settings-geographic-preference-help">Enter a country or region, or leave this blank to use your device region when Location is allowed.</p>
                                     </div>
                                     <input id="settings-geographic-preference" class="settings-select" maxlength="80" autocomplete="off"
-                                        placeholder="Country or region" aria-describedby="settings-geographic-preference-help"
+                                        placeholder="${escapeHtml(automaticRegionPlaceholder())}" aria-describedby="settings-geographic-preference-help"
                                         value="${escapeHtml(localStorage.getItem('jarvis_geographic_preference') || '')}"
                                         ${window.JarvisTrustedUI.bindUiEvent('change', function() { localStorage.setItem('jarvis_geographic_preference', this.value.trim().slice(0, 80)); })}>
                                 </div>
@@ -985,7 +996,7 @@ function showHelpModal() {
                             <details class="settings-group-card mb-3" style="padding:14px;">
                                 <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">How do external sources and location work?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
-                                    JARVIS can look up public statistics, studies and official documentation. It uses the place you ask about first, followed by relevant chat context and your preferred region. Your device location is used for relevant local questions only when allowed. Turn off Web Search for a turn to skip external lookups. Music theory calculations run locally.
+                                    JARVIS can look up public statistics, studies and official documentation. It uses the place you ask about first, followed by relevant chat context and your preferred region. When you allow Location, JARVIS can detect a default country and region for relevant lookups. Ask JARVIS to search the web to use sources for that request. Music theory calculations run locally.
                                 </p>
                             </details>
                             <details class="settings-group-card mb-2" style="padding:14px;">

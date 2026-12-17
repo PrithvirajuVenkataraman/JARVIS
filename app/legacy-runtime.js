@@ -5046,7 +5046,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             liveSourcesEmpty: Boolean(requestOptions?.liveSourcesEmpty),
             routingMessage: String(requestOptions?.routingMessage || requestOptions?.displayUserMessage || '').trim() || undefined,
             displayUserMessage: String(requestOptions?.displayUserMessage || '').trim() || undefined,
-            userLocation: requestOptions?.userLocation || globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined
+            userLocation: requestOptions?.userLocation || getUserLocationForQuery(requestOptions?.routingMessage || userMessage)
         };
         requestPayload = await window.JarvisApi.prepareRequestPayload(requestPayload, { signal: controller.signal });
         for (const image of requestPayload.images || []) {
@@ -8508,11 +8508,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const previous = activeResponseRenderContext;
             const source = String(turn?.source || options?.source || '');
             const configuredWebMode = options.forceWebSearch ? 'force' : getWebSearchMode();
-            const lookupIntent = window.JarvisFrontendRouting?.classifyLookupIntent?.(turn?.rawPrompt);
+            const routing = window.JarvisFrontendRouting;
+            const lookupIntent = routing?.classifyLookupIntent?.(turn?.rawPrompt);
+            const activateWebForTurn = lookupIntent === 'explicit'
+                && (configuredWebMode === 'auto' || routing?.parseWebSearchDirective?.(turn?.rawPrompt));
             const webMode = source === 'converse'
-                ? window.JarvisFrontendRouting?.resolveConverseWebMode?.(turn?.rawPrompt, configuredWebMode) || 'off'
+                ? routing?.resolveConverseWebMode?.(turn?.rawPrompt, configuredWebMode) || 'off'
                 : lookupIntent === 'assistant' || lookupIntent === 'offline' || (lookupIntent === 'conversation' && configuredWebMode === 'auto')
-                    ? 'off' : lookupIntent === 'explicit' && configuredWebMode === 'auto' ? 'force' : configuredWebMode;
+                    ? 'off' : activateWebForTurn ? 'force' : configuredWebMode;
             if (turn) turn.webMode = webMode;
             activeResponseRenderContext = {
                 turnId: String(turn?.id || options?.turnId || ''),
@@ -14374,37 +14377,48 @@ Answer the user directly and conversationally based on the quoted context.`;
                             }
                         }
                         const queryForRoute = completionCheck?.remainder || normalizedOutgoingText;
-                        // Device tools and unresolved references take precedence over Web mode.
-                        if (isCurrentLocationIntentText(queryForRoute)) {
-                            await handleCurrentLocationRequest(queryForRoute);
+                        const activeHistoryTurns = getActiveResearchContext(queryForRoute);
+                        const hasExplicitSearchCue = typeof isExplicitWebSearchRequest === 'function' && isExplicitWebSearchRequest(queryForRoute);
+                        const webDirective = hasExplicitSearchCue ? window.JarvisFrontendRouting?.parseWebSearchDirective?.(queryForRoute) : null;
+                        const previousQuestion = webDirective && !webDirective.query ? activeHistoryTurns.findLast(item => {
+                            if (item.role !== 'user') return false;
+                            const routing = window.JarvisFrontendRouting;
+                            return routing?.parseWebSearchDirective?.(item.content)?.query !== ''
+                                && ['factual', 'fresh', 'explicit', 'offline'].includes(routing?.classifyLookupIntent?.(item.content));
+                        })?.content : '';
+                        const searchSubject = webDirective
+                            ? webDirective.query || normalizeExplicitWebSearchQuery(previousQuestion)
+                            : queryForRoute;
+                        if (webDirective && !searchSubject) {
+                            await publishResolvedModelMessage(outgoingText, 'What would you like me to look up?', { label: 'Web search', recordContext: false });
                             sendTrace.routeEndedAt = performance.now();
                             return;
                         }
-                        globalThis.__jarvisActiveTurnUserLocation = null;
-                        if (typeof isLocationDependentQueryText === 'function' && isLocationDependentQueryText(queryForRoute)) {
-                            globalThis.__jarvisActiveTurnUserLocation = await resolveBestEffortUserLocation({ allowPrompt: true }).catch(() => null);
-                        } else if (typeof getCachedUserLocationSnapshot === 'function') {
-                            globalThis.__jarvisActiveTurnUserLocation = getCachedUserLocationSnapshot();
+                        // Keep a direct device-location request local even when phrased as a lookup.
+                        if (isCurrentLocationIntentText(searchSubject)) {
+                            await handleCurrentLocationRequest(searchSubject);
+                            sendTrace.routeEndedAt = performance.now();
+                            return;
                         }
+                        globalThis.__jarvisActiveTurnUserLocation = isLocationDependentQueryText(searchSubject)
+                            ? await resolveBestEffortUserLocation({ allowPrompt: true }).catch(() => null) : null;
                         const effectiveWebForced = !completionCheck?.completed && isWebForced;
-                        const activeHistoryTurns = getActiveResearchContext(queryForRoute);
                         const reference = window.JarvisConversation?.resolveReference?.(queryForRoute);
                         if (await handlePendingChatClarification(queryForRoute, submission)) return;
-                        const hasExplicitSearchCue = typeof isExplicitWebSearchRequest === 'function' && isExplicitWebSearchRequest(queryForRoute);
                         if (!hasFocusedPersonResearchTarget(queryForRoute, activeHistoryTurns)
-                            && (reference?.status === 'ambiguous' || (!effectiveWebForced && !hasExplicitSearchCue && reference?.status === 'missing'))) {
+                            && ((!webDirective && reference?.status === 'ambiguous') || (!effectiveWebForced && !hasExplicitSearchCue && reference?.status === 'missing'))) {
                             await processCommand(queryForRoute);
                             sendTrace.routeEndedAt = performance.now();
                             return;
                         }
                         if ((effectiveWebForced || hasExplicitSearchCue) && isFactSearchEnabled(queryForRoute)) {
-                            const execMode = classifyClientWebExecutionMode(queryForRoute, {
+                            const execMode = classifyClientWebExecutionMode(searchSubject, {
                                 isWebForced: effectiveWebForced,
                                 hasExplicitSearchCue,
                                 hasHistory: activeHistoryTurns.length > 0
                             });
                             if (execMode === 'hybrid_live_and_llm') {
-                                const hybridHandled = await handleHybridWebAndLlmQuery(queryForRoute, completionCheck?.remainder || outgoingText, { submission, isWebForced: true, isRetry: submission?.isRetry === true, skipCache: submission?.isRetry === true });
+                                const hybridHandled = await handleHybridWebAndLlmQuery(searchSubject, completionCheck?.remainder || outgoingText, { submission, isWebForced: true, isRetry: submission?.isRetry === true, skipCache: submission?.isRetry === true });
                                 if (hybridHandled) {
                                     sendTrace.routeEndedAt = performance.now();
                                     return;
@@ -14419,7 +14433,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                                 sendTrace.routeEndedAt = performance.now();
                                 return;
                             } else {
-                                const webHandled = await handleBoundedLiveResearchQuery(queryForRoute, outgoingText, { submission, isWebForced: effectiveWebForced, isRetry: submission?.isRetry === true, skipCache: submission?.isRetry === true });
+                                const webHandled = await handleBoundedLiveResearchQuery(searchSubject, outgoingText, { submission, searchQuery: webDirective ? searchSubject : '', isWebForced: effectiveWebForced, isRetry: submission?.isRetry === true, skipCache: submission?.isRetry === true });
                                 if (webHandled) {
                                     sendTrace.routeEndedAt = performance.now();
                                     return;
@@ -14623,6 +14637,11 @@ function getCachedUserLocationSnapshot() {
     if (cached.latitude == null || cached.longitude == null || !Number.isFinite(Number(cached.latitude)) || !Number.isFinite(Number(cached.longitude))) return null;
     if (Math.abs(Number(cached.latitude)) > 90 || Math.abs(Number(cached.longitude)) > 180) return null;
     return { ...cached };
+}
+
+function getUserLocationForQuery(query) {
+    if (!isLocationDependentQueryText(query)) return undefined;
+    return globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined;
 }
 
 async function resolveBestEffortUserLocation({ allowPrompt = false, forceFresh = false } = {}) {
@@ -14944,7 +14963,7 @@ async function fetchLiveSearchJson(query, options = {}) {
                 dateFilter: options.dateFilter || undefined,
                 allowDeepCrawl: options.allowDeepCrawl !== undefined ? Boolean(options.allowDeepCrawl) : true,
                 skipAutoDeepCrawl: Boolean(options.skipAutoDeepCrawl),
-                userLocation: options.userLocation || globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined,
+                userLocation: options.userLocation || getUserLocationForQuery(query),
                 timeoutMs: searchTimeout
             })
         });
@@ -17414,6 +17433,8 @@ function isExplicitWebSearchRequest(text) {
 function normalizeExplicitWebSearchQuery(text) {
     const raw = String(text || '').trim();
     if (!raw) return raw;
+    const directive = window.JarvisFrontendRouting?.parseWebSearchDirective?.(raw);
+    if (directive?.query) return directive.query;
     const normalized = raw
         .replace(/^\/(?:search|live|web)\s*/i, '')
         .replace(/^(?:please\s+)?(?:can you|could you|would you)?\s*(?:search|find|look ?up|browse|check)\s+(?:the\s+)?(?:web|internet)\s+(?:for|about|on)?\s*/i, '')
@@ -21259,9 +21280,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
         return true;
     }
 
-    // In production, the client preserves userDisplayQuery verbatim without client-side regex manipulation.
-    // Query reformulation is handled by /api/search via Groq backend model reasoning.
-    const query = userDisplayQuery;
+    // Preserve the displayed prompt while passing the subject of a web command to research.
+    const query = options.searchQuery || userDisplayQuery;
     if (!hasSearchableContent(query)) return false;
 
     const isDeep = /^\/(?:deep|research)\b|\b(?:deep\s+research|deep\s+dive|exhaustive\s+investigation)\b/i.test(query);
@@ -21332,7 +21352,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                     maxResults: 8, forceReasoning: isDeepReasoning,
                     selectedModel: model && model !== 'auto' ? model : undefined,
-                    userLocation: globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined,
+                    userLocation: getUserLocationForQuery(researchQuery),
                     skipCache: shouldBypassSearchCache,
                     forceLive: shouldBypassSearchCache
                 }, { signal, timeoutMs, onEvent });
@@ -21384,7 +21404,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     voiceMode: Boolean(activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled),
                     webMode: isWebForced ? 'force' : 'auto',
                     isWebForced,
-                    userLocation: globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined
+                    userLocation: getUserLocationForQuery(query)
                 }, {
                     signal,
                     assistantMessageId,
@@ -21677,7 +21697,7 @@ async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) 
                 mode: 'rag',
                 answer: false,
                 limit: 8,
-                userLocation: globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined,
+                userLocation: getUserLocationForQuery(query),
                 timeZone, skipCache: Boolean(options?.skipCache || options?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)), forceLive: true,
                 selectedModel: selectedModel && selectedModel !== 'auto' ? selectedModel : undefined
             })

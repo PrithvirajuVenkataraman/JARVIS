@@ -1,4 +1,8 @@
+import { APP_CONFIG } from './config.js';
+
 let active = null;
+let routingRegion = null;
+let regionRequest = null;
 const aborted = () => new DOMException('Location request cancelled', 'AbortError');
 
 export function getDevicePosition(nav = navigator, signal) {
@@ -13,26 +17,84 @@ export function getDevicePosition(nav = navigator, signal) {
     });
 }
 
+function readCoordinates(position) {
+    const { latitude, longitude } = position?.coords || {};
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw new Error('The device returned an invalid location.');
+    return { latitude, longitude };
+}
+
+async function reverseAddress({ latitude, longitude }, { fetchFn, reverseUrl, signal, regional = false }) {
+    if (!reverseUrl || signal?.aborted) return {};
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, 4000);
+    try {
+        const url = new URL(reverseUrl);
+        url.searchParams.set('lat', regional ? latitude.toFixed(2) : String(latitude));
+        url.searchParams.set('lon', regional ? longitude.toFixed(2) : String(longitude));
+        url.searchParams.set('format', 'json');
+        if (regional) {
+            url.searchParams.set('zoom', '5');
+            url.searchParams.set('accept-language', 'en');
+        }
+        const response = await fetchFn(url, { signal: controller.signal });
+        return response.ok ? (await response.json()).address || {} : {};
+    } catch {
+        return {};
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+    }
+}
+
+export function getRoutingRegion() { return routingRegion; }
+export function waitForRoutingRegion(timeoutMs = 0) {
+    if (!regionRequest) return Promise.resolve(routingRegion);
+    if (!timeoutMs) return regionRequest.promise;
+    let timer;
+    return Promise.race([regionRequest.promise, new Promise(resolve => { timer = setTimeout(resolve, timeoutMs, null); })])
+        .finally(() => clearTimeout(timer));
+}
+
+export function clearRoutingRegion() {
+    regionRequest?.controller.abort();
+    regionRequest = null;
+    if (routingRegion) {
+        routingRegion = null;
+        globalThis.dispatchEvent?.(new Event('jarvis:routing-region'));
+    }
+}
+
+export function detectRoutingRegion({ position, nav = navigator, fetchFn = fetch, reverseUrl = APP_CONFIG.externalUrls.nominatimReverse } = {}) {
+    if (routingRegion || regionRequest || !reverseUrl) return waitForRoutingRegion();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const promise = (async () => {
+        try {
+            const coordinates = readCoordinates(position || await getDevicePosition(nav, signal));
+            const address = await reverseAddress(coordinates, { fetchFn, reverseUrl, signal, regional: true });
+            if (signal.aborted) return null;
+            const country = typeof address.country === 'string' ? address.country.trim().slice(0, 80) : '';
+            const state = typeof address.state === 'string' ? address.state.trim().slice(0, 80) : '';
+            if (country) {
+                routingRegion = { country, state };
+                globalThis.dispatchEvent?.(new Event('jarvis:routing-region'));
+            }
+            return routingRegion;
+        } catch {
+            return null;
+        }
+    })().finally(() => { if (regionRequest?.controller === controller) regionRequest = null; });
+    regionRequest = { controller, promise };
+    return promise;
+}
+
 export async function resolveDeviceLocation({ nav = navigator, fetchFn = fetch, reverseUrl, signal } = {}) {
     const position = await getDevicePosition(nav, signal);
-    const latitude = Number(position.coords.latitude), longitude = Number(position.coords.longitude);
-    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw new Error('The device returned an invalid location.');
-    let place = '';
-    if (reverseUrl) {
-        const controller = new AbortController(); const cancel = () => controller.abort();
-        signal?.addEventListener('abort', cancel, { once: true });
-        if (signal?.aborted) cancel();
-        const timer = setTimeout(cancel, 4000);
-        try {
-            const url = new URL(reverseUrl); url.searchParams.set('lat', latitude); url.searchParams.set('lon', longitude); url.searchParams.set('format', 'json');
-            const response = await fetchFn(url, { signal: controller.signal });
-            if (response.ok) {
-                const address = (await response.json()).address || {};
-                place = [...new Set([address.neighbourhood || address.suburb || address.village, address.city || address.town || address.municipality, address.state, address.country].filter(Boolean))].join(', ');
-            }
-        } catch { /* Coordinates are still useful when naming is unavailable. */ }
-        finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
-    }
+    const { latitude, longitude } = readCoordinates(position);
+    const address = await reverseAddress({ latitude, longitude }, { fetchFn, reverseUrl, signal });
+    const place = [...new Set([address.neighbourhood || address.suburb || address.village, address.city || address.town || address.municipality, address.state, address.country].filter(Boolean))].join(', ');
     if (signal?.aborted) throw aborted();
     const resolved = { latitude, longitude, place, accuracy: Number(position.coords.accuracy) || null };
     globalThis.__jarvisLastResolvedLocation = {

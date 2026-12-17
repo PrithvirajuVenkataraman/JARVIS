@@ -1,6 +1,7 @@
 import { BM25Index } from './bm25.js';
 import { INTEGRATIONS } from '../../app/integrations/registry.js';
-import { isLocationDependentQuery } from './user-location.js';
+import { isRegionalToolLookup } from '../../app/frontend-routing.js';
+import { isLocationDependentQuery, normalizeUserLocation } from './user-location.js';
 
 // ISO country names are generated locally by ICU. No geocoding or device access.
 const ISO = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ');
@@ -93,10 +94,16 @@ export function resolveIntegrationGeography(query, context = {}) {
     }
     const selected = extractIntegrationGeography(context.geographicPreference || '');
     if (selected.countries.length || selected.regions.length) return { ...selected, source: 'preference' };
-    if (context.locationAuthorized === true && isLocationDependentQuery(query)) {
+    const usesRegion = isRegionalToolLookup(query);
+    if (context.locationAuthorized === true && (usesRegion || isLocationDependentQuery(query))) {
         const location = context.userLocation;
         const device = extractIntegrationGeography([location?.country, location?.state, location?.city].filter(Boolean).join(' '));
         if (device.countries.length || device.regions.length) return { ...device, source: 'authorized_device' };
+    }
+    if (usesRegion) {
+        const coarse = normalizeUserLocation(context.deviceRegion);
+        const region = extractIntegrationGeography([coarse?.country, coarse?.state].filter(Boolean).join(' '));
+        if (region.countries.length || region.regions.length) return { ...region, source: 'authorized_device' };
     }
     return { countries: [], regions: [], source: 'global' };
 }

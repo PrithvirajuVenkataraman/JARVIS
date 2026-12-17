@@ -42,6 +42,13 @@ test('Converse keeps automatic Web search off for spoken turns and honors an exp
     expect(searchTurns).toHaveLength(0);
     await speak('Search the web for telescope calibration');
     expect(searchTurns.some(turn => /telescope calibration/i.test(turn.query || turn.message || ''))).toBe(true);
+    const firstSearchCount = searchTurns.length;
+    await speak('How are you doing today?');
+    expect(modelTurns.at(-1).webMode).toBe('off');
+    expect(searchTurns).toHaveLength(firstSearchCount);
+    await speak('Jarvis, surf the web for lunar eclipses');
+    expect(searchTurns.at(-1)?.query).toBe('lunar eclipses');
+    expect(await page.evaluate(() => window.getWebSearchMode())).toBe('auto');
 });
 
 async function setupBrowserConverseFixture(page, { disableWorklet = false, useAvailableEncoder = false } = {}) {

@@ -594,6 +594,75 @@ test('detects device GPS/browser location automatically for near-me chat and liv
     expect(locationSearch?.userLocation?.label).toContain('Bengaluru');
 });
 
+test('first permission grant supplies a coarse default region and explicit search lasts one turn', async ({ page }) => {
+    const reverseLookups = [], searches = [], chats = [];
+    await page.route('https://nominatim.openstreetmap.org/reverse?**', async route => {
+        reverseLookups.push(new URL(route.request().url()));
+        await route.fulfill({ json: { address: { country: 'India', state: 'Tamil Nadu', city: 'Chennai' } } });
+    });
+    await page.route('**/api/search', async route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        const body = route.request().postDataJSON();
+        if (!body?.action) searches.push(body);
+        await route.fulfill({ contentType: 'text/event-stream', body: 'event: done\ndata: {"success":true,"content":"Regional sources checked.","answerStatus":"complete"}\n\n' });
+    });
+    await page.route('**/api/chat-groq', async route => {
+        const body = route.request().postDataJSON();
+        if (body?.stream && body.intent !== 'chat_title') chats.push(body);
+        await route.continue();
+    });
+    await page.evaluate(async () => {
+        window.__regionPositionCalls = 0;
+        navigator.permissions.query = async ({ name }) => ({ state: name === 'geolocation' ? 'prompt' : 'denied' });
+        navigator.geolocation.getCurrentPosition = success => {
+            window.__regionPositionCalls++;
+            success({ coords: { latitude: 13.08271, longitude: 80.27072, accuracy: 20 } });
+        };
+        await window.JarvisPermissions.show();
+    });
+    expect(reverseLookups).toHaveLength(0);
+    await page.locator('.permission-enable').click();
+    await expect(page.locator('.permission-enable')).toHaveText('Done');
+    await page.locator('.permission-enable').click();
+    await expect.poll(() => page.evaluate(() => window.JarvisLocation.getRoutingRegion())).toEqual({ country: 'India', state: 'Tamil Nadu' });
+    expect(await page.evaluate(() => window.__regionPositionCalls)).toBe(1);
+    expect(reverseLookups.map(url => [url.searchParams.get('zoom'), url.searchParams.get('lat'), url.searchParams.get('lon')])).toEqual([['5', '13.08', '80.27']]);
+
+    await page.evaluate(() => window.showHelpModal());
+    const region = page.locator('#settings-geographic-preference');
+    await expect(region).toHaveAttribute('placeholder', 'Automatic (Tamil Nadu, India)');
+    await expect(region).toHaveValue('');
+    await page.locator('#settings-view-main .help-modal-ok-btn').click();
+
+    const submit = text => page.evaluate(prompt => window.sendTextInput({ text: prompt, source: 'text' }), text);
+    await page.evaluate(() => window.setWebSearchMode('off'));
+    await submit('Use web search');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('What would you like me to look up?');
+    expect(searches).toHaveLength(0);
+    await submit('Use web search for the latest CPI figures');
+    expect(searches.at(-1)?.query).toBe('the latest CPI figures');
+    expect(searches.at(-1)?.preferences.deviceRegion).toEqual({ country: 'India', state: 'Tamil Nadu' });
+    expect(searches.at(-1)?.userLocation).toBeUndefined();
+    expect(await page.evaluate(() => window.getWebSearchMode())).toBe('off');
+
+    const searchCount = searches.length;
+    await submit('Hello Jarvis, how are you doing?');
+    expect(searches).toHaveLength(searchCount);
+    expect(chats.at(-1)?.webMode).toBe('off');
+    expect(chats.at(-1)?.preferences.deviceRegion).toBeUndefined();
+
+    await submit('Search again');
+    expect(searches.at(-1)?.query).toBe('the latest CPI figures');
+    expect(searches).toHaveLength(searchCount + 1);
+    expect(await page.evaluate(() => window.getWebSearchMode())).toBe('off');
+
+    await page.evaluate(() => { window.setWebSearchMode('auto'); window.JarvisPermissions.setPermissionChoice('geolocation', false); });
+    await submit('Surf the web for the latest CPI data');
+    expect(searches.at(-1)?.query).toBe('the latest CPI data');
+    expect(searches.at(-1)?.preferences.deviceRegion).toBeUndefined();
+    expect(await page.evaluate(() => window.getWebSearchMode())).toBe('auto');
+});
+
 for (const scenario of ['reverse lookup unavailable', 'device positioning unavailable', 'location disabled']) {
 test(`location handoff handles ${scenario}`, async ({ page }) => {
     const payloads = [];

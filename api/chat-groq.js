@@ -1268,6 +1268,7 @@ async function handler(req, res) {
                     llmRoute,
                     conversationHistory: context,
                     geographicPreference: preferences?.personalizationEnabled !== false ? preferences?.geographicPreference || '' : '',
+                    deviceRegion: preferences.deviceRegion,
                     userLocation,
                     locationAuthorized: Boolean(userLocation),
                     timeZone: String(req.body?.timeZone || 'UTC').trim() || 'UTC',
@@ -6328,6 +6329,7 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
                 selectedModel: normalizeSelectedModel(body.preferences.selectedModel),
                 personalizationEnabled: body.preferences.personalizationEnabled !== false,
                 geographicPreference: body.preferences.personalizationEnabled === false ? '' : String(body.preferences.geographicPreference || '').trim().slice(0, 80),
+                deviceRegion: normalizeUserLocation(body.preferences.deviceRegion),
                 savedMemoryContext: normalizeSavedMemoryContext(body.preferences.savedMemoryContext),
                 personaDirective: normalizeSavedMemoryContext(body.preferences.personaDirective, 600),
                 learnedDirectives: body.preferences.personalizationEnabled !== false && Array.isArray(body.preferences.learnedDirectives)

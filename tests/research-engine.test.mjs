@@ -1166,7 +1166,7 @@ function uiHarness({ stream, replacement = false } = {}) {
         oldRow
     };
     vm.createContext(ctx);
-    for (const name of ['getCachedUserLocationSnapshot', 'createChatSession', 'normalizeChatSession', 'compactChatSessionForStorage', 'rememberActiveEmptyChatDraft', 'loadActiveEmptyChatDraft', 'getWebSearchMode', 'setWebSearchMode', 'cycleWebSearchMode', 'getActiveResearchContext', 'renderLiveResearchAnswerStatus', 'findAssistantMessageRow', 'stopActiveGeneration', 'startNewChatSession', 'restoreChatSession', 'handleBoundedLiveResearchQuery', 'commitRegenerationCandidate']) {
+    for (const name of ['getCachedUserLocationSnapshot', 'isLocationDependentQueryText', 'getUserLocationForQuery', 'createChatSession', 'normalizeChatSession', 'compactChatSessionForStorage', 'rememberActiveEmptyChatDraft', 'loadActiveEmptyChatDraft', 'getWebSearchMode', 'setWebSearchMode', 'cycleWebSearchMode', 'getActiveResearchContext', 'renderLiveResearchAnswerStatus', 'findAssistantMessageRow', 'stopActiveGeneration', 'startNewChatSession', 'restoreChatSession', 'handleBoundedLiveResearchQuery', 'commitRegenerationCandidate']) {
         vm.runInContext(productionFunction(name), ctx);
     }
     return { ctx, source, renders, records, rows, storage, indicator, transitions, oldRow };

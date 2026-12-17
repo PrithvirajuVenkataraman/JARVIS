@@ -8,7 +8,7 @@ export function installRequestPreferences() {
         void window.JarvisQuality?.load().then(async module => { await module.load(); quality = module; }).catch(() => {});
     }
     window.addEventListener?.('jarvis:quality-policy', event => { quality = event.detail; });
-    window.fetch = (input, init) => {
+    window.fetch = async (input, init) => {
         let body;
         try {
             const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, location.href);
@@ -35,6 +35,17 @@ export function installRequestPreferences() {
                         const evidence = quality?.hint();
                         if (evidence && (!body.preferences.selectedModel || body.preferences.selectedModel === 'auto')) body.qualityRouting = evidence;
                         else if (evidence?.organizationPreferences) body.qualityRouting = { organizationPreferences: evidence.organizationPreferences };
+                    }
+                    delete body.preferences.deviceRegion;
+                    const query = body.routingMessage || body.message || body.query || body.q;
+                    if (url.pathname !== '/api/vision' && body.intent !== 'chat_title' && !body.action
+                        && (body.preferences.webMode || body.webMode) !== 'off' && !body.preferences.geographicPreference
+                        && window.JarvisFrontendRouting?.isRegionalToolLookup?.(query)
+                        && window.JarvisPermissions?.getPermissionChoices?.()?.geolocation !== false) {
+                        const detected = await window.JarvisLocation?.waitForRoutingRegion?.(1500);
+                        if (detected && window.JarvisPermissions?.getPermissionChoices?.()?.geolocation !== false) {
+                            body.preferences.deviceRegion = detected;
+                        }
                     }
                 }
             }

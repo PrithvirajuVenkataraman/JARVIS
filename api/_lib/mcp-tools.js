@@ -202,6 +202,7 @@ export async function retrieveIntegrationEvidence(query, options = {}) {
     const candidates = selectIntegrations(query, {
         conversationHistory: options.context,
         geographicPreference: options.preferences?.personalizationEnabled === false ? '' : options.preferences?.geographicPreference,
+        deviceRegion: options.preferences?.deviceRegion,
         userLocation: options.userLocation,
         locationAuthorized: Boolean(options.userLocation),
         webMode: options.preferences?.webMode
@@ -1277,6 +1278,7 @@ export async function planAndRunMcpToolsForQuery({
     signal,
     conversationHistory = [],
     geographicPreference = '',
+    deviceRegion = null,
     userLocation = null,
     locationAuthorized = false
 } = {}) {
@@ -1288,7 +1290,7 @@ export async function planAndRunMcpToolsForQuery({
     const { requests, isPureTimeQuery } = extractFallbackToolRequests(query, llmRoute, timeZone);
     const music = musicRequestFromQuery(message || query);
     if (music) requests.push({ name: 'music_theory', args: music });
-    const shortlist = webMode === 'force' ? [] : selectIntegrations(message || query, { conversationHistory, geographicPreference, userLocation, locationAuthorized, webMode }, { limit: 3, health: getIntegrationHealth });
+    const shortlist = webMode === 'force' ? [] : selectIntegrations(message || query, { conversationHistory, geographicPreference, deviceRegion, userLocation, locationAuthorized, webMode }, { limit: 3, health: getIntegrationHealth });
     for (const candidate of shortlist) {
         if (candidate.id !== 'music-theory') requests.push({ name: 'integration_lookup', args: { query: message || query, provider: candidate.id }, geography: candidate.geography });
     }

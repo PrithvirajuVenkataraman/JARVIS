@@ -1,3 +1,5 @@
+import { clearRoutingRegion, detectRoutingRegion } from './location-controller.js';
+
 const SEEN_KEY = 'jarvis_permission_intro_v1';
 const PREF_KEY = 'jarvis_permission_preferences_v1';
 const names = ['geolocation', 'microphone', 'camera'];
@@ -5,6 +7,7 @@ const labels = { geolocation: 'Location', microphone: 'Microphone', camera: 'Cam
 const PERMISSION_QUERY_TIMEOUT_MS = 250;
 let generation = 0;
 let installed = false;
+let requestingLocation = false;
 
 async function queryBrowserPermission(nav, name) {
     if (!nav?.permissions?.query) return 'prompt';
@@ -32,14 +35,17 @@ export function getPermissionChoices() {
     return defaults;
 }
 
+function clearDeviceLocation() {
+    globalThis.__jarvisLastResolvedLocation = null;
+    globalThis.__jarvisActiveTurnUserLocation = null;
+    clearRoutingRegion();
+}
+
 export function setPermissionChoice(name, allowed) {
     if (!names.includes(name)) return;
     const current = getPermissionChoices();
     current[name] = Boolean(allowed);
-    if (name === 'geolocation' && !allowed) {
-        globalThis.__jarvisLastResolvedLocation = null;
-        globalThis.__jarvisActiveTurnUserLocation = null;
-    }
+    if (name === 'geolocation' && !allowed) clearDeviceLocation();
     try {
         if (typeof localStorage !== 'undefined') localStorage.setItem(PREF_KEY, JSON.stringify(current));
     } catch { /* storage optional */ }
@@ -84,6 +90,7 @@ export async function requestPermissions({ nav = navigator, onState = () => {}, 
             setPermissionChoice(name, true);
         }
         if (states[name] === 'unavailable' || states[name] === 'granted') {
+            if (installed && name === 'geolocation' && states[name] === 'granted') void detectRoutingRegion({ nav });
             onState(name, states[name]);
             return;
         }
@@ -94,10 +101,11 @@ export async function requestPermissions({ nav = navigator, onState = () => {}, 
         onState(name, 'waiting');
         try {
             if (name === 'geolocation') {
+                requestingLocation = true;
                 const pos = await new Promise((resolve, reject) => nav.geolocation.getCurrentPosition(resolve, reject, { timeout: 15000, maximumAge: 30000 }));
                 const lat = Number(pos?.coords?.latitude);
                 const lon = Number(pos?.coords?.longitude);
-                if (Number.isFinite(lat) && Number.isFinite(lon)) {
+                if (active() && getPermissionChoices().geolocation && Number.isFinite(lat) && Number.isFinite(lon)) {
                     globalThis.__jarvisLastResolvedLocation = {
                         latitude: lat,
                         longitude: lon,
@@ -106,6 +114,7 @@ export async function requestPermissions({ nav = navigator, onState = () => {}, 
                         source: 'browser_geolocation',
                         updatedAt: Date.now()
                     };
+                    if (installed) void detectRoutingRegion({ nav, position: pos });
                 }
             } else {
                 const stream = await nav.mediaDevices.getUserMedia(name === 'microphone' ? { audio: true } : { video: true });
@@ -119,6 +128,8 @@ export async function requestPermissions({ nav = navigator, onState = () => {}, 
                 const polled = await queryBrowserPermission(nav, name);
                 states[name] = polled === 'granted' ? 'granted' : 'unavailable';
             }
+        } finally {
+            if (name === 'geolocation') requestingLocation = false;
         }
         if (active()) onState(name, states[name]);
     };
@@ -200,6 +211,19 @@ export function install() {
     if (installed) return;
     installed = true;
     window.addEventListener('pagehide', () => { generation++; document.getElementById('startup-permissions-modal')?.remove(); });
+    void Promise.resolve().then(() => navigator.permissions?.query({ name: 'geolocation' })).then(status => {
+        if (!status) return;
+        const update = (changed = false) => {
+            if (status.state === 'granted' && getPermissionChoices().geolocation) {
+                if (!requestingLocation) void detectRoutingRegion();
+            } else if (changed || status.state === 'denied') clearDeviceLocation();
+        };
+        status.addEventListener?.('change', () => update(true));
+        update();
+    }).catch(() => {});
+    window.addEventListener('storage', event => {
+        if (event.key === PREF_KEY && !getPermissionChoices().geolocation) clearDeviceLocation();
+    });
     let seen = ''; try { seen = localStorage.getItem(SEEN_KEY) || ''; } catch { /* session only */ }
     if (seen !== 'true') {
         queueMicrotask(async () => {

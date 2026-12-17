@@ -1324,12 +1324,40 @@ export function classifyQueryShape(text) {
     return { shape: 'conceptual', entityCandidate: null, tokenCount, titleCaseRatio, hasQueryVerb: true, hasMediaContext, hasNonLatinScript };
 }
 
+const webAction = String.raw`(?:(?:search|browse|surf)(?:\s+(?:on|through))?\s+(?:the\s+)?(?:web|internet)|(?:search|browse|look)\s+online|search\s+(?:again|further)|(?:use|run|do)\s+(?:(?:the|a)\s+)?(?:live\s+web|web|internet|live)\s+(?:search|research))`;
+const webActionPrefix = new RegExp(`^${webAction}\\b`, 'iu');
+const webActionSuffix = new RegExp(String.raw`(?:[,;.?!]\s*|\s+and\s+)(?:please\s+)?${webAction}\s*[.!?]*$`, 'iu');
+
+function lookupInstruction(query) {
+    const addressed = query.replace(/^(?:(?:hi|hello|hey|okay)[\s,]+)?jarvis\s*[,!:]?\s*(?=$|(?:please|search|browse|surf|use|run|look|check|find|verify|tell|what|who|how|can|could|would|do|are|explain)\b)/iu, '');
+    return addressed.replace(/^(?:(?:please|can you|could you|would you|actually|okay|hi|hello|hey)[\s,]+)*/iu, '');
+}
+
+export function parseWebSearchDirective(text) {
+    const instruction = lookupInstruction(String(text || '').trim());
+    const prefix = instruction.match(webActionPrefix)?.[0];
+    if (prefix) {
+        const query = instruction.slice(prefix.length).replace(/^[\s,;:.!?]*(?:for\b|about\b|on\b|and\b|to\b)?[\s,;:.!?]*/iu, '').trim();
+        return { query: /^(?:again|further|more|it|this|that|please)[.!?]*$/iu.test(query) ? '' : query };
+    }
+    const suffix = instruction.match(webActionSuffix);
+    return suffix ? { query: instruction.slice(0, suffix.index).trim() } : null;
+}
+
+export function isRegionalToolLookup(text) {
+    const query = String(text || '').trim();
+    if (/\b(?:worldwide|globally|across (?:all )?countries|all countries|global (?:inflation|gdp|economic growth|population))\b/iu.test(query)
+        || /^(?:define|explain|how (?:does|is|do)|(?:what(?: is|'s) (?:the )?)?(?:meaning|definition) of)\b/iu.test(query)) return false;
+    if (/\b(?:weather|forecast|sunrise|sunset|postal codes?|postcodes?|pin\s*codes?|ifsc|public holidays?|passport renewal|civil warnings?|flood warnings?|government statistics)\b/iu.test(query)) return true;
+    const statistic = /\b(?:inflation|cpi|consumer price index|iip|industrial production|gsdp|gdp|gross (?:state|domestic) product|population|government debt|policy (?:interest )?rate)\b|பணவீக்கம்|மக்கள்தொகை|ஜிடிபி/iu;
+    return statistic.test(query) && /\b(?:current|latest|today|now|rates?|figures?|statistics|data|value|growth|[12]\d{3}|official|lookup|compare|show|find)\b|தற்போதைய|சமீபத்திய/iu.test(query);
+}
+
 export function classifyLookupIntent(text) {
     const query = String(text || '').trim();
-    if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|search|browse)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(query)) return 'offline';
-    const addressed = query.replace(/^(?:(?:hi|hello|hey|okay)[\s,]+)?jarvis\s*[,!:]?\s*(?=$|(?:please|search|browse|look|check|find|verify|tell|what|who|how|can|could|would|do|are|explain)\b)/iu, '');
-    const instruction = addressed.replace(/^(?:(?:please|can you|could you|would you|actually|okay|hi|hello|hey)[\s,]+)*/iu, '');
-    const asksForSearch = isVerifyCommand(instruction) || /^\/(?:search|live|web)\b/iu.test(instruction)
+    if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(query)) return 'offline';
+    const instruction = lookupInstruction(query);
+    const asksForSearch = parseWebSearchDirective(query) || isVerifyCommand(instruction) || /^\/(?:search|live|web)\b/iu.test(instruction)
         || /^(?:(?:search|browse) (?:the )?(?:web|internet)|search (?:wikipedia|google) for|(?:live search|web search|web research) (?:for|about|on)|google (?:it|this|that|for|about)|look (?:it|this|that) up)\b/iu.test(instruction)
         || /^(?:search|look(?: [\w ]{1,40})? up|check|find|verify)\b[^?\n]{0,100}\b(?:online|on the (?:web|internet))\b/iu.test(instruction)
         || /^(?:(?:show|find|get|give)(?: me)?\s+)?(?:(?:the|a|an)\s+)?(?:(?:real|actual|existing|latest|recent)\s+)?(?:photos?|portraits?|pictures?) of\s+\p{L}/iu.test(instruction)
@@ -1350,6 +1378,7 @@ export function classifyLookupIntent(text) {
 
     const topic = instruction.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
     if (parseCurrentOfficeholderQuery(topic)) return 'fresh';
+    if (isRegionalToolLookup(topic) && (infoRequest || /^(?:current|latest|official|cpi|iip|gsdp|gdp|inflation|population)\b/iu.test(topic))) return 'fresh';
     const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|news|scores?|flights?|open now|ceo|president|prime minister|chief minister|version|release|update|funding|funding rounds?|funds raised|valuation|investors?|ipo|controvers(?:y|ies)|scandals?|personal life|personal works)\b/iu;
     const timeQualifier = /\b(?:now|current|currently|today(?:['’]s)?|tomorrow|latest|this (?:week|morning|evening)|live|in office)\b/iu;
     const localRequest = /^(?:(?:best|nearest)\s+)?(?:restaurants?|hotels?|museums?|places|attractions?|pharmacies|hospitals?)\b.{0,70}\b(?:near|nearby|open now)|^directions to\b/iu;
@@ -1560,7 +1589,8 @@ export function decideFrontendRoute(text, context = {}) {
         || /^(?:can you |could you |please )?(?:explain|elaborate|simplify|clarify|repeat|rephrase|expand on)\s+(?:that|it|this|the\s+(?:above|previous|first|second|third|last))\b/i.test(raw)
     );
     const entityIntent = classifyUniversalEntityIntent(raw, context);
-    if (!isMetaExplanationFollowUp && !isComplex && entityIntent.isLiveRequired) {
+    if (!isMetaExplanationFollowUp && !isComplex && entityIntent.isLiveRequired
+        && (entityIntent.reason !== 'explicit_search' || classifyLookupIntent(raw) === 'explicit')) {
         const res = {
             ...base,
             route: 'live_required',
