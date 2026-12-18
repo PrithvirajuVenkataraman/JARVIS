@@ -1946,7 +1946,8 @@ assert.equal(unverifiedRagSearch.body.verified, false);
 assert.equal(unverifiedRagSearch.body.answerProvider, 'web_rag_unverified');
 assert.equal(unverifiedRagSearch.body.answerStatus, 'unavailable');
 assert.equal(unverifiedRagSearch.body.research.coverage.sufficient, false);
-assert.match(unverifiedRagSearch.body.answer, /couldn't verify the requested facts/);
+assert.match(unverifiedRagSearch.body.answer, /couldn't verify the requested identity/);
+assert.doesNotMatch(unverifiedRagSearch.body.answer, /Empty Source City|Identify the specific/i);
 globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 

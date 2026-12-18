@@ -762,6 +762,29 @@ function hasExclusiveCountSupport(requirement, facts) {
     return facts.some(f => explicit.test(f.quote));
 }
 
+function publicGapDetail(requirement, countOnly) {
+    if (countOnly) return 'whether the list is exhaustive';
+    if (requirement.officeholder) return 'the current officeholder';
+    if (requirement.careerPerson) return 'the earlier career details';
+    if (requirement.type === 'date') return requestedDatePrecision(requirement.query) === 'day' ? 'the exact date' : `the requested ${requestedDatePrecision(requirement.query)}`;
+    if (requirement.type === 'value') return 'the requested figure';
+    if (requirement.type === 'names') return requirement.expectedCount > 1 ? 'the complete list' : 'the requested identity';
+    if (requirement.type === 'comparison') return 'the remaining points of comparison';
+    if (requirement.type === 'attribution') return 'the historical attribution';
+    if (requirement.type === 'qualification') return 'the applicable conditions or exceptions';
+    const description = String(requirement.description || '');
+    if (/^Current (?:real-world|corporate)|^Awards, recognition/iu.test(description)) return 'the current status and recent developments';
+    if (/^Core identity|^Comprehensive overview/iu.test(description)) return 'the background details';
+    if (/^Notable works|^Specific role/iu.test(description)) return 'the requested work or career details';
+    if (/^Identify the work/iu.test(description)) return 'the work’s identity or attribution';
+    return 'the remaining details';
+}
+
+export function formatPublicResearchGaps(gaps = []) {
+    const labels = [...new Set(gaps.map(gap => gap?.publicDetail || 'the remaining details'))];
+    return labels.join(', ');
+}
+
 /**
  * Strips fact tags, lenticular brackets, and trailing citation numbers / bracket markers from bullet points.
  * Ensures that lines ending with e.g. "【f1】 .", "[1] .", "(1).", "1." have those citation markers removed
@@ -860,7 +883,7 @@ export function validateResearchAnswer(data, requirements, sources) {
     const gaps = missing.map(requirement => {
         const proposed = (Array.isArray(data?.gaps) ? data.gaps : []).find(g => g?.requirementId === requirement.id);
         const countOnly = requirement.exclusiveCount && facts.filter(f => f.requirementId === requirement.id).length >= requirement.expectedCount && !hasExclusiveCountSupport(requirement, facts.filter(f => f.requirementId === requirement.id));
-        return { requirementId: requirement.id, detail: cleanText(proposed?.detail) || (countOnly ? `Verify that only ${requirement.expectedCount} entities satisfy the condition; the identified examples do not establish exclusivity` : formatGapDetail(requirement)), query: missingQuery(requirement, proposed?.query) };
+        return { requirementId: requirement.id, detail: cleanText(proposed?.detail) || (countOnly ? `Verify that only ${requirement.expectedCount} entities satisfy the condition; the identified examples do not establish exclusivity` : formatGapDetail(requirement)), publicDetail: publicGapDetail(requirement, countOnly), query: missingQuery(requirement, proposed?.query) };
     });
     // Publish only complete, validated spans. Free-form `answer` and segment prose
     // are drafts, not evidence: attaching a real citation cannot validate new claims.
@@ -877,18 +900,17 @@ export function validateResearchAnswer(data, requirements, sources) {
     content = lines.map(line => line.text).join('\n\n');
     const hasUnmetCountClaim = requested.some(r => r.countIsClaim && missing.some(m => m.id === r.id));
     if (gaps.length) {
-        const details = gaps.map(g => literalEvidenceText(g.detail).replace(/\.+$/, '').trim()).filter(Boolean).join('; ');
-        const suffix = /[.?!]$/.test(details) ? '' : '.';
+        const details = formatPublicResearchGaps(gaps);
         if (!content) {
-            content = `I couldn't verify the requested facts from the retrieved passages. Missing: ${details}${suffix}`;
+            content = `I couldn't verify ${details} from the sources available.`;
         } else if (hasUnmetCountClaim || gaps.length) {
-            content = `${content}\n\nStill unverified: ${details}${suffix}`;
+            content = `${content}\n\nStill unverified: ${details}.`;
         }
     }
     const answerStatus = facts.length > 0
         ? (gaps.length ? 'partial' : 'complete')
         : 'unavailable';
-    return { content, facts, claims: facts, gaps, missingRequirementIds: missing.map(r => r.id), nextQueries: [...new Set(gaps.map(g => g.query))].slice(0, 2), answerStatus, verified: answerStatus === 'complete', rejectedFacts, coverage: { sufficient: answerStatus === 'complete', gaps: gaps.map(g => g.detail), usefulCount: new Set(facts.map(f => f.sourceId)).size, satisfiedRequirementIds: requested.filter(r => !missing.includes(r)).map(r => r.id), missingRequirementIds: missing.map(r => r.id) } };
+    return { content, facts, claims: facts, gaps, missingRequirementIds: missing.map(r => r.id), nextQueries: [...new Set(gaps.map(g => g.query))].slice(0, 2), answerStatus, verified: answerStatus === 'complete', rejectedFacts, coverage: { sufficient: answerStatus === 'complete', gaps: gaps.map(g => g.publicDetail), usefulCount: new Set(facts.map(f => f.sourceId)).size, satisfiedRequirementIds: requested.filter(r => !missing.includes(r)).map(r => r.id), missingRequirementIds: missing.map(r => r.id) } };
 }
 
 // For a narrow incumbent question, independently retrieved sources can establish
@@ -967,7 +989,18 @@ export function mergeResearchValidation(previous, payload, requirements, sources
     const premise = incomingPremise ? payload.premise : priorPremise || payload?.premise;
     const gaps = [...(Array.isArray(payload?.gaps) ? payload.gaps : [])];
     for (const gap of Array.isArray(previous?.gaps) ? previous.gaps : []) {
-        if (fresh.some(f => f?.requirementId === gap.requirementId) || gaps.some(g => g?.requirementId === gap.requirementId)) continue;
+        if (gaps.some(g => g?.requirementId === gap.requirementId)) continue;
+        const requirement = requirements.find(item => item.id === gap.requirementId);
+        const supportedNewFact = requirement && fresh.some(fact => {
+            if (fact?.requirementId !== requirement.id) return false;
+            const source = currentSources.find(item => item.id != null && String(item.id) === String(fact.sourceId));
+            const quote = source && sourceQuote(source, fact.quote);
+            if (!quote) return false;
+            const value = requirement.type === 'date' ? recoverDateSpan(cleanText(fact.value), quote, requirement) : cleanText(fact.value);
+            return !retained.some(prior => prior.requirementId === requirement.id && normalizedText(prior.value) === normalizedText(value))
+                && valueFitsRequirement(value, quote, requirement, source);
+        });
+        if (supportedNewFact) continue;
         gaps.push(gap);
     }
     if (incomingPremise && correction && incomingPremise.correctedCount !== correction.correctedCount) {

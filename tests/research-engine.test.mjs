@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { publicCompletion } from '../app/response-completion.js';
 import handler, {
     isDirectPrimarySource,
     isValidCitationSource,
@@ -23,7 +24,8 @@ import {
     deterministicResearchPlan,
     cachedResearchSearch,
     planResearch,
-    isResearchableClaim
+    isResearchableClaim,
+    resolveResearchAmbiguity
 } from '../api/_lib/research-engine.js';
 import {
     normalizeEvidence,
@@ -171,6 +173,21 @@ test('an unresolved subject yields a clarification without claiming a web answer
     assert.equal(result.sources.length, 0);
 });
 
+test('generic or echoed planner clarifications cannot prevent research on a clear question', () => {
+    const question = 'How does orbital telescope calibration work?';
+    const base = deterministicResearchPlan(question);
+    for (const clarification of ['Could you clarify your question?', question, `${question} I do not understand.`]) {
+        const result = resolveResearchAmbiguity({ ...base, ambiguous: true, clarification }, question);
+        assert.equal(result.ambiguous, false);
+        assert.equal(result.query, question);
+    }
+    const unresolved = 'Who won yesterday?';
+    const missing = deterministicResearchPlan(unresolved);
+    assert.equal(resolveResearchAmbiguity(missing, unresolved).ambiguous, true);
+    const targeted = { ...base, ambiguous: true, clarification: 'Which telescope model do you mean?' };
+    assert.equal(resolveResearchAmbiguity(targeted, question).ambiguous, true);
+});
+
 test('context is used to resolve a follow-up without rewriting a new standalone subject', () => {
     const context = [{ role: 'user', content: 'Orbital telescope calibration' }];
     assert.match(deterministicResearchPlan('And its detector?', context).query, /Orbital telescope calibration/);
@@ -310,8 +327,107 @@ test('validated partial facts survive a failed final generation after targeted r
     assert.equal(result.facts.length, 1);
     assert.equal(result.facts[0].value, 'Fixture Observer');
     assert.match(result.content, /Fixture Observer \[1\]/);
-    assert.match(result.content, /Still unverified: the exact development date/);
+    assert.match(result.content, /Still unverified: the exact date/);
     assert.ok(result.research.warnings.includes('answer_model_unavailable'));
+});
+
+test('research replies keep internal retrieval instructions and echoed prompts out of public uncertainty notes', async () => {
+    const query = 'Who developed the fixture calibration technique and when?';
+    const body = 'Avery North developed the fixture calibration technique. The reference handbook discusses the instrument.';
+    const record = { ...normalizeEvidence(source({ title: 'Fixture calibration technique', snippet: body }), query), id: 1 };
+    const requirements = buildResearchRequirements(query);
+    const name = requirements.find(item => item.type === 'names');
+    const date = requirements.find(item => item.type === 'date');
+    const rawGap = `Establish the requested date for ${query} Return JSON only.`;
+    const partial = validateResearchAnswer({ facts: [{ requirementId: name.id, sourceId: record.id, quote: body, value: 'Avery North' }],
+        gaps: [{ requirementId: date.id, detail: rawGap, query: 'fixture calibration technique development date' }] }, requirements, [record]);
+    assert.equal(partial.answerStatus, 'partial');
+    assert.match(partial.content, /Still unverified: the exact date/);
+    assert.doesNotMatch(partial.content, /Return JSON|Who developed|Establish the requested/u);
+    assert.ok(partial.nextQueries.includes('fixture calibration technique development date'));
+    const { composeFluentGroundedResponse, researchFallback } = await import('../api/_lib/research-engine.js');
+    const publicReply = await composeFluentGroundedResponse(query, partial, [record], {
+        synthesizeText: async ({ prompt }) => {
+            assert.doesNotMatch(prompt, /Return JSON|Establish the requested/u);
+            return 'Avery North [1]';
+        }
+    });
+    assert.doesNotMatch(publicReply, /Return JSON|Who developed|Establish the requested/u);
+    assert.match(publicReply, /the exact date/);
+    assert.doesNotMatch(researchFallback(query, [record], partial.gaps), /Return JSON|Who developed|Establish the requested/u);
+    const unavailable = validateResearchAnswer({ gaps: [{ requirementId: date.id, detail: rawGap }] }, requirements, []);
+    assert.equal(unavailable.answerStatus, 'unavailable');
+    assert.doesNotMatch(unavailable.content, /Return JSON|Who developed|Establish the requested/u);
+});
+
+test('an exhausted first search reforms its query without duplicating searches or losing original intent', async () => {
+    const question = 'Explain the orbital telescope calibration technique';
+    const calls = [];
+    const output = await runResearch(question, { finalOnly: true }, {
+        plan: async () => ({ query: question, originalQuery: question, queries: [question, `${question.toUpperCase()}?`], facets: [question], ambiguous: false }),
+        search: async (candidate, config) => {
+            calls.push({ candidate, config });
+            if (!config.recovery) throw new Error('first index temporarily unavailable');
+            return [source({ title: 'Orbital telescope calibration technique', fullArticleText: paragraph, pageFetched: true })];
+        },
+        generate: async ({ requirements, sources }) => ({ facts: [structuredFact(requirements[0], sources[0], paragraph, paragraph)] })
+    });
+    assert.equal(output.verified, true);
+    assert.ok(calls.some(call => call.config.recovery));
+    assert.equal(calls.filter(call => !call.config.recovery).length, 1);
+    assert.ok(calls.every(call => call.config.originalQuery === question));
+    assert.equal(new Set(calls.map(call => call.candidate.toLowerCase().replace(/[?!.]+$/u, ''))).size, calls.length);
+    assert.ok(calls.length <= 6);
+});
+
+test('a rejected or repeated follow-up extraction cannot erase an existing evidence gap', () => {
+    const query = 'Explain orbital telescope calibration';
+    const requirement = [{ id: 'r1', type: 'explanation', description: 'Explain the technique and its measurements', query }];
+    const record = { ...normalizeEvidence(source({ title: 'Orbital telescope calibration', snippet: paragraph }), query), id: 1 };
+    const value = paragraph.split('. ')[0] + '.';
+    const fact = { requirementId: 'r1', sourceId: 1, value, quote: value };
+    const previous = validateResearchAnswer({ facts: [fact], gaps: [{ requirementId: 'r1', detail: 'the reference measurements', query: 'orbital telescope calibration reference measurements' }] }, requirement, [record]);
+    assert.equal(previous.answerStatus, 'partial');
+    for (const payload of [{ facts: [{ ...fact, quote: 'Invented passage', value: 'Invented result' }] }, { facts: [fact] }]) {
+        const recovered = mergeResearchValidation(previous, payload, requirement, [record]);
+        assert.equal(recovered.answerStatus, 'partial');
+        assert.equal(recovered.facts[0].value, value);
+        assert.equal(recovered.gaps.length, 1);
+        assert.doesNotMatch(recovered.content, /Invented result/u);
+    }
+});
+
+test('only stable or historical requests receive a bounded, labeled model-knowledge fallback', async () => {
+    for (const [query, allowed] of [
+        ['Explain the principle of orbital telescope calibration', true],
+        ['Who was the Prime Minister of India in 1995?', true],
+        ['When was the Eiffel Tower built?', true],
+        ['Who is the current CEO of Harbor Robotics?', false],
+        ['Latest price of a phone', false],
+        ['What happened yesterday?', false],
+        ['Fact-check the claim that the Eiffel Tower was built in 1900', false]
+    ]) {
+        let calls = 0;
+        const result = await runResearch(query, { fluentSynthesis: true, finalOnly: true }, {
+            search: async () => [],
+            generate: async () => { throw new Error('no source evidence should reach extraction'); },
+            synthesizeText: async () => { calls++; return 'A concise explanation from established general knowledge.'; }
+        });
+        assert.equal(calls, allowed ? 1 : 0, query);
+        assert.equal(result.verified, false, query);
+        assert.equal(result.provenance === 'labeled_model_fallback', allowed, query);
+        if (allowed) assert.match(result.content, /General knowledge \(live verification unavailable\)/);
+    }
+});
+
+test('a model echo of the prompt followed by a generic confusion message is discarded', async () => {
+    const query = 'Explain the principle of orbital telescope calibration';
+    const result = await runResearch(query, { fluentSynthesis: true, finalOnly: true }, {
+        search: async () => [], synthesizeText: async () => `${query}. I don't understand what you mean.`
+    });
+    assert.equal(result.answerStatus, 'unavailable');
+    assert.doesNotMatch(result.content, /Explain the principle|don't understand/u);
+    assert.notEqual(result.provenance, 'labeled_model_fallback');
 });
 
 test('identical concurrent retrieval is coalesced, and one cancellation does not cancel another user', async () => {
@@ -1128,6 +1244,7 @@ function uiHarness({ stream, replacement = false } = {}) {
         },
         window: {
             APP_CONFIG: { endpoints: { search: '/api/search' } }, innerWidth: 1200,
+            JarvisResponseProtocol: { publicCompletion },
             JarvisLiveResearch: { BoundedLiveResearchController, streamResearchRequest: stream
                 ? (endpoint, payload, options) => stream({ ...payload, ...options })
                 : (async () => ({ content: 'Supported answer. [7]', sources: [source], provenance: 'web_grounded', answerStatus: 'complete', verified: true })) },
@@ -1268,6 +1385,15 @@ test('partial answers remain unverified even when provenance says web_grounded',
     assert.equal(harness.renders[0].meta.verified, false);
     assert.equal(harness.renders[0].meta.sourceType, 'retrieved');
     assert.equal([...harness.rows.values()][0].dataset.answerStatus, 'partial');
+});
+
+test('a labeled fallback retains partial completion status in conversation storage', async () => {
+    const harness = uiHarness();
+    harness.ctx.window.JarvisLiveResearch.streamResearchRequest = async () => ({ content: 'General knowledge (live verification unavailable)\n\nA reference star can calibrate a telescope.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'labeled_model_fallback' });
+    await harness.ctx.handleBoundedLiveResearchQuery('Orbital telescope calibration');
+    assert.equal(harness.renders[0].meta.completionStatus, 'partial');
+    assert.equal(harness.records[0][3].completionStatus, 'partial');
+    assert.equal(harness.records[0][3].verified, false);
 });
 
 test('regeneration preserves the prior response until a supported canonical replacement exists', async () => {
@@ -2175,7 +2301,7 @@ test('Fluent grounded synthesis validates citations/numbers, emits live search t
     assert.equal(fallbackOut.answerStatus, 'unavailable');
     assert.equal(fallbackOut.verified, false);
     assert.equal(fallbackOut.provenance, 'labeled_model_fallback');
-    assert.match(fallbackOut.content, /General Context \(Unverified Pre-Cutoff Knowledge\)/);
+    assert.match(fallbackOut.content, /General knowledge \(live verification unavailable\)/);
 });
 
 test('Domain diversity cap prevents single-site monopoly, fluent prose handles list numerals/word-numbers and exhausted extraction budgets, and favicon badges avoid clipboard text pollution', async () => {

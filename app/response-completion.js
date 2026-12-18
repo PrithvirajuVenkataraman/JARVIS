@@ -29,6 +29,7 @@ export const COMPLETION_NOTICES = Object.freeze({
 export function publicCompletion(payload) {
     if (Object.hasOwn(COMPLETION_NOTICES, payload?.completionStatus)) return payload.completionStatus;
     if (payload?.guardrailBlocked) return 'safety';
+    if (payload?.provenance === 'labeled_model_fallback') return 'partial';
     if (['partial', 'unavailable'].includes(payload?.answerStatus)) return payload.answerStatus;
     if (payload?.truncated) {
         const status = classifyCompletion({ finishReason: payload.finishReason });

@@ -74,7 +74,7 @@ test('Architecture 1: Search returns zero sources -> NO_SOURCES state -> no norm
     assert.equal(result.success, false);
     assert.equal(result.fallback, true);
     assert.equal(result.sources.length, 0);
-    assert.ok(result.content.includes('did not return verified records'));
+    assert.ok(result.content.includes('did not return usable evidence'));
     assert.ok(controller.isTerminal);
     assert.equal(controller.timers.length, 0, 'Timers must be cleared immediately without waiting for LLM watchdog');
 });
@@ -450,7 +450,8 @@ test('Prompt Formatting & Snippet Fallback', () => {
 
     // Test zero sources with valid query
     const fallbackZeroSources = generateSnippetFallback('Gold price today', []);
-    assert.ok(fallbackZeroSources.includes('Gold price today'));
+    assert.ok(!fallbackZeroSources.includes('Gold price today'));
+    assert.ok(fallbackZeroSources.includes('did not return usable evidence'));
     assert.ok(!fallbackZeroSources.includes('deadline'), 'Must not include deadline text on zero sources');
 
     // Test zero sources with whitespace / zero-width query (should never render " ")
@@ -673,8 +674,8 @@ test('Safety Fallback Invariant: generateSnippetFallback never renders " " for i
 
     // If valid query is passed with zero sources
     const validRes = generateSnippetFallback('Mars Rover', []);
-    assert.ok(validRes.includes('Mars Rover'));
-    assert.ok(validRes.includes('did not return verified records'));
+    assert.ok(!validRes.includes('Mars Rover'));
+    assert.ok(validRes.includes('did not return usable evidence'));
     assert.ok(!validRes.includes('deadline'), 'Must not include deadline language');
 });
 
@@ -1118,8 +1119,8 @@ test('Natural-Language Fallback Invariant: produces cohesive prose without headi
 test('Natural-Language Fallback Invariant: Insufficient evidence gracefully explains limitation without hallucination', () => {
     const emptySourcesFallback = generateSnippetFallback('Latest quantum gravity breakthrough today', []);
     assert.ok(!emptySourcesFallback.includes('deadline'), 'Zero sources fallback must not mention deadline');
-    assert.ok(emptySourcesFallback.includes('Quantum gravity') || emptySourcesFallback.includes('quantum gravity'));
-    assert.ok(emptySourcesFallback.includes('no verified live web records were returned') || emptySourcesFallback.includes('did not return verified records'));
+    assert.ok(!emptySourcesFallback.includes('quantum gravity'));
+    assert.ok(emptySourcesFallback.includes('did not return usable evidence'));
 
     const weakSources = [
         {
@@ -1130,7 +1131,7 @@ test('Natural-Language Fallback Invariant: Insufficient evidence gracefully expl
     ];
     const weakFallback = generateSnippetFallback('Sample query with weak sources', weakSources);
     assert.ok(!weakFallback.includes('deadline'), 'Weak sources fallback must not mention deadline');
-    assert.ok(weakFallback.includes('did not contain sufficient detail') || weakFallback.includes('Please review'));
+    assert.ok(weakFallback.includes('only headline references') || weakFallback.includes('did not contain enough detail'));
 });
 
 test('Live Search Assistant Bubble Invariant: Suppresses Thinking placeholder for live search turns', () => {
@@ -1359,7 +1360,7 @@ test('Regression 7: Zero-Token Fallback - Produces clean coherent facts without 
         }
     ];
     const irrelevantFallback = generateSnippetFallback(techQuery, irrelevantSources);
-    assert.ok(irrelevantFallback.includes('could not be completed') || irrelevantFallback.includes('carousel above'), 'Must return clean limitation message for off-topic sources');
+    assert.ok(irrelevantFallback.includes('could not confirm the specific information') || irrelevantFallback.includes('did not contain enough detail'), 'Must return clean limitation message for off-topic sources');
     assert.ok(!irrelevantFallback.includes('Chocolate Brownies'), 'Must not stitch off-topic headlines into technical fallback');
 });
 

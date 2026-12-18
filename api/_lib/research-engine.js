@@ -4,17 +4,20 @@ import { allowGenerationAttempts } from './request-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { buildCacheKey, getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
-import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions } from './research-evidence.js';
+import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps } from './research-evidence.js';
 import { callResearchModel } from './research-model.js';
 import { hasPresupposedPastParticipant } from './llm-router.js';
 import { classifySearchIntent } from './query-rewriter.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants, repairQueryFromEvidence } from './query-spelling.js';
 import { resolveEntityVisuals } from './visual-answer-engine.js';
-import { UNIFIED_SAFETY_POLICY_DIRECTIVE, isBlockedSafetyDomain, sanitizeRetrievedSnippetSafety } from './safety-guard.js';
+import { UNIFIED_SAFETY_POLICY_DIRECTIVE, inspectOutputSafety, isBlockedSafetyDomain, sanitizeRetrievedSnippetSafety } from './safety-guard.js';
 import { normalizeUserLocation, applyLocationToSearchQuery } from './user-location.js';
 import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrationGeography } from './integration-selector.js';
-import { normalizeReplyText } from '../../app/reply-style.js';
-import { hasHistoricalOfficeholderScope, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
+import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
+import { classifyLookupIntent, hasHistoricalOfficeholderScope, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup, parseWebSearchDirective } from '../../app/frontend-routing.js';
+import { classifySemanticWebRoute } from './intent-separator.js';
+import { extractQueryDateIntent } from './hybrid-reranker.js';
+import { classifyWorkAttribution, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './work-attribution.js';
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
 
 const cache = new Map();
@@ -82,6 +85,11 @@ export function resolveResearchAmbiguity(plan, query, context = []) {
     const fallback = deterministicResearchPlan(query, context);
     if (!fallback.ambiguous && plan.ambiguous && isResearchableClaim(fallback.query)) {
         return { ...fallback, queries: unique([fallback.query, `${fallback.query} verify claim identify specific subjects`]), researchIntent: 'verify_claim', ambiguityResolved: 'researchable_claim', ambiguous: false, clarification: '', interpretations: [] };
+    }
+    if (plan.ambiguous && !fallback.ambiguous && researchTerms(fallback.query).length >= 2 &&
+        ['factual', 'fresh', 'explicit'].includes(classifyLookupIntent(fallback.query)) &&
+        (plan.interpretations || []).length < 2 && !isUsefulClarification(plan.clarification, query)) {
+        return { ...fallback, ambiguityResolved: 'researchable_question' };
     }
     return plan;
 }
@@ -387,7 +395,7 @@ export function formatVerifiedFactsMarkdown(validation = {}) {
         body = `${leadParagraph}\n\n${detailBullets}`;
     }
     if (gaps.length) {
-        const details = gaps.map(g => String(g?.detail || '').replace(/\.+$/, '').trim()).filter(Boolean).join('; ');
+        const details = formatPublicResearchGaps(gaps);
         if (details) body += `\n\n*Note: Live sources did not confirm ${details}.*`;
     }
     return body.trim();
@@ -412,10 +420,10 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             '2) Consistent tense: Maintain uniform grammatical tense throughout (for example, if verifiedFacts state someone died, refer to their roles and life in consistent past tense rather than switching back to "is a..." after reporting their death).',
             '3) Grouped citations: Place inline [sourceId] citations cleanly at the end of sentences or grouped clauses; do not repeat the same [sourceId] redundantly inside one sentence.',
             '4) Completeness & zero-hallucination: You MUST include EVERY SINGLE verified fact, birth/death date, age, milestone, role transition, organization, figure, and recent update from verifiedFacts—NEVER omit or drop facts to make the answer shorter. Every claim, name, number, percentage, date, and entity MUST come exclusively from verifiedFacts; never introduce any [N] outside verifiedFacts.',
-            '5) If gaps is non-empty, end with one concise note explaining what retrieved live sources did not verify.',
+            '5) Present only the supported facts. The application will append any uncertainty note separately. Do not repeat the user question or describe research instructions.',
             'Output clean Markdown directly (never wrap in JSON).'
         ].join('\n');
-        const prompt = JSON.stringify({ question, verifiedFacts: verifiedPayload, gaps: gaps.map(g => g.detail).filter(Boolean) });
+        const prompt = JSON.stringify({ question, verifiedFacts: verifiedPayload });
         const modelText = await (synthesizeFn
             ? synthesizeFn({ system, prompt })
             : callResearchModel({
@@ -440,16 +448,45 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             options.ledger.calls += presentationLedger.calls;
         }
         if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question)) {
-            return modelText.trim();
+            const body = modelText.trim();
+            return gaps.length ? `${body}\n\n*Note: Live sources did not confirm ${formatPublicResearchGaps(gaps)}.*` : body;
         }
     }
     return formatVerifiedFactsMarkdown(validation);
 }
 
-export function researchFallback(query, sources, gaps = []) {
-    const missing = gaps.map(gap => typeof gap === 'string' ? gap : gap.detail || gap.description).filter(Boolean);
-    const target = missing.length ? missing.join('; ') : `the specific facts requested in “${query}”`;
+export function researchFallback(_query, sources, gaps = []) {
+    const target = formatPublicResearchGaps(gaps) || 'the requested information';
     return `I could not verify ${target} from the retrieved pages.${sources.length ? ' The source links are available for inspection.' : ' The free search providers did not return usable evidence.'}`;
+}
+
+export function canUseResearchKnowledgeFallback(plan, options = {}) {
+    if (options.strictNoFallback || plan.ambiguous || plan.officeholder || plan.historicalAttribution || options.precomputedRoute?.historicalAttribution) return false;
+    const original = String(plan.originalQuery || plan.query || '');
+    const question = parseWebSearchDirective(plan.query)?.query || plan.query;
+    if (/\b(?:fact[- ]?check|verify this|are you sure|is (?:it|that|this) true|only (?:use |from )?(?:verified |live |web )?sources|sources only)\b|^\/(?:verify|fact-?check)\b/iu.test(original)) return false;
+    const freshness = options.precomputedRoute?.freshness;
+    if (['current', 'recent', 'scheduled'].includes(freshness) || classifyLookupIntent(question) === 'fresh') return false;
+    const dateIntent = extractQueryDateIntent(question);
+    if (['immediate', 'recent_week', 'target_month'].includes(dateIntent.type)) return false;
+    if (dateIntent.type === 'target_year' && dateIntent.targetYear >= new Date().getUTCFullYear()) return false;
+    if (/\b(?:current(?:ly)?|latest|today|tomorrow|yesterday|right now|breaking|newest|recent(?:ly)?|upcoming|this (?:week|month|year)|as of today)\b/iu.test(question) && dateIntent.type !== 'target_year') return false;
+    const route = classifySemanticWebRoute(question, { webMode: 'auto' });
+    if (route.bucket === 'NO_SEARCH' && route.confidence >= 0.8) return true;
+    return Boolean(freshness === 'historical' || (plan.narrowDate && /\b(?:did|was|were)\b/iu.test(question)) || (dateIntent.type === 'target_year' && hasHistoricalOfficeholderScope(question)))
+        && route.reason !== 'verification_or_fact_check' && route.bucket !== 'LIVE_ONLY';
+}
+
+function usefulKnowledgeReply(value, question) {
+    if (typeof value !== 'string') return false;
+    const normalize = text => clean(text).toLowerCase().replace(/[\p{P}\s]+/gu, ' ').trim();
+    const text = value.trim();
+    const normalized = normalize(text);
+    const original = normalize(question);
+    const trailing = original && normalized.startsWith(`${original} `) ? normalized.slice(original.length + 1) : normalized;
+    return /[\p{L}\p{N}]/u.test(text) && normalized !== original && !inspectOutputSafety(text).modified
+        && !/^(?:question\s*:|intent\s*:|payload json\s*:|system\s*:)/iu.test(text)
+        && !/^(?:i (?:do not|don t|cannot|can t) understand|i (?:am|m) not sure what you mean|could you clarify|please clarify)\b/u.test(trailing);
 }
 
 const ANSWER_SYSTEM = `You are JARVIS. Extract the facts needed to answer the latest question thoroughly and accurately from the supplied source excerpts.
@@ -459,14 +496,15 @@ Return JSON: {"facts":[{"id":"f1","requirementId":"r1","value":"exact self-conta
 When a query asks 2 or 3 distinct questions, extract complete facts covering EVERY question separately and map each fact to its matching requirementId — NEVER stop with a one-liner on only the first question. Whenever a query or sub-question concerns a named person (except purely asking to identify an anonymous office holder), FIRST extract 2 to 4 concise factual sentences introducing who the person is, their background, personal life (if documented in sources), and their personal and notable works/achievements, EXPLICITLY extract their verified vital status if reported in the sources (state clearly if they have passed away/died—including date/year—or are currently living/active), AND THEN extract all verified latest news, ongoing projects, and any reported recent controversies or disputes if documented in the sources with dates. Whenever a query or sub-question concerns a company or organization, extract what it does and key background, EXPLICITLY extract its verified funding and corporate/market status from the sources (whether it has raised funding, total funds raised, funding rounds, investors, and valuation if reported, or is bootstrapped; whether private or publicly traded; whether it recently went public via IPO—including date, ticker/exchange, and how much was raised or its valuation if reported—or was acquired/shut down), AND extract latest news, ongoing developments, or reported controversies. For ALL other subjects, products, AI models, software, drugs, policies, incidents, events, places, and topics ("each and everything"), extract a comprehensive end-to-end overview rather than a brief 1-2 sentence summary: provide 6 to 14 distinct, non-repetitive complete factual sentences spread across ALL requirements and multiple retrieved sources covering: (1) core identity, what it is, or what happened, (2) origins, causes, background, career, or timeline, (3) current real-world status and lifecycle state (active, released, upcoming, completed, retired/discontinued, approved, resolved, current pricing/version/valuation/scale), AND (4) aftermath, recent announcements, or every major latest update/news with dates. For comparisons across 2 or more subjects, extract balanced per-subject facts on the same attributes AND keep every subject strictly isolated: bind albums, songs, films, awards, roles, dates, and specs ONLY to the subject explicitly named alongside them in that source passage — never transfer works or credits from one subject to another. NEVER omit verified facts just because a secondary sub-detail is missing: always populate facts with every verified statement supported by the excerpts even if gaps is non-empty. For names or values, extract the actual requested entity/value plus clear supporting context. Each value must be wholly inside its quote and each entire quote must occur character-for-character in the cited [N] source excerpt (never use "..." ellipses or skip middle words inside a quote). Do not add connective claims, affiliations, businesses, awards, dates, figures or anecdotes from memory. A relevant headline, long snippet, retrieved URL or repeated assistant claim is not proof. Never invent facts to meet a requested count. Distinguish examples from an exhaustive list. Missing dates remain unknown; never replace them with the current year. State missing evidence in gaps, including for explanatory questions. The application renders only passage-supported facts; free-form answer prose is not published.`.trim();
 
 export async function runResearch(query, options = {}, dependencies = {}) {
+    const start = Date.now();
     const integrationQuery = query;
     const userLocation = normalizeUserLocation(options.userLocation);
     const context = sanitizeModelHistory(options.context);
     const region = normalizeUserLocation(options.preferences?.deviceRegion);
-    const geography = resolveIntegrationGeography(query, { ...options.preferences,
-        geographicPreference: options.preferences?.personalizationEnabled === false ? '' : options.preferences?.geographicPreference,
-        conversationHistory: context, userLocation, locationAuthorized: Boolean(userLocation) });
     const regionalLookup = !parseCurrentOfficeholderQuery(query) && isRegionalToolLookup(query);
+    const geography = regionalLookup ? resolveIntegrationGeography(query, { ...options.preferences,
+        geographicPreference: options.preferences?.personalizationEnabled === false ? '' : options.preferences?.geographicPreference,
+        conversationHistory: context, userLocation, locationAuthorized: Boolean(userLocation) }) : { countries: [], regions: [], source: 'global' };
     const explicitPlace = /\b(?:in|for|across|within)\s+(?!the\s+past|the\s+last|this|my|our|here|percent|real\b|nominal\b)[\p{Lu}][\p{L}\p{M}]+/u.test(query);
     const regionLabel = regionalLookup && (!explicitPlace || geography.source === 'query') ? integrationGeographyLabel(geography) : '';
     const groundQuery = value => {
@@ -475,7 +513,6 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         return `${grounded.query.replace(/[?]+$/u, '')} in ${regionLabel}`;
     };
     query = groundQuery(query);
-    const start = Date.now();
     allowGenerationAttempts(8);
     const pre = options.precomputedRoute;
     const semanticOfficeQuery = pre?.source === 'llm_router' && pre.freshness === 'current' && !hasHistoricalOfficeholderScope(query)
@@ -486,7 +523,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const maxResearchMs = focusedLookup ? 24000 : RESEARCH_LIMITS.TOTAL_MS;
     const totalMs = Math.min(maxResearchMs, Math.max(100, Number(options.timeoutMs) || maxResearchMs));
     const deadline = start + totalMs;
-    const scope = researchTimeoutSignal(totalMs, options.signal);
+    const scope = researchTimeoutSignal(Math.max(1, deadline - Date.now()), options.signal);
     const ledger = { calls: 0, maxCalls: Math.min(RESEARCH_LIMITS.MAX_MODEL_CALLS, Number(options.maxModelCalls) || RESEARCH_LIMITS.MAX_MODEL_CALLS), attempts: [] };
     const diagnostics = [];
     const warnings = new Set();
@@ -494,6 +531,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const sources = new Map();
     const sourceIds = new Map();
     const searched = new Set();
+    const searchedKeys = new Set();
     const fetched = new Set();
     const events = [];
     let rounds = 0;
@@ -538,24 +576,43 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         // Apply cap AFTER adding cited sources so they are never dropped
         return selected.slice(0, RESEARCH_LIMITS.MAX_SOURCES + (validation?.facts?.length || 0));
     };
-    const queryForRequirement = requirement => {
-        if (requirement.searchQuery) return clean(requirement.searchQuery);
-        const subject = (requirement.entities || []).join(' ') || plan.query;
-        return clean(`${subject} ${requirement.description}`);
+    const searchKey = value => clean(value).normalize('NFKC').toLowerCase().replace(/[?!.]+$/u, '').trim();
+    const unsearchedQueries = values => {
+        const candidates = new Map();
+        for (const value of values) {
+            if (!value) continue;
+            const candidate = clean(groundQuery(value));
+            const key = searchKey(candidate);
+            if (key && !searchedKeys.has(key) && !candidates.has(key)) candidates.set(key, candidate);
+        }
+        return [...candidates.values()];
     };
-    const gapQueries = () => unique([
-        ...(validation?.nextQueries || []),
-        ...requirements.filter(requirement => (validation?.missingRequirementIds || requirements.map(r => r.id)).includes(requirement.id)).map(queryForRequirement)
-    ]).filter(candidate => !searched.has(candidate) && (assessSourceRelevance(plan.query, { title: candidate }).relevant || researchTerms(plan.query).some(term => researchTerms(candidate).includes(term)))).slice(0, splitResearchQuestions(plan.query).length >= 2 ? 3 : 2);
+    const gapQueries = () => {
+        const missing = requirements.filter(requirement => (validation?.missingRequirementIds || requirements.map(r => r.id)).includes(requirement.id));
+        const targeted = [...(validation?.nextQueries || []), ...missing.map(requirement => requirement.searchQuery).filter(Boolean)];
+        const alternates = missing.flatMap(requirement => {
+            const prompt = String(requirement.query || plan.query).replace(/[?!.]+$/u, '');
+            const terms = researchTerms(prompt).join(' ');
+            const keywordQuery = !focusedLookup && !regionalLookup && !explicitPlace && matchesProtectedEntities(prompt, terms) ? terms : '';
+            return [prompt, ...expandCompoundSplitVariants(prompt), keywordQuery, `${prompt} primary source`];
+        });
+        return unsearchedQueries([...targeted, ...(plan.queries || []), ...alternates])
+            .filter(candidate => assessSourceRelevance(plan.query, { title: candidate }).relevant || researchTerms(plan.query).some(term => researchTerms(candidate).includes(term)))
+            .slice(0, Math.min(Math.max(0, RESEARCH_LIMITS.MAX_QUERIES - searchedKeys.size), splitResearchQuestions(plan.query).length >= 2 ? 3 : 2));
+    };
     const gather = async candidate => {
         candidate = groundQuery(candidate);
-        if (scope.signal.aborted || retrievalLeft() < 100 || searched.size >= RESEARCH_LIMITS.MAX_QUERIES || searched.has(candidate)) return;
+        const key = searchKey(candidate);
+        if (!key || scope.signal.aborted || retrievalLeft() < 100 || searchedKeys.size >= RESEARCH_LIMITS.MAX_QUERIES || searchedKeys.has(key)) return;
         searched.add(candidate);
+        searchedKeys.add(key);
         try {
             const config = {
                 timeoutMs: Math.min(RESEARCH_LIMITS.PROVIDER_MS, retrievalLeft()),
                 limit: 8,
                 query: plan.query,
+                originalQuery: plan.query,
+                recovery: rounds > 1,
                 requirements,
                 precomputedRoute: options.precomputedRoute || null,
                 timeZone: options.timeZone,
@@ -696,7 +753,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 queries: unique([...(Array.isArray(pre.searchQueries) ? pre.searchQueries.slice(0, 6).map(redactModelText) : []), resolvedPreQuery, ...(plan.queries || [])]).slice(0, 6),
                 facets: unique([...(Array.isArray(pre.entities) ? pre.entities.slice(0, 10).map(entity => redactModelText(entity?.name)) : []), ...(plan.facets || [])]).slice(0, 4),
                 ambiguous: pre.strategy === 'clarify' && !context.length,
-                clarification: pre.clarification || plan.clarification
+                clarification: pre.clarification || plan.clarification,
+                interpretations: Array.isArray(pre.clarificationOptions) ? pre.clarificationOptions : []
             };
         } else if (!focusedLookup && isProductionRetrieval && ((context.length > 0 && timeLeft() > 2200) || (query.length >= 3 && timeLeft() > 6000))) {
             if (!plan.ambiguous && !hasResearchReference(query) && !isFollowUpQuery(query)) {
@@ -740,7 +798,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             completedVisuals = visualData;
         }).catch(() => {});
         if (plan.ambiguous) {
-            const result = { success: true, content: plan.clarification || 'Which event or subject are you referring to?', results: [], sources: [], answerStatus: 'clarification', verified: false, provenance: 'clarification', clarification: true, research: { plan, rounds: 0, modelCalls: 0, modelGenerations: 0, modelAttempts: [], warnings: [], diagnostics, events, elapsedMs: Date.now() - start } };
+            const question = isUsefulClarification(plan.clarification, query) ? plan.clarification : 'Which event or subject are you referring to?';
+            const result = { success: true, content: question, results: [], sources: [], answerStatus: 'clarification', verified: false, provenance: 'clarification', clarification: true, research: { plan, rounds: 0, modelCalls: 0, modelGenerations: 0, modelAttempts: [], warnings: [], diagnostics, events, elapsedMs: Date.now() - start } };
             emit('sources', { sources: [] }); emit('done', result); return result;
         }
         if (!focusedLookup && plan.answerScope !== 'creative' && hasPresupposedPastParticipant(query) && !plan.historicalAttribution) {
@@ -780,7 +839,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 : hasNamedEntityPlan && reqQueries.length
                     ? Math.min(4, RESEARCH_LIMITS.MAX_QUERIES)
                     : Math.min(3, Math.max(2, seedQueries.length)));
-        let pending = seedQueries.slice(0, initialRoundLimit);
+        let pending = unsearchedQueries(seedQueries).slice(0, initialRoundLimit);
         for (let round = 0; round < RESEARCH_LIMITS.MAX_ROUNDS && pending.length && retrievalLeft() > 200 && !scope.signal.aborted; round++) {
             rounds = round + 1;
             status(round ? 'researching' : 'searching', round ? 'Searching for the missing names, values or details…' : 'Finding relevant sources…', {
@@ -805,7 +864,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     plan.query = evidenceRepaired;
                     requirements = buildResearchRequirements(plan.query, context, { answerScope: plan.answerScope, entities: plan.entities, llmRouted: plan.llmRouted === true, historicalAttribution: plan.historicalAttribution });
                     validation = validateResearchAnswer({}, requirements, []);
-                    if (!searched.has(evidenceRepaired) && sources.size < 4 && retrievalLeft() > 1200) {
+                    if (!searchedKeys.has(searchKey(groundQuery(evidenceRepaired))) && sources.size < 4 && retrievalLeft() > 1200) {
                         await gather(evidenceRepaired);
                     }
                 }
@@ -830,8 +889,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             if (options.answer === false && [...sources.values()].some(source => source.pageFetched)) break;
             pending = gapQueries();
             if (!pending.length && shallowOverview) {
-                pending = unique([...(plan.queries || []), ...requirements.map(r => r.searchQuery).filter(Boolean)])
-                    .filter(candidate => candidate && !searched.has(candidate))
+                pending = unsearchedQueries([...(plan.queries || []), ...requirements.map(r => r.searchQuery).filter(Boolean)])
                     .slice(0, 2);
             }
             if (!pending.length) {
@@ -859,34 +917,32 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 synthesizeText: dependencies.synthesizeText
             }).catch(() => null);
             if (fluent) content = fluent;
-        } else if (enableFluentPresentation && !plan.personCareer && validation.facts.length === 0 && !options.strictNoFallback && timeLeft() > 2000 && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
-            const fallbackLedger = { calls: 0, maxCalls: 2, attempts: [] };
-            const labeledFallbackText = await (dependencies.synthesizeText
-                ? dependencies.synthesizeText({
-                    system: `Live web search returned insufficient verified passages. Provide brief, helpful general-knowledge context from pre-cutoff training without claiming live/current verification or citing URLs.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`,
-                    prompt: `Question: ${plan.query}`
-                })
+        } else if ((isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && validation.facts.length === 0
+            && canUseResearchKnowledgeFallback(plan, options) && ledger.calls < ledger.maxCalls && timeLeft() > 2000 && !scope.signal.aborted
+            && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
+            const work = classifyWorkAttribution(plan.query, context);
+            const system = work ? `${WORK_ATTRIBUTION_PROMPT}\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`
+                : `Live sources did not establish the requested facts. Answer the question directly using established general knowledge if you are confident. Preserve the subject, requested date or period, and language. Express uncertainty about any missing details. Avoid inventing current facts, titles, attributions, citations or URLs. Do not repeat the question or output research instructions.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`;
+            const prompt = JSON.stringify({ question: plan.query, ...(work ? { previous: work.previous } : {}) });
+            const fallbackDraft = await (dependencies.synthesizeText
+                ? dependencies.synthesizeText({ system, prompt, json: Boolean(work) })
                 : callResearchModel({
-                    system: `Live web search returned insufficient verified passages. Provide brief, helpful general-knowledge context from pre-cutoff training without claiming real-time verification or inventing URLs.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`,
-                    prompt: `Question: ${plan.query}`,
-                    json: false,
-                    budget: fallbackLedger,
+                    system, prompt,
+                    json: Boolean(work),
+                    budget: ledger,
                     stage: 'labeled_fallback',
                     timeoutMs: Math.min(6000, Math.max(1500, timeLeft() - 200)),
                     maxOutputTokens: 1200,
-                    maxAttempts: 2,
+                    maxAttempts: 1,
                     customGroqKey: options.customGroqKey,
                     customGeminiKey: options.customGeminiKey,
                     selectedModel: options.selectedModel,
                     signal: scope.signal
                 })
             ).catch(() => null);
-            if (fallbackLedger.attempts.length) {
-                ledger.attempts.push(...fallbackLedger.attempts);
-                ledger.calls += fallbackLedger.calls;
-            }
-            if (typeof labeledFallbackText === 'string' && labeledFallbackText.trim().length >= 20) {
-                content = `I could not verify real-time facts from live web sources for this query.${finalSources.length ? ' Retrieved source links are shown for reference.' : ''}\n\n**General Context (Unverified Pre-Cutoff Knowledge):**\n${labeledFallbackText.trim()}`;
+            const labeledFallbackText = work ? (fallbackDraft && typeof fallbackDraft === 'object' ? renderWorkAttribution(fallbackDraft, work).response : null) : fallbackDraft;
+            if (usefulKnowledgeReply(labeledFallbackText, plan.query)) {
+                content = `**General knowledge (live verification unavailable)**\n\n${labeledFallbackText.trim()}`;
                 fallbackProvenance = 'labeled_model_fallback';
             }
         }
@@ -909,7 +965,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             } else if (!fact) {
                 content = `I couldn’t verify who currently serves as ${role} of ${jurisdiction} from the sources I could reach.`;
             }
-        } else if (options.answer !== false && plan.personCareer && !validation.facts.length) {
+        } else if (options.answer !== false && plan.personCareer && !validation.facts.length && !fallbackProvenance) {
             content = `I couldn’t verify ${plan.personCareer.name}’s earlier work from the sources I could reach.`;
         }
         if (!fallbackProvenance && answerStatus === 'unavailable' && ledger.attempts.some(attempt => ['rate_limited', 'timeout', 'no_available_credentials'].includes(attempt.outcome))) {

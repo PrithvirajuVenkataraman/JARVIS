@@ -37,6 +37,39 @@ test('failed evidence retrieval finishes honestly without making a fallback chat
     expect(searches).toBe(1); expect(generations).toBe(0);
 });
 
+test('unverified source links remain available without a second ungrounded answer request', async ({ page }) => {
+    let generations = 0;
+    page.on('request', request => { if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++; });
+    await page.route('**/api/search', route => {
+        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
+        const source = { id: 1, title: 'Related company report', url: 'https://example.com/report', description: 'The company released a report.' };
+        const content = 'I couldn’t verify the current officeholder from the sources available.';
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ content, sources: [source], answerStatus: 'unavailable', verified: false, provenance: 'synthesis_fallback' })}\n\n` });
+    });
+    await page.evaluate(() => window.setWebSearchMode('force'));
+    await page.locator('#text-input').fill('Who is the current CEO of Harbor Robotics?');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('I couldn’t verify the current officeholder');
+    await expect(page.locator('#request-status')).toHaveText('An answer was unavailable. Use Regenerate to retry.');
+    expect(generations).toBe(0);
+});
+
+test('a labeled general-knowledge fallback is preserved without pretending live verification succeeded', async ({ page }) => {
+    let generations = 0;
+    page.on('request', request => { if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++; });
+    const content = '**General knowledge (live verification unavailable)**\n\nA lens focuses light by refraction.';
+    await page.route('**/api/search', route => {
+        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ content, sources: [], answerStatus: 'unavailable', verified: false, provenance: 'labeled_model_fallback' })}\n\n` });
+    });
+    await page.evaluate(() => window.setWebSearchMode('force'));
+    await page.locator('#text-input').fill('How does a lens focus light?');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('A lens focuses light by refraction.');
+    await expect(page.locator('#request-status')).toHaveText('Some requested details could not be verified.');
+    expect(generations).toBe(0);
+});
+
 test('partial factual answers retain uncertainty and source references without simulated typing', async ({ page }) => {
     const content = 'The performer is credited as a singer. [1]\n\nStill unverified: ownership of a production company.';
     await page.route('**/api/search', route => {

@@ -297,8 +297,8 @@ test('Downstream pipeline (search, research-engine, query-rewriter, factual-answ
     // research-engine honors precomputedRoute searchQueries instead of invoking duplicate planResearch LLM call
     const seenCandidates = [];
     const seenOpts = [];
-    const passage1 = 'Stripe processes online payments globally and expanded treasury features in 2026.';
-    const passage2 = 'Stripe reported strong payment volume growth in 2026.';
+    const passage1 = 'Stripe is a payments company that processes online payments globally and provides treasury features to businesses.';
+    const passage2 = 'Recent Stripe company news in 2026 includes expanded treasury services and strong payment volume growth.';
     const researchResult = await runResearch(
         'tell me about them',
         {
@@ -310,25 +310,20 @@ test('Downstream pipeline (search, research-engine, query-rewriter, factual-answ
                 seenCandidates.push(candidate);
                 seenOpts.push(opts);
                 return [
-                    { title: 'Stripe Overview', url: 'https://example.com/stripe', snippet: passage1, extract: passage1, pageFetched: true, source: 'web', publishedAt: '2026-10-01' },
-                    { title: 'Stripe News', url: 'https://news.example.com/stripe', snippet: passage2, extract: passage2, pageFetched: true, source: 'web', publishedAt: '2026-11-01' }
+                    { title: 'Stripe company overview', url: 'https://example.com/stripe', snippet: passage1, extract: passage1, pageFetched: true, source: 'web', publishedAt: '2026-10-01' },
+                    { title: 'Stripe company recent news 2026', url: 'https://news.example.com/stripe', snippet: passage2, extract: passage2, pageFetched: true, source: 'web', publishedAt: '2026-11-01' }
                 ];
             },
             extract: async (url) => ({ url, bodyText: `${passage1} ${passage2}`, extractor: 'mock' }),
-            generate: async (_prompt, opts) => {
-                const reqId = JSON.parse(_prompt)?.requirements?.[0]?.id || 'r1';
-                opts?.onAttempt?.({ outcome: 'success', model: 'mock-model', provider: 'groq' });
+            generate: async ({ requirements, sources, onAttempt }) => {
+                const reqId = requirements[0]?.id || 'r1';
+                onAttempt?.({ outcome: 'success', model: 'mock-model', provider: 'groq' });
                 return {
-                    ok: true,
-                    text: JSON.stringify({
-                        facts: [
-                            { id: 'f1', requirementId: reqId, value: passage1, sourceId: 1, quote: passage1 },
-                            { id: 'f2', requirementId: reqId, value: passage2, sourceId: 2, quote: passage2 }
-                        ],
-                        gaps: []
-                    }),
-                    model: 'mock-model',
-                    provider: 'groq'
+                    facts: [
+                        { id: 'f1', requirementId: reqId, value: passage1, sourceId: sources.find(source => source.url === 'https://example.com/stripe')?.id, quote: passage1 },
+                        { id: 'f2', requirementId: requirements[1]?.id || 'r2', value: passage2, sourceId: sources.find(source => source.url === 'https://news.example.com/stripe')?.id, quote: passage2 }
+                    ],
+                    gaps: []
                 };
             }
         }
@@ -336,6 +331,7 @@ test('Downstream pipeline (search, research-engine, query-rewriter, factual-answ
     assert.ok(seenCandidates.includes('Stripe company overview'), `Expected router search query to execute, got ${JSON.stringify(seenCandidates)}`);
     assert.equal(seenOpts[0].query, 'Stripe company overview and recent news 2026');
     assert.equal(seenOpts[0].precomputedRoute.source, 'llm_router');
+    assert.ok(researchResult.facts.some(fact => fact.value.includes('Stripe')), JSON.stringify({ content: researchResult.content, facts: researchResult.facts, coverage: researchResult.research.coverage }));
     assert.ok(researchResult.content.includes('Stripe'));
 
     // search.js classifyRetrievalDecision uses centralized LLM router when adapter is passed

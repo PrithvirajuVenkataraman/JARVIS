@@ -3553,35 +3553,11 @@ async function buildLocalAssistantFallback(userMessage, error) {
 
 async function buildUniversalSoftFallback(userMessage) {
     const text = String(userMessage || '').trim();
-    const normalized = text.toLowerCase();
     if (window.JarvisFrontendRouting?.parseCurrentOfficeholderQuery?.(text)) {
         return 'I couldn’t verify the current officeholder from the sources available. Please try again shortly.';
     }
-    const isDetailedOrTechnical = text.length > 120 ||
-        /\b(?:round[- ]robin|concurrent|concurrency|load\s+balanc|thread|process|algorithm|technique|implement|architecture|distributed|system|database|protocol|explain|details)\b/i.test(normalized);
-    const replyOptions = isDetailedOrTechnical ? { style: 'detailed' } : {};
-
-    if (isDirectExplainerQuery(text) || isConciseDirectFactQuery(text)) {
-        return await composeApiReply('direct_fact_retry', {
-            userMessage: text
-        }, replyOptions);
-    }
-
-    if (!text) {
-        return await composeApiReply('empty_input_prompt', {
-            userMessage: text
-        });
-    }
-
-    if (/\?$/.test(text) || /^(what|why|how|who|when|where|which|can|could|would|do|does|did|is|are|should)\b/.test(normalized)) {
-        return await composeApiReply('clarify_or_retry', {
-            userMessage: text
-        }, replyOptions);
-    }
-
-    return await composeApiReply('generic_retry', {
-        userMessage: text
-    }, replyOptions);
+    if (!text) return 'What would you like help with?';
+    return 'I couldn’t complete that request. Please try again shortly.';
 }
 
 function isDirectExplainerQuery(text) {
@@ -21345,7 +21321,6 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
     const isDeepReasoning = Boolean(options?.forceReasoning ?? (typeof isDeepReasoningActive === 'function' ? isDeepReasoningActive() : false));
     const shouldBypassSearchCache = Boolean(options?.skipCache || options?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress));
     return new Promise((resolve) => {
-        let pendingFallbackPromise = null;
         controller.execute({
             query,
             userText: userDisplayQuery,
@@ -21530,66 +21505,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         }
                     }
 
-                    if (answerStatus === 'unavailable' && hasSources && provenance !== 'labeled_model_fallback' && !replacement?.requiresEvidenceValidation && typeof askGeminiAI === 'function') {
-                        const isStrictClaim = /^\/(?:verify|fact-?check)\b|\b(?:is\s+(?:that|this|it)\s+true|fact[- ]?check)\b/i.test(effectiveCleanText);
-                        if (!isStrictClaim) {
-                            const ragText = typeof window !== 'undefined' && window.JarvisLiveResearch?.formatSourcesForPrompt
-                                ? window.JarvisLiveResearch.formatSourcesForPrompt(sources)
-                                : sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.snippet || s.description || ''} (${s.url || ''})`).join('\n\n');
-                            pendingFallbackPromise = askGeminiAI(effectiveRawUserText || effectiveCleanText, {
-                                stream: true,
-                                sources,
-                                ragText,
-                                hybridLiveGrounded: true,
-                                webMode: 'force', skipCache: Boolean(options?.skipCache || options?.isRetry), forceLive: Boolean(options?.skipCache || options?.isRetry), isRetry: Boolean(options?.isRetry),
-                                assistantMessageId,
-                                forceReasoning: isDeepReasoning,
-                                preserveMessageOnAbort: true,
-                                displayUserMessage: effectiveRawUserText || effectiveCleanText,
-                                intent: 'hybrid_grounded'
-                            }).then((fallbackRes) => {
-                                const textOut = String(fallbackRes?.response || fallbackRes?.text || '').trim();
-                                if (!textOut) {
-                                    const preserved = window.JarvisLiveResearch?.generateSnippetFallback?.(query, sources) || content;
-                                    updateStreamingAssistantMessage(assistantMessageId, preserved, {
-                                        turnId: controller.turnId,
-                                        streaming: false,
-                                        sources: sources || [],
-                                        sourceType: 'retrieved',
-                                        answerStatus: 'partial',
-                                        verified: false,
-                                        provenance: 'web_grounded',
-                                        isFallback: true
-                                    });
-                                    recordActiveChatMessage('assistant', preserved, controller.turnId, { answerStatus: 'partial', verified: false, sources });
-                                    if ((activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled) && preserved && !isConverseSpeechActive() && typeof speakConverseReply === 'function') {
-                                        speakConverseReply(preserved, getConversationTurn(controller.turnId));
-                                    }
-                                }
-                                return true;
-                            }).catch(() => {
-                                const preserved = window.JarvisLiveResearch?.generateSnippetFallback?.(query, sources) || content;
-                                updateStreamingAssistantMessage(assistantMessageId, preserved, {
-                                    turnId: controller.turnId,
-                                    streaming: false,
-                                    sources: sources || [],
-                                    sourceType: 'retrieved',
-                                    answerStatus: 'partial',
-                                    verified: false,
-                                    provenance: 'web_grounded',
-                                    isFallback: true
-                                });
-                                recordActiveChatMessage('assistant', preserved, controller.turnId, { answerStatus: 'partial', verified: false, sources });
-                                if ((activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled) && preserved && !isConverseSpeechActive() && typeof speakConverseReply === 'function') {
-                                    speakConverseReply(preserved, getConversationTurn(controller.turnId));
-                                }
-                                return true;
-                            });
-                            return;
-                        }
-                    }
-
                     const preservedThought = controller._streamedThought || (typeof getAssistantMessageMeta === 'function' ? getAssistantMessageMeta(assistantMessageId)?.thought : '') || '';
+                    const completionStatus = window.JarvisResponseProtocol.publicCompletion({ answerStatus, provenance });
                     updateStreamingAssistantMessage(assistantMessageId, content, {
                         ...(preservedThought ? { thought: preservedThought } : {}),
                         forceReasoning: isDeepReasoning || isWebForced,
@@ -21601,12 +21518,13 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         sourceType: isVerified ? 'verified' : (hasSources ? 'retrieved' : 'no_sources'),
                         sourceLabel: hasSources ? `${sources.length} retrieved sources` : (answerStatus === 'clarification' ? 'Clarification needed' : 'No live evidence'),
                         answerStatus,
+                        completionStatus,
                         verified: isVerified,
                         provenance,
                         isFallback: !isVerified
                     });
                     renderLiveResearchAnswerStatus(row, answerStatus);
-                    recordActiveChatMessage('assistant', content, controller.turnId, { ...(preservedThought ? { thought: preservedThought } : {}), answerStatus, verified: isVerified, sources });
+                    recordActiveChatMessage('assistant', content, controller.turnId, { ...(preservedThought ? { thought: preservedThought } : {}), answerStatus, completionStatus, verified: isVerified, sources });
 
                     // Live web search follow-up questions section completely removed per user request
 
@@ -21621,10 +21539,6 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 }
             }
         }).then(async (result) => {
-            if (pendingFallbackPromise) {
-                resolve(await pendingFallbackPromise);
-                return;
-            }
             if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
             if (result?.aborted && isCurrentResearch()) {
                 const currentRow = getRow();

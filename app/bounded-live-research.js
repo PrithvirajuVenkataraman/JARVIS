@@ -36,6 +36,7 @@ export function isSubstantiveLiveAnswer(text, provenance) {
     if (/^(?:who|what|where|when|why|how)\b.*\?$/i.test(clean)) return false;
     if (/^who are they\?/i.test(clean)) return false;
     if (/verified live sources were gathered regarding.*did not contain sufficient substantive detail/i.test(clean)) return false;
+    if (/^(?:i couldn['’]t verify|i could not (?:verify|confirm)|i found related (?:pages|news articles), but|the (?:live web search did not return usable evidence|retrieved sources did not contain enough detail))/iu.test(clean)) return false;
     if (/\?\.\s+[A-Za-z0-9]+\.?$/i.test(clean)) return false;
     return true;
 }
@@ -675,7 +676,7 @@ export function generateSnippetFallback(query, sources = []) {
         if (!hasSearchableContent(cleanQ)) {
             return 'Please provide a search topic or question so I can retrieve verified live web sources.';
         }
-        return `I searched for current information on "${cleanQ}", but the live web search did not return verified records. Please try rephrasing your search query.`;
+        return 'The live web search did not return usable evidence. Please try again shortly.';
     }
 
     const isTechDoc = /\b(?:release|version|changelog|docs?|documentation|api|whatsnew|what\s+changed\s+in)\b/i.test(cleanQ);
@@ -690,7 +691,7 @@ export function generateSnippetFallback(query, sources = []) {
     });
 
     if (!hasAnySubstantiveBody) {
-        return `Verified live sources were retrieved regarding "${cleanQ}", but the available records contain only headline references without sufficient substantive detail to construct a verified answer. Please review the verified source references in the carousel above.`;
+        return 'I found related pages, but they contain only headline references. I couldn’t verify the answer. You can inspect the source links.';
     }
 
     const facts = [];
@@ -745,7 +746,7 @@ export function generateSnippetFallback(query, sources = []) {
     });
 
     if (!facts.length || !hasAnyDistinctBodyFact) {
-        return `Verified live sources were gathered regarding "${cleanQ}", but they did not contain sufficient substantive detail to construct an answer. Please review the verified source references in the carousel above.`;
+        return 'The retrieved sources did not contain enough detail to verify an answer. You can inspect the source links.';
     }
 
     // Subject relevance validation for technical documentation queries:
@@ -753,17 +754,17 @@ export function generateSnippetFallback(query, sources = []) {
     const subjectMatch = cleanQ.match(/(?:(?:latest|current|newest|recent|stable)\s+(?:release|version|update|build)\s+of|changes?\s+in\s+(?:the\s+)?(?:latest\s+)?(?:release|version)\s+of)\s+([a-z0-9_.-]+)/i);
     const subject = subjectMatch ? subjectMatch[1].toLowerCase() : null;
     if (isTechDoc && subject && !facts.some(f => f.toLowerCase().includes(subject))) {
-        return `Verified live web sources were retrieved regarding "${cleanQ}", but real-time AI synthesis could not be completed. Please review the verified source references in the carousel above.`;
+        return 'I could not confirm the specific information from the retrieved sources. You can inspect the source links.';
     }
 
     // Requirement 5: Never concatenate disjointed headline snippets into a fake answer paragraph.
     const hasSubstantiveProse = facts.some(f => f.length >= 45 && !f.toLowerCase().includes(' - '));
     const isPureNewsFeed = sources.length > 0 && sources.every(s => s.sourceType === 'trusted_news' || s.domain === 'news.google.com' || s.qualitySignals?.includes('google_news_rss'));
     if (isPureNewsFeed && !hasSubstantiveProse) {
-        return `Verified live news sources were retrieved regarding "${cleanQ}", but real-time AI synthesis could not be completed. Please explore the verified articles directly in the source carousel above.`;
+        return 'I found related news articles, but could not verify the requested details. You can inspect the article links.';
     }
 
-    return facts.slice(0, 4).join(' ');
+    return `I couldn't verify a complete answer. The retrieved sources contain these excerpts:\n\n${facts.slice(0, 4).join(' ')}`;
 }
 
 /**

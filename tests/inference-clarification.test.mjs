@@ -98,6 +98,17 @@ test('clarification only presents supported candidates and never looks up privat
     assert.equal(clarificationFromHistory([...stored, { role: 'assistant', text: 'Resolved.' }]), null);
 });
 
+test('clarification rejects echoed questions and internal retry instructions', async () => {
+    const question = 'Which event was discussed yesterday?';
+    for (const clarification of [question, `${question} I do not understand.`, 'Intent: clarify_or_retry\nPayload JSON: {}?', 'Could you clarify your question?']) {
+        const result = await buildClarification({ original: question, route: { clarification }, webAllowed: false });
+        assert.equal(result.question, 'What detail would identify the subject you mean?');
+    }
+    const specific = 'Which event do you mean?';
+    const result = await buildClarification({ original: question, route: { clarification: specific }, webAllowed: false });
+    assert.equal(result.question, specific);
+});
+
 test('clarification requires the supported entity phrase from a public source or the user', async () => {
     const input = {
         original: 'Which museum displays the Ceylon maps near the Emden exhibit?',

@@ -6,6 +6,7 @@ import { computeEvidenceGroundingScore } from './entity-verifier.js';
 import { searchDuckDuckGoHtml } from './free-live/providers.js';
 import { isPublicWebUrl } from './public-web-url.js';
 import { inspectInputSafety, isBlockedSafetyDomain } from './safety-guard.js';
+import { isUsefulClarification } from '../../app/reply-style.js';
 
 const normalizedPhrase = text => (String(text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || []).join(' ');
 const containsPhrase = (text, phrase) => Boolean(phrase) && ` ${text} `.includes(` ${phrase} `);
@@ -49,7 +50,7 @@ export async function buildClarification({ route, original, pending, history = [
     const fallbackQuestion = candidates.length ? 'Which option matches what you mean?' : 'What detail would identify the subject you mean?';
     return normalizeClarification({
         id: randomUUID(), original: pending?.original || original, intent: pending?.intent || route?.intent,
-        question: needsSafeQuestion ? fallbackQuestion : proposedQuestion || fallbackQuestion, candidates,
+        question: needsSafeQuestion || !isUsefulClarification(proposedQuestion, original) ? fallbackQuestion : proposedQuestion, candidates,
         retainAttachments: pending?.retainAttachments || retainAttachments, createdAt: Date.now()
     });
 }

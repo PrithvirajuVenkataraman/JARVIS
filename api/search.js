@@ -498,7 +498,7 @@ export async function searchResearchSources(query, options = {}) {
             } else {
                 await stage([
                     ['google_news', searchGoogleNewsRss, { decodeUrls: true }],
-                    ['yahoo_news', searchYahooNewsRss], ['bing_news', searchBingNewsRss], ['gdelt', searchGdeltNews], ...(!hasSelfHostedSearx && direct.length === 0 && results.length === 0 ? [['searxng', searchSearXNGRacer]] : [])
+                    ['yahoo_news', searchYahooNewsRss], ['bing_news', searchBingNewsRss], ['gdelt', searchGdeltNews], ...(!hasSelfHostedSearx && direct.length === 0 && (relevant().length === 0 || options.recovery === true) ? [['searxng', searchSearXNGRacer]] : [])
                 ], query, Math.max(0, timeoutMs - (Date.now() - startedAt)), 'supplementary_news');
             }
         }
