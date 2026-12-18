@@ -76,10 +76,14 @@ function corroborateDateFragment(requirement, inputs, sources) {
     const subjectTerms = researchTerms(requirement.query).filter(term => !/^(?:date|day|month|time|exact)$/u.test(term));
     const candidates = new Map();
     for (const source of sources.filter(record => record.pageFetched)) {
-        const text = evidenceText(source);
+        const text = evidenceText(source).slice(0, 16000);
+        const inspected = new Set();
         for (const match of text.matchAll(new RegExp(FULL_CALENDAR_DATE, 'giu'))) {
             const key = normalizeDateSpelling(match[0]);
             if (!fragments.some(fragment => key === fragment || key.startsWith(`${fragment} `))) continue;
+            if (inspected.has(key)) continue;
+            if (inspected.size >= 6) break;
+            inspected.add(key);
             const quote = text.slice(Math.max(0, match.index - 180), match.index + match[0].length + 150).trim();
             const words = new Set(researchTerms(quote));
             if (subjectTerms.filter(term => hasTokenOrStem(words, term)).length < Math.min(2, subjectTerms.length)) continue;
@@ -598,6 +602,11 @@ export function buildResearchRequirements(query, _context = [], options = {}) {
             searchQuery: `${jurisdiction} ${role} current official profile`,
             description: `Verify the name of the current ${role} of ${jurisdiction}. Quote evidence that identifies the present holder in the stated jurisdiction.` }];
     }
+    if (options.narrowDate) {
+        const precision = requestedDatePrecision(query);
+        return [{ id: 'r1', type: 'date', query, searchQuery: `${query} exact event date`,
+            description: `Establish the ${precision === 'day' ? 'complete calendar date (day, month and year)' : precision} of the exact event requested. Use a passage explicitly connecting that date to the requested subject and action.` }];
+    }
     if (options.personCareer?.name) {
         const { name } = options.personCareer;
         return [{ id: 'r1', type: 'explanation', query, careerPerson: name,
@@ -897,34 +906,41 @@ export function corroborateOfficeholder(requirements, sources) {
     const titleAfterName = new RegExp(`\\s+(?:is|serves as)\\s+(?:the\\s+)?(?:current\\s+)?${title}\\s+(?:of|for|at|in)\\s+(?:the\\s+)?${scope}\\b`, 'giu');
     const candidates = new Map();
     for (const source of sources) {
-        const evidence = evidenceText(source);
+        const evidence = evidenceText(source).slice(0, 16000);
+        const inspected = new Map();
+        let checks = 0;
         const add = (value, quote) => {
             value = cleanText(value).replace(/[.,]+$/u, '');
+            const key = normalizedText(value);
+            if (!key || checks >= 8 || (inspected.get(key) || 0) >= 2) return;
+            checks++;
+            inspected.set(key, (inspected.get(key) || 0) + 1);
             quote = sourceQuote(source, quote);
             if (!quote || !valueFitsRequirement(value, quote, requirement, source)) return;
-            const key = normalizedText(value);
             const entry = candidates.get(key) || { value, records: new Map() };
             const publisher = source.publisherDomain || extractRegistrableDomain(new URL(source.url).hostname);
             if (publisher && !entry.records.has(publisher)) entry.records.set(publisher, { requirementId: requirement.id, sourceId: source.id, value, quote });
             candidates.set(key, entry);
         };
-        for (const match of evidence.matchAll(roleBeforeName)) {
-            const start = match.index + match[0].length;
-            const value = evidence.slice(start, start + 100).match(nameStart)?.[0];
-            if (value) add(value, evidence.slice(Math.max(0, match.index - 24), start + value.length + 20));
-        }
-        for (const match of evidence.matchAll(titleAfterName)) {
-            const value = evidence.slice(Math.max(0, match.index - 120), match.index).match(new RegExp(`(${name})$`, 'u'))?.[1];
-            if (value) add(value, `${value}${match[0]}`);
-        }
         if (source.holderName) add(source.holderName, source.snippet || source.description || '');
         if (normalizedText(source.title) === normalizedText(jurisdiction)) {
-            const infobox = String(source.infobox?.key_people || '');
+            const infobox = String(source.infobox?.key_people || '').slice(0, 2000);
             const infoboxRole = new RegExp(`\\s*\\(\\s*(?:chair(?:man|person|woman)\\s+(?:and|&)\\s+)?${title}\\s*\\)`, 'giu');
             for (const match of infobox.matchAll(infoboxRole)) {
                 const value = infobox.slice(Math.max(0, match.index - 120), match.index).match(new RegExp(`(${name})$`, 'u'))?.[1];
                 if (value) add(value, `${value}${match[0]}`);
             }
+        }
+        for (const match of evidence.matchAll(roleBeforeName)) {
+            if (checks >= 8) break;
+            const start = match.index + match[0].length;
+            const value = evidence.slice(start, start + 100).match(nameStart)?.[0];
+            if (value) add(value, evidence.slice(Math.max(0, match.index - 24), start + value.length + 20));
+        }
+        for (const match of evidence.matchAll(titleAfterName)) {
+            if (checks >= 8) break;
+            const value = evidence.slice(Math.max(0, match.index - 120), match.index).match(new RegExp(`(${name})$`, 'u'))?.[1];
+            if (value) add(value, `${value}${match[0]}`);
         }
     }
     const corroborated = [...candidates.values()].filter(candidate => candidate.records.size >= 2);

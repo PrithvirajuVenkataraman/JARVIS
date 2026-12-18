@@ -2509,6 +2509,34 @@ test('date recovery requires corroborating dated event passages for a fragment w
     assert.match(result.facts[0].value, /Sept\.? 24, 2023/u);
 });
 
+test('explicit date questions keep a single event requirement even with a broad precomputed route', async () => {
+    const query = 'On what date did the Example Mission sample land?';
+    const quote = 'The Example Mission sample landed on September 24, 2023.';
+    assert.equal(deterministicResearchPlan(query).narrowDate, true);
+    assert.equal(deterministicResearchPlan('When was she born?').narrowDate, undefined);
+    const result = await runResearch(query, { finalOnly: true, precomputedRoute: { source: 'llm_router', strategy: 'live_web', answerScope: 'overview', standaloneQuery: 'Example Mission latest updates and mission history' } }, {
+        search: async () => [{ title: 'Example Mission sample landing', url: 'https://science.example.org/mission', fullArticleText: `${quote} The team recovered the capsule safely after the descent and moved it to a laboratory.`, pageFetched: true }],
+        generate: async ({ requirements, sources }) => {
+            assert.equal(requirements.length, 1);
+            assert.equal(requirements[0].type, 'date');
+            return { facts: [{ requirementId: requirements[0].id, sourceId: sources[0].id, value: 'September 24', quote }] };
+        }
+    });
+    assert.equal(result.verified, true);
+    assert.equal(result.facts[0].value, 'September 24, 2023');
+    assert.equal(result.research.plan.answerScope, 'narrow_fact');
+});
+
+test('repeated title mentions do not cause repeated whole-page corroboration', () => {
+    const text = 'Harbor Robotics CEO Mira Vale announced another project. '.repeat(750);
+    const fresh = new Date().toISOString();
+    const req = buildResearchRequirements('Who is the CEO of Harbor Robotics?');
+    const records = ['https://news.example.net/report', 'https://news.example.org/report'].map((url, index) => ({
+        id: index + 1, title: 'Harbor Robotics CEO update', url, date: fresh, fullArticleText: text, pageFetched: true
+    }));
+    assert.equal(corroborateOfficeholder(req, records)?.verified, true);
+});
+
 test('ordinary web fallback retains the regional scope without overriding named geography', async () => {
     const preferences = { deviceRegion: { country: 'India', state: 'Tamil Nadu' } };
     for (const [question, place] of [['What is the latest inflation rate?', /tamil nadu, India/iu], ['What is the latest inflation rate in France?', /France/iu]]) {

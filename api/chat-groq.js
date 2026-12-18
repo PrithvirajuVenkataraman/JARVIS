@@ -1220,7 +1220,7 @@ async function handler(req, res) {
             const profileReply = skipExternalEnrichment || skipStaticProfileForLiveLlm ? null
                 : await personProfileReply(sanitizedMessage, { intent, grounding, images, webMode: preferences.webMode, isWebForced: preferences.isWebForced });
             if (profileReply) {
-                if (req.aborted || req.signal?.aborted || currentRequestSignal()?.aborted || res.destroyed || res.writableEnded) return;
+                if (req.aborted || req.signal?.aborted || res.destroyed || res.writableEnded) return;
                 const payload = { ...profileReply, requestId };
                 if (req.body?.stream === true) {
                     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');

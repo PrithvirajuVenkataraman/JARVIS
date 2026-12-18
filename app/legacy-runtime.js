@@ -3554,6 +3554,9 @@ async function buildLocalAssistantFallback(userMessage, error) {
 async function buildUniversalSoftFallback(userMessage) {
     const text = String(userMessage || '').trim();
     const normalized = text.toLowerCase();
+    if (window.JarvisFrontendRouting?.parseCurrentOfficeholderQuery?.(text)) {
+        return 'I couldn’t verify the current officeholder from the sources available. Please try again shortly.';
+    }
     const isDetailedOrTechnical = text.length > 120 ||
         /\b(?:round[- ]robin|concurrent|concurrency|load\s+balanc|thread|process|algorithm|technique|implement|architecture|distributed|system|database|protocol|explain|details)\b/i.test(normalized);
     const replyOptions = isDetailedOrTechnical ? { style: 'detailed' } : {};
@@ -5090,6 +5093,9 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             quality: data?.quality || null,
             routing: data?.routing || null
         });
+        if (data && !data.completionStatus && ['partial', 'unavailable'].includes(data.answerStatus)) {
+            data.completionStatus = window.JarvisResponseProtocol.publicCompletion(data);
+        }
         if (requestOptions?.stream !== true && !data?.completionStatus) {
             window.JarvisInteractionState?.transition?.('GENERATING', {
                 requestId: latencyTrace.requestId
