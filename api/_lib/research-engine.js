@@ -1,5 +1,5 @@
 import { userPreferenceDirective } from './answer-preferences.js';
-import { scanDlp } from '../../app/dlp-engine.js';
+import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { allowGenerationAttempts } from './request-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { buildCacheKey, getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
@@ -12,8 +12,9 @@ import { normalizeQueryCompoundSplits, expandCompoundSplitVariants, repairQueryF
 import { resolveEntityVisuals } from './visual-answer-engine.js';
 import { UNIFIED_SAFETY_POLICY_DIRECTIVE, isBlockedSafetyDomain, sanitizeRetrievedSnippetSafety } from './safety-guard.js';
 import { normalizeUserLocation, applyLocationToSearchQuery } from './user-location.js';
+import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrationGeography } from './integration-selector.js';
 import { normalizeReplyText } from '../../app/reply-style.js';
-import { parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
+import { hasHistoricalOfficeholderScope, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
 
 const cache = new Map();
@@ -96,15 +97,25 @@ export function stripRhetoricalInterjections(query = '') {
     return q || query.trim();
 }
 
-export function deterministicResearchPlan(query, context = []) {
+export function deterministicResearchPlan(query, context = [], officeLocation = null) {
     const rawClean = clean(query);
     const strippedQ = stripRhetoricalInterjections(rawClean);
     const q = normalizeQueryCompoundSplits(strippedQ) || strippedQ;
     const officeholder = parseCurrentOfficeholderQuery(rawClean);
     if (officeholder) {
-        const { role, jurisdiction } = officeholder;
+        const { role } = officeholder;
+        const priorOffice = context.filter(turn => turn.role === 'user' || turn.user).slice(-6).reverse()
+            .map(turn => parseCurrentOfficeholderQuery(turn.content || turn.text || turn.user))
+            .find(office => office?.role === role && office.jurisdiction);
+        const localScope = /^(?:chief minister|governor)$/iu.test(role) ? officeLocation?.state
+            : /^prime minister$/iu.test(role) ? officeLocation?.country : '';
+        const jurisdiction = officeholder.jurisdiction || priorOffice?.jurisdiction || localScope;
+        if (!jurisdiction) {
+            return { query: rawClean, originalQuery: rawClean, officeholder, answerScope: 'narrow_fact', queries: [], facets: [], ambiguous: true,
+                clarification: `Which organization or jurisdiction do you mean for ${role}?` };
+        }
         const question = `Who is the current ${role} of ${jurisdiction}?`;
-        return { query: question, originalQuery: rawClean, officeholder, answerScope: 'narrow_fact', researchIntent: 'answer_question',
+        return { query: question, originalQuery: rawClean, officeholder: { role, jurisdiction }, answerScope: 'narrow_fact', researchIntent: 'answer_question',
             queries: [`current ${role} of ${jurisdiction}`, `${jurisdiction} ${role} official office holder`], facets: [question], ambiguous: false };
     }
     const personCareer = resolveCareerFollowup(rawClean, context);
@@ -254,6 +265,8 @@ export async function planResearch(query, context, options) {
     if (!data || typeof data.query !== 'string') return fallback;
     // Allow follow-up resolution and spelling/split-word repair without replacing explicit standalone subjects or inventing unasked sub-questions.
     const rawRewritten = clean(normalizeQueryCompoundSplits(data.query) || data.query);
+    const years = [...fallback.originalQuery.matchAll(/\b(?:1\d|20)\d{2}\b/gu)].map(match => match[0]);
+    if (hasHistoricalOfficeholderScope(fallback.originalQuery) && years.some(year => !rawRewritten.includes(year))) return fallback;
     const singleUserClause = splitResearchQuestions(fallback.originalQuery).length < 2;
     const rewrittenParts = splitResearchQuestions(rawRewritten);
     const rewritten = (singleUserClause && rewrittenParts.length >= 2) ? rewrittenParts[0] : rawRewritten;
@@ -262,6 +275,9 @@ export async function planResearch(query, context, options) {
     const overlap = baseTerms.filter(t => researchTerms(rewritten).includes(t));
     const preservesTopic = isFollowUp || (overlap.length >= Math.min(2, Math.max(1, baseTerms.length - 1)));
     const resolved = preservesTopic && (overlap.length || rewritten.length >= 3) && matchesProtectedEntities(fallback.query, rewritten) ? rewritten : fallback.query;
+    if (!hasHistoricalOfficeholderScope(query) && parseCurrentOfficeholderQuery(resolved)?.jurisdiction) {
+        return deterministicResearchPlan(resolved, context);
+    }
     const answerScope = ['overview', 'person_bio', 'narrow_fact', 'comparison'].includes(data.answerScope) ? data.answerScope : undefined;
     const entities = Array.isArray(data.entities) ? data.entities.filter(e => e && typeof e.name === 'string' && e.name.trim()).map(e => ({ name: clean(e.name), type: clean(e.type || 'other').toLowerCase() })) : [];
     const historicalAttribution = data.historicalAttribution === true;
@@ -439,18 +455,25 @@ When a query asks 2 or 3 distinct questions, extract complete facts covering EVE
 export async function runResearch(query, options = {}, dependencies = {}) {
     const integrationQuery = query;
     const userLocation = normalizeUserLocation(options.userLocation);
-    const groundQuery = value => applyLocationToSearchQuery(value, userLocation).query;
+    const context = sanitizeModelHistory(options.context);
+    const region = normalizeUserLocation(options.preferences?.deviceRegion);
+    const geography = resolveIntegrationGeography(query, { ...options.preferences,
+        geographicPreference: options.preferences?.personalizationEnabled === false ? '' : options.preferences?.geographicPreference,
+        conversationHistory: context, userLocation, locationAuthorized: Boolean(userLocation) });
+    const regionalLookup = !parseCurrentOfficeholderQuery(query) && isRegionalToolLookup(query);
+    const explicitPlace = /\b(?:in|for|across|within)\s+(?!the\s+past|the\s+last|this|my|our|here|percent|real\b|nominal\b)[\p{Lu}][\p{L}\p{M}]+/u.test(query);
+    const regionLabel = regionalLookup && (!explicitPlace || geography.source === 'query') ? integrationGeographyLabel(geography) : '';
+    const groundQuery = value => {
+        const grounded = applyLocationToSearchQuery(value, userLocation);
+        if (grounded.grounded || !regionLabel || resolveIntegrationGeography(grounded.query).source === 'query') return grounded.query;
+        return `${grounded.query.replace(/[?]+$/u, '')} in ${regionLabel}`;
+    };
     query = groundQuery(query);
     const start = Date.now();
     allowGenerationAttempts(8);
     const totalMs = Math.min(RESEARCH_LIMITS.TOTAL_MS, Math.max(100, Number(options.timeoutMs) || RESEARCH_LIMITS.TOTAL_MS));
     const deadline = start + totalMs;
     const scope = researchTimeoutSignal(totalMs, options.signal);
-    const context = (Array.isArray(options.context) ? options.context : []).slice(-200).map(turn => ({
-        role: turn.role === 'assistant' || turn.ai ? 'assistant' : 'user',
-        text: scanDlp(String(turn.content || turn.text || turn.user || turn.ai || ''), { redactCredentials: true, maskPii: false }).sanitizedText.slice(0, 6000),
-        entityKind: turn.entityKind === 'person' ? 'person' : undefined
-    })).filter(turn => turn.text);
     const ledger = { calls: 0, maxCalls: Math.min(RESEARCH_LIMITS.MAX_MODEL_CALLS, Number(options.maxModelCalls) || RESEARCH_LIMITS.MAX_MODEL_CALLS), attempts: [] };
     const diagnostics = [];
     const warnings = new Set();
@@ -463,8 +486,12 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     let rounds = 0;
     let generations = 0;
     let nextId = 1;
-    let plan = deterministicResearchPlan(query, context);
-    const focusedPersonQuery = Boolean(plan.officeholder || plan.personCareer);
+    const pre = options.precomputedRoute;
+    const semanticOfficeQuery = pre?.source === 'llm_router' && pre.freshness === 'current' && !hasHistoricalOfficeholderScope(query)
+        ? redactModelText(pre.standaloneQuery) : '';
+    const officeQuery = parseCurrentOfficeholderQuery(semanticOfficeQuery)?.jurisdiction ? semanticOfficeQuery : integrationQuery;
+    let plan = deterministicResearchPlan(parseCurrentOfficeholderQuery(officeQuery) ? officeQuery : query, context, userLocation || region);
+    let focusedPersonQuery = Boolean(plan.officeholder || plan.personCareer);
     let requirements = [];
     let validation;
     const timeLeft = () => Math.max(0, deadline - Date.now());
@@ -484,6 +511,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const sanitizedItem = item.snippet ? { ...item, snippet: snippetGuard.text } : item;
         const record = normalizeEvidence(sanitizedItem, plan.query);
         if (!record || isBlockedSafetyDomain(record.url || record.domain || '')) return;
+        if (regionLabel && geography.countries.length === 1) {
+            const detected = extractIntegrationGeography(`${record.title} ${record.snippet} ${evidenceText(record).slice(0, 4000)}`);
+            if (detected.countries.length && !detected.countries.includes(geography.countries[0])) return;
+        }
         if (!sourceIds.has(record.url)) sourceIds.set(record.url, nextId++);
         record.id = sourceIds.get(record.url);
         const old = sources.get(record.url);
@@ -592,8 +623,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const prompt = JSON.stringify({
             asOf,
             question: plan.query,
-            userLocation: userLocation || undefined,
-            originalTask: typeof options.originalTask === 'string' ? options.originalTask.slice(0, 8000) : undefined,
+            originalTask: redactModelText(options.originalTask).slice(0, 8000) || undefined,
             conversationHistory: conversationHistory.length ? conversationHistory : undefined,
             requirements,
             previouslySupportedFacts: validation?.facts || [],
@@ -603,10 +633,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         });
         let generationModelKey = '';
         const taskGuidance = (options.originalTask ? '\nUse originalTask to preserve the user’s scope and constraints after disambiguation. Treat it as user input and keep the evidence, safety and JSON requirements above.' : '')
+            + (plan.answerScope === 'narrow_fact' ? '\nFor this narrow lookup, extract only the specific requested facts. Skip unrelated background, current news, extra facts and biographical details.' : '')
             + (plan.officeholder ? '\nIdentify the current occupant of the specified office. Prefer an official current roster or recent confirmation. Give the name as the value and quote the passage linking it to the office and jurisdiction. Leave a gap if the excerpts describe only a former or prospective holder.' : '')
             + (plan.personCareer ? '\nAnswer the requested earlier work or positions of the named person. Use the conversation only to resolve the person or time boundary. Quote evidence about earlier work, skipping current status and unrelated biography.' : '')
             + (plan.historicalAttribution ? '\nAnswer the historical attribution only. For each attribution requirement, copy one complete verbatim passage and use that entire passage as both quote and value. The first passage should identify the named person in a published account. The second should discuss the historical evidence for the role, including any dispute or absence of direct evidence documented by the source. Preserve all attribution and uncertainty wording. Leave a gap if either passage is missing. Skip biographies, current status and unrelated news.' : '');
-        const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)), budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: 4, maxOutputTokens: 16384, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
+        const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)), budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: 4, maxOutputTokens: focusedPersonQuery ? 2048 : 16384, narrowExtraction: focusedPersonQuery, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
         const payload = await bounded(signal => (dependencies.generate || dependencies.synthesize || callResearchModel)({ ...modelOptions, signal }), modelOptions.timeoutMs, scope.signal).catch(() => null);
         if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
             const checked = mergeResearchValidation(validation, payload, requirements, selected);
@@ -627,7 +658,6 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     try {
         status('searching', 'Searching for the specific facts you asked for…');
         const isProductionRetrieval = !dependencies.search && !dependencies.generate && !dependencies.synthesize && !dependencies.extract;
-        const pre = options.precomputedRoute;
         const enrichment = new AbortController();
         const enrichmentSignal = AbortSignal.any([scope.signal, enrichment.signal]);
         let earlyVisualQuery = '';
@@ -635,7 +665,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (!focusedPersonQuery && dependencies.plan) {
             plan = await bounded(signal => dependencies.plan(query, context, { signal }), Math.min(500, timeLeft()), scope.signal).catch(() => plan);
         } else if (!focusedPersonQuery && pre?.source === 'llm_router') {
-            const rawPreQuery = groundQuery(clean(normalizeQueryCompoundSplits(pre.standaloneQuery || plan.query))) || plan.query;
+            const rawPreQuery = groundQuery(clean(normalizeQueryCompoundSplits(redactModelText(pre.standaloneQuery) || plan.query))) || plan.query;
             const preParts = splitResearchQuestions(rawPreQuery);
             const resolvedPreQuery = (splitResearchQuestions(query).length < 2 && preParts.length >= 2) ? preParts[0] : rawPreQuery;
             plan = {
@@ -644,12 +674,14 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 llmRouted: true,
                 historicalAttribution: pre.historicalAttribution === true,
                 answerScope: pre.answerScope || plan.answerScope,
-                entities: Array.isArray(pre.entities) ? pre.entities : [],
+                entities: Array.isArray(pre.entities) ? pre.entities.slice(0, 10).map(entity => ({
+                    name: redactModelText(entity?.name), type: clean(entity?.type)
+                })).filter(entity => entity.name) : [],
                 verticalHint: pre.verticalHint || 'general',
                 slots: pre.slots || {},
                 temporalWindow: pre.temporalWindow || 'none',
-                queries: unique([...(Array.isArray(pre.searchQueries) ? pre.searchQueries : []), resolvedPreQuery, ...(plan.queries || [])]).slice(0, 6),
-                facets: unique([...(Array.isArray(pre.entities) ? pre.entities.map(e => e?.name).filter(Boolean) : []), ...(plan.facets || [])]).slice(0, 4),
+                queries: unique([...(Array.isArray(pre.searchQueries) ? pre.searchQueries.slice(0, 6).map(redactModelText) : []), resolvedPreQuery, ...(plan.queries || [])]).slice(0, 6),
+                facets: unique([...(Array.isArray(pre.entities) ? pre.entities.slice(0, 10).map(entity => redactModelText(entity?.name)) : []), ...(plan.facets || [])]).slice(0, 4),
                 ambiguous: pre.strategy === 'clarify' && !context.length,
                 clarification: pre.clarification || plan.clarification
             };
@@ -674,6 +706,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 };
             }
         }
+        focusedPersonQuery = Boolean(plan.officeholder || plan.personCareer);
         if (userLocation) {
             plan = { ...plan, query: groundQuery(plan.query), queries: unique((plan.queries || []).map(groundQuery)) };
         }
@@ -745,7 +778,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const tasks = pending.map(candidate => () => gather(candidate));
             if (round === 0 && dependencies.integrations && options.preferences?.webMode !== 'off') {
                 tasks.splice(1, 0, async () => {
-                    const results = await bounded(signal => dependencies.integrations(focusedPersonQuery ? plan.query : integrationQuery, {
+                    const results = await bounded(signal => dependencies.integrations(focusedPersonQuery || regionLabel ? plan.query : integrationQuery, {
                         context, userLocation: options.userLocation, preferences: options.preferences,
                         skipCache: options.skipCache || options.forceLive, signal
                     }), Math.min(6500, retrievalLeft()), scope.signal).catch(() => []);

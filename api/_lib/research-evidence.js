@@ -4,7 +4,7 @@ import { classifyDomainTrustTier } from './domain-trust-registry.js';
 import { parseDocumentDate, extractQueryDateIntent } from './hybrid-reranker.js';
 import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMatch } from './query-spelling.js';
 import { classifyWorkAttribution } from './work-attribution.js';
-import { parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
+import { normalizeOfficeholderRole, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 
 const STOP = new Set(('a an the and or to of in on at for from by with without as is are was were be been being do does did can could would should will may how what which who where when why tell me please explain compare comparison between versus vs give list name names people persons three two four five six seven eight nine ten official documentation docs information details overview latest current today yesterday recent news updates year').split(' '));
 
@@ -489,7 +489,7 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
 /** Requirements describe the user's requested facts, independently of retrieved headlines. */
 export function buildResearchRequirements(query, _context = [], options = {}) {
     const officeholder = options.officeholder || parseCurrentOfficeholderQuery(query);
-    if (officeholder) {
+    if (officeholder?.jurisdiction) {
         const { role, jurisdiction } = officeholder;
         return [{ id: 'r1', type: 'names', entityKind: 'person', query, officeholder,
             searchQuery: `${jurisdiction} ${role} current official profile`,
@@ -586,13 +586,24 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
     }
     if (requirement.officeholder) {
         const { role, jurisdiction } = requirement.officeholder;
-        const label = role.toLowerCase();
-        const alias = { 'chief minister': 'cm', 'prime minister': 'pm', ceo: 'chief executive officer' }[label];
         const scopedEvidence = normalizedText(normalizeResearchAliases(`${source.title || ''} ${quote}`));
-        const rolePattern = new RegExp(`\\b(?:${label}${alias ? `|${alias}` : ''})\\b`, 'iu');
         const officeEvidence = normalizedText(quote);
-        if (!rolePattern.test(officeEvidence) || !scopedEvidence.includes(normalizedText(normalizeResearchAliases(jurisdiction)))) return false;
-        if (new RegExp(`\\b(?:former\\s+|previous\\s+|ex[- ]|acting\\s+|incoming\\s+)(?:${label}${alias ? `|${alias}` : ''})\\b|\\b(?:${label}${alias ? `|${alias}` : ''})[- ]elect\\b`, 'iu').test(officeEvidence)) return false;
+        if (!scopedEvidence.includes(normalizedText(normalizeResearchAliases(jurisdiction)))) return false;
+        const normalizedName = normalizedText(val);
+        const nameStart = officeEvidence.indexOf(normalizedName);
+        if (nameStart < 0) return false;
+        const sentence = officeEvidence.slice(0, nameStart).split(/[.!?;\n]/u).at(-1) + normalizedName
+            + officeEvidence.slice(nameStart + normalizedName.length).split(/[!?;\n]|\.(?=\s|$)/u)[0];
+        const words = sentence.match(/[\p{L}]+/gu) || [];
+        if (!words.some((_, start) => [1, 2, 3, 4].some(length => normalizeOfficeholderRole(words.slice(start, start + length).join(' ')) === role))) return false;
+        if (/\b(?:former|previous|then|incoming|nominee|candidate|elect|was|served|held|resigned|stepped down)\b/iu.test(sentence)) return false;
+        const date = parseDocumentDate({ ...source, snippet: '', description: '', title: '' });
+        if (date && (date > Date.now() || (Date.now() - date) > 180 * 86400000)) return false;
+        const activeClaim = /\b(?:current(?:ly)?|incumbent|is|serves?|holds?|heads?|leads?)\b/iu.test(sentence);
+        const governmentProfile = /\.(?:gov|nic)(?:\.[a-z]{2})?$/iu.test(source.domain || new URL(source.url).hostname)
+            && normalizedText(source.title).includes(role.toLowerCase());
+        const profile = governmentProfile || /\b(?:leadership|cabinet|roster|profile|board of directors)\b|\/(?:leadership|cabinet|team|about|profile|governor|mayor)(?:[/?#-]|$)/iu.test(`${source.title} ${source.url} ${quote}`);
+        if (!(activeClaim && (date || profile || source.evidenceLevel === 'structured_claim')) && !(profile && source.pageFetched && !date)) return false;
     }
     if (requirement.type === 'attribution') {
         // Keep the full cited statement so a qualification cannot be stripped from the value.
@@ -607,7 +618,15 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
         const words = new Set(researchTerms(`${source.title || ''} ${quote}`));
         if (terms.length && !terms.some(t => words.has(t))) return false;
     } else if (requirement.type === 'date') {
-        if (!/\b(?:\d{1,4}|January|February|March|April|May|June|July|August|September|October|November|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i.test(val)) return false;
+        const explicitYear = /\b(?:1\d|20|21)\d{2}\b/u;
+        const month = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+        const day = '(?:[12]\\d|3[01]|0?[1-9])(?:st|nd|rd|th)?';
+        const year = explicitYear.source;
+        const yearOnly = /\b(?:(?:what|which)\s+(?:was\s+the\s+)?year|(?:birth|release|publication|launch|landing) year)\b/iu.test(requirement.query);
+        const monthOnly = /\b(?:what|which)\s+month\b/iu.test(requirement.query);
+        const fullNamed = new RegExp(`\\b(?:${month}\\.?\\s+${day},?\\s+${year}|${day}\\s+${month}\\.?[,]?\\s+${year})`, 'iu');
+        const fullNumeric = /\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{1,2}[/-]\d{1,2}[/-]\d{4}\b/u;
+        if (yearOnly ? !explicitYear.test(val) : monthOnly ? !new RegExp(`\\b${month}\\b`, 'iu').test(val) : !fullNamed.test(val) && !fullNumeric.test(val)) return false;
     } else if (requirement.type === 'value') {
         if (!/\d|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|million|billion|trillion)\b/i.test(val)) return false;
     } else if (requirement.type === 'qualification') {
@@ -712,6 +731,15 @@ export function validateResearchAnswer(data, requirements, sources) {
     }
     const correction = countContradiction(data?.premise, requested, available);
     if (correction) facts.push(correction);
+    for (const requirement of requested.filter(req => req.officeholder)) {
+        const contenders = facts.filter(fact => fact.requirementId === requirement.id);
+        if (contenders.length > 1) {
+            for (const contender of contenders) {
+                rejectedFacts.push({ id: contender.id, reason: 'conflicting_officeholder_evidence' });
+                facts.splice(facts.indexOf(contender), 1);
+            }
+        }
+    }
     const missing = requested.filter(requirement => {
         if ((Array.isArray(data?.gaps) ? data.gaps : []).some(g => g?.requirementId === requirement.id && cleanText(g.detail))) return true;
         const matches = facts.filter(f => f.requirementId === requirement.id);

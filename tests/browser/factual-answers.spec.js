@@ -33,7 +33,7 @@ test('failed evidence retrieval finishes honestly without making a fallback chat
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('Does the performer own a production company?'); await page.locator('#text-input').press('Enter');
     await expect(page.locator('.assistant-message-text').last()).toContainText(/could not finish|could not verify|could not complete|unavailable/i);
-    await expect(page.locator('#request-status')).toHaveText(/finished|failed|unable|stopped/i);
+    await expect(page.locator('#request-status')).toHaveText('An answer was unavailable. Use Regenerate to retry.');
     expect(searches).toBe(1); expect(generations).toBe(0);
 });
 

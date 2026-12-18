@@ -29,9 +29,16 @@ export function installComposerAccessibility() {
         window.JarvisPerformance.startTurn(id);
         announce('Sending message.');
         try { return await send(...args); }
+        catch (error) {
+            if (active === id && !completionStatus) completionStatus = 'interrupted';
+            throw error;
+        }
         finally {
             if (active === id) {
-                window.JarvisPerformance.markTurn(id, 'answer-complete');
+                const stage = completionStatus === 'partial' ? 'answer-partial'
+                    : completionStatus === 'cancelled' ? 'cancelled'
+                        : completionStatus && completionStatus !== 'complete' ? 'answer-failed' : 'answer-complete';
+                window.JarvisPerformance.markTurn(id, stage);
                 announce(COMPLETION_NOTICES[completionStatus] || 'Response finished.'); active = null;
                 window.JarvisPersistence.flush();
             }

@@ -5503,6 +5503,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         };
         const serviceCode = Object.hasOwn(serviceMessages, error?.code) ? error.code
             : ({ 429: 'rate_limited', 502: 'service_unavailable', 503: 'service_unavailable', 504: 'timeout' })[error?.status];
+        const completionStatus = window.JarvisResponseProtocol.classifyCompletion({ failure: serviceCode || 'interrupted' });
         const softFallback = serviceCode ? serviceMessages[serviceCode] : await buildUniversalSoftFallback(normalizedUserMessage || userMessage);
         if (!isStudyCommand(normalizedUserMessage || userMessage) && !/\bstudy\s+plan\b/i.test(String(normalizedUserMessage || userMessage || '')) && isLikelyLocationOrTravelQuery(normalizedUserMessage || userMessage)) { 
             showFailureFallbackCard(normalizedUserMessage || userMessage, { reason: fallbackReason }); 
@@ -5512,12 +5513,15 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             updateStreamingAssistantMessage(targetMessageId, softFallback, {
                 userMessage: normalizedUserMessage,
                 streaming: false,
+                completionStatus,
+                failureCode: completionStatus,
                 modelUsed: 'offline-fallback',
                 provider: 'offline'
             });
         }
         return { 
             response: softFallback,
+            completionStatus,
             fallbackReason,
             intent: serviceCode || 'soft_fallback',
             assistantMessageId: targetMessageId
@@ -10899,7 +10903,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             if (meta.streaming === false) {
                 window.JarvisAnswerChecks?.render(row, meta.verification);
-                renderAssistantCompletionNotice(row, meta.completionStatus);
+                renderAssistantCompletionNotice(row, window.JarvisResponseProtocol.publicCompletion(meta));
                 if (meta.clarification) renderChatClarification(row, meta.clarification);
                 updateChatClarificationActions();
             }

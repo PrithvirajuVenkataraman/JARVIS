@@ -13,7 +13,7 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/jav
 const capabilities = Object.fromEntries(['chat', 'search', 'vision', 'images', 'byok'].map(name => [name, { available: name !== 'byok', reasonCode: name === 'byok' ? 'persistent_keypair_required' : 'available' }]));
 let failWorkerUpdate = false;
 let originAvailable = true;
-const server = http.createServer(async (req, res) => {
+async function handleFixtureRequest(req, res) {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/__test/origin-availability' && req.method === 'POST') {
         originAvailable = url.searchParams.get('online') === 'true';
@@ -106,5 +106,17 @@ The exact answer is $\frac{\pi\ln 2}{8}$.`;
         res.writeHead(200, { 'content-type': mime[extname(path)] || 'application/octet-stream', ...(compress ? { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } : {}) });
         res.end(compress ? gzipSync(contents) : contents);
     } catch { res.writeHead(404); res.end(); }
+}
+
+const server = http.createServer((req, res) => {
+    handleFixtureRequest(req, res).catch(error => {
+        // Stop and navigation can cancel a streamed POST while its body is still arriving.
+        if (req.aborted && ['ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE', 'ABORT_ERR'].includes(error?.code)) return;
+        console.error('[browser-fixture] Request failed:', error);
+        if (res.destroyed || res.writableEnded) return;
+        if (res.headersSent) { res.destroy(); return; }
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: { code: 'fixture_request_failed' } }));
+    });
 });
 server.listen(vite ? 4174 : 4173, '127.0.0.1');

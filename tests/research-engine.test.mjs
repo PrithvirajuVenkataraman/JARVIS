@@ -2427,7 +2427,9 @@ test('current officeholders use one evidence requirement across role aliases, re
     for (const queries of [
         ['CM of Tamil Nadu', 'Who is the current CM of Tamil Nadu?', 'Who is the CM, who is the current Chief Minister of Tamil Nadu?'],
         ['Governor of Alaska', 'Who currently serves as Governor of Alaska?'],
-        ['Mayor of São Paulo', 'Who is the current mayor of São Paulo?']
+        ['Mayor of São Paulo', 'Who is the current mayor of São Paulo?'],
+        ['CTO at Harbor Robotics', 'Jarvis, who is the chief technology officer of Harbor Robotics?'],
+        ['WHO IS THE CEO OF SAMPLE COMPANY', 'Who is the CEO of Sample Company?']
     ]) {
         const expected = deterministicResearchPlan(queries[0]);
         for (const query of queries) {
@@ -2439,7 +2441,43 @@ test('current officeholders use one evidence requirement across role aliases, re
         }
     }
     assert.equal(deterministicResearchPlan('Who was the Chief Minister of Tamil Nadu in 2010?').officeholder, undefined);
+    assert.equal(classifyLookupIntent('Who was the current CTO at Harbor Robotics as of January 2021?'), 'factual');
+    assert.equal(deterministicResearchPlan('Who is the CTO?').ambiguous, true);
+    assert.equal(deterministicResearchPlan('Who is the CM?', [], { state: 'Tamil Nadu', country: 'India' }).officeholder.jurisdiction, 'Tamil Nadu');
+    assert.equal(deterministicResearchPlan('Who is the PM of Canada?', [], { country: 'India' }).officeholder.jurisdiction, 'Canada');
     assert.equal(deterministicResearchPlan('How many cm are in a meter?').officeholder, undefined);
+    assert.equal(deterministicResearchPlan('Who is the director of Dune?').officeholder, undefined);
+});
+
+test('current office evidence rejects dated past tenure and an exact date needs year, month and day', () => {
+    const office = 'Who is the current governor of Testland?';
+    const stale = { id: 1, title: 'Testland governor archive', url: 'https://archive.example.org/governor',
+        fullArticleText: 'In 1998, Avery Harper served as Governor of Testland.', pageFetched: true };
+    const fact = (value, quote) => ({ facts: [{ requirementId: 'r1', sourceId: 1, value, quote }] });
+    assert.equal(validateResearchAnswer(fact('Avery Harper', stale.fullArticleText), buildResearchRequirements(office), [stale]).verified, false);
+    const date = 'When did the Example Mission land?';
+    const article = { id: 1, title: 'Example Mission landing', url: 'https://archive.example.org/mission',
+        fullArticleText: 'The Example Mission landed on September 24, 2023.', pageFetched: true };
+    const requirements = buildResearchRequirements(date, [], { answerScope: 'narrow_fact' });
+    assert.equal(requirements[0].type, 'date');
+    for (const [value, verified] of [['September 24', false], ['2023', false], ['24', false], ['September 24, 2023', true]]) {
+        assert.equal(validateResearchAnswer(fact(value, article.fullArticleText), requirements, [article]).verified, verified, value);
+    }
+});
+
+test('ordinary web fallback retains the regional scope without overriding named geography', async () => {
+    const preferences = { deviceRegion: { country: 'India', state: 'Tamil Nadu' } };
+    for (const [question, place] of [['What is the latest inflation rate?', /tamil nadu, India/iu], ['What is the latest inflation rate in France?', /France/iu]]) {
+        const searches = [];
+        const integrations = [];
+        await runResearch(question, { answer: false, timeoutMs: 1500, preferences }, {
+            search: async query => { searches.push(query); return []; },
+            integrations: async query => { integrations.push(query); return []; }
+        });
+        assert.ok(searches.length && searches.every(query => place.test(query)), searches.join('\n'));
+        assert.ok(integrations.length && place.test(integrations[0]), integrations[0]);
+        if (/France/u.test(question)) assert.ok(searches.every(query => !/Tamil Nadu|India/iu.test(query)));
+    }
 });
 
 test('officeholder answers include dated evidence and career follow-ups retrieve the named subject', async () => {

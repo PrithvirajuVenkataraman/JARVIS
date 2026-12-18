@@ -522,18 +522,53 @@ export function extractEntityTarget(text) {
 }
 
 export function parseCurrentOfficeholderQuery(text) {
-    const input = String(text || '').trim().replace(/^(?:\/(?:search|live|web)\s+|(?:search|browse) (?:the )?(?:web|internet) (?:for|about)\s+|please\s+)/iu, '');
-    if (/^who\s+was\b|\b(?:as of \d|in \d{4}|formerly|previously)\b/iu.test(input)) return null;
+    const input = lookupInstruction(String(text || '').trim()).replace(/^(?:\/(?:search|live|web)\s+|(?:search|browse) (?:the )?(?:web|internet) (?:for|about)\s+|please\s+)/iu, '');
+    if (hasHistoricalOfficeholderScope(input)) return null;
     const [first, rest] = input.split(/[,?]\s*(?=who(?:\s|['’]s\b))/iu, 2);
-    const question = rest || first;
-    const target = extractEntityTarget(question
-        .replace(/^who currently (?:is|serves as)\b/iu, 'who serves as')
-        .replace(/\b(?:incumbent|currently)\s+(?=(?:chief|prime|cm|pm|governor|mayor|president|ceo)\b)/iu, 'current ')
-        .replace(/\s+(?:right now|at the moment|(?:as of )?today|currently)(?=[?!.,]*$)/iu, ''));
-    if (!target || /^(?:it|here|there|this|that|his|her|their|my|our|your|a|an|any)\b|\band\s+(?:who|what|where|when|how|why)\b/iu.test(target.jurisdiction)
-        || !/^(?:(?:chief|first|prime) minister|president|vice president|governor|mayor|premier|chancellor|ceo|secretary general)$/iu.test(target.role)) return null;
-    if (rest && extractEntityTarget(`${first} of ${target.jurisdiction}`)?.role !== target.role) return null;
-    return target;
+    const question = (rest || first).replace(/[?!.,;:]+$/u, '').trim()
+        .replace(/\s+(?:right now|at the moment|(?:as of )?today|currently|now)$/iu, '');
+    const identity = /^(?:tell me\s+)?who(?:\s+(?:currently\s+)?(?:is|serves as|holds (?:the (?:office|position) of)|occupies the office of)|['’]s)\s+/iu;
+    if (!identity.test(question) && /^(?:who|what|which|where|when|how|why|explain|describe|write|find|list|compare|tell|define|show)\b/iu.test(question)) return null;
+    const subject = question.replace(identity, '').replace(/^(?:the\s+)?(?:(?:current|incumbent|present|sitting|currently)\s+)?/iu, '');
+    const scoped = subject.match(/^(.{2,55}?)\s+(?:of|at|for|in)\s+([\p{L}\p{M}\p{N}_.'’&,()\s-]{2,100})$/iu);
+    const role = normalizeOfficeholderRole(scoped?.[1] || subject);
+    if (!role || (rest && !identity.test(first)) || (!scoped && !identity.test(question) && !/^(?:the |current |incumbent )/iu.test(question))) return null;
+    if (/^(?:director|coach|captain|officer|chief)$/iu.test(role)
+        && !/\b(?:current|incumbent|sitting|currently|right now|today)\b/iu.test(rest || first)) return null;
+    const scope = (scoped?.[2] || '').trim().replace(/^the\s+/iu, '');
+    const jurisdiction = scope === scope.toUpperCase() && /\s/u.test(scope) ? formatName(scope) : scope;
+    if (/\band\s+(?:who|what|where|when|how|why)\b/iu.test(jurisdiction)) return null;
+    return { role, jurisdiction: /^(?:it|here|there|this|that|his|her|their|my|our|your|a|an|any)\b/iu.test(jurisdiction) ? '' : jurisdiction };
+}
+
+export function hasHistoricalOfficeholderScope(text) {
+    const query = String(text || '');
+    return /\bwho\s+was\b|\b(?:former|formerly|previously|predecessor|first ever|last (?:year|quarter|month)|this year)\b|\b(?:in|during|back in|as of|on|from|before|after|since|between)\s+(?:(?:\p{L}+|\d{1,2})[,\s]+){0,3}(?:1[0-9]|20)\d{2}\b/iu.test(query)
+        || /\b(?:1[0-9]|20)\d{2}\s*(?:[?!.]|$)/u.test(query);
+}
+
+export function isOfficeholderIntentCandidate(text) {
+    const query = lookupInstruction(String(text || '').trim());
+    const asksForIdentity = /^(?:who\b|which person\b|tell me who\b|name the\b)|(?:^|\s)(?:யார்|yaar[u]?)(?=[\s?!.]|$)/iu.test(query)
+        || /^what\b.{0,100}\bname\b/iu.test(query);
+    return asksForIdentity
+        && /\b(?:holds?|runs?|leads?|heads?|serves?|incumbent|minister|president|governor|mayor|director|office|chair\w*|secretary|commissioner|leader|c[a-z]o|cm|pm)\b|அமைச்சர்|தலைவர்|முதல்வர்/iu.test(query);
+}
+
+const OFFICE_ROLE_ALIASES = new Map(Object.entries({
+    cm: 'Chief Minister', pm: 'Prime Minister', vp: 'Vice President',
+    'chief executive officer': 'CEO', 'chief technology officer': 'CTO', 'chief technical officer': 'CTO',
+    'chief financial officer': 'CFO', 'chief operating officer': 'COO', 'chief information officer': 'CIO'
+}));
+
+export function normalizeOfficeholderRole(value) {
+    const role = String(value || '').trim().replace(/\s+/gu, ' ');
+    const name = role.toLowerCase();
+    if (OFFICE_ROLE_ALIASES.has(name)) return OFFICE_ROLE_ALIASES.get(name);
+    if (/^c[a-z]o$/iu.test(role)) return role.toUpperCase();
+    if (name === 'first minister') return 'First Minister';
+    if (/^(?:[\p{L}]+\s+){0,3}(?:minister|president|governor|mayor|premier|chancellor|director|commissioner|chair|chairperson|chairman|chairwoman|officer|secretary|king|queen|coach|captain)$|^(?:secretary general|attorney general|head of (?:state|government|[\p{L}]+))$/iu.test(role) && !/^first\s/iu.test(role)) return formatName(role);
+    return '';
 }
 
 export function parsePersonCareerFollowup(text) {
@@ -1348,6 +1383,8 @@ export function isRegionalToolLookup(text) {
     const query = String(text || '').trim();
     if (/\b(?:worldwide|globally|across (?:all )?countries|all countries|global (?:inflation|gdp|economic growth|population))\b/iu.test(query)
         || /^(?:define|explain|how (?:does|is|do)|(?:what(?: is|'s) (?:the )?)?(?:meaning|definition) of)\b/iu.test(query)) return false;
+    const office = parseCurrentOfficeholderQuery(query);
+    if (office && !office.jurisdiction && /^(?:chief minister|prime minister|governor)$/iu.test(office.role)) return true;
     if (/\b(?:weather|forecast|sunrise|sunset|postal codes?|postcodes?|pin\s*codes?|ifsc|public holidays?|passport renewal|civil warnings?|flood warnings?|government statistics)\b/iu.test(query)) return true;
     const statistic = /\b(?:inflation|cpi|consumer price index|iip|industrial production|gsdp|gdp|gross (?:state|domestic) product|population|government debt|policy (?:interest )?rate)\b|பணவீக்கம்|மக்கள்தொகை|ஜிடிபி/iu;
     return statistic.test(query) && /\b(?:current|latest|today|now|rates?|figures?|statistics|data|value|growth|[12]\d{3}|official|lookup|compare|show|find)\b|தற்போதைய|சமீபத்திய/iu.test(query);
@@ -1378,6 +1415,7 @@ export function classifyLookupIntent(text) {
 
     const topic = instruction.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
     if (parseCurrentOfficeholderQuery(topic)) return 'fresh';
+    if (isOfficeholderIntentCandidate(topic) && hasHistoricalOfficeholderScope(topic)) return 'factual';
     if (isRegionalToolLookup(topic) && (infoRequest || /^(?:current|latest|official|cpi|iip|gsdp|gdp|inflation|population)\b/iu.test(topic))) return 'fresh';
     const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|news|scores?|flights?|open now|ceo|president|prime minister|chief minister|version|release|update|funding|funding rounds?|funds raised|valuation|investors?|ipo|controvers(?:y|ies)|scandals?|personal life|personal works)\b/iu;
     const timeQualifier = /\b(?:now|current|currently|today(?:['’]s)?|tomorrow|latest|this (?:week|morning|evening)|live|in office)\b/iu;
@@ -1396,6 +1434,7 @@ export function classifyLookupIntent(text) {
 export function resolveConverseWebMode(text, mode) {
     const lookup = classifyLookupIntent(text);
     if (lookup === 'offline' || lookup === 'assistant') return 'off';
+    if (mode !== 'off' && (parseCurrentOfficeholderQuery(text) || (isOfficeholderIntentCandidate(text) && !hasHistoricalOfficeholderScope(text)))) return mode === 'force' ? 'force' : 'auto';
     return lookup === 'explicit' || mode === 'force' ? 'force' : 'off';
 }
 

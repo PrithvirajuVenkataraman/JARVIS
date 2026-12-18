@@ -1,12 +1,12 @@
 export const config = { maxDuration: 30 };
 
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
-import { withRequestLifecycle, fetchWithLifecycle as fetch } from './_lib/request-lifecycle.js';
+import { currentRequestSignal, withRequestLifecycle, fetchWithLifecycle as fetch } from './_lib/request-lifecycle.js';
 import { MAX_JSON_REQUEST_BYTES } from '../app/request-payload.js';
 
 const GROQ_AUDIO_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const DEFAULT_WHISPER_MODEL = 'whisper-large-v3-turbo';
-const FETCH_TIMEOUT_MS = 18000;
+const FETCH_BUDGET_MS = 16500;
 
 function getGroqApiKeys() {
     const raw = [process.env.GROQ_API_KEYS, process.env.GROQ_API_KEY, process.env.GROQ_KEY, process.env.GROQ_API_KEY_SECONDARY, process.env.GROQ_API_KEY_FALLBACK];
@@ -101,7 +101,16 @@ async function handler(req, res) {
             : DEFAULT_WHISPER_MODEL;
 
         let response = null;
-        for (const apiKey of apiKeys) {
+        let data = null;
+        let transportError;
+        const deadline = performance.now() + FETCH_BUDGET_MS;
+        for (const [index, apiKey] of apiKeys.entries()) {
+            const requestSignal = currentRequestSignal();
+            if (requestSignal?.aborted) return;
+            const remaining = Math.floor(deadline - performance.now());
+            if (remaining <= 0) break;
+            const remainingKeys = apiKeys.length - index;
+            const attemptMs = remainingKeys > 1 ? Math.min(remaining, Math.max(4500, Math.floor(remaining / remainingKeys))) : remaining;
             const form = new FormData();
             const audioBlob = new Blob([audioBuffer], { type: mimeType });
             form.append('file', audioBlob, `audio.${extension}`);
@@ -110,19 +119,27 @@ async function handler(req, res) {
             if (language) form.append('language', language.split('-')[0].toLowerCase());
             if (prompt) form.append('prompt', prompt.slice(0, 200));
 
-            response = await fetch(GROQ_AUDIO_URL, {
-                method: 'POST',
-                signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-                headers: {
-                    Authorization: `Bearer ${apiKey}`
-                },
-                body: form
-            });
-            if (response.ok) break;
-            await response.body?.cancel().catch(() => {});
-            if (![401, 403, 429].includes(response.status) && response.status < 500) break;
+            try {
+                response = await fetch(GROQ_AUDIO_URL, {
+                    method: 'POST', signal: AbortSignal.timeout(attemptMs),
+                    headers: { Authorization: `Bearer ${apiKey}` }, body: form
+                });
+                if (response.ok) {
+                    const payload = await response.json();
+                    if (typeof payload?.text !== 'string') throw new Error('Invalid transcription response');
+                    data = payload;
+                    break;
+                }
+                await response.body?.cancel().catch(() => {});
+                if (![401, 403, 408, 429].includes(response.status) && response.status < 500) break;
+            } catch (error) {
+                if (requestSignal?.aborted) return;
+                response = null;
+                transportError = error;
+            }
         }
-        if (!response || !response.ok) {
+        if (!data) {
+            if (!response && transportError) throw transportError;
             const status = response?.status || 502;
             return res.status(status >= 500 ? 502 : status).json({
                 success: false,
@@ -135,7 +152,6 @@ async function handler(req, res) {
             });
         }
 
-        const data = await response.json();
         const text = String(data.text || '').trim();
 
         return res.status(200).json({

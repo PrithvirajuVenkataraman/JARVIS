@@ -614,6 +614,11 @@ export function findMemoriesToForget(targetText, memories = []) {
 export function selectRelevantMemories(currentTurnText = '', enabledMemories = [], maxCharsBudget = 3200) {
     if (!enabledMemories || !enabledMemories.length) return [];
     const turnTokens = new Set(tokenize(currentTurnText));
+    const requestedPersonalFacts = {
+        identity: /\b(?:my name|who am i|what do you call me|what(?:'s| is) my name)\b/iu,
+        location: /\b(?:where (?:do i live|am i based)|my (?:home|city|state|country|location|area|region|neighbou?rhood)|near me|around here)\b/iu,
+        occupation: /\b(?:my (?:job|work|career|occupation|profession)|what do i do (?:for work|for a living))\b/iu
+    };
     const selected = [];
     let charCount = 0;
 
@@ -625,14 +630,14 @@ export function selectRelevantMemories(currentTurnText = '', enabledMemories = [
 
     const remaining = enabledMemories.filter(m => !selected.includes(m));
     const scored = remaining.map(item => {
-        const tokens = tokenize(item.text);
+        const tokens = tokenize(item.text).filter(token => !['name', 'lives', 'located', 'based', 'works'].includes(token));
         const overlap = tokens.filter(t => turnTokens.has(t)).length;
         const jaccard = calculateTokenJaccard(currentTurnText, item.text);
         return { item, score: overlap * 2 + jaccard };
     });
     scored.sort((a, b) => b.score - a.score);
     for (const { item, score } of scored) {
-        if (score > 0 || ['identity', 'location', 'occupation'].includes(item.category)) {
+        if (Object.hasOwn(requestedPersonalFacts, item.category) ? requestedPersonalFacts[item.category].test(currentTurnText) : score > 0) {
             const itemLen = item.text.length + 10;
             if (charCount + itemLen <= maxCharsBudget) { selected.push(item); charCount += itemLen; }
         }

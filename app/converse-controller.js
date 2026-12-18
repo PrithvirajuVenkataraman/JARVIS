@@ -3,7 +3,7 @@ import { blobToBase64, CONVERSE_VAD_DEFAULTS } from './converse-audio-pipeline.j
 import { createConverseAudioSession } from './converse-audio-session.js';
 
 const DEFAULT_STT_TIMEOUT_MS = 18000;
-const TRANSIENT_STT_STATUSES = new Set([500, 502, 504]);
+const MAX_SEGMENTS_PER_TURN = 3;
 
 /**
  * Single authoritative Converse Mode controller.
@@ -46,6 +46,9 @@ export function createConverseController(options = {}) {
     let monitoringInterruptible = false;
     let pendingFragment = '';
     let pendingFragmentTimer = null;
+    let continuationInProgress = false;
+    let notifyContinuation = null;
+    const bufferedSegments = [];
     const continuationGraceMs = Math.max(0, Math.min(1800, Number(options.continuationGraceMs ?? 950)));
     const evaluateCompleteness = typeof options.evaluateTurnCompleteness === 'function' ? options.evaluateTurnCompleteness : null;
 
@@ -87,10 +90,7 @@ export function createConverseController(options = {}) {
         },
         onSpeechStart: info => {
             if (!converseEnabled || muted || recovering) return;
-            if (pendingFragmentTimer) {
-                clearTimeout(pendingFragmentTimer);
-                pendingFragmentTimer = null;
-            }
+            continuationInProgress = true;
             if (monitoringInterruption && !sttTranscribing) {
                 ttsActive = false;
                 monitoringInterruptible = false;
@@ -111,9 +111,17 @@ export function createConverseController(options = {}) {
             emitState();
         },
         onSpeechSegment: segment => {
-            void handleSpeechSegment(segment);
+            continuationInProgress = false;
+            if (sttTranscribing) {
+                if (segment?.blob?.size && bufferedSegments.length < MAX_SEGMENTS_PER_TURN - 1) bufferedSegments.push(segment);
+                notifyContinuation?.();
+            } else {
+                void handleSpeechSegment(segment);
+            }
         },
         onSpeechRejected: info => {
+            continuationInProgress = false;
+            notifyContinuation?.();
             if (capturingInterruption) {
                 capturingInterruption = false;
                 resumeListening({ reason: 'interruption_rejected' });
@@ -126,6 +134,9 @@ export function createConverseController(options = {}) {
         onRecoveryRequired: info => {
             if (!converseEnabled) return;
             recovering = true;
+            localTurnSeq += 1;
+            clearPendingFragment();
+            abortPendingStt('audio_recovery');
             recoveryMessage = info?.message || 'Tap to Resume voice session.';
             audioSession.setGate(false);
             transitionMachine('RECOVERING', {
@@ -292,7 +303,29 @@ export function createConverseController(options = {}) {
             try { sttAbortController.abort(reason); } catch { /* ignored */ }
             sttAbortController = null;
         }
+        clearBufferedSegments();
         sttTranscribing = false;
+    }
+
+    function clearBufferedSegments() {
+        bufferedSegments.length = 0;
+        continuationInProgress = false;
+        notifyContinuation?.();
+    }
+
+    async function nextBufferedSegment() {
+        if (!bufferedSegments.length && continuationInProgress) {
+            await new Promise(resolve => {
+                const maxWait = Number(options.vad?.maxUtteranceDurationMs) || CONVERSE_VAD_DEFAULTS.maxUtteranceDurationMs;
+                const timer = setTimeout(() => notifyContinuation?.(), maxWait + 250);
+                notifyContinuation = () => {
+                    clearTimeout(timer);
+                    notifyContinuation = null;
+                    resolve();
+                };
+            });
+        }
+        return bufferedSegments.shift();
     }
 
     async function transcribeSegment(wavBlob, mimeType, mySession, myTurn) {
@@ -344,8 +377,9 @@ export function createConverseController(options = {}) {
                 if (res.ok && data?.success) {
                     return { ok: true, text: String(data.text || ''), latencyMs };
                 }
-
-                if (attempt < maxRetries && TRANSIENT_STT_STATUSES.has(res.status)) {
+                // A gateway can fail before /api/stt receives the upload. The STT
+                // handler labels its own terminal responses after trying eligible keys.
+                if (attempt < maxRetries && [500, 502, 504].includes(res.status) && !data?.error?.code) {
                     await new Promise(resolve => setTimeout(resolve, 150));
                     continue;
                 }
@@ -368,7 +402,7 @@ export function createConverseController(options = {}) {
                         message: 'That voice utterance was too large to transcribe. Please try a shorter phrase.'
                     };
                 }
-                if (attempt < maxRetries) {
+                if (attempt < maxRetries && err?.name !== 'TimeoutError' && reqController.signal.reason !== 'timeout') {
                     await new Promise(resolve => setTimeout(resolve, 150));
                     continue;
                 }
@@ -409,7 +443,6 @@ export function createConverseController(options = {}) {
         monitoringInterruption = false;
         getStateMachine()?.beginTurn?.();
 
-        audioSession.setGate(false);
         sttTranscribing = true;
         transitionMachine('TRANSCRIBING', {
             turnId: `converse_${mySession}_${myTurn}`,
@@ -418,14 +451,23 @@ export function createConverseController(options = {}) {
         emitState();
 
         try {
-            const result = await transcribeSegment(segment.blob, segment.mimeType || 'audio/wav', mySession, myTurn);
-            if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || result.aborted) {
+            let result = await transcribeSegment(segment.blob, segment.mimeType || 'audio/wav', mySession, myTurn);
+            const transcripts = result.ok ? [cleanTranscript(result.text)] : [];
+            for (let index = 1; index < MAX_SEGMENTS_PER_TURN && result.ok && mySession === localSessionSeq && myTurn === localTurnSeq; index++) {
+                const next = await nextBufferedSegment();
+                if (!next || mySession !== localSessionSeq || myTurn !== localTurnSeq) break;
+                result = await transcribeSegment(next.blob, next.mimeType || 'audio/wav', mySession, myTurn);
+                if (result.ok) transcripts.push(cleanTranscript(result.text));
+            }
+            if (!converseEnabled || muted || recovering || mySession !== localSessionSeq || myTurn !== localTurnSeq || result.aborted) {
                 return;
             }
 
+            clearBufferedSegments();
             sttTranscribing = false;
 
             if (!result.ok) {
+                audioSession.setGate(false);
                 lastErrorMessage = result.message || 'Transcription failed.';
                 if (result.status === 429) {
                     rateLimitCooldownUntil = Date.now() + 2500;
@@ -450,6 +492,7 @@ export function createConverseController(options = {}) {
             }
 
             const submitFinalTranscript = async finalText => {
+                audioSession.setGate(false);
                 lastErrorMessage = '';
                 transitionMachine('SUBMITTING', {
                     turnId: `converse_${mySession}_${myTurn}`,
@@ -474,7 +517,8 @@ export function createConverseController(options = {}) {
             };
 
             const hadPendingFragment = Boolean(pendingFragment);
-            const cleaned = cleanTranscript(result.text);
+            const cleaned = transcripts.filter(text => text && hasSpeechContent(text)).reduce((merged, text) =>
+                merged ? `${merged.replace(/[,\u2026]+$/u, '').trimEnd()} ${text}` : text, '');
             if (!cleaned || !hasSpeechContent(cleaned)) {
                 if (hadPendingFragment) {
                     const flushed = pendingFragment;
@@ -500,19 +544,25 @@ export function createConverseController(options = {}) {
                 lastErrorMessage = '';
                 transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'awaiting_continuation' } });
                 openListeningGate();
-                pendingFragmentTimer = setTimeout(() => {
+                const flushFragment = () => {
                     pendingFragmentTimer = null;
                     if (!pendingFragment || !converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || muted || recovering || sttTranscribing) return;
+                    if (continuationInProgress) {
+                        pendingFragmentTimer = setTimeout(flushFragment, 150);
+                        return;
+                    }
                     const toFlush = pendingFragment;
                     pendingFragment = '';
                     void submitFinalTranscript(toFlush);
-                }, continuationGraceMs);
+                };
+                pendingFragmentTimer = setTimeout(flushFragment, continuationGraceMs);
                 return;
             }
 
             await submitFinalTranscript(combined);
         } catch (err) {
             if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq) return;
+            clearBufferedSegments();
             sttTranscribing = false;
             lastErrorMessage = err?.message || 'Voice turn failed.';
             callbacks.onError(lastErrorMessage);
@@ -709,6 +759,7 @@ export function createConverseController(options = {}) {
         monitoringInterruptible = false;
         if (!shouldDisable && stopOpts.mute && converseEnabled) {
             muted = true;
+            localTurnSeq += 1;
             monitoringInterruption = false;
             capturingInterruption = false;
             abortPendingStt('muted');

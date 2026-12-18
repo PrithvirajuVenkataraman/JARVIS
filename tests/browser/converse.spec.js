@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 test.use({ serviceWorkers: 'block' });
 
-test('Converse keeps automatic Web search off for spoken turns and honors an explicit search', async ({ page }) => {
+test('Converse limits automatic Web search to grounded lookups and honors an explicit search', async ({ page }) => {
     const modelTurns = [];
     const searchTurns = [];
     await page.addInitScript(() => localStorage.setItem('jarvis_permission_intro_v1', 'true'));
@@ -35,11 +35,19 @@ test('Converse keeps automatic Web search off for spoken turns and honors an exp
     expect(modelTurns).toHaveLength(4);
     expect(modelTurns.every(turn => turn.webMode === 'off' && turn.preferences.webMode === 'off')).toBe(true);
     expect(searchTurns).toHaveLength(0);
+    await speak('Who is the CTO of Harbor Robotics?');
+    const currentRole = [...modelTurns, ...searchTurns].find(turn => /CTO of Harbor Robotics/u.test(turn.message || turn.query || ''));
+    expect(currentRole).toBeDefined();
+    expect(currentRole.webMode ?? currentRole.preferences?.webMode).not.toBe('off');
+    const beforeHistorical = searchTurns.length;
+    await speak('Who was the CTO of Harbor Robotics in 2021?');
+    expect(modelTurns.at(-1).webMode).toBe('off');
+    expect(searchTurns).toHaveLength(beforeHistorical);
     const type = text => page.evaluate(prompt => window.sendTextInput({ text: prompt, source: 'text' }), text);
     await type('I met Jordan Mercer today.');
     await type('Who invented the telephone?');
     expect(modelTurns.slice(-2).map(({ webMode }) => webMode)).toEqual(['off', 'auto']);
-    expect(searchTurns).toHaveLength(0);
+    expect(searchTurns).toHaveLength(beforeHistorical);
     await speak('Search the web for telescope calibration');
     expect(searchTurns.some(turn => /telescope calibration/i.test(turn.query || turn.message || ''))).toBe(true);
     const firstSearchCount = searchTurns.length;
@@ -385,6 +393,42 @@ test('Converse Mode sustains 10 hands-free turns with single AudioContext/MediaS
     }));
 });
 
+test('Converse keeps the second speech segment while the first is transcribing', async ({ page }) => {
+    await setupBrowserConverseFixture(page);
+    const messages = [];
+    let transcriptions = 0;
+    let releaseFirst;
+    const firstPending = new Promise(resolve => { releaseFirst = resolve; });
+    await page.route('**/api/stt', async route => {
+        const index = ++transcriptions;
+        if (index === 1) await firstPending;
+        await route.fulfill({ json: { success: true, text: index === 1 ? 'Jarvis,' : 'how are you doing today?' } });
+    });
+    await page.route('**/api/chat-groq', async route => {
+        const turn = route.request().postDataJSON();
+        if (turn.intent !== 'chat_title') messages.push(turn.message);
+        const response = 'Doing well today.';
+        await route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ success: true, response, completionStatus: 'complete', provider: 'fixture' })}\n\n` });
+    });
+    try {
+        await page.goto('/');
+        await page.waitForFunction(() => window.__jarvisModernReady);
+        await page.locator('#send-message-btn').click();
+        await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().listening)).toBe(true);
+        await page.evaluate(() => window.__audioDriver.speakUtterance(450));
+        await expect.poll(() => transcriptions).toBe(1);
+        await page.evaluate(() => window.__audioDriver.speakUtterance(650));
+        // The second audio segment finishes while the first request is still in flight.
+        await page.waitForTimeout(2000);
+        expect(messages).toHaveLength(0);
+        releaseFirst();
+        await expect.poll(() => messages.map(message => message.toLowerCase())).toEqual(['jarvis how are you doing today?']);
+        expect(transcriptions).toBe(2);
+    } finally {
+        releaseFirst();
+    }
+});
+
 test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap-to-Resume audio recovery', async ({ page }) => {
     test.setTimeout(60000);
     await setupBrowserConverseFixture(page);
@@ -635,6 +679,7 @@ test('end-to-end Converse Stop button, Converse-to-VTT handoff during TTS, and V
     await expect(interruptBtn).toBeVisible();
 
     // 2. Manual Stop button (#converse-live-interrupt-btn) halts TTS and returns cleanly to LISTENING
+    await expect.poll(() => page.evaluate(() => window.speechSynthesis.speaking)).toBe(true);
     await interruptBtn.click();
     await expect(interruptBtn).toBeHidden();
     await expect.poll(() => page.evaluate(() => {

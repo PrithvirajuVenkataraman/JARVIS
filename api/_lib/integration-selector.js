@@ -108,6 +108,12 @@ export function resolveIntegrationGeography(query, context = {}) {
     return { countries: [], regions: [], source: 'global' };
 }
 
+export function integrationGeographyLabel(geography) {
+    if (!geography) return '';
+    const regions = geography.regions.map(code => [...regionAliases].find(([, value]) => value === code)?.[0]).filter(Boolean);
+    return [...regions, ...geography.countries.map(code => names.of(code))].join(', ');
+}
+
 // Semantic category detectors (lightweight regex + domain cues)
 const categories = {
     programming: /\b(?:docs?|documentation|api|sdk|reference|timeout|library|framework|wrangler|durable\s+objects|runes|\$state|\$derived|islands|package|dependencies|repo|repository|open\s*source|github|stack\s*(?:overflow|exchange)|error|exception|crate|rust|crates\.io|svelte|astro|azure|aws|cloudflare|openai)\b/i,

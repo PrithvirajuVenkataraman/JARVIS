@@ -3717,6 +3717,23 @@ test('Audit regression guards for answer filter, router, search ordinals, News d
         await sttHandler(sttReq, sttRes);
         assert.equal(sttRes.statusCode, 200);
         assert.deepEqual(sttAuths, ['Bearer gsk_alpha', 'Bearer gsk_beta']);
+        for (const kind of ['timeout', 'network', 'invalid_response']) {
+            sttAuths.length = 0;
+            globalThis.fetch = async (_url, init) => {
+                sttAuths.push(init.headers.Authorization);
+                if (sttAuths.length === 1) {
+                    if (kind === 'timeout') throw new DOMException('Fixture timeout', 'TimeoutError');
+                    if (kind === 'network') throw new TypeError('Fixture network disconnect');
+                    return Response.json({ unexpected: true });
+                }
+                return Response.json({ text: 'Recovered transcript' });
+            };
+            const retryRes = { ...sttRes, headers: {}, writableEnded: false, body: null };
+            await sttHandler(sttReq, retryRes);
+            assert.equal(retryRes.statusCode, 200, kind);
+            assert.equal(retryRes.body.text, 'Recovered transcript', kind);
+            assert.deepEqual(sttAuths, ['Bearer gsk_alpha', 'Bearer gsk_beta'], kind);
+        }
 
         // 8. DuckDuckGo Lite/HTML keeps link-to-snippet alignment when a result lacks a snippet & Bing News RSS parses unwrapped publisher links
         const { searchDuckDuckGoHtml, parseBingNewsRssXml } = await import('../api/_lib/free-live/providers.js');

@@ -1,6 +1,6 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
 import { GEMMA_CHAT_MODELS, isGoogleChatModel } from '../app/model-capabilities.js';
-import { classifyLookupIntent, parseCurrentOfficeholderQuery, resolveConverseWebMode } from '../app/frontend-routing.js';
+import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, parseCurrentOfficeholderQuery, resolveConverseWebMode } from '../app/frontend-routing.js';
 import { resolveCareerFollowup } from './_lib/research-engine.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
@@ -1058,6 +1058,7 @@ async function handler(req, res) {
             preferences.isWebForced = Boolean(preferences.isWebForced || req.body?.isWebForced || req.body?.webMode === 'force' || preferences.webMode === 'force');
             const lookupIntent = classifyLookupIntent(sanitizedMessage);
             const currentOfficeholder = parseCurrentOfficeholderQuery(sanitizedMessage);
+            const officeholderCandidate = isOfficeholderIntentCandidate(sanitizedMessage);
             const lookupDisallowed = lookupIntent === 'assistant' || lookupIntent === 'offline';
             if (lookupDisallowed || preferences.webMode === 'off') {
                 preferences.webMode = 'off';
@@ -1130,8 +1131,9 @@ async function handler(req, res) {
                 && Array.isArray(request.value.context) && request.value.context.some(t => t?.role === 'assistant')
                 && scoreChatIntent(String(sanitizedMessage || '').toLowerCase(), 'pronominal_reference') >= 0.20
                 && !/\b(?:what did i (?:say|tell you)|how are you|who am i)\b/i.test(sanitizedMessage);
-            const conversationalTurn = ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp));
-            const modelFirst = ungroundedChat && preferences.webMode === 'auto' && !currentOfficeholder && !officeCareer && (lookupIntent === 'factual' || hasMultiTurnPronounFollowUp);
+            const conversationalTurn = ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp && !officeholderCandidate));
+            const modelFirst = ungroundedChat && preferences.webMode === 'auto' && !currentOfficeholder && !officeCareer
+                && (!officeholderCandidate || hasHistoricalOfficeholderScope(sanitizedMessage)) && (lookupIntent === 'factual' || hasMultiTurnPronounFollowUp);
             if (conversationalTurn) preferences.webMode = 'off';
             const skipExternalEnrichment = preferences.webMode === 'off' || modelFirst;
             const workAttribution = !isInternalSummary && !isAttachmentGrounding && !hasRequestImages && !hasPreloadedHybridEvidence
@@ -1148,6 +1150,7 @@ async function handler(req, res) {
             if (workAttribution && preferences.webMode === 'off') return await answerWork({ allowWebFallback: false });
             const skipVoiceLlmRouter = isVoiceConverse
                 && !hadForcedWebMode
+                && !(officeholderCandidate && preferences.webMode === 'auto')
                 && !pendingClarification
                 && !isAttachmentGrounding
                 && !hasRequestImages
@@ -1156,7 +1159,8 @@ async function handler(req, res) {
                 && req.body?.forceReasoning !== true
                 && intent !== 'deep_reasoning'
                 && !/\b(?:compare|versus|vs\.?|prove|derive|architect|debug)\b/i.test(routingMessage);
-            const llmRoute = (!skipVoiceLlmRouter && !currentOfficeholder && !officeCareer && !conversationalTurn && !modelFirst && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
+            const resolvedOfficeholder = currentOfficeholder?.jurisdiction || (currentOfficeholder && !context.length);
+            const llmRoute = (!skipVoiceLlmRouter && !resolvedOfficeholder && !officeCareer && !conversationalTurn && !modelFirst && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(applyLocationToSearchQuery(routingMessage || sanitizedMessage, userLocation).query, {
                     context,
                     attachments: grounding?.attachments,

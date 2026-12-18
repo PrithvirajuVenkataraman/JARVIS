@@ -10,6 +10,8 @@ Desktop Chromium can supply the captured track to native recognition. A recognit
 
 If native recognition never starts, voice typing switches to the recorder when available. A transcription timeout returns control to the composer and keeps any text already recognized. Converse gives unfinished phrases time for a continuation even when the transcription service adds sentence punctuation.
 
+Converse keeps capture open while a segment is being transcribed. If the speaker resumes during that request, it can collect up to two additional segments and submit the recognized words as one turn. Muting, ending the session, or recovering the audio device clears the buffered turn. Server-side transcription can try another configured credential after transient failures within one shared deadline. Voice transcription continues to use the configured English speech path.
+
 | Files | Change |
 | --- | --- |
 | `index.html`, `app/core-ux.css`, `styles.css` | Compact `28px` idle composer sizing, dynamic `180px` mobile / `240px` desktop max height, Desktop Think spacing, and recording overlay |

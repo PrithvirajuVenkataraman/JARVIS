@@ -33,6 +33,7 @@ import { classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt
 import { crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure } from './_lib/article-extractor.js';
 import { runResearch, cachedResearchSearch, resolveCareerFollowup } from './_lib/research-engine.js';
 import { parseCurrentOfficeholderQuery } from '../app/frontend-routing.js';
+import { sanitizeModelHistory } from './_lib/model-context.js';
 import { matchesProtectedEntities, assessSourceRelevance } from './_lib/research-evidence.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../app/search/research-contract.mjs';
 import { isPublicWebUrl } from './_lib/public-web-url.js';
@@ -548,8 +549,9 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
     }
 
     let precomputedRoute = req.body?.precomputedRoute || null;
-    const contextTurns = Array.isArray(req.body?.context) ? req.body.context : [];
-    const focusedPersonLookup = parseCurrentOfficeholderQuery(rawQuery) || resolveCareerFollowup(rawQuery, contextTurns);
+    const contextTurns = sanitizeModelHistory(req.body?.context);
+    const officeholder = parseCurrentOfficeholderQuery(rawQuery);
+    const focusedPersonLookup = officeholder?.jurisdiction || (officeholder && !contextTurns.length) || resolveCareerFollowup(rawQuery, contextTurns);
     if (!focusedPersonLookup && !precomputedRoute && isLlmRouterEnabled() && (hasGeminiKey() || Boolean(getGroqApiKey()) || customGeminiKey || customGroqKey)) {
         const routed = await routeWithLlm(rawQuery, {
             context: contextTurns,
@@ -871,7 +873,7 @@ async function handler(req, res) {
     const searchUserLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
     const originalQuery = dlpCheck.text;
     const groundedInputQuery = applyLocationToSearchQuery(originalQuery, searchUserLocation).query || originalQuery;
-    const contextTurns = Array.isArray(req.body?.context) ? req.body.context : (Array.isArray(req.body?.turns) ? req.body.turns : []);
+    const contextTurns = sanitizeModelHistory(Array.isArray(req.body?.context) ? req.body.context : req.body?.turns);
     const incomingThreadState = req.body?.threadState || req.body?.ledger || null;
     const requestedMode = normalizeSearchMode(req.body?.mode || req.body?.searchMode || '');
     const focusedPersonLookup = requestedMode === 'rag' && (parseCurrentOfficeholderQuery(groundedInputQuery) || resolveCareerFollowup(groundedInputQuery, contextTurns));

@@ -6,6 +6,10 @@ Simple answers matching **Settings > About > FAQ**.
 
 When Web Search is on, JARVIS checks live news and trusted public pages for current information. Click the source links to inspect what was found.
 
+### When does JARVIS look up who holds a role?
+
+In Auto mode, current leadership questions use live sources, even if you leave out the word “current.” Include the company or jurisdiction if it is unclear from the conversation. Questions about a named year retain that time period. You can ask for a web search to get sources for a historical answer.
+
 ### What happens if shared daily limits run out?
 
 You can add a personal Groq or Google Gemini key under **Personal API Keys**. Your provider's own limits still apply.

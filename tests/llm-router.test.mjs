@@ -77,6 +77,22 @@ test('Centralized LLM router validates strict JSON schema and rejects unregister
     assert.equal(checked.decision.slots.model, 'Seal');
 });
 
+test('semantic incumbent routing keeps historical scope and redacts private prior turns', async () => {
+    clearLlmRouterState();
+    const contact = 'synthetic.person@example.net';
+    const adapter = async ({ prompt }) => {
+        assert.doesNotMatch(prompt, /synthetic\.person@example\.net/u);
+        assert.match(prompt, /Harbor Robotics/u);
+        return { intent: 'identify role holder', strategy: 'direct_chat', freshness: 'current', answerScope: 'narrow_fact',
+            standaloneQuery: 'Who is the current CTO of Harbor Robotics?' };
+    };
+    const options = { adapter, webMode: 'auto', context: [{ user: `Harbor Robotics, contact ${contact}`, ai: 'Thanks.' }] };
+    const current = await routeWithLlm('Who leads the engineering organization there?', options);
+    assert.equal(current.strategy, 'live_web');
+    const historical = await routeWithLlm('Who led engineering there in 2010?', options);
+    assert.equal(historical.strategy, 'direct_chat');
+});
+
 test('routeWithLlm routes via mocked provider adapter, enforces webMode controls, and passes history + attachment metadata', async () => {
     clearLlmRouterState();
     const seenPayloads = [];

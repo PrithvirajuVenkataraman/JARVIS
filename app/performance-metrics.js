@@ -1,7 +1,8 @@
 const events = [];
 const turns = new Map();
 const MAX_EVENTS = 120;
-const allowed = new Set(['send', 'first-visible-answer', 'answer-complete', 'cancelled', 'render', 'storage', 'lcp', 'cls', 'inp', 'long-task']);
+const terminalStages = ['answer-complete', 'answer-partial', 'answer-failed', 'cancelled'];
+const allowed = new Set(['send', 'first-visible-answer', ...terminalStages, 'render', 'storage', 'lcp', 'cls', 'inp', 'long-task']);
 
 export function recordMetric(stage, durationMs = 0) {
     if (!allowed.has(stage)) return;
@@ -14,7 +15,7 @@ export function markTurn(id, stage) {
     const start = turns.get(id);
     if (start === undefined) return;
     recordMetric(stage, performance.now() - start);
-    if (['answer-complete', 'cancelled'].includes(stage)) turns.delete(id);
+    if (terminalStages.includes(stage)) turns.delete(id);
 }
 export function getMetrics() { return events.map(event => ({ ...event })); }
 

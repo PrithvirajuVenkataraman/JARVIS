@@ -960,6 +960,13 @@ function showHelpModal() {
                             </details>
 
                             <details class="settings-group-card mb-3" style="padding:14px;">
+                                <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">When does JARVIS look up who holds a role?</summary>
+                                <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
+                                    In Auto mode, current leadership questions use live sources, even if you leave out the word “current.” Include the company or jurisdiction if it is unclear. For questions about a past year, JARVIS keeps that time period. Ask for a web search when you want sources for a historical answer.
+                                </p>
+                            </details>
+
+                            <details class="settings-group-card mb-3" style="padding:14px;">
                                 <summary class="text-xs font-semibold text-neutral-100 cursor-pointer">What happens if shared daily limits run out?</summary>
                                 <p class="text-[11px] text-neutral-300 leading-relaxed mt-2">
                                     You can add your own free Groq or Google Gemini key anytime under <strong>Personal API Keys</strong> in Settings to continue without shared limits.
