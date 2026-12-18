@@ -34,6 +34,7 @@ import {
     formatResearchEvidence,
     validateResearchAnswer,
     buildResearchRequirements,
+    corroborateOfficeholder,
     mergeResearchValidation,
     normalizeResearchAliases,
     matchesProtectedEntities
@@ -2460,9 +2461,52 @@ test('current office evidence rejects dated past tenure and an exact date needs 
         fullArticleText: 'The Example Mission landed on September 24, 2023.', pageFetched: true };
     const requirements = buildResearchRequirements(date, [], { answerScope: 'narrow_fact' });
     assert.equal(requirements[0].type, 'date');
-    for (const [value, verified] of [['September 24', false], ['2023', false], ['24', false], ['September 24, 2023', true]]) {
-        assert.equal(validateResearchAnswer(fact(value, article.fullArticleText), requirements, [article]).verified, verified, value);
+    for (const [value, verified] of [['September 24', true], ['2023', false], ['24', false], ['September 24, 2023', true]]) {
+        const result = validateResearchAnswer(fact(value, article.fullArticleText), requirements, [article]);
+        assert.equal(result.verified, verified, value);
+        if (verified) assert.equal(result.facts[0].value, 'September 24, 2023');
     }
+});
+
+test('recent explicit company title mentions establish the parent company role and exclude division titles', () => {
+    const question = 'Who is the CEO of Harbor Robotics?';
+    const requirements = buildResearchRequirements(question);
+    const fresh = new Date(Date.now() - 86400000).toISOString();
+    for (const [quote, value, verified] of [
+        ['Harbor Robotics CEO Mira Vale announced a new project.', 'Mira Vale', true],
+        ['Harbor Robotics Gaming CEO Sora Reed announced a new project.', 'Sora Reed', false],
+        ['Former Harbor Robotics CEO Sora Reed attended the event.', 'Sora Reed', false],
+        ['In 1998, Mira Vale served as CEO of Harbor Robotics.', 'Mira Vale', false]
+    ]) {
+        const record = { id: 1, title: 'Harbor Robotics leadership report', url: 'https://news.example.org/report', date: fresh, fullArticleText: quote, pageFetched: true };
+        const result = validateResearchAnswer({ facts: [{ requirementId: 'r1', sourceId: 1, value, quote }] }, requirements, [record]);
+        assert.equal(result.verified, verified, quote);
+    }
+    const quote = 'Mira Vale serves as ceo for Harbor Robotics.';
+    const current = { id: 1, title: 'Mira Vale - CEO', url: 'https://www.wikidata.org/wiki/Q123', snippet: quote, evidenceLevel: 'structured_claim', freshness: 'current_structured_claim', holderName: 'Mira Vale', role: 'ceo', jurisdiction: 'Harbor Robotics', claimType: 'p:P169', startDate: '2018-01-01', date: '2018-01-01' };
+    const facts = { facts: [{ requirementId: 'r1', sourceId: 1, value: 'Mira Vale', quote }] };
+    assert.equal(validateResearchAnswer(facts, requirements, [current]).verified, true);
+    assert.equal(validateResearchAnswer(facts, requirements, [{ ...current, endDate: '2020-01-01' }]).verified, false);
+    assert.equal(validateResearchAnswer(facts, requirements, [{ ...current, claimType: 'p:P1037' }]).verified, false);
+    const direct = { id: 2, title: 'Harbor Robotics news report', url: 'https://news.example.net/report', date: fresh, fullArticleText: 'Harbor Robotics CEO Mira Vale announced a new project.', pageFetched: true };
+    const corroborated = corroborateOfficeholder(requirements, [current, direct]);
+    assert.equal(corroborated?.verified, true);
+    assert.equal(corroborated.facts[0].sourceId, 2);
+    assert.equal(corroborateOfficeholder(requirements, [direct]), null);
+});
+
+test('date recovery requires corroborating dated event passages for a fragment without a supported quote', () => {
+    const query = 'On what date did the Example Mission sample land?';
+    const requirement = buildResearchRequirements(query);
+    const inputs = { facts: [{ requirementId: 'r1', sourceId: 1, value: 'September 24', quote: 'Unsupported generated text' }] };
+    const documents = [
+        { id: 1, title: 'Example Mission sample landing', url: 'https://archive.example.org/mission', fullArticleText: 'The Example Mission sample landed safely on Sept. 24, 2023.', pageFetched: true },
+        { id: 2, title: 'Example Mission sample landing', url: 'https://journal.example.net/facts', fullArticleText: 'The return capsule delivered the Example Mission sample to Earth on 24 September 2023.', pageFetched: true }
+    ];
+    assert.equal(validateResearchAnswer(inputs, requirement, documents.slice(0, 1)).verified, false);
+    const result = validateResearchAnswer(inputs, requirement, documents);
+    assert.equal(result.verified, true);
+    assert.match(result.facts[0].value, /Sept\.? 24, 2023/u);
 });
 
 test('ordinary web fallback retains the regional scope without overriding named geography', async () => {

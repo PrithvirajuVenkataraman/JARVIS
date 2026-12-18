@@ -4,7 +4,7 @@ import { classifyDomainTrustTier } from './domain-trust-registry.js';
 import { parseDocumentDate, extractQueryDateIntent } from './hybrid-reranker.js';
 import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMatch } from './query-spelling.js';
 import { classifyWorkAttribution } from './work-attribution.js';
-import { normalizeOfficeholderRole, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
+import { normalizeOfficeholderRole, officeholderRoleNames, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 
 const STOP = new Set(('a an the and or to of in on at for from by with without as is are was were be been being do does did can could would should will may how what which who where when why tell me please explain compare comparison between versus vs give list name names people persons three two four five six seven eight nine ten official documentation docs information details overview latest current today yesterday recent news updates year').split(' '));
 
@@ -38,6 +38,107 @@ const normalizedText = value => cleanText(value)
     .replace(/[\u2018\u2019\u201B]/g, "'")
     .replace(/[\u201C\u201D\u201F]/g, '"')
     .toLowerCase();
+const regexLiteral = value => String(value).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+const DATE_YEAR = '\\b(?:1\\d|20|21)\\d{2}\\b';
+const DATE_MONTH = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+const DATE_DAY = '(?:[12]\\d|3[01]|0?[1-9])(?:st|nd|rd|th)?';
+const FULL_CALENDAR_DATE = `\\b(?:${DATE_MONTH}\\.?\\s+${DATE_DAY},?\\s+${DATE_YEAR}|${DATE_DAY}\\s+${DATE_MONTH}\\.?[,]?\\s+${DATE_YEAR}|\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}|\\d{1,2}[/-]\\d{1,2}[/-]\\d{4})\\b`;
+
+function requestedDatePrecision(query) {
+    if (/\b(?:(?:what|which)\s+(?:was\s+the\s+)?year|(?:birth|release|publication|launch|landing) year)\b/iu.test(query)) return 'year';
+    if (/\b(?:what|which)\s+month\b/iu.test(query)) return 'month';
+    return 'day';
+}
+
+function normalizeDateSpelling(value) {
+    const normalized = normalizedText(value).replace(new RegExp(`\\b${DATE_MONTH}\\.?`, 'giu'), month => month.slice(0, 3))
+        .replace(/(\d)(?:st|nd|rd|th)\b/gu, '$1').replace(/[,\.]/gu, '').replace(/\s+/gu, ' ');
+    return normalized.replace(/^(\d{1,2})\s+([a-z]{3})(?=\s|$)/u, '$2 $1').replace(/^([a-z]{3}) 0(\d)\b/u, '$1 $2');
+}
+
+function recoverDateSpan(value, quote, requirement) {
+    if (requestedDatePrecision(requirement.query) !== 'day') return value;
+    // Preserve the complete source spelling if a model abbreviates or drops the year from a named date.
+    if (!new RegExp(`\\b(?:${DATE_MONTH}\\.?\\s+${DATE_DAY}|${DATE_DAY}\\s+${DATE_MONTH})\\b`, 'iu').test(value)) return value;
+    const normalized = normalizeDateSpelling(value);
+    const matches = [...new Set((quote.match(new RegExp(FULL_CALENDAR_DATE, 'giu')) || [])
+        .filter(candidate => { const full = normalizeDateSpelling(candidate); return full === normalized || full.startsWith(`${normalized} `); }))];
+    return matches.length === 1 ? matches[0] : value;
+}
+
+function corroborateDateFragment(requirement, inputs, sources) {
+    if (requestedDatePrecision(requirement.query) !== 'day') return null;
+    const fragments = inputs.filter(input => input?.requirementId === requirement.id)
+        .map(input => cleanText(input.value))
+        .filter(value => new RegExp(`\\b(?:${DATE_MONTH}\\.?\\s+${DATE_DAY}|${DATE_DAY}\\s+${DATE_MONTH})\\b`, 'iu').test(value))
+        .map(normalizeDateSpelling);
+    if (!fragments.length) return null;
+    const subjectTerms = researchTerms(requirement.query).filter(term => !/^(?:date|day|month|time|exact)$/u.test(term));
+    const candidates = new Map();
+    for (const source of sources.filter(record => record.pageFetched)) {
+        const text = evidenceText(source);
+        for (const match of text.matchAll(new RegExp(FULL_CALENDAR_DATE, 'giu'))) {
+            const key = normalizeDateSpelling(match[0]);
+            if (!fragments.some(fragment => key === fragment || key.startsWith(`${fragment} `))) continue;
+            const quote = text.slice(Math.max(0, match.index - 180), match.index + match[0].length + 150).trim();
+            const words = new Set(researchTerms(quote));
+            if (subjectTerms.filter(term => hasTokenOrStem(words, term)).length < Math.min(2, subjectTerms.length)) continue;
+            if (subjectTerms.length > 2 && !subjectTerms.slice(-2).some(term => hasTokenOrStem(words, term))) continue;
+            if (!valueFitsRequirement(match[0], quote, requirement, source)) continue;
+            const publisher = source.publisherDomain || extractRegistrableDomain(new URL(source.url).hostname);
+            if (!publisher) continue;
+            const records = candidates.get(key) || new Map();
+            records.set(publisher, { id: 'corroborated-date', requirementId: requirement.id, value: match[0], sourceId: source.id, sourceUrl: source.url, quote });
+            candidates.set(key, records);
+        }
+    }
+    const corroborated = [...candidates.values()].filter(records => records.size >= 2);
+    return corroborated.length === 1 ? [...corroborated[0].values()][0] : null;
+}
+
+function supportsCurrentOfficeholder(value, quote, source, officeholder) {
+    const { role, jurisdiction } = officeholder;
+    const name = regexLiteral(normalizedText(value));
+    const scope = regexLiteral(normalizedText(normalizeResearchAliases(jurisdiction)));
+    const titles = officeholderRoleNames(role).map(regexLiteral).join('|');
+    if (!name || !scope || !titles) return false;
+    const text = normalizedText(normalizeResearchAliases(quote));
+    const title = `(?:${titles})`;
+    const qualifier = '(?:the\\s+)?(?:(?:current|incumbent|sitting|acting|interim|present)\\s+)?';
+    const scopeEnd = '(?=$|[,.!?;:()]|\\s+(?:since|and|who|has|with|in|on|said|told)\\b)';
+    const office = `${qualifier}${title}\\s+(?:of|for|at|in)\\s+(?:the\\s+)?${scope}${scopeEnd}`;
+    const namedScopeTitle = `${scope}(?:'s)?\\s+${qualifier}${title}`;
+    const stated = new RegExp(`\\b${name}\\s+(?:is|serves? as|holds the office of)\\s+${office}|\\b${name}\\s*,\\s*${office}|\\b${namedScopeTitle}\\s*[:,]?\\s+${name}\\b|\\b${name}\\s*,\\s*${namedScopeTitle}\\b|\\b${title}\\s+of\\s+(?:the\\s+)?${scope}\\s*(?:is|:)\\s+${name}\\b`, 'u');
+    const titleText = normalizedText(normalizeResearchAliases(source.title));
+    const roles = new RegExp(`\\b${title}\\b`, 'u');
+    const historicalTitle = new RegExp(`\\b(?:former|previous|then|incoming|nominee|candidate|ex[- ])\\s*(?:${scope}\\s+)?${title}\\b|\\b${title}[- ]elect\\b`, 'u');
+    const at = text.indexOf(normalizedText(value));
+    if (at < 0 || historicalTitle.test(text)) return false;
+    const containingSentence = text.slice(0, at).split(/[.!?;\n]/u).at(-1) + normalizedText(value)
+        + text.slice(at + normalizedText(value).length).split(/[!?;\n]|\.(?=\s|$)/u)[0];
+    if (/\b(?:was|served|held|resigned|stepped down)\b/u.test(containingSentence) && !stated.test(containingSentence)) return false;
+    const exactClaim = role === 'CEO' ? /(?:^|:)P169$/u.test(source.claimType || '') : Boolean(source.claimType);
+    const structured = source.evidenceLevel === 'structured_claim' && source.freshness === 'current_structured_claim'
+        && normalizedText(source.holderName) === normalizedText(value)
+        && normalizedText(normalizeResearchAliases(source.jurisdiction)) === normalizedText(normalizeResearchAliases(jurisdiction))
+        && normalizeOfficeholderRole(source.role) === role && exactClaim
+        && (!source.endDate || Date.parse(source.endDate) >= Date.now())
+        && (!source.startDate || Date.parse(source.startDate) <= Date.now());
+    if (source.evidenceLevel === 'structured_claim') return Boolean(structured && stated.test(text));
+    const ownEntity = titleText === normalizedText(normalizeResearchAliases(jurisdiction));
+    const infobox = String(source.infobox?.key_people || source.infobox?.incumbent || source.infobox?.government_head || '');
+    if (ownEntity && source.sourceType === 'encyclopedia' && infobox && new RegExp(`\\b${name}\\s*\\(\\s*(?:chair(?:man|person|woman)\\s+(?:and|&)\\s+)?${title}\\s*\\)`, 'u').test(normalizedText(infobox)) && roles.test(text)) return true;
+    const date = parseDocumentDate({ ...source, snippet: '', description: '', title: '' });
+    const fresh = date && date <= Date.now() && (Date.now() - date) <= 180 * 86400000;
+    if (date && !fresh) return false;
+    const governmentProfile = /\.(?:gov|nic)(?:\.[a-z]{2})?$/iu.test(source.domain || new URL(source.url).hostname) && roles.test(titleText);
+    const profile = governmentProfile || /\b(?:leadership|cabinet|roster|profile|board of directors)\b|\/(?:leadership|cabinet|team|about|profile|governor|mayor)(?:[/?#-]|$)/iu.test(`${source.title} ${source.url} ${quote}`);
+    if (stated.test(text) && (fresh || profile)) return true;
+    // A roster can put its organization in the page heading and the office beside the person's name.
+    const rosterScope = new RegExp(`\\b${title}\\s+of\\s+(?:the\\s+)?${scope}(?:$|\\s+roster\\b)`, 'u').test(titleText);
+    return Boolean(profile && source.pageFetched && rosterScope && roles.test(containingSentence)
+        && new RegExp(`\\b${name}\\s*[:,]?\\s*(?:(?:is|serves as)\\s+)?${qualifier}${title}\\b`, 'u').test(containingSentence));
+}
 const countValue = value => Number(value) || NUMBER_WORDS[String(value).toLowerCase()] || 0;
 const literalEvidenceText = text => String(text).replace(/[\\[\]`*_<>~{}]/g, character => `\\${character}`);
 
@@ -367,7 +468,9 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     const focusComparison = comparisonParts(focusQ);
     const comparison = focusComparison.entities.length >= 2 ? focusComparison : comparisonParts(q);
     const requirements = [];
-    const add = (type, description, extra = {}) => requirements.push({ id: `r${requirements.length + 1}`, type, description, query: q, ...extra });
+    const add = (type, description, extra = {}) => requirements.push({ id: `r${requirements.length + 1}`, type,
+        description: type === 'date' && requestedDatePrecision(q) === 'day' ? `${description}. Establish the complete calendar date (day, month and year) explicitly supported by the event passage.` : description,
+        query: q, ...extra });
     const work = classifyWorkAttribution(q);
     if (work) {
         add('explanation', work.wantsCredit
@@ -584,27 +687,7 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
         const subject = normalizedText(requirement.careerPerson);
         if (!normalizedText(`${source.title || ''} ${evidenceText(source)}`).includes(subject)) return false;
     }
-    if (requirement.officeholder) {
-        const { role, jurisdiction } = requirement.officeholder;
-        const scopedEvidence = normalizedText(normalizeResearchAliases(`${source.title || ''} ${quote}`));
-        const officeEvidence = normalizedText(quote);
-        if (!scopedEvidence.includes(normalizedText(normalizeResearchAliases(jurisdiction)))) return false;
-        const normalizedName = normalizedText(val);
-        const nameStart = officeEvidence.indexOf(normalizedName);
-        if (nameStart < 0) return false;
-        const sentence = officeEvidence.slice(0, nameStart).split(/[.!?;\n]/u).at(-1) + normalizedName
-            + officeEvidence.slice(nameStart + normalizedName.length).split(/[!?;\n]|\.(?=\s|$)/u)[0];
-        const words = sentence.match(/[\p{L}]+/gu) || [];
-        if (!words.some((_, start) => [1, 2, 3, 4].some(length => normalizeOfficeholderRole(words.slice(start, start + length).join(' ')) === role))) return false;
-        if (/\b(?:former|previous|then|incoming|nominee|candidate|elect|was|served|held|resigned|stepped down)\b/iu.test(sentence)) return false;
-        const date = parseDocumentDate({ ...source, snippet: '', description: '', title: '' });
-        if (date && (date > Date.now() || (Date.now() - date) > 180 * 86400000)) return false;
-        const activeClaim = /\b(?:current(?:ly)?|incumbent|is|serves?|holds?|heads?|leads?)\b/iu.test(sentence);
-        const governmentProfile = /\.(?:gov|nic)(?:\.[a-z]{2})?$/iu.test(source.domain || new URL(source.url).hostname)
-            && normalizedText(source.title).includes(role.toLowerCase());
-        const profile = governmentProfile || /\b(?:leadership|cabinet|roster|profile|board of directors)\b|\/(?:leadership|cabinet|team|about|profile|governor|mayor)(?:[/?#-]|$)/iu.test(`${source.title} ${source.url} ${quote}`);
-        if (!(activeClaim && (date || profile || source.evidenceLevel === 'structured_claim')) && !(profile && source.pageFetched && !date)) return false;
-    }
+    if (requirement.officeholder && !supportsCurrentOfficeholder(val, quote, source, requirement.officeholder)) return false;
     if (requirement.type === 'attribution') {
         // Keep the full cited statement so a qualification cannot be stripped from the value.
         if (val.length < 45 || normalizedText(val) !== normalizedText(quote)) return false;
@@ -618,15 +701,9 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
         const words = new Set(researchTerms(`${source.title || ''} ${quote}`));
         if (terms.length && !terms.some(t => words.has(t))) return false;
     } else if (requirement.type === 'date') {
-        const explicitYear = /\b(?:1\d|20|21)\d{2}\b/u;
-        const month = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
-        const day = '(?:[12]\\d|3[01]|0?[1-9])(?:st|nd|rd|th)?';
-        const year = explicitYear.source;
-        const yearOnly = /\b(?:(?:what|which)\s+(?:was\s+the\s+)?year|(?:birth|release|publication|launch|landing) year)\b/iu.test(requirement.query);
-        const monthOnly = /\b(?:what|which)\s+month\b/iu.test(requirement.query);
-        const fullNamed = new RegExp(`\\b(?:${month}\\.?\\s+${day},?\\s+${year}|${day}\\s+${month}\\.?[,]?\\s+${year})`, 'iu');
-        const fullNumeric = /\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{1,2}[/-]\d{1,2}[/-]\d{4}\b/u;
-        if (yearOnly ? !explicitYear.test(val) : monthOnly ? !new RegExp(`\\b${month}\\b`, 'iu').test(val) : !fullNamed.test(val) && !fullNumeric.test(val)) return false;
+        const precision = requestedDatePrecision(requirement.query);
+        const pattern = precision === 'year' ? DATE_YEAR : precision === 'month' ? `\\b${DATE_MONTH}\\b` : FULL_CALENDAR_DATE;
+        if (!new RegExp(pattern, 'iu').test(val)) return false;
     } else if (requirement.type === 'value') {
         if (!/\d|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|million|billion|trillion)\b/i.test(val)) return false;
     } else if (requirement.type === 'qualification') {
@@ -723,7 +800,8 @@ export function validateResearchAnswer(data, requirements, sources) {
         const requirement = requested.find(r => r.id === input?.requirementId);
         const source = available.find(s => s.id != null && input?.sourceId != null && String(s.id) === String(input.sourceId));
         const quote = source && sourceQuote(source, input.quote);
-        const value = cleanText(input?.value);
+        const rawValue = cleanText(input?.value);
+        const value = requirement?.type === 'date' && quote ? recoverDateSpan(rawValue, quote, requirement) : rawValue;
         if (!requirement || !source || !quote || !valueFitsRequirement(value, quote, requirement, source)) { rejectedFacts.push({ id: input?.id || `f${index + 1}`, reason: !requirement ? 'unknown_requirement' : !source ? 'unknown_source' : !quote ? 'unsupported_quote' : 'unsupported_value' }); continue; }
         if (requirement.type === 'attribution' && facts.some(f => normalizedText(f.quote) === normalizedText(quote))) continue;
         if (facts.some(f => f.requirementId === requirement.id && (normalizedText(f.value) === normalizedText(value) || (requirement.type === 'names' && (normalizedText(f.value).includes(normalizedText(value)) || normalizedText(value).includes(normalizedText(f.value))))))) continue;
@@ -731,6 +809,10 @@ export function validateResearchAnswer(data, requirements, sources) {
     }
     const correction = countContradiction(data?.premise, requested, available);
     if (correction) facts.push(correction);
+    for (const requirement of requested.filter(req => req.type === 'date' && !facts.some(fact => fact.requirementId === req.id))) {
+        const recovered = corroborateDateFragment(requirement, Array.isArray(data?.facts) ? data.facts : [], available);
+        if (recovered) facts.push(recovered);
+    }
     for (const requirement of requested.filter(req => req.officeholder)) {
         const contenders = facts.filter(fact => fact.requirementId === requirement.id);
         if (contenders.length > 1) {
@@ -741,8 +823,9 @@ export function validateResearchAnswer(data, requirements, sources) {
         }
     }
     const missing = requested.filter(requirement => {
-        if ((Array.isArray(data?.gaps) ? data.gaps : []).some(g => g?.requirementId === requirement.id && cleanText(g.detail))) return true;
         const matches = facts.filter(f => f.requirementId === requirement.id);
+        if (requirement.type === 'date' && matches.length) return false;
+        if ((Array.isArray(data?.gaps) ? data.gaps : []).some(g => g?.requirementId === requirement.id && cleanText(g.detail))) return true;
         const corrected = matches.find(f => f.premiseCorrection);
         if (corrected) return corrected.correctedCount === undefined || matches.filter(f => !f.premiseCorrection).length < corrected.correctedCount;
         return matches.length < Math.max(1, requirement.expectedCount || 1) || !hasExclusiveCountSupport(requirement, matches);
@@ -797,6 +880,58 @@ export function validateResearchAnswer(data, requirements, sources) {
         ? (gaps.length ? 'partial' : 'complete')
         : 'unavailable';
     return { content, facts, claims: facts, gaps, missingRequirementIds: missing.map(r => r.id), nextQueries: [...new Set(gaps.map(g => g.query))].slice(0, 2), answerStatus, verified: answerStatus === 'complete', rejectedFacts, coverage: { sufficient: answerStatus === 'complete', gaps: gaps.map(g => g.detail), usefulCount: new Set(facts.map(f => f.sourceId)).size, satisfiedRequirementIds: requested.filter(r => !missing.includes(r)).map(r => r.id), missingRequirementIds: missing.map(r => r.id) } };
+}
+
+// For a narrow incumbent question, independently retrieved sources can establish
+// an exact title/name pairing without asking a model to infer the identity.
+export function corroborateOfficeholder(requirements, sources) {
+    if (requirements.length !== 1 || !requirements[0].officeholder) return null;
+    const requirement = requirements[0];
+    const { role, jurisdiction } = requirement.officeholder;
+    const scope = regexLiteral(jurisdiction);
+    const titles = officeholderRoleNames(role).map(regexLiteral).join('|');
+    const title = `(?:${titles})`;
+    const name = String.raw`[\p{Lu}][\p{L}\p{M}.'’-]*(?:\s+[\p{Lu}][\p{L}\p{M}.'’-]*){1,5}`;
+    const nameStart = new RegExp(`^(?:${name})`, 'u');
+    const roleBeforeName = new RegExp(`\\b(?:${scope}(?:['’]s)?\\s+${title}|${title}\\s+of\\s+(?:the\\s+)?${scope}(?:\\s+is)?)\\s*[:,]?\\s+`, 'giu');
+    const titleAfterName = new RegExp(`\\s+(?:is|serves as)\\s+(?:the\\s+)?(?:current\\s+)?${title}\\s+(?:of|for|at|in)\\s+(?:the\\s+)?${scope}\\b`, 'giu');
+    const candidates = new Map();
+    for (const source of sources) {
+        const evidence = evidenceText(source);
+        const add = (value, quote) => {
+            value = cleanText(value).replace(/[.,]+$/u, '');
+            quote = sourceQuote(source, quote);
+            if (!quote || !valueFitsRequirement(value, quote, requirement, source)) return;
+            const key = normalizedText(value);
+            const entry = candidates.get(key) || { value, records: new Map() };
+            const publisher = source.publisherDomain || extractRegistrableDomain(new URL(source.url).hostname);
+            if (publisher && !entry.records.has(publisher)) entry.records.set(publisher, { requirementId: requirement.id, sourceId: source.id, value, quote });
+            candidates.set(key, entry);
+        };
+        for (const match of evidence.matchAll(roleBeforeName)) {
+            const start = match.index + match[0].length;
+            const value = evidence.slice(start, start + 100).match(nameStart)?.[0];
+            if (value) add(value, evidence.slice(Math.max(0, match.index - 24), start + value.length + 20));
+        }
+        for (const match of evidence.matchAll(titleAfterName)) {
+            const value = evidence.slice(Math.max(0, match.index - 120), match.index).match(new RegExp(`(${name})$`, 'u'))?.[1];
+            if (value) add(value, `${value}${match[0]}`);
+        }
+        if (source.holderName) add(source.holderName, source.snippet || source.description || '');
+        if (normalizedText(source.title) === normalizedText(jurisdiction)) {
+            const infobox = String(source.infobox?.key_people || '');
+            const infoboxRole = new RegExp(`\\s*\\(\\s*(?:chair(?:man|person|woman)\\s+(?:and|&)\\s+)?${title}\\s*\\)`, 'giu');
+            for (const match of infobox.matchAll(infoboxRole)) {
+                const value = infobox.slice(Math.max(0, match.index - 120), match.index).match(new RegExp(`(${name})$`, 'u'))?.[1];
+                if (value) add(value, `${value}${match[0]}`);
+            }
+        }
+    }
+    const corroborated = [...candidates.values()].filter(candidate => candidate.records.size >= 2);
+    if (corroborated.length !== 1) return null;
+    // Prefer the original prose citation over a structured summary when available.
+    const facts = [...corroborated[0].records.values()].sort((a, b) => Number(sources.find(s => s.id === a.sourceId)?.evidenceLevel === 'structured_claim') - Number(sources.find(s => s.id === b.sourceId)?.evidenceLevel === 'structured_claim'));
+    return validateResearchAnswer({ facts: facts.slice(0, 1) }, requirements, sources);
 }
 
 /** Revalidate retained facts when targeted retrieval adds sources or changes citation IDs. */

@@ -571,6 +571,12 @@ export function normalizeOfficeholderRole(value) {
     return '';
 }
 
+export function officeholderRoleNames(role) {
+    const normalized = normalizeOfficeholderRole(role);
+    return [...new Set([normalized.toLowerCase(), ...[...OFFICE_ROLE_ALIASES].filter(([, label]) => label === normalized).map(([alias]) => alias)])]
+        .filter(Boolean).sort((a, b) => b.length - a.length);
+}
+
 export function parsePersonCareerFollowup(text) {
     const question = String(text || '').trim().replace(/^(?:\/(?:search|live|web)\s+|search (?:the )?(?:web|internet) for\s+)/iu, '');
     const prompt = question.replace(/^before that[,\s]+/iu, '').split(/\b(?:before|prior to)\b/iu, 1)[0];

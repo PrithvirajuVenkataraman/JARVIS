@@ -3274,17 +3274,19 @@ function buildGovernmentRoleSparql(intent, jurisdictionId, limit = 3) {
     if (!/^Q\d+$/.test(qid)) return '';
     const roleFilter = escapeSparqlString(intent.role);
     const directProps = intent.property === 'P35'
-        ? ['P35', 'P488', 'P1037']
+        ? ['P35']
         : intent.property === 'P6'
             ? ['P6']
             : intent.property === 'P169'
-                ? ['P169', 'P1037', 'P488']
+                ? ['P169']
                 : [];
     const directBranches = directProps.map(prop => `{
   wd:${qid} p:${prop} ?statement.
   ?statement ps:${prop} ?holder.
   OPTIONAL { ?statement pq:P580 ?start. }
   OPTIONAL { ?statement pq:P582 ?end. }
+  FILTER NOT EXISTS { ?statement pq:P518 ?part. }
+  FILTER NOT EXISTS { ?statement pq:P1001 ?area. FILTER(?area != wd:${qid}) }
   BIND("${escapeSparqlString(intent.role)}" AS ?officeLabel)
   BIND("p:${prop}" AS ?claimType)
 }`);
@@ -3297,17 +3299,16 @@ function buildGovernmentRoleSparql(intent, jurisdictionId, limit = 3) {
     ?office rdfs:label ?officeLabel.
     FILTER(LANG(?officeLabel) = "en")
     FILTER(CONTAINS(LCASE(STR(?officeLabel)), "${roleFilter}"))
-    {
-      ?office wdt:P1001 wd:${qid}.
-    } UNION {
-      ?office wdt:P17 wd:${qid}.
-    }
+    ?office wdt:P1001 wd:${qid}.
     BIND("p:P39" AS ?claimType)
   }`;
     const branches = [directBranch, p39Branch].filter(Boolean).join(' UNION ');
     return `
 SELECT ?holder ?holderLabel ?office ?officeLabel ?start ?end ?article ?claimType WHERE {
   ${branches}
+  ?statement wikibase:rank ?rank.
+  FILTER(?rank != wikibase:DeprecatedRank)
+  ${intent.dateIntent?.hasDate ? '' : 'FILTER(!BOUND(?end) || ?end >= NOW())\n  FILTER(!BOUND(?start) || ?start <= NOW())'}
   OPTIONAL {
     ?article schema:about ?holder;
       schema:isPartOf <https://en.wikipedia.org/>.
@@ -3367,6 +3368,8 @@ function normalizeGovernmentRoleBinding(binding, intent, jurisdiction, query, in
         wikipediaUrl: article || '',
         startDate,
         endDate,
+        claimType: bindingValue(binding?.claimType),
+        subjectEntityId: jurisdiction?.id || '',
         ...(intent?.dateIntent ? { dateIntent: intent.dateIntent } : {}),
         query
     };

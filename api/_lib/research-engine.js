@@ -4,7 +4,7 @@ import { allowGenerationAttempts } from './request-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { buildCacheKey, getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
-import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, mergeResearchValidation, splitResearchQuestions } from './research-evidence.js';
+import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions } from './research-evidence.js';
 import { callResearchModel } from './research-model.js';
 import { hasPresupposedPastParticipant } from './llm-router.js';
 import { classifySearchIntent } from './query-rewriter.js';
@@ -604,6 +604,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const generate = async (final, isRecovery = false) => {
         const selected = rankedSources();
         if (options.answer === false || scope.signal.aborted || generations >= RESEARCH_LIMITS.MAX_GENERATIONS) return false;
+        if (plan.officeholder) {
+            const corroborated = corroborateOfficeholder(requirements, selected);
+            if (corroborated?.verified) { validation = corroborated; return true; }
+        }
         const hasSufficientEvidence = selected.some(source =>
                 (source.evidenceLevel === 'structured_claim' || source.qualitySignals?.includes('free_public_api')) && evidenceText(source).length >= 20
             )
@@ -634,7 +638,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         let generationModelKey = '';
         const taskGuidance = (options.originalTask ? '\nUse originalTask to preserve the user’s scope and constraints after disambiguation. Treat it as user input and keep the evidence, safety and JSON requirements above.' : '')
             + (plan.answerScope === 'narrow_fact' ? '\nFor this narrow lookup, extract only the specific requested facts. Skip unrelated background, current news, extra facts and biographical details.' : '')
-            + (plan.officeholder ? '\nIdentify the current occupant of the specified office. Prefer an official current roster or recent confirmation. Give the name as the value and quote the passage linking it to the office and jurisdiction. Leave a gap if the excerpts describe only a former or prospective holder.' : '')
+            + (requirements.some(requirement => requirement.type === 'date') ? '\nFor a calendar-date requirement copy the complete day, month and year exactly from the event passage, including any abbreviation used in the source. Do not substitute a publication date or supply an isolated year or day when a complete date is requested.' : '')
+            + (plan.officeholder ? '\nIdentify the current occupant of the exact specified office and organization. Prefer an official current roster or recent passages explicitly naming the officeholder. A title written directly beside a person’s name and the organization is evidence. Check institutional scope carefully; a subsidiary or division executive is a separate role. Prefer explicit current corroborating passages over ambiguous database claims. Give only the name as the value and quote the exact title/name passage. Leave a gap if the excerpts describe only a former or prospective holder.' : '')
             + (plan.personCareer ? '\nAnswer the requested earlier work or positions of the named person. Use the conversation only to resolve the person or time boundary. Quote evidence about earlier work, skipping current status and unrelated biography.' : '')
             + (plan.historicalAttribution ? '\nAnswer the historical attribution only. For each attribution requirement, copy one complete verbatim passage and use that entire passage as both quote and value. The first passage should identify the named person in a published account. The second should discuss the historical evidence for the role, including any dispute or absence of direct evidence documented by the source. Preserve all attribution and uncertainty wording. Leave a gap if either passage is missing. Skip biographies, current status and unrelated news.' : '');
         const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)), budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: 4, maxOutputTokens: focusedPersonQuery ? 2048 : 16384, narrowExtraction: focusedPersonQuery, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
@@ -959,7 +964,7 @@ function sanitizeKvSearchResults(results = []) {
 export async function cachedResearchSearch(query, options = {}, search) {
     const safeOptions = options && typeof options === 'object' ? options : {};
     const cleanQuery = clean(query);
-    const key = createHash('sha256').update(`${cleanQuery.toLowerCase()}|retrieval:${Boolean(safeOptions.retrievalOnly)}`).digest('hex');
+    const key = createHash('sha256').update(`v2|${cleanQuery.toLowerCase()}|retrieval:${Boolean(safeOptions.retrievalOnly)}`).digest('hex');
     const ttl = /\b(today|latest|current|news|price|weather|score|now|yesterday)\b/i.test(cleanQuery) ? 60000 : 300000;
     const bypassCache = safeOptions.skipCache === true || safeOptions.forceLive === true;
     if (!bypassCache) {
@@ -970,7 +975,7 @@ export async function cachedResearchSearch(query, options = {}, search) {
     let work = !bypassCache ? inFlight.get(key) : null;
     if (!work) {
         const scope = researchTimeoutSignal(safeOptions.timeoutMs || RESEARCH_LIMITS.PROVIDER_MS);
-        const kvKey = buildCacheKey('research_search', cleanQuery, { retrievalOnly: Boolean(safeOptions.retrievalOnly) });
+        const kvKey = buildCacheKey('research_search_v2', cleanQuery, { retrievalOnly: Boolean(safeOptions.retrievalOnly) });
         const kvEnabled = !bypassCache && getKvConfig().enabled;
         work = { scope, users: 0, promise: null };
         work.promise = Promise.resolve().then(async () => {
