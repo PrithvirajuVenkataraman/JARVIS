@@ -1327,7 +1327,7 @@ test('new conversations cancel remote research, clear context and start with sma
     const pending = ctx.handleBoundedLiveResearchQuery('Orbital telescope calibration');
     const fresh = ctx.startNewChatSession({ forceNew: true });
     assert.equal(aborted, true);
-    assert.equal(await pending, false, 'The outer UI promise must settle on cancellation');
+    assert.equal(await pending, true, 'The cancelled submission is handled and must not start another route');
     assert.equal(fresh.webSearchMode, 'auto');
     assert.equal(ctx.getWebSearchMode(), 'auto');
     assert.equal(ctx.conversationContext.length, 0);
@@ -1353,7 +1353,7 @@ test('Stop settles the actual UI request even when a provider ignores cancellati
     const { ctx, renders, records } = uiHarness({ stream: ({ onEvent }) => { emit = onEvent; return new Promise(() => {}); } });
     const pending = ctx.handleBoundedLiveResearchQuery('Orbital telescope calibration');
     ctx.stopActiveGeneration();
-    assert.equal(await Promise.race([pending, new Promise((_, reject) => setTimeout(() => reject(new Error('UI promise hung')), 250))]), false);
+    assert.equal(await Promise.race([pending, new Promise((_, reject) => setTimeout(() => reject(new Error('UI promise hung')), 250))]), true);
     emit('token', { token: 'Late unsupported answer' });
     emit('done', { content: 'Late answer', answerStatus: 'complete', verified: true });
     assert.equal(renders.length, 0);
@@ -1367,12 +1367,22 @@ test('switching chats cancels research and rejects all late UI and history updat
     ctx.setWebSearchMode('force');
     const pending = ctx.handleBoundedLiveResearchQuery('Orbital telescope calibration');
     ctx.restoreChatSession('chat_b');
-    assert.equal(await pending, false);
+    assert.equal(await pending, true);
     assert.equal(ctx.getWebSearchMode(), 'off');
     assert.deepEqual(Array.from(ctx.conversationContext, item => item.text), ['Different topic']);
     emit('status', { status: 'synthesizing', message: 'late' });
     emit('sources', { sources: [] });
     emit('done', { content: 'Wrong chat', answerStatus: 'complete', verified: true });
+    assert.equal(renders.length, 0);
+    assert.equal(records.length, 0);
+});
+
+test('stopped regeneration still requires an evidence-validated replacement', async () => {
+    const { ctx, oldRow, renders, records } = uiHarness({ replacement: true, stream: () => new Promise(() => {}) });
+    const pending = ctx.handleBoundedLiveResearchQuery('Orbital telescope calibration');
+    ctx.stopActiveGeneration();
+    assert.equal(await pending, false);
+    assert.equal(oldRow.textContent, 'The previous supported answer');
     assert.equal(renders.length, 0);
     assert.equal(records.length, 0);
 });

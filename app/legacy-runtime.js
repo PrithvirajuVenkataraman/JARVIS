@@ -21292,7 +21292,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
     const renderContext = activeResponseRenderContext;
     const isCurrentResearch = () => window.JarvisLiveResearch?.activeController === controller && activeChatSessionId === researchSessionId;
 
-    window.JarvisInteractionState?.transition?.('SEARCHING', { metadata: { query, turnId: controller.turnId } });
+    const researchState = { metadata: { query, turnId: controller.turnId }, watchdogMs: window.JarvisLiveResearch?.REMOTE_RESEARCH_WATCHDOG_MS };
+    window.JarvisInteractionState?.transition?.('SEARCHING', researchState);
     showThinkingIndicator('SEARCHING');
 
     const assistantMessageId = addChatMessage('', false, null, {
@@ -21405,7 +21406,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 onStateTransition: ({ state, meta }) => {
                     if (!isCurrentResearch() || controller.searchAbortController.signal.aborted) return;
                     if (state === 'SEARCHING') {
-                        window.JarvisInteractionState?.transition?.('SEARCHING', { metadata: { query, turnId: controller.turnId } });
+                        window.JarvisInteractionState?.transition?.('SEARCHING', researchState);
                         showThinkingIndicator('SEARCHING');
                         const row = getRow();
                         if (row) row.style.display = '';
@@ -21473,7 +21474,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     notableWorks = (Array.isArray(notableWorks) && notableWorks.length)
                         ? notableWorks
                         : (bufferedVisuals?.notableWorks || []);
-                    if (!isCurrentResearch() || controller.searchAbortController.signal.aborted) { resolve(false); return; }
+                    if (!isCurrentResearch() || controller.searchAbortController.signal.aborted) { resolve(!replacement?.requiresEvidenceValidation); return; }
                     hideThinkingIndicator();
                     const row = getRow();
                     const hasSources = Array.isArray(sources) && sources.length > 0;
@@ -21549,14 +21550,14 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 }
                 hideThinkingIndicator();
             }
-            // If research concluded (even with partial/fallback synthesis) and was not aborted, it handled the turn
-            resolve(!result?.aborted && isCurrentResearch());
+            // A started submission owns its turn, including cancellation. Regeneration still requires a valid replacement.
+            resolve(!replacement?.requiresEvidenceValidation || (!result?.aborted && isCurrentResearch()));
         }).catch((err) => {
             if (isCurrentResearch()) {
                 hideThinkingIndicator();
                 window.JarvisInteractionState?.transition?.('IDLE');
             }
-            resolve(false);
+            resolve(!replacement?.requiresEvidenceValidation && (!isCurrentResearch() || controller.searchAbortController.signal.aborted));
         });
     });
 }

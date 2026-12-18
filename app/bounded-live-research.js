@@ -15,7 +15,9 @@ import { normalizeUserQuery, hasSearchableContent } from './query-normalizer.js?
 import { BM25Index, computeBM25Scores, tokenizeText } from './bm25.js?v=2.4.1';
 import { textToEmbeddingVector, vectorCosineSimilarity } from './frontend-routing.js?v=2.4.1';
 import { executeRemoteResearch } from './search/research-stream.mjs';
+import { REMOTE_RESEARCH_WATCHDOG_MS } from './search/research-contract.mjs';
 export { streamResearchRequest } from './search/research-stream.mjs';
+export { REMOTE_RESEARCH_WATCHDOG_MS };
 
 
 export function findSourceById(sources, id) {
@@ -1962,6 +1964,7 @@ ${sourcesContext}`;
 // Global namespace registration for browser
 if (typeof window !== 'undefined') {
     window.JarvisLiveResearch = {
+        REMOTE_RESEARCH_WATCHDOG_MS,
         LIVE_RESEARCH_BUDGETS,
         FAST_LIVE_RESEARCH_BUDGETS,
         DEEP_LIVE_RESEARCH_BUDGETS,

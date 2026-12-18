@@ -37,6 +37,55 @@ test('failed evidence retrieval finishes honestly without making a fallback chat
     expect(searches).toBe(1); expect(generations).toBe(0);
 });
 
+test('live research remains active beyond the generic interaction watchdog', async ({ page }) => {
+    let searches = 0;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/search', async route => {
+        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
+        searches++;
+        await gate;
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ content: 'The available sources could not establish the exact date.', sources: [], answerStatus: 'unavailable', verified: false })}\n\n` });
+    });
+    await page.clock.install();
+    try {
+        await page.evaluate(() => window.setWebSearchMode('force'));
+        await page.evaluate(() => { window.__testSubmission = window.sendTextInput({ text: 'On what date did the observatory open?', source: 'text' }); });
+        await expect.poll(() => searches).toBe(1);
+        await page.clock.fastForward(36000);
+        expect(await page.evaluate(() => window.JarvisInteractionState.getSnapshot().state)).toBe('SEARCHING');
+        expect(searches).toBe(1);
+    } finally { release(); }
+    await expect(page.locator('.assistant-message-text').last()).toContainText('could not establish the exact date');
+    expect(searches).toBe(1);
+});
+
+test('stopping a pending live search ends the submission without starting another request', async ({ page }) => {
+    let searches = 0, generations = 0;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/chat-groq', async route => {
+        if (route.request().postDataJSON()?.stream) generations++;
+        return route.fulfill({ json: { success: true, response: 'Unexpected retry' } });
+    });
+    await page.route('**/api/search', async route => {
+        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
+        searches++;
+        await gate;
+        return route.abort().catch(() => {});
+    });
+    try {
+        await page.evaluate(() => window.setWebSearchMode('force'));
+        await page.evaluate(() => { window.__testSubmission = window.sendTextInput({ text: 'On what date did the observatory open?', source: 'text' }); });
+        await expect.poll(() => searches).toBe(1);
+        await page.evaluate(() => window.stopActiveGeneration('manual'));
+        await expect(page.locator('#request-status')).toHaveText('Response stopped.');
+    } finally { release(); }
+    await page.evaluate(() => window.__testSubmission);
+    expect(searches + generations).toBe(1);
+    expect((await page.locator('.assistant-message-text').allTextContents()).join(' ')).not.toContain('Unexpected retry');
+});
+
 test('unverified source links remain available without a second ungrounded answer request', async ({ page }) => {
     let generations = 0;
     page.on('request', request => { if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++; });

@@ -3,6 +3,8 @@
  * Replaces scattered booleans with a single source of truth for the request & voice lifecycle.
  */
 
+import { REMOTE_RESEARCH_WATCHDOG_MS } from './search/research-contract.mjs';
+
 export const InteractionState = Object.freeze({
     OFF: 'OFF',
     IDLE: 'IDLE',
@@ -113,6 +115,8 @@ export function createInteractionStateMachine(options = {}) {
             timeout = customWatchdogMs || SPEAKING_WATCHDOG_MS;
         } else if (currentState === InteractionState.ANALYZING) {
             timeout = analyzingWatchdogMs;
+        } else if (currentState === InteractionState.SEARCHING) {
+            timeout = customWatchdogMs || REMOTE_RESEARCH_WATCHDOG_MS;
         }
 
         watchdogTimer = setTimeout(() => {

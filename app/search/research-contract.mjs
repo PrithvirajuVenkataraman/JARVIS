@@ -19,6 +19,10 @@ export const RESEARCH_LIMITS = Object.freeze({
     MAX_MODEL_CALLS: 4
 });
 
+export const REMOTE_RESEARCH_TIMEOUT_MS = RESEARCH_LIMITS.TOTAL_MS + RESEARCH_LIMITS.CLIENT_GRACE_MS;
+// The request owns its deadline. Give it time to settle before the UI watchdog intervenes.
+export const REMOTE_RESEARCH_WATCHDOG_MS = REMOTE_RESEARCH_TIMEOUT_MS + RESEARCH_LIMITS.CLIENT_GRACE_MS;
+
 export function researchTimeoutSignal(timeoutMs, parentSignal) {
     const controller = new AbortController();
     const abort = () => controller.abort(parentSignal?.reason);

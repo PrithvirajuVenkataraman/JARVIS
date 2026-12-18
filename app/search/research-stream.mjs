@@ -1,7 +1,7 @@
-import { RESEARCH_LIMITS, researchTimeoutSignal } from './research-contract.mjs';
+import { REMOTE_RESEARCH_TIMEOUT_MS, researchTimeoutSignal } from './research-contract.mjs';
 
 export async function streamResearchRequest(endpoint, payload, { signal, onEvent, timeoutMs } = {}) {
-    const scope = researchTimeoutSignal(timeoutMs || RESEARCH_LIMITS.TOTAL_MS + RESEARCH_LIMITS.CLIENT_GRACE_MS, signal);
+    const scope = researchTimeoutSignal(timeoutMs || REMOTE_RESEARCH_TIMEOUT_MS, signal);
     let reader;
     const cancel = () => { reader?.cancel().catch(() => {}); };
     scope.signal.addEventListener('abort', cancel, { once: true });
@@ -110,7 +110,7 @@ export async function executeRemoteResearch(controller, options, helpers) {
             query, userText, context, signal: controller.searchAbortController.signal,
             skipCache: Boolean(options?.skipCache || options?.forceLive),
             forceLive: Boolean(options?.forceLive),
-            timeoutMs: RESEARCH_LIMITS.TOTAL_MS + RESEARCH_LIMITS.CLIENT_GRACE_MS,
+            timeoutMs: REMOTE_RESEARCH_TIMEOUT_MS,
             onEvent: (event, data) => {
                 if (settled || controller.isTerminal) return;
                 if (event === 'status') {
