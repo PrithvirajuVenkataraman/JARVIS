@@ -246,9 +246,9 @@ export function deterministicResearchPlan(query, context = [], officeLocation = 
     // so "Who directed it?" resolves "it" to the movie/work rather than repeating the actor's name.
     const userEntityTermSet = new Set(userEntityList.flatMap(e => researchTerms(e).map(t => t.toLowerCase())));
     const possessiveWorkCandidates = [];
-    const possessiveRe = /[\p{Lu}][\p{L}\p{M}'’\-]+(?:\s+[\p{Lu}][\p{L}\p{M}'’\-]+){0,2}['’]s\s+([\p{Lu}][\p{L}\p{M}0-9'’\-]+(?:\s+[\p{Lu}][\p{L}\p{M}0-9'’\-]+){0,4})/gu;
+    const possessiveRe = /[\p{Lu}][\p{L}\p{M}'’\-]+(?:\s+[\p{Lu}][\p{L}\p{M}'’\-]+){0,2}['’]s\s+(?:["“*`_]+)?([\p{Lu}][\p{L}\p{M}0-9'’\-]+(?:\s+[\p{Lu}][\p{L}\p{M}0-9'’\-]+){0,4})/gu;
     for (const match of lastAssistant.matchAll(possessiveRe)) {
-        const candidate = clean(match[1]).replace(/[.,;:!?]+$/g, '');
+        const candidate = clean(match[1]).replace(/[.,;:!?*`_]+$/g, '');
         if (candidate.length >= 2 && !NON_PERSON_ENTITY_WORDS.test(candidate)) possessiveWorkCandidates.push(candidate);
     }
     const quotedWorkCandidates = [];
@@ -462,7 +462,7 @@ export function formatVerifiedFactsMarkdown(validation = {}) {
 }
 
 export function detectExplicitBrevityRequest(query = '') {
-    return /\b(?:briefly|in\s+brief|short\s+(?:answer|summary|version|reply)|concise(?:ly)?|tl;?\s*dr|one[\s-]sentence|one[\s-]liner|in\s+(?:one|two|three|\d+)\s+(?:words?|sentences?|lines?|paragraphs?)|just\s+the\s+(?:answer|headline|gist|summary)|quick\s+summary|keep\s+it\s+short)\b/i.test(String(query || ''));
+    return /\b(?:br[ei]{1,2}fly|in\s+brief|short\s+(?:ans(?:wer)?|summary|version|reply|note)|concise(?:ly)?|tl;?\s*dr|one[\s-]sentence|one[\s-]liner|in\s+(?:one|two|three|\d+)\s+(?:words?|sentences?|lines?|paragraphs?)|just\s+the\s+(?:answer|headline|gist|summary)|quick\s+summary|keep\s+it\s+short)\b/i.test(String(query || ''));
 }
 
 export async function composeFluentGroundedResponse(question, validation, _sources = [], options = {}) {

@@ -97,15 +97,21 @@ function levenshtein(a, b) {
     if (a === b) return 0;
     if (!a.length) return b.length;
     if (!b.length) return a.length;
+    const prev2 = new Array(b.length + 1).fill(0);
     const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    const curr = new Array(b.length + 1).fill(0);
     for (let i = 1; i <= a.length; i++) {
-        let diag = prev[0];
-        prev[0] = i;
+        curr[0] = i;
         for (let j = 1; j <= b.length; j++) {
-            const tmp = prev[j];
-            prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
-            diag = tmp;
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            let best = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+            // Adjacent transposition (Damerau-Levenshtein): "recnetly" <-> "recently" is distance 1.
+            if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+                best = Math.min(best, prev2[j - 2] + 1);
+            }
+            curr[j] = best;
         }
+        for (let j = 0; j <= b.length; j++) { prev2[j] = prev[j]; prev[j] = curr[j]; }
     }
     return prev[b.length];
 }
@@ -128,7 +134,26 @@ function resolveMonthToken(token = '') {
     return bestIdx > 0 ? bestIdx : null;
 }
 
-const RELATIVE_LIVE_RE = /\b(?:today|tday|toady|tonight|tonite|tomorrow|tomorow|tmrw|yesterday|yestrday|ystrdy|right\s+now|currently|curently|currntly|presently|as\s+of\s+now|so\s+far|this\s+(?:week|wk|month|mnth|quarter|year|yr)|last\s+(?:week|wk|month|mnth|quarter|night)|(?:past|last)\s+\d+\s+(?:days?|weeks?|months?|years?)|latest|latst|latets|newest|most\s+recent|recent|recnt|recently|upcoming|upcomming|breaking|live\s+score|live\s+update|ongoing|these\s+days|nowadays|at\s+present)\b/i;
+const RELATIVE_LIVE_RE = /\b(?:today|tonight|tomorrow|tmrw|yesterday|right\s+now|currently|presently|as\s+of\s+now|so\s+far|(?:this|next)\s+(?:week|wk|month|mnth|quarter|qrtr|year|yr)|last\s+(?:week|wk|month|mnth|quarter|qrtr|night)|(?:past|last)\s+\d+\s+(?:days?|weeks?|months?|years?)|latest|newest|most\s+recent|recent|recently|upcoming|breaking|live\s+score|live\s+update|ongoing|these\s+days|nowadays|at\s+present)\b/i;
+const FUZZY_RELATIVE_TARGETS = Object.freeze(['today', 'tonight', 'tomorrow', 'yesterday', 'currently', 'recently', 'latest', 'upcoming', 'presently']);
+const FUZZY_RELATIVE_SAFE_SKIP = new Set(['later', 'least', 'latter', 'water', 'lates', 'tones', 'today', 'recite', 'center', 'parent', 'resent', 'recent', 'newest', 'latest', 'current', 'currents', 'currency', 'currencies', 'concurrent', 'present', 'presents', 'presence', 'decent', 'accent', 'ascent', 'percent', 'descent', 'consent']);
+
+function matchFuzzyRelativeLiveToken(text = '') {
+    const words = String(text || '').toLowerCase().match(/[a-z]{5,12}/g) || [];
+    for (const word of words) {
+        if (FUZZY_RELATIVE_SAFE_SKIP.has(word)) continue;
+        // Collapse 3+ repeated letters (e.g., "currrently" -> "currently", "todaay" kept via Levenshtein)
+        const collapsed = word.replace(/([a-z])\1{2,}/g, '$1$1');
+        for (const target of FUZZY_RELATIVE_TARGETS) {
+            if (collapsed === target) return word;
+            if (Math.abs(word.length - target.length) > 1 && Math.abs(collapsed.length - target.length) > 1) continue;
+            // Require distance === 1 (tight enough to reject "currency"/"current" vs "currently" while catching real typos)
+            const d = Math.min(levenshtein(word, target), levenshtein(collapsed, target));
+            if (d === 1 && !word.endsWith('ly') === !target.endsWith('ly')) return word;
+        }
+    }
+    return '';
+}
 const PAST_AGO_RE = /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|fifty|hundred)\s+(day|days|week|weeks|month|months|year|years|decade|decades|centur(?:y|ies))\s+ago\b/i;
 const RELATIVE_OFFSET_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twenty: 20, thirty: 30, fifty: 50, hundred: 100 };
 
@@ -180,12 +205,18 @@ export function extractQueryTimeframe(query = '', options = {}) {
     }
 
     // 3. Written month + year (both orders, exact + fuzzy typo matching)
-    const dmyRe = new RegExp(`\\b(?:(\\d{1,2})(?:st|nd|rd|th)?\\s+)?(${MONTH_NAME_RE}|[a-z]{4,10})\\.?\\s+(?:(\\d{1,2})(?:st|nd|rd|th)?,?\\s+)?(1[89]\\d{2}|20\\d{2})\\b`, 'gi');
+    const dmyRe = new RegExp(`\\b(?:(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?)?(${MONTH_NAME_RE}|[a-z]{4,10})\\.?,?\\s+(?:(\\d{1,2})(?:st|nd|rd|th)?,?\\s+)?(1[89]\\d{2}|20\\d{2})\\b`, 'gi');
     for (const m of sanitized.matchAll(dmyRe)) {
         const monthNum = resolveMonthToken(m[2]);
         if (!monthNum) continue;
         const hasDay = Boolean(m[1] || m[3]);
         addDate(toYm(Number(m[4]), monthNum), m[0].trim(), hasDay ? 'day' : 'month');
+    }
+    const ymdWrittenRe = new RegExp(`\\b(1[89]\\d{2}|20\\d{2})[-,\\s]+(${MONTH_NAME_RE}|[a-z]{4,10})\\.?\\s*(?:(\\d{1,2})(?:st|nd|rd|th)?)?\\b`, 'gi');
+    for (const m of sanitized.matchAll(ymdWrittenRe)) {
+        const monthNum = resolveMonthToken(m[2]);
+        if (!monthNum) continue;
+        addDate(toYm(Number(m[1]), monthNum), m[0].trim(), m[3] ? 'day' : 'month');
     }
 
     // 4. Quarters & halves: Q1 2026, Q4'25, H2 2026
@@ -221,12 +252,27 @@ export function extractQueryTimeframe(query = '', options = {}) {
         }
     }
 
-    // 7. Standalone 4-digit years (skip currency/unit/pixel/code-like contexts)
-    for (const m of sanitized.matchAll(/(?<![$€£₹¥\w.])(1[89]\d{2}|20\d{2})(?![\w.%]|\s*(?:px|em|rem|ms|sec|min|kg|km|gb|mb|kb|tb|hz|mhz|ghz|mah|w|v|mAh|dollars?|usd|inr|rs|eur|gbp)\b)/gi)) {
+    // 7. Standalone 4-digit years (skip currency/unit/pixel/code-like/BC/BCE/port/RFC/ISO contexts; browser-safe without variable lookbehind)
+    const NON_YEAR_PREFIX_RE = /(?:^|[\s(])(?:http|https|rfc|iso|ieee|iec|port|room|suite|apt|unit|ext|pin|zip|error|code|status|errno|issue|pr|bug|ticket|build|rev|ver|version|model|no\.?|num\.?|id)\s*[:#-]?\s*$/i;
+    for (const m of sanitized.matchAll(/(?<![$€£₹¥:\w.])(1[89]\d{2}|20\d{2})(?![\w.%]|\s*(?:bc|bce|px|em|rem|ms|sec|min|kg|km|gb|mb|kb|tb|hz|mhz|ghz|mah|w|v|mAh|dollars?|usd|inr|rs|eur|gbp)\b)/gi)) {
         const y = Number(m[1]);
         if (y < 1800 || y > currentYear + 5) continue;
         if (seenYearsWithMonth.has(y)) continue;
+        const prefix = sanitized.slice(Math.max(0, m.index - 16), m.index);
+        if (NON_YEAR_PREFIX_RE.test(prefix)) continue;
         addDate(toYm(y, 12), m[0], 'year');
+    }
+
+    // 7b. Decades (e.g., "1990s" -> 1999, "2020s" -> 2029) & spoken word years ("twenty twenty six" from VTT)
+    for (const m of sanitized.matchAll(/\b(1[89]\d|20\d)0s\b/gi)) {
+        const endYear = Number(m[1]) * 10 + 9;
+        addDate(toYm(endYear, 12), m[0], 'year');
+    }
+    const SPOKEN_ONES = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
+    const SPOKEN_TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50 };
+    for (const m of sanitized.matchAll(/\btwenty[\s-]+(twenty|thirty|forty|fifty)(?:[\s-]+(one|two|three|four|five|six|seven|eight|nine))?\b|\btwenty[\s-]+(ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b/gi)) {
+        const y = m[3] ? (2000 + SPOKEN_ONES[m[3].toLowerCase()]) : (2000 + SPOKEN_TENS[m[1].toLowerCase()] + (m[2] ? SPOKEN_ONES[m[2].toLowerCase()] : 0));
+        if (y >= 2010 && y <= currentYear + 5) addDate(toYm(y, 12), m[0], 'year');
     }
 
     // 8. Relative "N units ago"
@@ -244,11 +290,18 @@ export function extractQueryTimeframe(query = '', options = {}) {
         addDate(shiftMonths(now, deltaMonths), agoMatch[0], /year|decade|centur/.test(unit) ? 'year' : 'month');
     }
 
-    // 9. Relative current/recent/upcoming terms (with typo support)
+    // 9. Relative current/recent/upcoming terms (exact + universal Levenshtein typo tolerance)
     const relMatch = sanitized.match(RELATIVE_LIVE_RE);
-    const hasRelativeLive = Boolean(relMatch);
-    if (hasRelativeLive && relMatch) {
+    const fuzzyRelToken = !relMatch ? matchFuzzyRelativeLiveToken(sanitized) : '';
+    const hasOpenEndedSince = /\bsince\s+(?:(?:early|mid|late|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+)?(1[89]\d{2}|20\d{2})\b/i.test(sanitized)
+        && !/\b(?:to|until|till|through)\s+(?:[a-z]+\s+)?(1[89]\d{2}|20\d{2})\b/i.test(sanitized);
+    const hasRelativeLive = Boolean(relMatch) || Boolean(fuzzyRelToken) || hasOpenEndedSince;
+    if (relMatch) {
         matchedExpressions.push(relMatch[0]);
+    } else if (fuzzyRelToken) {
+        matchedExpressions.push(fuzzyRelToken);
+    } else if (hasOpenEndedSince) {
+        matchedExpressions.push('since_present');
     }
     const isLastYear = /\blast\s+year\b/i.test(sanitized);
     if (isLastYear) {

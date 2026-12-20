@@ -334,7 +334,10 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const effectiveCutoff = isValidYearMonth(options.modelKnowledgeCutoff)
         ? options.modelKnowledgeCutoff.trim()
         : getModelKnowledgeCutoff(options.activeModel || options.selectedModel || '');
-    const cutoffCheck = evaluateKnowledgeCutoff(standaloneQuery || message, effectiveCutoff, { now: options.now });
+    const msgCutoffCheck = evaluateKnowledgeCutoff(message, effectiveCutoff, { now: options.now });
+    const cutoffCheck = (msgCutoffCheck.detectedYearMonth || hasHistoricalOfficeholderScope(message))
+        ? msgCutoffCheck
+        : evaluateKnowledgeCutoff(standaloneQuery || message, effectiveCutoff, { now: options.now });
     const isTransformOrCreative = ['creative'].includes(answerScope) && !cutoffCheck.postCutoff
         || /\b(?:write\s+(?:a\s+)?(?:poem|story|joke|essay|email|function|script|code)|translate\s+this|summarize\s+this|rephrase\s+this)\b/i.test(message);
     const forcePostCutoffWeb = cutoffCheck.postCutoff && !isWebOff && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy) && !isTransformOrCreative && answerScope !== 'creative';
@@ -437,7 +440,13 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
     let retrievalRequired = false;
     let documentScope = 'none';
     let visionLane = 'none';
+    let needsWebReason = 'static_knowledge';
+    let postCutoffTriggered = false;
     const searchQueries = [];
+    const effectiveCutoff = isValidYearMonth(options.modelKnowledgeCutoff)
+        ? options.modelKnowledgeCutoff.trim()
+        : getModelKnowledgeCutoff(options.activeModel || options.selectedModel || '');
+    const cutoffCheck = (!isWebOff && raw) ? evaluateKnowledgeCutoff(raw, effectiveCutoff, { now: options.now }) : { postCutoff: false };
 
     if (hasImages) {
         strategy = 'vision_qa';
@@ -447,9 +456,11 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         strategy = 'document_rag';
         documentScope = 'pinpoint';
         requiredTools.push('document_qa');
-    } else if (isWebForced && !isWebOff) {
+    } else if ((isWebForced || cutoffCheck.postCutoff) && !isWebOff) {
         strategy = 'live_web';
         retrievalRequired = true;
+        postCutoffTriggered = Boolean(cutoffCheck.postCutoff);
+        needsWebReason = postCutoffTriggered ? 'post_cutoff' : 'mutable_fact';
         requiredTools.push('web_search');
         if (raw) searchQueries.push(raw);
     }
@@ -463,7 +474,10 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         entities: [],
         requiredTools,
         retrievalRequired,
-        freshness: isWebForced ? 'recent' : 'none',
+        modelKnowledgeCutoff: effectiveCutoff,
+        postCutoffTriggered,
+        needsWebReason,
+        freshness: (isWebForced || postCutoffTriggered) ? 'recent' : 'none',
         temporalWindow: 'none',
         verticalHint: 'general',
         slots: { location: '', assetOrTicker: '', league: '', make: '', model: '' },

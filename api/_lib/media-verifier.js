@@ -263,6 +263,7 @@ export function extractWikimediaFileInfo(imageUrl = '') {
     if (!imageUrl || typeof imageUrl !== 'string') return null;
     try {
         const u = new URL(imageUrl);
+        if (u.protocol !== 'https:') return null;
         if (!/^(?:upload\.wikimedia\.org|commons\.wikimedia\.org)$/i.test(u.hostname)) return null;
         const parts = u.pathname.split('/').filter(Boolean);
         // e.g. /wikipedia/commons/thumb/a/ab/File_Name.jpg/320px-File_Name.jpg
@@ -389,8 +390,8 @@ export function verifyCommonsMetadataAlignment({ metadata, expectedType = '', ta
     if (wantsRealPhoto && (metadata.isMap || metadata.isFlagOrEmblem)) {
         return { aligned: false, confidence: 'high', sparse, reason: `map_or_flag_on_${requested}` };
     }
-    if (['person', 'actor', 'director', 'musician', 'author', 'scientist', 'political_figure'].includes(requested) && metadata.isLogo) {
-        return { aligned: false, confidence: 'high', sparse, reason: 'logo_on_person' };
+    if (['person', 'actor', 'director', 'musician', 'author', 'scientist', 'political_figure', 'event', 'incident'].includes(requested) && metadata.isLogo) {
+        return { aligned: false, confidence: 'high', sparse, reason: `logo_on_${requested}` };
     }
 
     return { aligned: true, confidence: sparse ? 'low' : 'high', sparse, reason: sparse ? 'commons_metadata_sparse' : 'commons_metadata_ok' };

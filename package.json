@@ -9,7 +9,7 @@
     "test:benchmark": "node tests/search-accuracy-benchmark.test.mjs",
     "test:inline": "node tests/check-inline-script.mjs",
     "test:deterministic": "node tests/deterministic-checks.mjs",
-    "test:context": "node --test tests/context-and-routing.test.mjs tests/llm-router.test.mjs tests/cutoff-and-media-verification.test.mjs",
+    "test:context": "node --test tests/context-and-routing.test.mjs tests/llm-router.test.mjs tests/cutoff-and-media-verification.test.mjs tests/edge-case-hardening.test.mjs",
     "eval:semantic": "node tests/live-semantic-eval.mjs",
     "eval:accuracy": "node tests/normal-accuracy-eval.mjs",
     "eval:integrations": "node tests/integration-selection-eval.mjs",
