@@ -10,6 +10,7 @@ import { hasPresupposedPastParticipant } from './llm-router.js';
 import { classifySearchIntent } from './query-rewriter.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants, repairQueryFromEvidence } from './query-spelling.js';
 import { resolveEntityVisuals } from './visual-answer-engine.js';
+import { verifyWikidataTypeAlignment } from './media-verifier.js';
 import { UNIFIED_SAFETY_POLICY_DIRECTIVE, inspectOutputSafety, isBlockedSafetyDomain, sanitizeRetrievedSnippetSafety } from './safety-guard.js';
 import { normalizeUserLocation, applyLocationToSearchQuery } from './user-location.js';
 import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrationGeography } from './integration-selector.js';
@@ -1041,8 +1042,12 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (isMedical && content && !content.includes("Please consult a doctor")) {
             content = `${content.trim()}\n\n${MEDICAL_DISCLAIMER}`;
         }
-        if (completedVisuals && plan.entities?.[0]?.type === 'event' && ['movie', 'tv_series', 'album', 'book'].includes(completedVisuals?.entity?.type)) {
-            completedVisuals = null;
+        if (completedVisuals?.entity && plan.entities?.[0]?.type) {
+            const expectedCanonical = plan.entities[0].type;
+            const wdTypes = completedVisuals.entity.mediaVerification?.wikidataTypes;
+            const actualTypes = (Array.isArray(wdTypes) && wdTypes.length) ? wdTypes : [completedVisuals.entity.type];
+            const aligned = verifyWikidataTypeAlignment({ expectedType: expectedCanonical, actualTypes });
+            if (!aligned.aligned) completedVisuals = null;
         }
         const visualData = completedVisuals;
         enrichment.abort();

@@ -4,6 +4,7 @@ import { fetchRouterWithLifecycle as defaultFetch, fetchWithLifecycle } from './
 import { normalizeGeminiGenerationConfig } from './model-failure.js';
 import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { hasHistoricalOfficeholderScope, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
+import { getModelKnowledgeCutoff, evaluateKnowledgeCutoff, isValidYearMonth } from '../../app/model-capabilities.js';
 
 export const REGISTERED_TOOLS = Object.freeze([
     'web_search',
@@ -206,6 +207,7 @@ function buildRouteCacheKey(message, contextInfo, options = {}) {
         scope: scope || 'anonymous_stateless',
         q: cleanText(message, 1200),
         webMode: String(options.webMode || 'auto'),
+        modelKnowledgeCutoff: String(options.modelKnowledgeCutoff || ''),
         turns: contextInfo.turns.map(t => `${t.role}:${t.text.slice(0, 160)}`),
         attachments: contextInfo.attachmentMeta,
         imageCount: contextInfo.imageCount,
@@ -329,6 +331,14 @@ export function validateRoutingDecision(raw, message, options = {}) {
         }
     }
 
+    const effectiveCutoff = isValidYearMonth(options.modelKnowledgeCutoff)
+        ? options.modelKnowledgeCutoff.trim()
+        : getModelKnowledgeCutoff(options.activeModel || options.selectedModel || '');
+    const cutoffCheck = evaluateKnowledgeCutoff(standaloneQuery || message, effectiveCutoff, { now: options.now });
+    const isTransformOrCreative = ['creative'].includes(answerScope) && !cutoffCheck.postCutoff
+        || /\b(?:write\s+(?:a\s+)?(?:poem|story|joke|essay|email|function|script|code)|translate\s+this|summarize\s+this|rephrase\s+this)\b/i.test(message);
+    const forcePostCutoffWeb = cutoffCheck.postCutoff && !isWebOff && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy) && !isTransformOrCreative && answerScope !== 'creative';
+
     if (isWebOff) {
         retrievalRequired = false;
         // Keep Normal LLM access separate from live search: only keep strict evidence
@@ -340,7 +350,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
         if (['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
             finalStrategy = 'direct_chat';
         }
-    } else if ((isWebForced || historicalAttribution || (freshness === 'current' && !hasHistoricalOfficeholderScope(message)
+    } else if ((isWebForced || historicalAttribution || forcePostCutoffWeb || (freshness === 'current' && !hasHistoricalOfficeholderScope(message)
         && parseCurrentOfficeholderQuery(standaloneQuery)?.jurisdiction)) && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)) {
         retrievalRequired = true;
         if (finalStrategy === 'direct_chat' || finalStrategy === 'fast_simple' || finalStrategy === 'clarify') {
@@ -367,6 +377,13 @@ export function validateRoutingDecision(raw, message, options = {}) {
         ? { action: action === 'select' && !choice ? 'refine' : action, candidateId: action === 'select' ? choice?.id : undefined }
         : null;
 
+    const topicShift = ['same', 'subtopic', 'new'].includes(raw.topicShift) ? raw.topicShift : (Array.isArray(options.context) && options.context.length ? 'same' : 'new');
+    const needsWebReason = forcePostCutoffWeb
+        ? 'post_cutoff'
+        : (['post_cutoff', 'mutable_fact', 'verification', 'static_knowledge', 'transform'].includes(raw.needsWebReason)
+            ? raw.needsWebReason
+            : (retrievalRequired ? (historicalAttribution ? 'verification' : 'mutable_fact') : 'static_knowledge'));
+
     return {
         valid: true,
         reason: '',
@@ -383,6 +400,10 @@ export function validateRoutingDecision(raw, message, options = {}) {
             historicalAttribution,
             freshness,
             temporalWindow,
+            modelKnowledgeCutoff: effectiveCutoff,
+            postCutoffTriggered: Boolean(forcePostCutoffWeb),
+            topicShift,
+            needsWebReason,
             verticalHint,
             slots,
             documentScope: hasAttachments && documentScope === 'none' ? 'pinpoint' : documentScope,
@@ -466,6 +487,7 @@ function buildRouterSystemPrompt() {
         '- Multi-intent, multi-question & multi-tool: if the user asks 2 or 3 distinct questions or combines live data + reasoning/writing/coding, choose strategy "live_web" or "hybrid_live_llm", set retrievalRequired true, list all intents/entities, and emit focused searchQueries covering EVERY question (up to 4 queries).',
         '- Person queries: distinguish broad biography/overview queries from narrow factual questions about a person. Use answerScope="person_bio" and emit biography/personal-life/vital-status/controversy queries ONLY when the user asks broadly about the person (e.g., "Who is [Person]?", "Tell me about [Person]", bare person name, or explicit requests for personal life/news/controversies). When the user asks a specific narrow factual question mentioning a person (e.g., "What is the most recent movie released starring [Person]?", "When is [Person]\'s next concert?", "What is [Person]\'s role at X?", "When was [Person] born?", "Who directed [Person]\'s latest film?"), set answerScope="narrow_fact", keep the person in entities with type="person" and qualifying context in roleOrContext, and emit 2-4 focused searchQueries targeting the EXACT question directly (do NOT emit biography/personal-life/controversy queries). For ambiguous or mononymous names, disambiguate using the query\'s industry, region, language, or context in standaloneQuery, entities[].roleOrContext, and searchQueries.',
         '- Universal entity & subject lifecycle (applicable to companies, organizations, products, models, events, policies, places, and any other subject): whenever a query asks about ANY named company, organization, product, software/AI model, event, place, law, or topic — unless purely an immutable historical lookup — extract the primary subject entity FIRST in entities (name + accurate type) and emit searchQueries covering BOTH the user\'s direct question AND its current real-world status & milestones (for a company/organization: what it builds, whether private or publicly traded, whether it recently went public/IPO and when/for how much/valuation, OR whether it raised funding, total funds raised, funding rounds, investors, valuation, or was acquired/closed, plus recent major news/controversies; for products/models/events/topics: current availability/release/version/active-or-discontinued state, major recent figures, and ongoing developments). Never treat a country/location modifier ("in X", "at Y") as the sole primary subject when the user asks about a law, policy, concept, product, or event occurring there.',
+        '- Model knowledge cutoff & follow-up routing: ALWAYS compare the query\'s explicit/implied timeframe and entity recency against modelKnowledgeCutoff (YYYY-MM) and currentUtcDate in the user JSON. If the question touches ANY date/event/release/figure at or after modelKnowledgeCutoff, any mutable fact that could have changed since modelKnowledgeCutoff, or a newly introduced topic whose recency is uncertain, set retrievalRequired=true, strategy="live_web" (or "hybrid_live_llm" when also writing/coding/analyzing), and needsWebReason="post_cutoff" or "mutable_fact". For follow-up turns, set topicShift="same"|"subtopic"|"new" and independently decide whether THAT turn needs web search (e.g. "explain that simply" or "write it in Python" stays direct_chat with needsWebReason="static_knowledge" or "transform", whereas "what happened next?" or switching to a recent entity sets retrievalRequired=true). Handle vague 2-3 word queries and spelling errors charitably by inferring intent and producing clean searchQueries.',
         '- Set retrievalRequired=true and strategy="live_web" whenever correctness depends on current/recent/changing facts, latest news, prices, weather, office holders, schedules, obscure current entities, or explicit web/source checks.',
         '- Never rely on narrow keyword matching: interpret shorthand, blunt words, typos, non-English/code-switched queries, incidents, companies, people, math, coding, documents, and images semantically.',
         '- Allocate responseRequirements from the actual task and requested detail: targetOutputTokens is the visible answer size (usually 128-512 for simple conversation, 1024-3072 for standard explanations, 4096-16384 for complex proofs, scientific derivations or complete programs). Set minOutputTokens to the minimum useful visible answer and reasoningEffort to none|low|medium|high. Complexity must reflect reasoning needs, including visual mathematics and long-context tasks. Do not allocate the model maximum by default.',
@@ -478,7 +500,7 @@ function buildRouterSystemPrompt() {
         '- When documents/attachments are present, set documentScope ("exhaustive" for summaries/comparisons/full reviews across files, "pinpoint" for targeted lookup).',
         '- Specialized free MCP tools: pick "datetime_context" (and put city/country in slots.location and entities with type="place") when asked the current time, date, or timezone anywhere; pick "context7_docs" for programming library/SDK documentation and versioned code examples; pick "deepwiki_ask" for GitHub repository architecture/codebase Q&A (owner/repo); pick "dictionary_lookup" for definitions/etymology; pick "currency_fx" for currency conversion/exchange rates; pick "package_registry_lookup" for npm/PyPI package versions/metadata; pick "science_literature_lookup" for academic DOIs, PubMed biomedical papers, CrossRef citations, or scientific summaries.',
         'JSON schema (optional fields: historicalAttribution: true, clarificationOptions: [{"label":""}], interpretation: {"action":"corrected|assumption|select|reject|refine|answer|topic_change","candidateId":""}):',
-        '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":""}'
+        '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":""}'
     ].join('\n');
 }
 
@@ -579,7 +601,11 @@ export async function routeWithLlm(message, options = {}) {
 
     const contextInfo = extractContextSummary(options.context, options.attachments, options.images);
     const pending = normalizeClarification(options.pendingClarification);
-    const cacheKey = options.bypassCache || pending ? '' : buildRouteCacheKey(raw, contextInfo, options);
+    const activeModel = String(options.activeModel || options.selectedModel || '').trim();
+    const modelKnowledgeCutoff = isValidYearMonth(options.modelKnowledgeCutoff)
+        ? options.modelKnowledgeCutoff.trim()
+        : getModelKnowledgeCutoff(activeModel);
+    const cacheKey = options.bypassCache || pending ? '' : buildRouteCacheKey(raw, contextInfo, { ...options, modelKnowledgeCutoff });
     const cached = getCachedRoute(cacheKey);
     if (cached) {
         return {
@@ -607,6 +633,8 @@ export async function routeWithLlm(message, options = {}) {
     const system = buildRouterSystemPrompt();
     const prompt = JSON.stringify({
         currentUtcDate: todayIso,
+        activeModel: activeModel || undefined,
+        modelKnowledgeCutoff,
         query: raw.slice(0, 2000),
         webMode: String(options.webMode || 'auto'),
         history: contextInfo.turns,
@@ -630,6 +658,8 @@ export async function routeWithLlm(message, options = {}) {
             const parsed = await invokeRouterProvider(provider, system, prompt, timeoutMs, options);
             const checked = validateRoutingDecision(parsed, raw, {
                 ...options,
+                activeModel,
+                modelKnowledgeCutoff,
                 hasAttachments: contextInfo.attachmentMeta.length > 0
             });
             if (checked.valid && checked.decision) {

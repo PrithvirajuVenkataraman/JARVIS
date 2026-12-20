@@ -4,8 +4,8 @@ import { configuredQuotaStore, clearMemoryQuotas } from './quota-store.js';
 
 const PROFILES = Object.freeze({
     instant: { targetOutputTokens: 384, minOutputTokens: 64, reasoningEffort: 'none', reasoningFraction: 0 },
-    standard: { targetOutputTokens: 16384, minOutputTokens: 512, reasoningEffort: 'low', reasoningFraction: 0.12 },
-    deep: { targetOutputTokens: 32768, minOutputTokens: 2048, reasoningEffort: 'high', reasoningFraction: 0.35 }
+    standard: { targetOutputTokens: 16384, minOutputTokens: 256, reasoningEffort: 'low', reasoningFraction: 0.12 },
+    deep: { targetOutputTokens: 32768, minOutputTokens: 1024, reasoningEffort: 'high', reasoningFraction: 0.12 }
 });
 const LIMITS = ['tpm', 'tpd', 'rpm', 'rpd'];
 const reservationCharge = (dimension, item) => dimension === 'tpm' ? item.minuteTokens : dimension === 'tpd' ? item.dayTokens : 1;

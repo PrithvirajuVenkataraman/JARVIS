@@ -1,5 +1,5 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
-import { GEMMA_CHAT_MODELS, isGoogleChatModel } from '../app/model-capabilities.js';
+import { GEMMA_CHAT_MODELS, getModelKnowledgeCutoff, isGoogleChatModel } from '../app/model-capabilities.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, parseCurrentOfficeholderQuery, resolveConverseWebMode } from '../app/frontend-routing.js';
 import { resolveCareerFollowup } from './_lib/research-engine.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
@@ -1172,6 +1172,8 @@ async function handler(req, res) {
                     isInternalSummary,
                     intent,
                     preferGemini: isGoogleChatModel(preferences?.selectedModel),
+                    activeModel: preferences?.selectedModel || '',
+                    modelKnowledgeCutoff: getModelKnowledgeCutoff(preferences?.selectedModel || ''),
                     customGroqKey,
                     customGeminiKey,
                     signal: currentRequestSignal(),

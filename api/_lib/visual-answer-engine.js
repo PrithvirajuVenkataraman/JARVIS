@@ -1,4 +1,5 @@
 import { fetchWithLifecycle as fetch } from './request-lifecycle.js';
+import { verifyEntityMedia, verifyWikidataTypeAlignment } from './media-verifier.js';
 /**
  * @file api/_lib/visual-answer-engine.js
  * @description Universal Entity Recognition, Media Retrieval, and Notable Works Discovery Engine.
@@ -741,6 +742,40 @@ export async function resolveEntityVisuals(query = '', options = {}) {
             } : null,
             pageUrl: summary.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${encodeURIComponent(summary.title.replace(/\s+/g, '_'))}`
         };
+
+        // Tiered universal media verification: Wikidata P31 ontology + Wikimedia Commons extmetadata + optional cached VLM gate.
+        // Skip when options.personPhoto is true because resolvePersonPhoto runs its own dedicated P31=Q5 + Commons pipeline.
+        if (options.verifyMedia !== false && !options.personPhoto) {
+            const mediaCheck = await verifyEntityMedia({
+                entity,
+                query,
+                expectedType: options.expectedType || (isEventLikeQuery ? 'event' : ''),
+                targetDomain: targetDomain || '',
+                allowCreative: Boolean(isExplicitCreativeQuery || ['movie', 'tv_series', 'album', 'book', 'video_game'].includes(targetDomain || options.expectedType)),
+                signal: controller.signal,
+                timeoutMs: 2200
+            }).catch(() => ({ entityAllowed: true, imageAllowed: true, reason: 'verify_skipped', checks: {} }));
+            if (!mediaCheck.entityAllowed) {
+                entityVisualCache.set(cacheKey, { data: null, timestamp: Date.now() });
+                return null;
+            }
+            if (!mediaCheck.imageAllowed) {
+                entity.image = null;
+            }
+            if (Array.isArray(mediaCheck.checks?.wikidataTypes) && mediaCheck.checks.wikidataTypes.length) {
+                const wdAligned = verifyWikidataTypeAlignment({ expectedType: options.expectedType || entity.type, actualTypes: mediaCheck.checks.wikidataTypes });
+                if (wdAligned.actualType && entity.type === 'entity') {
+                    entity.type = wdAligned.actualType;
+                }
+            }
+            entity.mediaVerification = {
+                verified: mediaCheck.reason === 'verified',
+                reason: mediaCheck.reason,
+                wikidataTypes: mediaCheck.checks?.wikidataTypes || [],
+                commonsChecked: Boolean(mediaCheck.checks?.commons),
+                vlmChecked: Boolean(mediaCheck.checks?.vlm?.checked)
+            };
+        }
 
         // Step 3: Concurrently discover notable works if applicable
         let notableWorks = [];

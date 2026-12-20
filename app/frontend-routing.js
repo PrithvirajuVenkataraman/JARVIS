@@ -5,6 +5,7 @@
  * universal entity grammar, and zero static exemplar question tables.
  */
 import { personPhotoSubject } from './person-photo-query.js';
+import { evaluateKnowledgeCutoff, getModelKnowledgeCutoff } from './model-capabilities.js';
 
 // Language-agnostic IR stop-words set (kept as empty Set for API backwards compatibility)
 export const DEFAULT_SYNTAX_STOP_WORDS = new Set();
@@ -993,7 +994,12 @@ export function classifyLiveVsNormal(text, context = {}) {
         };
     }
 
-    if (isCasualConversationQuery(raw) || isPersonalConversationalStatement(raw) || isTransformFastQuery(raw) || isStudyCommand(raw) || isJokeFastQuery(raw)) {
+    // Model knowledge cutoff check (handles ISO, written/typo months, quarters, FY, relative dates, and ignores "26/11")
+    const effectiveCutoff = context.modelKnowledgeCutoff || getModelKnowledgeCutoff(context.activeModel || context.selectedModel || '');
+    const cutoffEval = evaluateKnowledgeCutoff(raw, effectiveCutoff, { now: context.now });
+    const hasPostCutoffSignal = Boolean(cutoffEval.postCutoff);
+
+    if (isCasualConversationQuery(raw) || isPersonalConversationalStatement(raw) || isStudyCommand(raw) || isJokeFastQuery(raw) || (isTransformFastQuery(raw) && !(cutoffEval.postCutoff && cutoffEval.ambiguity !== 'relative'))) {
         return {
             route: 'normal_llm',
             confidence: 0,
@@ -1085,6 +1091,10 @@ export function classifyLiveVsNormal(text, context = {}) {
     if (isCurrentLeadership) { score += 0.65; matchedReasons.push('mutable_leadership'); }
     if (isLocalLiveQuery) { score += 0.60; matchedReasons.push('local_live_query'); }
     if (hasContemporaryYear) { score += 0.35; matchedReasons.push('contemporary_year'); }
+    if (hasPostCutoffSignal) {
+        score = Math.max(score, 0.72);
+        matchedReasons.push(`post_cutoff:${cutoffEval.reason}`);
+    }
     if (hasUnneutralizedFreshness) { score += 0.25; matchedReasons.push('freshness_cue'); }
 
     if (isSpecificDate) {
@@ -1139,19 +1149,20 @@ export function classifyLiveVsNormal(text, context = {}) {
     }
 
     const isMathOrAlgorithm = /\b(?:calculate|derivative|integral|eigenvalue|theorem|proof|quicksort|mergesort|binary\s+search|time\s+complexity|big\s+o|recursion|dynamic\s+programming|fibonacci|data\s+structure|binary\s+tree|graph\s+traversal|euclidean|matrix\s+multiplication)\b/i.test(raw);
-    if (isMathOrAlgorithm) {
+    if (isMathOrAlgorithm && !hasPostCutoffSignal) {
         score -= 0.40;
     }
 
     const isCodingQuery = /\b(?:write\s+(?:a\s+)?(?:function|script|code|class|program|regex)|how\s+to\s+(?:implement|write|use|parse|format|loop\s+through)|debug\s+this|syntax\s+of|example\s+of\s+code|in\s+(?:python|javascript|typescript|c\+\+|java|rust|go|sql|html|css))\b/i.test(raw)
         && !isTechRelease;
-    if (isCodingQuery) {
+    if (isCodingQuery && !hasPostCutoffSignal) {
         score -= 0.40;
     }
 
     const isConceptualOrScience = (
         /^(?:what\s+is|what\s+are|define|explain|tell\s+me\s+about\s+(?:the\s+concept\s+of\s+)?)\s+[a-zA-Z0-9\s'-]{2,50}$/i.test(raw)
         && !hasUnneutralizedFreshness
+        && !hasPostCutoffSignal
         && !isLiveMarket
         && !isLiveNews
         && !isLiveSports
@@ -1166,23 +1177,27 @@ export function classifyLiveVsNormal(text, context = {}) {
         || /^(?:when\s+was|where\s+was|who\s+designed|who\s+built|why\s+was|how\s+was|how\s+were)\s+[a-zA-Z\s]+\s+(?:born|built|founded|written|signed|invented|constructed|designed|formed)\b/i.test(raw)
         || (/\b(?:architecture|sculptural\s+style|engineering|construction\s+date|geological\s+formation|formation\s+of|erosion|composition\s+of)\b/i.test(raw) && /\b(?:temple|monument|tower|pyramid|palace|castle|fort|tomb|statue|cathedral|park|canyon|falls|mountain|ruins)\b/i.test(raw))
     );
-    if (isTimelessHistoryOrGeo && !hasUnneutralizedFreshness && !isLiveMarket) {
+    if (isTimelessHistoryOrGeo && !hasUnneutralizedFreshness && !hasPostCutoffSignal && !isLiveMarket) {
         score -= 0.45;
     }
 
-    if (hasHistoricalYear && !isSpecificDate && !isLiveMarket && !hasUnneutralizedFreshness) {
+    if (hasHistoricalYear && !hasPostCutoffSignal && !isSpecificDate && !isLiveMarket && !hasUnneutralizedFreshness) {
         score -= 0.35;
     }
 
     const confidence = Math.max(0, Math.min(1.0, Math.round(score * 100) / 100));
     const isLive = confidence >= 0.6;
-    const reason = isLive ? 'heuristic_live_required' : 'stable_llm_knowledge';
+    const reason = hasPostCutoffSignal && isLive
+        ? `post_cutoff_${cutoffEval.reason}`
+        : (isLive ? 'heuristic_live_required' : 'stable_llm_knowledge');
 
     return {
         route: isLive ? 'live_required' : 'normal_llm',
         confidence,
         reason,
-        requiresSources: isLive
+        requiresSources: isLive,
+        modelKnowledgeCutoff: effectiveCutoff,
+        detectedYearMonth: cutoffEval.detectedYearMonth
     };
 }
 
