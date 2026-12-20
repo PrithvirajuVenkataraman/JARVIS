@@ -9,6 +9,7 @@ import { searchItems } from './_lib/latest/latest-cache.js';
 import { ingestLatestSources } from './_lib/latest/latest-ingest.js';
 import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGRacer, searchYahooFinanceQuotes, searchExchangeRate, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
+import { extractWithJinaReader, isJinaReaderEnabled } from './_lib/jina-reader.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants } from './_lib/query-spelling.js';
@@ -1987,7 +1988,10 @@ export async function crawlArticleBody(url, options = {}) {
     if (!isPublicWebUrl(url) || options.signal?.aborted) return null;
     const start = Date.now();
     const crawl4AiEnabled = hasCrawl4AiConfig();
-    const defaultPageTimeout = crawl4AiEnabled ? Math.max(RESEARCH_LIMITS.PAGE_MS, 8000) : RESEARCH_LIMITS.PAGE_MS;
+    const jinaEnabled = !crawl4AiEnabled && isJinaReaderEnabled();
+    const defaultPageTimeout = crawl4AiEnabled
+        ? Math.max(RESEARCH_LIMITS.PAGE_MS, 8000)
+        : (jinaEnabled ? Math.max(RESEARCH_LIMITS.PAGE_MS, 5500) : RESEARCH_LIMITS.PAGE_MS);
     const timeoutMs = Math.min(Number(options.timeoutMs) || defaultPageTimeout, 10000);
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
     const source = preserveDiscoveryMetadata({ ...options.source, url });
@@ -2010,16 +2014,28 @@ export async function crawlArticleBody(url, options = {}) {
             }
         }
         if (scope.signal.aborted || remaining() < 100) return null;
-        const html = await crawlArticleResilient(url, options.query || '', { ...options, signal: scope.signal, timeoutMs: crawl4AiEnabled ? Math.min(1200, remaining()) : remaining() });
+        const htmlTimeout = crawl4AiEnabled
+            ? Math.min(1200, remaining())
+            : (jinaEnabled ? Math.min(2400, remaining()) : remaining());
+        const html = await crawlArticleResilient(url, options.query || '', { ...options, signal: scope.signal, timeoutMs: htmlTimeout });
         if (html) return { ...html, ...metadata() };
-        if (!crawl4AiEnabled || remaining() < 500 || scope.signal.aborted) {
+        if (scope.signal.aborted || remaining() < 500 || (!crawl4AiEnabled && !jinaEnabled)) {
             options.onDiagnostic?.({ stage: 'page_reading', provider: 'html', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
             return null;
         }
-        const rendered = await extractWithCrawl4Ai({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(7500, remaining()), skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
-        const bodyText = String(rendered?.text || rendered?.markdown || '').trim();
-        if (scope.signal.aborted || bodyText.length < 100 || !assessSourceRelevance(options.query || '', { title: rendered?.title, text: bodyText }).relevant) return null;
-        return { bodyText, url: rendered.url || url, title: rendered.title, pubDate: rendered.date || '', fetchedAt: rendered.fetchedAt, extractor: 'crawl4ai', links: [], ...metadata() };
+        if (crawl4AiEnabled) {
+            const rendered = await extractWithCrawl4Ai({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(7500, remaining()), skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
+            const bodyText = String(rendered?.text || rendered?.markdown || '').trim();
+            if (scope.signal.aborted || bodyText.length < 100 || !assessSourceRelevance(options.query || '', { title: rendered?.title, text: bodyText }).relevant) return null;
+            return { bodyText, url: rendered.url || url, title: rendered.title, pubDate: rendered.date || '', fetchedAt: rendered.fetchedAt, extractor: 'crawl4ai', links: [], ...metadata() };
+        }
+        const jina = await extractWithJinaReader({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(4000, remaining()), skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
+        const bodyText = String(jina?.text || '').trim();
+        if (scope.signal.aborted || bodyText.length < 100 || !assessSourceRelevance(options.query || '', { title: jina?.title, text: bodyText }).relevant) {
+            options.onDiagnostic?.({ stage: 'page_reading', provider: 'jina_reader', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
+            return null;
+        }
+        return { bodyText, url: isPublicWebUrl(jina?.url) ? jina.url : url, title: jina?.title || '', pubDate: jina?.date || '', fetchedAt: jina?.fetchedAt, extractor: 'jina_reader', links: [], ...metadata() };
     } finally { scope.abort(); scope.dispose(); }
 }
 

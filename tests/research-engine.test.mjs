@@ -2868,3 +2868,153 @@ test('searchResearchSources runs public SearXNG even when Wikipedia returns a hi
         if (prevSearx !== undefined) process.env.SEARXNG_URL = prevSearx;
     }
 });
+
+test('Jina Reader fallback enforces SSRF/key/cooldown rules and handles JSON and Markdown payloads', async () => {
+    const {
+        extractWithJinaReader,
+        clearJinaReaderState,
+        isJinaReaderCoolingDown,
+        parseJinaReaderResponse
+    } = await import('../api/_lib/jina-reader.js');
+    const prevKey = process.env.JINA_API_KEY;
+    const prevDisabled = process.env.JINA_READER_DISABLED;
+    clearJinaReaderState();
+    delete process.env.JINA_READER_DISABLED;
+    process.env.JINA_API_KEY = 'jina_test_secret_123';
+    const calls = [];
+    try {
+        // SSRF and binary asset guards must reject before any fetch
+        const blocked = await extractWithJinaReader({
+            url: 'http://169.254.169.254/latest/meta-data',
+            fetchFn: async () => { assert.fail('Must not fetch private metadata URL'); }
+        });
+        assert.equal(blocked, null);
+        const pdf = await extractWithJinaReader({
+            url: 'https://example.com/report.pdf',
+            fetchFn: async () => { assert.fail('Must not fetch binary PDF via Jina Reader'); }
+        });
+        assert.equal(pdf, null);
+
+        // Valid JSON response sends Bearer key exclusively to https://r.jina.ai/ with redirect: 'error'
+        const ok = await extractWithJinaReader({
+            url: 'https://spa.example.org/movie-news',
+            query: 'latest movie release',
+            skipCache: true,
+            fetchFn: async (url, init) => {
+                calls.push({ url: String(url), init });
+                return Response.json({
+                    code: 200,
+                    data: {
+                        title: 'Latest Movie Release 2026',
+                        url: 'http://127.0.0.1/spoofed',
+                        publishedTime: '2026-10-01T12:00:00Z',
+                        content: 'The latest movie starring the acclaimed actor premiered worldwide in October 2026 with strong theatrical box office numbers and critical praise across multiple markets.'
+                    }
+                });
+            }
+        });
+        assert.ok(ok);
+        assert.equal(calls[0].url, 'https://r.jina.ai/https://spa.example.org/movie-news');
+        assert.equal(calls[0].init.headers.Authorization, 'Bearer jina_test_secret_123');
+        assert.equal(calls[0].init.redirect, 'error');
+        assert.equal(ok.url, 'https://spa.example.org/movie-news', 'Spoofed private URL in response must fall back to original public URL');
+        assert.equal(ok.date, '2026-10-01T12:00:00Z');
+        assert.equal(ok.extractor, 'jina_reader');
+
+        // Plain-text/markdown fallback format parses headers cleanly
+        const parsedMd = parseJinaReaderResponse(
+            'Title: Sample Post\nURL Source: https://blog.example.org/post\nPublished Time: 2026-09-12\n\nMarkdown Content:\nThis is a detailed article explaining JavaScript single-page applications and how server rendering improves initial content delivery.',
+            'https://blog.example.org/post',
+            'text/plain'
+        );
+        assert.equal(parsedMd.title, 'Sample Post');
+        assert.equal(parsedMd.date, '2026-09-12');
+        assert.match(parsedMd.text, /single-page applications/);
+
+        // Bot-challenge interstitial returns null
+        const challenge = await extractWithJinaReader({
+            url: 'https://walled.example.org/story',
+            skipCache: true,
+            fetchFn: async () => Response.json({ data: { title: 'Just a moment...', content: 'Checking your browser before accessing this site. Please wait while we verify your request is legitimate and not automated.' } })
+        });
+        assert.equal(challenge, null);
+
+        // 429 triggers cooldown
+        const limited = await extractWithJinaReader({
+            url: 'https://rate.example.org/story',
+            skipCache: true,
+            fetchFn: async () => new Response('Too Many Requests', { status: 429 })
+        });
+        assert.equal(limited, null);
+        assert.equal(isJinaReaderCoolingDown(), true);
+
+        // Disabled flag short-circuits immediately
+        clearJinaReaderState();
+        process.env.JINA_READER_DISABLED = 'true';
+        const disabled = await extractWithJinaReader({
+            url: 'https://spa.example.org/disabled',
+            fetchFn: async () => { assert.fail('Must not fetch when disabled'); }
+        });
+        assert.equal(disabled, null);
+    } finally {
+        clearJinaReaderState();
+        if (prevKey === undefined) delete process.env.JINA_API_KEY;
+        else process.env.JINA_API_KEY = prevKey;
+        if (prevDisabled === undefined) delete process.env.JINA_READER_DISABLED;
+        else process.env.JINA_READER_DISABLED = prevDisabled;
+    }
+});
+
+test('crawlArticleBody automatically falls back to Jina Reader when HTML is empty/JS-only and Crawl4AI is unset', async () => {
+    const { clearJinaReaderState } = await import('../api/_lib/jina-reader.js');
+    const prevCrawlUrl = process.env.CRAWL4AI_URL;
+    const prevEgress = process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED;
+    const prevDisabled = process.env.JINA_READER_DISABLED;
+    delete process.env.CRAWL4AI_URL;
+    delete process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED;
+    delete process.env.JINA_READER_DISABLED;
+    clearJinaReaderState();
+    clearExtractorCaches();
+    const prevFetch = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = async (url) => {
+        const href = String(url);
+        seen.push(href);
+        if (href === 'https://js-app.example.org/orbital-calibration') {
+            return new Response('<html><body><div id="root"></div><script src="/app.js"></script></body></html>', {
+                status: 200,
+                headers: { 'content-type': 'text/html' }
+            });
+        }
+        if (href === 'https://r.jina.ai/https://js-app.example.org/orbital-calibration') {
+            return Response.json({
+                code: 200,
+                data: {
+                    title: 'Orbital Telescope Calibration Guide',
+                    url: 'https://js-app.example.org/orbital-calibration',
+                    publishedTime: '2026-08-20T09:00:00Z',
+                    content: 'Orbital telescope calibration aligns primary mirrors against known reference stars to eliminate thermal distortion and maintain sharp optical imaging across deep-space exposures.'
+                }
+            });
+        }
+        return new Response('', { status: 404 });
+    };
+    try {
+        const article = await crawlArticleBody('https://js-app.example.org/orbital-calibration', {
+            query: 'orbital telescope calibration reference stars',
+            timeoutMs: 4000,
+            skipCache: true
+        });
+        assert.ok(article, 'Expected Jina Reader fallback to recover JS-only SPA page');
+        assert.equal(article.extractor, 'jina_reader');
+        assert.equal(article.pubDate, '2026-08-20T09:00:00Z');
+        assert.match(article.bodyText, /reference stars/);
+        assert.ok(seen.includes('https://r.jina.ai/https://js-app.example.org/orbital-calibration'));
+    } finally {
+        globalThis.fetch = prevFetch;
+        clearJinaReaderState();
+        if (prevCrawlUrl !== undefined) process.env.CRAWL4AI_URL = prevCrawlUrl;
+        if (prevEgress !== undefined) process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED = prevEgress;
+        if (prevDisabled !== undefined) process.env.JINA_READER_DISABLED = prevDisabled;
+    }
+});
