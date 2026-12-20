@@ -11423,11 +11423,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             const labelMap = {
                 recovering: 'Audio paused',
-                initializing: '',
-                speaking: '',
-                thinking: '',
+                initializing: 'Starting...',
+                speaking: 'Speaking...',
+                thinking: 'Thinking...',
                 muted: 'Muted',
-                listening: ''
+                listening: 'Listening...'
             };
             const labelText = labelMap[resolvedState] || '';
             if (stateLabel) stateLabel.textContent = labelText;
@@ -11869,7 +11869,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     streamingConverseSpeech.spokenSegments.push(nextSegment);
                 }
                 processStreamingSpeechQueue();
-            }, 10000);
+            }, Math.min(10000, Math.max(4500, Math.round(String(nextSegment || '').length * 90))));
 
             let softSpeakingGraceUsed = false;
             const handleStartTimeout = () => {
@@ -11901,7 +11901,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
                 processStreamingSpeechQueue();
             };
-            startWatchdog = setTimeout(handleStartTimeout, streamingConverseSpeech.__forceDefaultVoice ? 1500 : 1600);
+            startWatchdog = setTimeout(handleStartTimeout, streamingConverseSpeech.__forceDefaultVoice ? 1800 : 2200);
 
             utterance.onstart = () => {
                 if (staleSegment()) return;
@@ -12094,7 +12094,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     } else {
                         speakNextSegment();
                     }
-                }, 10000);
+                }, Math.min(10000, Math.max(4500, Math.round(String(segments[Math.max(0, speechRun.index - 1)] || '').length * 90))));
 
                 let segSoftGraceUsed = false;
                 const handleFallbackStartTimeout = () => {
@@ -12120,7 +12120,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     showConverseSpeechUnlockPrompt?.();
                     finishSpeechRun('speech_start_timeout');
                 };
-                segStartWatchdog = setTimeout(handleFallbackStartTimeout, speechRun.disableCustomVoice ? 1500 : 1600);
+                segStartWatchdog = setTimeout(handleFallbackStartTimeout, speechRun.disableCustomVoice ? 1800 : 2200);
 
                 utterance.onstart = () => {
                     segStarted = true;

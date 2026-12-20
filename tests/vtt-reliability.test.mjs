@@ -632,3 +632,29 @@ test('Whisper dictation maps non-JSON 413 responses safely and VTT stops active 
         else globalThis.stopConverseSpeech = prevStopConverseSpeech;
     }
 }));
+
+test('stop keeps shared microphone live until recognition flushes and ignores aborted error without fallback', async () => recorderEnvironment(async env => {
+    let activeRec = null;
+    class DeferredEndRecognition {
+        constructor() { activeRec = this; }
+        start(track) { this.track = track; this.onstart?.(); }
+        stop() { /* intentionally delay onend to emulate native flush */ }
+        abort() { this.onend?.(); }
+    }
+    const controller = createSpeechInputController({ Recognition: DeferredEndRecognition, shareRecognitionTrack: true, postStopCleanupMs: 120 });
+    try {
+        await controller.toggleDictation();
+        const sharedTrack = env.tracks[0].track;
+        assert.equal(sharedTrack.readyState, 'live');
+        // aborted error must NOT hijack into MediaRecorder fallback
+        activeRec.onerror({ error: 'aborted' });
+        await tick();
+        assert.equal(env.recordings.length, 0);
+        // stop() must keep shared track live while native recognition flushes final hypotheses
+        controller.stop();
+        assert.equal(sharedTrack.readyState, 'live');
+        // settle releases the track once recognition ends
+        activeRec.onend();
+        assert.equal(sharedTrack.readyState, 'ended');
+    } finally { controller.stop({ cancelled: true }); }
+}));

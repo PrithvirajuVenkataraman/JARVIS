@@ -86,9 +86,9 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 this.interruptible = nextOpen && msg.interruptible === true;
                 this.bargeIn = nextOpen && (msg.bargeIn === true || msg.bargeIn === 'thinking');
                 if (!wasInterruptible && this.interruptible) {
-                    this.preInterruptNoiseFloor = this.noiseFloorRms;
+                    this.preInterruptNoiseFloor = Math.min(0.025, this.noiseFloorRms);
                 } else if (wasInterruptible && !this.interruptible) {
-                    this.noiseFloorRms = Math.min(this.noiseFloorRms, this.preInterruptNoiseFloor || 0.012);
+                    this.noiseFloorRms = Math.min(0.025, this.noiseFloorRms, this.preInterruptNoiseFloor || 0.012);
                 }
                 if (!nextOpen) {
                     this.resetUtteranceState(true);
@@ -294,7 +294,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             return;
         }
 
-        const thresholdScale = this.interruptible ? 2.8 : (this.bargeIn ? 1.65 : 1);
+        const thresholdScale = this.interruptible ? 2.1 : (this.bargeIn ? 1.65 : 1);
         const onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025) * thresholdScale;
         const continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015) * thresholdScale;
         const requiredOnsetFrames = (this.interruptible || this.bargeIn) ? this.interruptSpeechFrames : this.minOnsetFrames;

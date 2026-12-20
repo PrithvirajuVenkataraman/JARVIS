@@ -57,7 +57,7 @@ async function handler(req, res) {
     if (audioBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(audioBase64)) {
         return res.status(400).json({ success: false, error: { code: 'invalid_audio', message: 'Audio must be valid base64.' } });
     }
-    const audioTypes = { 'audio/webm': 'webm', 'video/webm': 'webm', 'audio/mp4': 'm4a', 'video/mp4': 'mp4', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mpga': 'mp3', 'audio/flac': 'flac', 'audio/x-flac': 'flac' };
+    const audioTypes = { 'audio/webm': 'webm', 'video/webm': 'webm', 'audio/mp4': 'm4a', 'video/mp4': 'mp4', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/aac': 'aac', 'audio/x-aac': 'aac', 'audio/opus': 'opus', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/ogg': 'ogg', 'video/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mpga': 'mp3', 'audio/flac': 'flac', 'audio/x-flac': 'flac' };
     const extension = audioTypes[mimeType.toLowerCase().split(';')[0].trim()];
     if (!extension) return res.status(415).json({ success: false, error: { code: 'unsupported_audio', message: 'This audio format is not supported.' } });
 
@@ -115,7 +115,8 @@ async function handler(req, res) {
             const audioBlob = new Blob([audioBuffer], { type: mimeType });
             form.append('file', audioBlob, `audio.${extension}`);
             form.append('model', whisperModel);
-            form.append('response_format', (body.includeTimestamps === true || body.includeDuration === true) ? 'verbose_json' : 'json');
+            const useVerbose = body.includeTimestamps === true || body.includeDuration === true || body.filterHallucinations === true;
+            form.append('response_format', useVerbose ? 'verbose_json' : 'json');
             if (language) form.append('language', language.split('-')[0].toLowerCase());
             if (prompt) form.append('prompt', prompt.slice(0, 200));
 
@@ -152,11 +153,29 @@ async function handler(req, res) {
             });
         }
 
-        const text = String(data.text || '').trim();
+        let text = String(data.text || '').trim();
+        let filtered = null;
+        let maxNoSpeechProb = null;
+        let minAvgLogprob = null;
+        if (body.filterHallucinations === true && Array.isArray(data.segments) && data.segments.length > 0) {
+            const noSpeechVals = data.segments.map(s => Number(s?.no_speech_prob)).filter(Number.isFinite);
+            const logprobVals = data.segments.map(s => Number(s?.avg_logprob)).filter(Number.isFinite);
+            if (noSpeechVals.length) maxNoSpeechProb = Math.max(...noSpeechVals);
+            if (logprobVals.length) minAvgLogprob = Math.min(...logprobVals);
+            const allLikelySilence = noSpeechVals.length > 0 && noSpeechVals.every(p => p >= 0.75);
+            const lowConfidenceEcho = minAvgLogprob !== null && minAvgLogprob <= -1.1 && maxNoSpeechProb !== null && maxNoSpeechProb >= 0.45;
+            if (allLikelySilence || lowConfidenceEcho) {
+                text = '';
+                filtered = 'no_speech';
+            }
+        }
 
         return res.status(200).json({
             success: true,
             text,
+            ...(filtered ? { filtered } : {}),
+            ...(maxNoSpeechProb !== null ? { noSpeechProb: maxNoSpeechProb } : {}),
+            ...(minAvgLogprob !== null ? { avgLogprob: minAvgLogprob } : {}),
             model: whisperModel,
             language: data.language || language || 'en',
             duration: Number(data.duration) || 0,

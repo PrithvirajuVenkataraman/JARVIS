@@ -488,16 +488,18 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
 
     const isDirectWhoIdentity = !isRole && !isEntityLookup && !count
         && /^who\s+(?:is|was)\s+(?!the\s|a\s|an\s)[^\s?!]+(?:\s+[^\s?!]+){0,3}\s*[?.,!]*$/i.test(focusQ);
+    const hasExplicitPersonContext = Array.isArray(_context) && _context.some(c => c?.entityKind === 'person' || c?.type === 'person');
     const isBroadPersonPrompt = hasLlmPersonBioScope
         || isDirectWhoIdentity
         || /^(?:tell\s+me\s+(?:all\s+)?about|biography\s+of|bio\s+of|profile\s+of|who\s+(?:is|was))\s+/i.test(focusQ)
         || (PERSON_ROLE_PROFESSION_RE.test(focusQ) && !/^(?:who|what|when|where|why|how|which|is|are|was|were|did|does|do)\b/i.test(focusQ))
-        || (Array.isArray(_context) && _context.some(c => c?.entityKind === 'person' || c?.type === 'person') && !hasNarrowPersonQuestion);
+        || (hasExplicitPersonContext && !hasNarrowPersonQuestion);
     const isNamedPersonSubject = !isRole && !isEntityLookup && !count && comparison.entities.length === 0 && !hasNarrowPersonQuestion && (
         hasLlmPersonSignal
+        || hasExplicitPersonContext
         || (isBroadPersonPrompt && (PERSON_ROLE_PROFESSION_RE.test(q) || /^(?:dr|prof|mr|mrs|ms|sir|lord)\.?\s+[A-Za-z]/i.test(q) || isDirectWhoIdentity))
     );
-    const hasExtractedPersonLabel = hasLlmPersonBioScope || Boolean(matchingPersonEntity?.name) || isDirectWhoIdentity || /^(?:tell\s+me\s+(?:all\s+)?about|biography\s+of|bio\s+of|profile\s+of)\s+/i.test(focusQ) || (PERSON_ROLE_PROFESSION_RE.test(focusQ) && !/^(?:who|what|when|where|why|how|which|is|are|was|were|did|does|do)\b/i.test(focusQ));
+    const hasExtractedPersonLabel = hasLlmPersonBioScope || Boolean(matchingPersonEntity?.name) || hasExplicitPersonContext || isDirectWhoIdentity || /^(?:tell\s+me\s+(?:all\s+)?about|biography\s+of|bio\s+of|profile\s+of)\s+/i.test(focusQ) || (PERSON_ROLE_PROFESSION_RE.test(focusQ) && !/^(?:who|what|when|where|why|how|which|is|are|was|were|did|does|do)\b/i.test(focusQ));
     const isLocationQualifierOnly = (entity, queryText, queryTerms) => {
         if (String(entity?.type || '').toLowerCase() !== 'place') return false;
         const name = String(entity?.name || '').trim();

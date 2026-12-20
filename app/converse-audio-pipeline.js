@@ -7,9 +7,9 @@ export const CONVERSE_VAD_DEFAULTS = Object.freeze({
     frameDurationMs: 20,
     preSpeechBufferMs: 300,
     minSpeechDurationMs: 200,
-    endOfSpeechSilenceMs: 500,
+    endOfSpeechSilenceMs: 900,
     maxUtteranceDurationMs: 60000,
-    postTtsEchoSuppressionMs: 220,
+    postTtsEchoSuppressionMs: 420,
     onsetThresholdMin: 0.0085,
     continueThresholdMin: 0.0055,
     noiseMultiplierOnset: 2.8,
@@ -421,7 +421,7 @@ export function createMediaRecorderFallback(options = {}) {
     let echoSuppressUntil = 0;
     let speaking = false;
     let speechStartedAt = 0;
-    let lastVoicedAt = 0; let lastTickAt = 0;
+    let lastVoicedAt = 0; let lastTickAt = 0; let lastTickVoicedAt = 0;
     let voicedAccumulatedMs = 0;
     let noiseFloorRms = 0.004;
     let preInterruptNoiseFloor = 0.004;
@@ -484,7 +484,7 @@ export function createMediaRecorderFallback(options = {}) {
             if (!shouldDiscard && recordedChunks.length > 0 && voicedMs >= liveCfg.minSpeechDurationMs) {
                 const mime = activeRecorder.mimeType || chosenMime || recordedChunks[0]?.type || 'audio/webm';
                 const blob = new Blob(recordedChunks, { type: mime });
-                if (blob.size >= 256) {
+                if (blob.size >= 128) {
                     onSegment({
                         blob,
                         mimeType: mime,
@@ -512,13 +512,19 @@ export function createMediaRecorderFallback(options = {}) {
             return;
         }
 
-        if (rolloverTimer) clearTimeout(rolloverTimer);
-        rolloverTimer = setTimeout(() => {
-            if (!disposed && recorder === activeRecorder && activeRecorder.state === 'recording' && !speaking) {
+        const scheduleRollover = (delayMs = 6000) => {
+            if (rolloverTimer) clearTimeout(rolloverTimer);
+            rolloverTimer = setTimeout(() => {
+                if (disposed || recorder !== activeRecorder || activeRecorder.state !== 'recording' || speaking) return;
+                if (lastTickVoicedAt > 0 && Date.now() - lastTickVoicedAt < 600) {
+                    scheduleRollover(1000);
+                    return;
+                }
                 discardNextStop = true;
                 try { activeRecorder.stop(); } catch { /* ignored */ }
-            }
-        }, 2500);
+            }, delayMs);
+        };
+        scheduleRollover(6000);
     }
 
     function measureRms() {
@@ -560,6 +566,7 @@ export function createMediaRecorderFallback(options = {}) {
 
         if (!speaking) {
             if (rms >= onsetThresh) {
+                lastTickVoicedAt = now;
                 onsetVoicedMs += dt;
                 if ((interruptible || bargeIn) && onsetVoicedMs < liveCfg.interruptSpeechMs) return;
                 speaking = true;

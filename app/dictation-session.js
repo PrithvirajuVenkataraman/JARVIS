@@ -205,13 +205,15 @@ export function createDictationController(options) {
             rec.onerror = event => {
                 if (!live(s)) return;
                 if (s.stopped) { settle(s); return; }
-                if (event.error === 'no-speech') return;
+                if (event.error === 'no-speech' || event.error === 'aborted') return;
                 if (event.error === 'not-allowed' || event.error === 'audio-capture') {
                     detach(s, true);
                     fail(s, event.error === 'not-allowed'
                         ? 'Microphone permission was denied. Allow microphone access in your browser settings.'
                         : 'No working microphone was found.');
                 } else {
+                    // Release native recognizer before handing the track to MediaRecorder fallback.
+                    detach(s, true);
                     // Preserve already recognized words; the fallback records only subsequent audio.
                     void startRecorder(s);
                 }
@@ -302,10 +304,9 @@ export function createDictationController(options) {
         clearTimeout(s.inactivityTimer); clearTimeout(s.restartTimer);
         if (s.recognition) {
             const timeout = settings.immediate ? 0 : Math.max(0, Number(settings.postStopCleanupMs ?? cleanupMs));
-            // Preserve the complete last visible snapshot, including its unfinished tail.
+            // Keep the shared mic track alive until native recognition flushes final hypotheses (settle releases it).
             s.finishTimer = setTimeout(() => settle(s), timeout);
             try { s.recognition.stop(); } catch { settle(s); }
-            releaseMicrophone(s);
         } else if (s.recorder) {
             if (s.phase === 'starting') { s.recorder.cancel(); settle(s); }
             else s.recorder.stop({ keepStream: false });

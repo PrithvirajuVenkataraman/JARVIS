@@ -338,6 +338,7 @@ export function createConverseController(options = {}) {
             audioBase64: base64Audio,
             mimeType,
             language,
+            filterHallucinations: true,
             model: options.model || 'whisper-large-v3-turbo'
         });
 
@@ -466,7 +467,8 @@ export function createConverseController(options = {}) {
             clearBufferedSegments();
             sttTranscribing = false;
 
-            if (!result.ok) {
+            const hasValidTranscript = transcripts.some(text => text && hasSpeechContent(text));
+            if (!result.ok && !hasValidTranscript) {
                 audioSession.setGate(false);
                 lastErrorMessage = result.message || 'Transcription failed.';
                 if (result.status === 429) {

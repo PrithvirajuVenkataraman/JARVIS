@@ -84,3 +84,39 @@ test('BYOK Groq key is prioritized ahead of server keys, works without server en
     assert.equal(badRes.statusCode, 400);
     assert.equal(badRes.data.error.code, 'byok_reconfiguration_required');
 }));
+
+test('filterHallucinations requests verbose_json, drops high no_speech_prob / low-confidence echo, and accepts mobile codecs', async () => environment(async () => {
+    const seen = [];
+    let reply = { text: 'Thank you.', language: 'english', segments: [{ no_speech_prob: 0.91, avg_logprob: -0.4 }] };
+    globalThis.fetch = async (_url, init) => {
+        seen.push({
+            format: init.body.get('response_format'),
+            fileName: init.body.get('file').name
+        });
+        return Response.json(reply);
+    };
+
+    const silenceRes = response();
+    await handler(request({ audioBase64: 'YXVkaW8=', mimeType: 'audio/aac', language: 'en-US', filterHallucinations: true }), silenceRes);
+    assert.equal(silenceRes.statusCode, 200);
+    assert.equal(silenceRes.data.text, '');
+    assert.equal(silenceRes.data.filtered, 'no_speech');
+    assert.equal(silenceRes.data.noSpeechProb, 0.91);
+    assert.deepEqual(seen[0], { format: 'verbose_json', fileName: 'audio.aac' });
+
+    reply = { text: 'subtitles by', language: 'english', segments: [{ no_speech_prob: 0.55, avg_logprob: -1.35 }] };
+    const echoRes = response();
+    await handler(request({ audioBase64: 'YXVkaW8=', mimeType: 'audio/opus', language: 'en-US', filterHallucinations: true }), echoRes);
+    assert.equal(echoRes.statusCode, 200);
+    assert.equal(echoRes.data.text, '');
+    assert.equal(echoRes.data.filtered, 'no_speech');
+    assert.deepEqual(seen[1], { format: 'verbose_json', fileName: 'audio.opus' });
+
+    reply = { text: 'What time is it?', language: 'english', segments: [{ no_speech_prob: 0.05, avg_logprob: -0.18 }] };
+    const speechRes = response();
+    await handler(request({ audioBase64: 'YXVkaW8=', mimeType: 'video/ogg', language: 'en-US', filterHallucinations: true }), speechRes);
+    assert.equal(speechRes.statusCode, 200);
+    assert.equal(speechRes.data.text, 'What time is it?');
+    assert.equal(speechRes.data.filtered, undefined);
+    assert.deepEqual(seen[2], { format: 'verbose_json', fileName: 'audio.ogg' });
+}));

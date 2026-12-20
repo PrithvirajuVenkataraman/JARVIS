@@ -88,7 +88,9 @@ export function createConverseAudioSession(options = {}) {
                     previousAudioSessionType = nav.audioSession.type || 'auto';
                     audioSessionConfigured = true;
                 }
-                nav.audioSession.type = 'play-and-record';
+                if (nav.audioSession.type !== 'play-and-record') {
+                    nav.audioSession.type = 'play-and-record';
+                }
             }
         } catch { /* ignored */ }
     }
@@ -403,6 +405,7 @@ export function createConverseAudioSession(options = {}) {
                 return true;
             } catch (workletErr) {
                 console.warn('[ConverseAudioSession] AudioWorklet init failed, using MediaRecorder fallback:', workletErr?.message || workletErr);
+                workletDisabled = true;
                 if (workletNode) {
                     try { workletNode.disconnect(); } catch { /* ignored */ }
                     workletNode = null;

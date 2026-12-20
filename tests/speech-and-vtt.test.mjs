@@ -15,6 +15,7 @@ import {
     detectSpokenLanguage,
     detectLanguageSwitchCommand,
     cleanSpeechFillers,
+    mergeTranscriptSegment,
     installSpeechInputUI,
     evaluateTurnCompleteness,
     normalizeVoiceInputLanguage
@@ -2452,4 +2453,12 @@ test('Converse sustains 10+ consecutive turns with repeated phrases, single mic/
         if (prevSpeechActive !== undefined) globalThis.isConverseSpeechActive = prevSpeechActive;
         else delete globalThis.isConverseSpeechActive;
     }
+});
+
+test('cleanSpeechFillers preserves tech dots, numeric ranges, and normal "rest" while keeping REST API & revision dedup', () => {
+    assert.equal(cleanSpeechFillers('build it with Next.js and deploy to example.com'), 'Build it with Next.js and deploy to example.com');
+    assert.equal(cleanSpeechFillers('open api.py after you take a rest'), 'Open api.py after you take a rest');
+    assert.equal(cleanSpeechFillers('compare 2024 - 2026 growth using a rest api'), 'Compare 2024 - 2026 growth using a REST API');
+    assert.equal(mergeTranscriptSegment('tell me the price of bitcoin', 'tell me that price of bitcoin today'), 'tell me that price of bitcoin today');
+    assert.equal(mergeTranscriptSegment('First thought.', 'Second thought.'), 'First thought. Second thought.');
 });

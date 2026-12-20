@@ -160,23 +160,25 @@ export function cleanSpeechFillers(text = '', options = {}) {
         s = s.replace(pattern, replacement);
     }
 
-    // 5. Enterprise Acronym Capitalization
-    const acronyms = ['AI', 'API', 'UI', 'UX', 'URL', 'HTML', 'CSS', 'JSON', 'SQL', 'AWS', 'GCP', 'CEO', 'CTO', 'CFO', 'GPS', 'PDF', 'OS', 'SDK', 'LLM', 'TTS', 'STT', 'VTT', 'REST', 'GraphQL', 'ID'];
+    // 5. Enterprise Acronym Capitalization (context-aware for words like "rest" vs "REST API")
+    const acronyms = ['AI', 'API', 'UI', 'UX', 'URL', 'HTML', 'CSS', 'JSON', 'SQL', 'AWS', 'GCP', 'CEO', 'CTO', 'CFO', 'GPS', 'PDF', 'OS', 'SDK', 'LLM', 'TTS', 'STT', 'VTT', 'GraphQL', 'ID'];
     for (const acr of acronyms) {
-        s = s.replace(new RegExp(`\\b${acr}\\b`, 'gi'), acr);
+        s = s.replace(new RegExp(`(?<!\\w\\.)\\b${acr}\\b(?!\\.[A-Za-z0-9])`, 'gi'), acr);
     }
+    s = s.replace(/\brest\b(?=\s+(?:API|APIs|endpoint|endpoints|service|services|client|server|request|requests|call|calls|route|routes|interface|architecture)\b)/gi, 'REST');
 
-    // 6. Clean punctuation spacing (e.g. "word , next" -> "word, next")
+    // 6. Clean punctuation spacing (preserving tech/domain dots like Next.js, example.com, api.py)
     s = s.replace(/,\s*,+/g, ',');
     s = s.replace(/[,;:]\s*([.?!])/g, '$1');
     s = s.replace(/[ \t]+([,.:;?!])/g, '$1');
-    s = s.replace(/([,.:;?!])(?=[^\s\d\n])/g, '$1 ');
-    s = s.replace(/\s*-\s*/g, '-');
+    s = s.replace(/([,;:?!])(?=[^\s\d\n])/g, '$1 ');
+    s = s.replace(/\.(?=[^\s\d\n])(?!(?:js|ts|mjs|cjs|jsx|tsx|py|go|rs|java|cpp|css|html|json|yaml|yml|md|sql|sh|com|org|net|io|dev|app|ai|edu|gov|in|uk)\b)/gi, '. ');
+    s = s.replace(/\b([A-Za-z]+)\s+-\s+([A-Za-z]+)\b/g, '$1-$2');
     s = s.replace(/[ \t]*\n[ \t]*/g, '\n');
     s = s.replace(/\n{3,}/g, '\n\n');
 
     // 7. Sentence capitalization (at start of string, or after terminal punctuation / newline / colon)
-    s = s.replace(/(^\s*|[.!?:\n]\s*)([a-z])/g, (_, prefix, letter) => prefix + letter.toUpperCase());
+    s = s.replace(/(^\s*|\n\s*|[.!?:]\s+)([a-z])/g, (_, prefix, letter) => prefix + letter.toUpperCase());
 
     // 8. Clean excessive horizontal whitespace, preserving intentional leading newlines for multi-turn dictation
     s = s.replace(/[ \t]{2,}/g, ' ');
@@ -212,6 +214,16 @@ export function mergeTranscriptSegment(base = '', incoming = '') {
     if (bNorm.length > 0 && incNorm.length >= bNorm.length && bNorm.every((w, idx) => w && w === incNorm[idx])) {
         const tail = incWords.slice(bWords.length).join(' ');
         return tail ? `${b} ${tail}` : b;
+    }
+    // Handle mobile Web Speech revising 1 early word while re-emitting the whole utterance.
+    if (!/[.?!]$/.test(b) && bNorm.length >= 4 && incNorm.length >= bNorm.length) {
+        let matches = 0;
+        for (let idx = 0; idx < bNorm.length; idx++) {
+            if (bNorm[idx] && bNorm[idx] === incNorm[idx]) matches++;
+        }
+        if (matches === bNorm.length - 1) {
+            return inc;
+        }
     }
     // Ignore shorter duplicate cumulative prefixes re-emitted by mobile WebSpeech APIs.
     if (incNorm.length > 0 && bNorm.length >= incNorm.length && incNorm.every((w, idx) => w && w === bNorm[idx])) {
@@ -708,10 +720,10 @@ export function createSpeechInputController(options = {}) {
         try {
             const raw = globalThis.localStorage?.getItem('jarvis_voice_prefs_v1');
             const parsed = raw ? JSON.parse(raw) : null;
-            if (parsed?.pauseSensitivity === 'fast') return 380;
-            if (parsed?.pauseSensitivity === 'patient') return 950;
+            if (parsed?.pauseSensitivity === 'fast') return 600;
+            if (parsed?.pauseSensitivity === 'patient') return 1400;
         } catch { /* fallback to default */ }
-        return 500;
+        return 900;
     }
     function getConverseController() {
         converse ||= createConverseController({
@@ -873,8 +885,8 @@ export function installSpeechInputUI(options = {}) {
         if (confirmButton) confirmButton.disabled = !ready;
         if (active) composerShell?.classList.add('dictation-has-recorded');
         composerShell?.classList.toggle('is-dictating', active);
+        for (const element of draftControls) element.inert = active && ready;
         if (recordingUi === active) return;
-        for (const element of draftControls) element.inert = active;
         recordingUi = active;
         if (active) (ready ? confirmButton : cancelButton)?.focus?.();
         else {

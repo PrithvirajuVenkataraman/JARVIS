@@ -545,3 +545,105 @@ test('ConverseAudioSession falls back to MediaRecorder after repeated worklet st
         machine.resetToIdle('cleanup');
     }
 });
+
+test('Converse defaults use natural silence/echo windows, latch workletDisabled on addModule failure, and preserve partial multi-segment transcripts', async () => {
+    const { CONVERSE_VAD_DEFAULTS } = await import('../app/converse-audio-pipeline.js');
+    assert.equal(CONVERSE_VAD_DEFAULTS.endOfSpeechSilenceMs, 900);
+    assert.equal(CONVERSE_VAD_DEFAULTS.postTtsEchoSuppressionMs, 420);
+
+    let addModuleCalls = 0;
+    class BrokenWorkletAudioContext {
+        constructor() {
+            this.state = 'running';
+            this.sampleRate = 48000;
+            this.destination = {};
+            this.audioWorklet = { addModule: async () => { addModuleCalls += 1; throw new Error('worklet unavailable'); } };
+        }
+        addEventListener() {} removeEventListener() {}
+        resume() { return Promise.resolve(); }
+        close() { this.state = 'closed'; return Promise.resolve(); }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createAnalyser() { return { fftSize: 256, connect() {}, disconnect() {}, getFloatTimeDomainData() {} }; }
+        createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+    }
+    class FallbackRecorder {
+        static isTypeSupported() { return true; }
+        constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; this.onstop?.(); }
+    }
+    const session = createConverseAudioSession({
+        AudioContext: BrokenWorkletAudioContext,
+        AudioWorkletNode: class {},
+        MediaRecorder: FallbackRecorder,
+        frameStallMs: 0,
+        acquireMicrophone: async () => ({
+            id: 'broken_worklet_mic',
+            active: true,
+            getAudioTracks: () => [{ readyState: 'live', addEventListener() {}, removeEventListener() {}, stop() {} }],
+            getTracks: () => [{ readyState: 'live', stop() {} }]
+        })
+    });
+    try {
+        const res1 = await session.activateFromGesture();
+        assert.equal(res1.mode, 'mediarecorder');
+        assert.equal(addModuleCalls, 1);
+        await session.verifyAndRepairHealth({ reason: 'manual_check' });
+        assert.equal(addModuleCalls, 1, 'workletDisabled must stay latched after addModule failure');
+    } finally {
+        session.teardown('test_done');
+    }
+
+    const submitted = [];
+    const seenBodies = [];
+    let sttCall = 0;
+    let workletPort = null;
+    class GoodAudioContext {
+        constructor() { this.state = 'running'; this.sampleRate = 16000; this.destination = {}; this.audioWorklet = { addModule: async () => {} }; }
+        addEventListener() {} removeEventListener() {}
+        resume() { return Promise.resolve(); }
+        close() { this.state = 'closed'; return Promise.resolve(); }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createAnalyser() { return { fftSize: 256, connect() {}, disconnect() {}, getFloatTimeDomainData() {} }; }
+        createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+    }
+    class GoodWorkletNode {
+        constructor() { this.port = { onmessage: null, postMessage() {} }; workletPort = this.port; }
+        connect() {} disconnect() {}
+    }
+    const machine = createInteractionStateMachine();
+    const ctrl = createConverseController({
+        stateMachine: machine,
+        AudioContext: GoodAudioContext,
+        AudioWorkletNode: GoodWorkletNode,
+        frameStallMs: 0,
+        acquireMicrophone: async () => ({
+            id: 'multi_seg_mic',
+            active: true,
+            getAudioTracks: () => [{ readyState: 'live', addEventListener() {}, removeEventListener() {}, stop() {} }],
+            getTracks: () => [{ readyState: 'live', stop() {} }]
+        }),
+        fetch: async (_url, init) => {
+            seenBodies.push(JSON.parse(init.body));
+            sttCall += 1;
+            if (sttCall === 1) return Response.json({ success: true, text: 'Tell me about Mars.' });
+            return new Response(JSON.stringify({ error: { message: 'Temporary error' } }), { status: 500 });
+        },
+        onFinal: text => submitted.push(text)
+    });
+    try {
+        await ctrl.start();
+        const pcm1 = new Int16Array(16000 * 0.4); pcm1.fill(4000);
+        const pcm2 = new Int16Array(16000 * 0.4); pcm2.fill(4000);
+        workletPort.onmessage({ data: { type: 'speech-segment', pcm16: pcm1, sampleRate: 16000, durationMs: 400, voicedMs: 400, peak: 0.2 } });
+        await new Promise(r => setTimeout(r, 15));
+        workletPort.onmessage({ data: { type: 'speech-segment', pcm16: pcm2, sampleRate: 16000, durationMs: 400, voicedMs: 400, peak: 0.2 } });
+        await new Promise(r => setTimeout(r, 320));
+        assert.equal(seenBodies[0].filterHallucinations, true);
+        assert.ok(submitted.length >= 1, 'valid first segment transcript must still be submitted when a later continuation fails');
+        assert.match(submitted[0], /Mars/i);
+    } finally {
+        ctrl.stop({ disableConverse: true, cancelled: true });
+        machine.resetToIdle('cleanup');
+    }
+});
