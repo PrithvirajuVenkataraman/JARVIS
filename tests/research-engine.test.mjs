@@ -3559,4 +3559,12 @@ test('26/11 & Pulwama root-cause fixes: no Movie card on events, anchor relevanc
     // 5. Option B max output token defaults
     assert.ok(responseRequirements({ complexity: 'standard' }).targetOutputTokens >= 16384);
     assert.ok(responseRequirements({ complexity: 'deep' }).targetOutputTokens >= 32768);
+
+    // 6. Copular work follow-up pronoun resolution ("... film is X" -> "Who directed it?")
+    const copularPlan = deterministicResearchPlan('Who directed it?', [
+        { role: 'user', content: 'What is the most recent movie starring Thalapathy Vijay?' },
+        { role: 'assistant', content: "Thalapathy Vijay's latest film is Jana Nayagan." }
+    ]);
+    assert.match(copularPlan.query, /Jana Nayagan/i);
+    assert.doesNotMatch(copularPlan.query, /^Who directed Thalapathy Vijay/i);
 });

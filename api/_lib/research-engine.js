@@ -255,7 +255,13 @@ export function deterministicResearchPlan(query, context = [], officeLocation = 
         const candidate = clean(match[1]).replace(/[.,;:!?]+$/g, '');
         if (candidate.length >= 2 && !NON_PERSON_ENTITY_WORDS.test(candidate)) quotedWorkCandidates.push(candidate);
     }
-    const assistantWorkCandidates = unique([...possessiveWorkCandidates, ...quotedWorkCandidates]).filter(c => {
+    const copularWorkCandidates = [];
+    const copularWorkRe = /\b(?:film|movie|book|novel|album|song|track|single|show|series|game|product|device|phone|car|model|project)\s+(?:is|was|are|were|called|titled|named)\s+(?:["“*`_]+)?([\p{Lu}][\p{L}\p{M}0-9'’\-]+(?:\s+[\p{Lu}][\p{L}\p{M}0-9'’\-]+){0,4})/gu;
+    for (const match of lastAssistant.matchAll(copularWorkRe)) {
+        const candidate = clean(match[1]).replace(/[.,;:!?*`_]+$/g, '');
+        if (candidate.length >= 2 && !NON_PERSON_ENTITY_WORDS.test(candidate)) copularWorkCandidates.push(candidate);
+    }
+    const assistantWorkCandidates = unique([...copularWorkCandidates, ...possessiveWorkCandidates, ...quotedWorkCandidates]).filter(c => {
         const terms = researchTerms(c).map(t => t.toLowerCase());
         return terms.length > 0 && !terms.every(t => userEntityTermSet.has(t));
     });
