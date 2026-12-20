@@ -130,7 +130,16 @@ function reportSearchResponse(options, provider, response) {
     options.onDiagnostic?.({ provider, reason: response?.status ? `http_${response.status}` : 'provider_unavailable' });
 }
 
+const DDG_BLOCK_COOLDOWN_MS = 5 * 60 * 1000;
+let ddgCooldownUntil = 0;
+export function clearDdgCooldown() { ddgCooldownUntil = 0; }
+export function isDdgCoolingDown() { return Date.now() < ddgCooldownUntil; }
+
 export async function searchDuckDuckGoHtml(query, options = {}) {
+    if (isDdgCoolingDown()) {
+        options.onDiagnostic?.({ provider: 'duckduckgo', reason: 'cooldown' });
+        return [];
+    }
     const limit = options.limit || 8;
     const timeoutMs = Math.min(Number(options.timeoutMs) || 2500, 3500);
     const dateFilter = resolveDateFilter(options, query);
@@ -152,6 +161,9 @@ export async function searchDuckDuckGoHtml(query, options = {}) {
             body
         }, timeoutMs);
         reportSearchResponse(options, 'duckduckgo', response);
+        if (response.status === 403 || response.status === 202 || response.status === 429) {
+            ddgCooldownUntil = Date.now() + DDG_BLOCK_COOLDOWN_MS;
+        }
         if (!response.ok || response.status === 202) return [];
         const html = await response.text();
         return extractDdgMatchedPairs(
@@ -182,6 +194,9 @@ export async function searchDuckDuckGoHtml(query, options = {}) {
         }, timeoutMs);
 
         reportSearchResponse(options, 'duckduckgo', response);
+        if (response.status === 403 || response.status === 202 || response.status === 429) {
+            ddgCooldownUntil = Date.now() + DDG_BLOCK_COOLDOWN_MS;
+        }
         if (!response.ok || response.status === 202) return [];
         const html = await response.text();
         return extractDdgMatchedPairs(
@@ -309,17 +324,17 @@ export async function searchDuckDuckGoHtml(query, options = {}) {
 
     const fetchDdgWithFallback = async (dfParam) => {
         const lite = await tryDdgLite(dfParam).catch(() => []);
-        if (lite.length >= 2) return lite;
+        if (lite.length >= 2 || isDdgCoolingDown()) return lite;
         const html = await tryDdgHtml(dfParam).catch(() => []);
         return html.length >= lite.length ? html : lite;
     };
 
     try {
         const primary = await fetchDdgWithFallback(dateFilter?.ddg);
-        if (primary.length >= 2) return primary;
+        if (primary.length >= 2 || isDdgCoolingDown()) return primary;
         if (dateFilter?.ddg) {
             const unconstrainedResults = await fetchDdgWithFallback(null);
-            if (unconstrainedResults.length > primary.length) return unconstrainedResults;
+            if (unconstrainedResults.length > primary.length || isDdgCoolingDown()) return unconstrainedResults.length > primary.length ? unconstrainedResults : primary;
         }
         if (primary.length > 0) return primary;
         const apiResults = await tryDdgApi().catch(() => []);

@@ -632,7 +632,9 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
                 }
                 if (event === 'done') {
                     const visuals = resolvedVisuals;
-                    if (!data.entity && visuals?.entity) {
+                    const expectedEvent = data?.research?.plan?.entities?.[0]?.type === 'event';
+                    const creativeMismatch = expectedEvent && ['movie', 'tv_series', 'album', 'book'].includes(visuals?.entity?.type);
+                    if (!data.entity && visuals?.entity && !creativeMismatch) {
                         data.entity = visuals.entity;
                         data.notableWorks = visuals.notableWorks || [];
                     }

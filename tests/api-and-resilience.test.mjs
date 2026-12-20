@@ -3029,8 +3029,8 @@ console.log('6. Testing pop-culture & media entity routing and truncated fragmen
         assert.ok(topModels.every(m => !m.toLowerCase().includes('llama')), 'Must not contain any Llama models');
 
         const lengthPolicy = chatTest.buildLengthPolicy(q, '', { intent: 'pop_culture_reference', complexity: 'standard' });
-        assert.ok(lengthPolicy.maxTokens >= 2048 && lengthPolicy.maxTokens < 8192, `Standard semantic budgets must avoid a blanket maximum for ${q}`);
-        assert.ok(chatTest.buildLengthPolicy(q, '', { complexity: 'deep' }).maxTokens >= 8192, 'Deep semantic requirements retain substantial capacity');
+        assert.ok(lengthPolicy.maxTokens >= 16384, `Standard semantic budgets use max default capacity (Option B) for ${q}`);
+        assert.ok(chatTest.buildLengthPolicy(q, '', { complexity: 'deep' }).maxTokens >= 32768, 'Deep semantic requirements retain maximum capacity');
     }
 
     console.log('  [PASS] Pop-culture & media entities reliably route to rich standard-tier models with full token budgets.');
@@ -3737,7 +3737,8 @@ test('Audit regression guards for answer filter, router, search ordinals, News d
         }
 
         // 8. DuckDuckGo Lite/HTML keeps link-to-snippet alignment when a result lacks a snippet & Bing News RSS parses unwrapped publisher links
-        const { searchDuckDuckGoHtml, parseBingNewsRssXml } = await import('../api/_lib/free-live/providers.js');
+        const { searchDuckDuckGoHtml, parseBingNewsRssXml, clearDdgCooldown } = await import('../api/_lib/free-live/providers.js');
+        clearDdgCooldown();
         globalThis.fetch = async (url) => {
             if (String(url).includes('lite.duckduckgo.com')) {
                 return new Response(

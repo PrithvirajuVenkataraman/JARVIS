@@ -315,6 +315,10 @@ function assessSingleQueryRelevance(query, source = {}) {
     const totalHits = directHits + compoundHitCount;
     const isStructuredApi = ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event', 'free_sports_reference'].includes(source.sourceType)
         || (Array.isArray(source.qualitySignals) && source.qualitySignals.includes('free_public_api'));
+    const GENERIC_INCIDENT_TERMS = new Set(['attack', 'attacks', 'bombing', 'blast', 'terror', 'terrorist', 'terrorism', 'incident', 'event', 'history', 'war', 'battle', 'crash', 'disaster', 'shooting', 'strike', 'strikes', 'india', 'indian', 'detail', 'details', 'happened', 'movie', 'movies', 'film', 'films', 'actor', 'actress', 'starring', 'released', 'release', 'recent', 'latest', 'news', 'report', 'update', 'updates', 'study', 'studies', 'paper', 'papers', 'research']);
+    const distinctiveAnchors = terms.filter(t => !GENERIC_INCIDENT_TERMS.has(t) && (t.length >= 4 || /^\d{2,4}$/.test(t)));
+    const hasGenericOnlyMismatch = !isStructuredApi && distinctiveAnchors.length > 0 && !distinctiveAnchors.some(anchor => hasTokenOrStem(words, anchor));
+    if (hasGenericOnlyMismatch) return { relevant: false, score: 0 };
     const threshold = isStructuredApi
         ? 1
         : Math.min(isComparison(repairedQuery) ? 2 : 3, Math.max(1, Math.ceil(effectiveTerms.length * (isComparison(repairedQuery) ? 0.2 : 0.35))));
@@ -677,7 +681,7 @@ function sourceQuote(source, quote) {
     // Headlines and title echoes are discovery clues, not evidence of an answer.
     if (text.length <= cleanText(source.title).length + 12 && normText.includes(normTitle)) return '';
     if (normText.includes(normValue)) return value;
-    const stripMd = s => normalizedText(String(s || '').replace(/(\*{1,3}|_{1,3}|`)/g, ''));
+    const stripMd = s => normalizedText(String(s || '').replace(/(\*{1,3}|_{1,3}|`)/g, '')).replace(/\u00a0/g, ' ').replace(/\s*([,.;:!?])\s*/g, '$1 ').replace(/\s+/g, ' ').trim();
     if (stripMd(text).includes(stripMd(value))) return value;
     return '';
 }
@@ -847,7 +851,7 @@ export function validateResearchAnswer(data, requirements, sources) {
     const available = Array.isArray(sources) ? sources : [];
     const facts = [];
     const rejectedFacts = [];
-    for (const [index, input] of (Array.isArray(data?.facts) ? data.facts : []).slice(0, 40).entries()) {
+    for (const [index, input] of (Array.isArray(data?.facts) ? data.facts : []).slice(0, 80).entries()) {
         const requirement = requested.find(r => r.id === input?.requirementId);
         const source = available.find(s => s.id != null && input?.sourceId != null && String(s.id) === String(input.sourceId));
         const quote = source && sourceQuote(source, input.quote);
@@ -1062,8 +1066,8 @@ export function selectResearchExcerpt(text, query, limit = 1600) {
 }
 
 export function formatResearchEvidence(sources, query = '') {
-    // Bound prompt size independently of crawl depth so free text-model quotas remain usable.
-    const perSource = Math.min(2400, Math.floor(12000 / Math.max(1, sources.length)));
+    // Allow generous multi-source context so comprehensive answers are never starved.
+    const perSource = Math.min(6000, Math.floor(32000 / Math.max(1, sources.length)));
     const comparedEntities = comparisonParts(query).entities;
     return sources.map((s, i) => {
         const excerpt = selectResearchExcerpt(evidenceText(s), query || s.query || s.title, perSource);

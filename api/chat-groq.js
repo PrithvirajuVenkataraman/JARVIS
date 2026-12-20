@@ -6640,8 +6640,8 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
             const prior = responseRequirements(budgetProfile);
             budgetProfile.responseRequirements = {
                 ...requirements,
-                targetOutputTokens: Math.max(prior.targetOutputTokens, deep ? 4096 : 2400),
-                minOutputTokens: Math.max(prior.minOutputTokens, deep ? 1536 : 900)
+                targetOutputTokens: Math.max(prior.targetOutputTokens, deep ? 32768 : 16384),
+                minOutputTokens: Math.max(prior.minOutputTokens, deep ? 2048 : 900)
             };
         }
         const required = responseRequirements(budgetProfile);

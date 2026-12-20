@@ -348,6 +348,9 @@ export function isSemanticCreativeWork(summary) {
  * Universal: Queries Wikipedia articles for mentioned titles, films, books, or albums
  * and fetches their verified posters/covers and release years.
  */
+const EVENT_QUERY_RE = /\b(?:attack|attacks|bombing|blast|massacre|war|battle|treaty|riot|riots|earthquake|tsunami|cyclone|hurricane|disaster|crash|hijack|assassination|genocide|revolution|protest|pandemic|outbreak|incident|siege|strike|airstrike|terror(?:ist|ism)?)\b/i;
+const CREATIVE_WORK_INTENT_RE = /\b(?:movies?|films?|cinema|blockbusters?|documentary|tv\s+series|tv\s+shows?|series|albums?|songs?|tracks?|soundtracks?|ost|books?|novels?|watch|trailer|cast|actors?|actress|directors?|directed\s+by|starring|release\s+date|box\s+office)\b/i;
+
 export async function discoverNotableWorks(entityTitle, entityType, summaryData, signal, textContext = '') {
     if (!['musician', 'actor', 'director', 'author', 'company', 'movie', 'scientist'].includes(entityType)) {
         return [];
@@ -476,10 +479,15 @@ export async function discoverNotableWorks(entityTitle, entityType, summaryData,
         }
     }));
 
+    const seenWorkTitles = new Set();
+    const seenWorkIds = new Set();
     for (const r of results) {
-        if (r && (r.image || r.year) && works.length < 5) {
-            works.push(r);
-        }
+        if (!r || !(r.image || r.year) || works.length >= 5) continue;
+        const normTitle = String(r.title || '').toLowerCase().replace(/\s+/g, ' ').trim();
+        if ((normTitle && seenWorkTitles.has(normTitle)) || (r.id && seenWorkIds.has(r.id))) continue;
+        seenWorkTitles.add(normTitle);
+        if (r.id) seenWorkIds.add(r.id);
+        works.push(r);
     }
 
     return works;
@@ -567,6 +575,14 @@ export async function resolveEntityVisuals(query = '', options = {}) {
     if (options.signal?.aborted) { clearTimeout(timeout); return null; }
     options.signal?.addEventListener('abort', abort, { once: true });
 
+    const isExplicitCreativeQuery = CREATIVE_WORK_INTENT_RE.test(query);
+    const isEventLikeQuery = options.expectedType === 'event' || (!isExplicitCreativeQuery && EVENT_QUERY_RE.test(query));
+    const isDisallowedCreativeCandidate = (cType, desc = '') => {
+        if (!isEventLikeQuery || isExplicitCreativeQuery || targetDomain) return false;
+        return ['movie', 'tv_series', 'album', 'book'].includes(cType)
+            || /\b(?:feature\s+film|action\s+thriller\s+film|drama\s+film|hindi-language.*film|tamil-language.*film|movie|television\s+series|novel)\b/i.test(desc);
+    };
+
     try {
         let summary = null;
 
@@ -595,6 +611,7 @@ export async function resolveEntityVisuals(query = '', options = {}) {
                 const sim = computeTitleTokenOverlap(candidate, s.title);
                 if (sim >= 0.75) {
                     const cType = classifyEntityTypeFromDescription(s.description, s.title);
+                    if (isDisallowedCreativeCandidate(cType, s.description)) continue;
                     const domainOk = !targetDomain || cType === targetDomain ||
                         (targetDomain === 'movie' && (cType === 'movie' || /\b(?:film|movie|feature)\b/i.test(s.description || ''))) ||
                         (targetDomain === 'book' && (cType === 'book' || cType === 'author')) ||
@@ -626,6 +643,7 @@ export async function resolveEntityVisuals(query = '', options = {}) {
                 if (sim < 0.75) continue;
 
                 const cType = classifyEntityTypeFromDescription(s.description, s.title);
+                if (isDisallowedCreativeCandidate(cType, s.description)) continue;
                 // STRICT DOMAIN ENFORCEMENT: If domain specified, candidate MUST match that domain!
                 if (targetDomain) {
                     const domainMatches = (targetDomain === 'movie' && (cType === 'movie' || /\b(?:film|movie|feature)\b/i.test(s.description || '')))
@@ -671,6 +689,10 @@ export async function resolveEntityVisuals(query = '', options = {}) {
         }
 
         const entityType = classifyEntityTypeFromDescription(summary.description, summary.title);
+        if (isDisallowedCreativeCandidate(entityType, summary.description)) {
+            entityVisualCache.set(cacheKey, { data: null, timestamp: Date.now() });
+            return null;
+        }
 
         // Strict domain verification on the final entity
         if (targetDomain) {

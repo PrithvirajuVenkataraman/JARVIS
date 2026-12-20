@@ -98,7 +98,7 @@ export async function consumeResearchSse(body, onEvent, signal) {
             const { value, done } = await reader.read();
             if (done) break;
             buffer += decoder.decode(value, { stream: true });
-            if (buffer.length > 200000) throw new Error('Model response exceeded its limit');
+            if (buffer.length > 500000) throw new Error('Model response exceeded its limit');
             drain(false);
         }
         buffer += decoder.decode(); drain(true);
@@ -143,7 +143,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
 
         const hasRemainingAlternative = candidates.length > 1;
         const fallbackReserve = hasRemainingAlternative ? Math.min(4500, Math.max(1, Math.floor(available * 0.42))) : 0;
-        const attemptMs = Math.max(1, Math.min(9000, available - fallbackReserve));
+        const attemptMs = Math.max(1, Math.min(14000, available - fallbackReserve));
         const scope = researchTimeoutSignal(attemptMs, signal);
         const attempt = { stage, provider: provider.name, model: provider.model, outcome: 'network_error', durationMs: 0 };
         const started = Date.now();
@@ -161,7 +161,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     ? { model: provider.model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: tokens, stream: streaming, ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}), ...(json ? { response_format: { type: 'json_object' } } : {}) }
                     : { system_instruction: { parts: [{ text: system }] }, contents: [{ parts: [{ text: prompt }] }], generationConfig: normalizeGeminiGenerationConfig(provider.model, { temperature: 0.1, maxOutputTokens: tokens, thinkingConfig: { thinkingBudget: 0 }, ...(json ? { responseMimeType: 'application/json' } : {}) }) };
                 const purpose = options.narrowExtraction ? 'extraction' : stage.includes('answer') ? 'answer' : 'planner';
-                const response = await fetch(endpoint, { jarvisBudget: { purpose, complexity: options.complexity || 'standard', responseRequirements: { ...(json ? { targetOutputTokens: Math.min(4096, tokens), minOutputTokens: 64, reasoningEffort: 'none', reasoningFraction: 0 } : {}), ...options.responseRequirements }, deadlineAt: deadline }, method: 'POST', signal: scope.signal, headers: { 'Content-Type': 'application/json', ...(provider.name === 'groq' ? { Authorization: `Bearer ${provider.key}` } : {}) }, body: JSON.stringify(body) });
+                const response = await fetch(endpoint, { jarvisBudget: { purpose, complexity: options.complexity || 'standard', responseRequirements: { ...(json ? { targetOutputTokens: Math.min(12288, tokens), minOutputTokens: 64, reasoningEffort: 'none', reasoningFraction: 0 } : {}), ...options.responseRequirements }, deadlineAt: deadline }, method: 'POST', signal: scope.signal, headers: { 'Content-Type': 'application/json', ...(provider.name === 'groq' ? { Authorization: `Bearer ${provider.key}` } : {}) }, body: JSON.stringify(body) });
                 attempt.httpStatus = response.status;
                 if (!response.ok) {
                     attempt.outcome = response.headers?.get('x-jarvis-error-category') || (response.status === 429 ? 'rate_limited' : `http_${response.status}`);

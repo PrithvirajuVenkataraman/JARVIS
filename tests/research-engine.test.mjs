@@ -591,7 +591,7 @@ test('large articles retain the matching passage while the combined model contex
     const text = Array.from({ length: 40 }, (_, i) => `Background section ${i}: General astronomy observations and routine instrument maintenance. `.repeat(8)).join('\n\n') + '\n\nThe rare xenon detector calibration requires the violet reference target. The telescope measures the xenon calibration response before observing.\n\nThis adjacent paragraph explains how the target measurement is independently checked.';
     assert.match(selectResearchExcerpt(text, 'xenon detector calibration', 1600), /violet reference target/);
     const sources = Array.from({ length: 8 }, (_, i) => ({ ...source(), id: i + 1, fullArticleText: text, evidenceKind: 'article', extractionStatus: 'extracted' }));
-    assert.ok(formatResearchEvidence(sources, 'xenon detector calibration').length < 15000);
+    assert.ok(formatResearchEvidence(sources, 'xenon detector calibration').length < 35000);
 });
 
 test('a model planner cannot replace an explicit software entity with a similarly named retailer', async () => {
@@ -1486,10 +1486,13 @@ async function withProviders(fetcher, run) {
     delete process.env.CRAWL4AI_URL;
     globalThis.fetch = fetcher;
     clearExtractorCaches();
+    const { clearDdgCooldown } = await import('../api/_lib/free-live/providers.js');
+    clearDdgCooldown();
     try { return await run(); }
     finally {
         globalThis.fetch = original;
         clearExtractorCaches();
+        clearDdgCooldown();
         for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     }
 }
@@ -3476,4 +3479,84 @@ test('crawler upgrades extract Movie JSON-LD and __NEXT_DATA__, cool down on 402
         if (prevJ === undefined) delete process.env.JINA_API_KEY; else process.env.JINA_API_KEY = prevJ;
         if (prevT === undefined) delete process.env.TINYFISH_API_KEY; else process.env.TINYFISH_API_KEY = prevT;
     }
+});
+
+test('26/11 & Pulwama root-cause fixes: no Movie card on events, anchor relevance filter, DDG cooldown, brevity detection, and max output budget', async () => {
+    const { resolveEntityVisuals } = await import('../api/_lib/visual-answer-engine.js');
+    const { assessSourceRelevance } = await import('../api/_lib/research-evidence.js');
+    const { searchDuckDuckGoHtml, clearDdgCooldown, isDdgCoolingDown } = await import('../api/_lib/free-live/providers.js');
+    const { detectExplicitBrevityRequest } = await import('../api/_lib/research-engine.js');
+    const { responseRequirements } = await import('../api/_lib/token-budget.js');
+
+    // 1. Anchor relevance filter blocks unrelated terror/attack incidents
+    assert.equal(
+        assessSourceRelevance('Explain the 26/11 attack in Mumbai in detail', {
+            title: 'Jordan Condemns Terrorist Attack on Interior Ministry Building',
+            url: 'https://petra.gov.jo/story',
+            description: 'Jordan strongly condemned the terrorist attack targeting an interior ministry building.'
+        }).relevant,
+        false
+    );
+    assert.equal(
+        assessSourceRelevance('What happened in Pulwama attack', {
+            title: '2025 Delhi Red Fort blast',
+            url: 'https://en.wikipedia.org/wiki/2025_Delhi_Red_Fort_blast',
+            description: 'A blast occurred near the Red Fort in Delhi in 2025.'
+        }).relevant,
+        false
+    );
+    assert.equal(
+        assessSourceRelevance('What happened in Pulwama attack', {
+            title: '2019 Pulwama attack',
+            url: 'https://en.wikipedia.org/wiki/2019_Pulwama_attack',
+            description: 'The 2019 Pulwama attack occurred on 14 February 2019 in Jammu and Kashmir.'
+        }).relevant,
+        true
+    );
+
+    // 2. Event query never returns a Movie visual card ("The Attacks of 26/11")
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+        const s = String(url);
+        if (s.includes('page/summary/')) {
+            return Response.json({
+                title: 'The Attacks of 26/11',
+                type: 'standard',
+                description: '2013 Indian Hindi-language action thriller film',
+                extract: 'The Attacks of 26/11 is a 2013 film directed by Ram Gopal Varma.',
+                thumbnail: { source: 'https://upload.wikimedia.org/poster.jpg', width: 258, height: 386 }
+            });
+        }
+        return Response.json({ query: { search: [] } });
+    };
+    try {
+        const visual = await resolveEntityVisuals('Explain the 26/11 attack in Mumbai in detail', { expectedType: 'event' });
+        assert.equal(visual, null, 'Event queries must reject movie visual cards');
+    } finally {
+        globalThis.fetch = prevFetch;
+    }
+
+    // 3. DuckDuckGo enters 5-minute cooldown after 403 block
+    clearDdgCooldown();
+    let ddgCalls = 0;
+    globalThis.fetch = async () => { ddgCalls++; return new Response('Forbidden', { status: 403 }); };
+    try {
+        await searchDuckDuckGoHtml('test query 1');
+        assert.equal(isDdgCoolingDown(), true);
+        await searchDuckDuckGoHtml('test query 2');
+        assert.equal(ddgCalls, 1, 'DDG must skip subsequent requests during cooldown');
+    } finally {
+        clearDdgCooldown();
+        globalThis.fetch = prevFetch;
+    }
+
+    // 4. Explicit brevity override detection
+    assert.equal(detectExplicitBrevityRequest('Explain the 26/11 attack in Mumbai in detail'), false);
+    assert.equal(detectExplicitBrevityRequest('What happened in Pulwama attack briefly?'), true);
+    assert.equal(detectExplicitBrevityRequest('Give me a TL;DR of Pulwama'), true);
+    assert.equal(detectExplicitBrevityRequest('Answer in 2 sentences'), true);
+
+    // 5. Option B max output token defaults
+    assert.ok(responseRequirements({ complexity: 'standard' }).targetOutputTokens >= 16384);
+    assert.ok(responseRequirements({ complexity: 'deep' }).targetOutputTokens >= 32768);
 });

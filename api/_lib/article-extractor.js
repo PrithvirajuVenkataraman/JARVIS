@@ -502,10 +502,10 @@ export function extractArticleFromHtml(html, url = '', query = '') {
     });
     const selectedList = candidateParagraphs.filter(p => selected.has(p));
     let finalParagraphs = selectedList;
-    if (selectedList.length > 24) {
+    if (selectedList.length > 60) {
         const queryTokens = query ? extractSignificantTokens(query) : [];
         const currentYear = new Date().getUTCFullYear();
-        const leadSet = new Set(selectedList.slice(0, 4));
+        const leadSet = new Set(selectedList.slice(0, 6));
         const scored = selectedList.map((p, idx) => {
             if (leadSet.has(p)) return { p, idx, score: 1000 - idx };
             const low = p.toLowerCase();
@@ -517,10 +517,10 @@ export function extractArticleFromHtml(html, url = '', query = '') {
             }
             return { p, idx, score };
         });
-        const keepIdx = new Set(scored.sort((a, b) => b.score - a.score).slice(0, 24).map(x => x.idx));
+        const keepIdx = new Set(scored.sort((a, b) => b.score - a.score).slice(0, 60).map(x => x.idx));
         finalParagraphs = selectedList.filter((_, idx) => keepIdx.has(idx));
     }
-    const bodyText = finalParagraphs.join('\n\n').slice(0, 12000).trim();
+    const bodyText = finalParagraphs.join('\n\n').slice(0, 24000).trim();
     const links = [];
     for (const match of scopedHtml.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
         try {

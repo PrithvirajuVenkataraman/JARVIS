@@ -195,7 +195,8 @@ async function handler(req, res) {
                 /\b(?:what\s+is|what's|determine)\s+(?:the\s+)?(?:radius|diameter|area|perimeter|volume|length|angle|slope)\b/i.test(trimmedPrompt) ||
                 /\bfind\s+(?:the\s+)?(?:value|x|y|z|area|length|radius|angle|perimeter|volume|root|solution|distance|slope)\b/i.test(trimmedPrompt)
             ));
-        const activeTask = (task === 'general_vision' && isMathOrProblemQuery) ? 'math_ocr_solve' : task;
+        const asksForVisualDescription = /\b(?:what\s+(?:does|is)\s+(?:this|the)\s+(?:image|picture|photo)|describe\s+(?:this|the)\s+(?:image|picture|photo)|what\s+is\s+(?:in|shown\s+in)\s+(?:this|the)\s+(?:image|picture|photo))\b/i.test(trimmedPrompt);
+        const activeTask = (task === 'general_vision' && isMathOrProblemQuery && !asksForVisualDescription) ? 'math_ocr_solve' : task;
 
         if (activeTask === 'math_ocr_solve') { allowGenerationAttempts(6);
             setRequestTokenProfile({ purpose: 'answer', complexity: 'deep' });
@@ -322,10 +323,11 @@ async function fetchWithTimeout(url, init = {}) {
 
 const GEMINI_API_VERSIONS = ['v1beta', 'v1'];
 const GEMINI_MODEL_FALLBACKS = [
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
-    'gemini-3.6-flash',
+    'gemini-3.5-flash',
     'gemini-3.5-flash-lite',
+    'gemini-3.6-flash',
+    'gemini-3.8-flash',
+    'gemini-4-hydrogen',
     'gemini-flash-latest'
 ];
 const GROQ_VISION_MODEL_FALLBACKS = [
