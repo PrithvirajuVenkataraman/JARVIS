@@ -255,7 +255,11 @@ export async function extractWithJinaReader(options = {}) {
 export async function searchJina(query, options = {}) {
     const q = String(query || '').trim();
     const apiKey = getJinaApiKey(options.apiKey);
-    if (!q || !apiKey || !isJinaReaderEnabled() || isJinaReaderCoolingDown() || options.signal?.aborted) {
+    if (!q || !apiKey || !isJinaReaderEnabled() || options.signal?.aborted) {
+        return [];
+    }
+    if (isJinaReaderCoolingDown()) {
+        options.onDiagnostic?.({ reason: 'cooldown' });
         return [];
     }
 
@@ -294,15 +298,18 @@ export async function searchJina(query, options = {}) {
 
         if (response.status === 429) {
             cooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+            options.onDiagnostic?.({ reason: 'http_429' });
             await response.body?.cancel().catch(() => {});
             return [];
         }
         if (response.status === 401 || response.status === 403) {
             cooldownUntil = Date.now() + AUTH_ERROR_COOLDOWN_MS;
+            options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
             return [];
         }
         if (!response.ok) {
+            options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
             return [];
         }
@@ -372,7 +379,8 @@ export async function searchJina(query, options = {}) {
             if (out.length >= limit) break;
         }
         return out;
-    } catch {
+    } catch (err) {
+        options.onDiagnostic?.({ reason: scope.signal.aborted || err?.name === 'AbortError' ? 'timeout' : 'network_error' });
         return [];
     } finally {
         reader?.cancel().catch(() => {});

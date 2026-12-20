@@ -70,6 +70,10 @@ export function buildDiagnosticsStatus() {
             liveSearchEnabled: isEnabled('LIVE_RETRIEVAL_ENABLED'),
             publicFactSearchEnabled: isPublicFactSearchEnabled(),
             exaConfigured: hasEnv('EXA_API_KEY') || hasEnv('EXA_KEY'),
+            serperConfigured: hasEnv('SERPER_API_KEY') || hasEnv('SERPER_KEY'),
+            jinaConfigured: hasEnv('JINA_API_KEY'),
+            tinyfishConfigured: hasEnv('TINYFISH_API_KEY'),
+            tmdbConfigured: hasEnv('TMDB_API_KEY'),
             nvidiaConfigured: hasEnv('NVIDIA_API_KEY') || hasEnv('NVIDIA_NIM_API_KEY'),
             crawl4aiConfigured: hasEnv('CRAWL4AI_URL') || hasEnv('CRAWL4AI_ENDPOINT')
             ,crawl4aiEgressVerified: process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED === 'true'

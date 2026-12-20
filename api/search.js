@@ -11,6 +11,7 @@ import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGRa
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
 import { extractWithJinaReader, getJinaApiKey, isJinaReaderEnabled, searchJina } from './_lib/jina-reader.js';
 import { extractWithTinyFish, getTinyFishApiKey, isTinyFishEnabled, searchTinyFish } from './_lib/tinyfish-client.js';
+import { searchStructuredVerticals } from './_lib/structured-verticals.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants } from './_lib/query-spelling.js';
@@ -459,6 +460,7 @@ export async function searchResearchSources(query, options = {}) {
         if (!options.disablePaidSearch && isTinyFishEnabled() && getTinyFishApiKey()) {
             generalProviders.push(['tinyfish_search', searchTinyFish]);
         }
+        generalProviders.push(['structured_verticals', searchStructuredVerticals]);
         if (!hasNamedPersonRoute(options.precomputedRoute) && parseGovernmentRoleQuery(query)) {
             generalProviders.push(['government_role', searchGovernmentRole]);
         }
@@ -2000,7 +2002,9 @@ export async function crawlArticleBody(url, options = {}) {
     const hasRemoteFallback = crawl4AiEnabled || tinyFishEnabled || jinaEnabled;
     const defaultPageTimeout = crawl4AiEnabled
         ? Math.max(RESEARCH_LIMITS.PAGE_MS, 8000)
-        : (hasRemoteFallback ? Math.max(RESEARCH_LIMITS.PAGE_MS, 5500) : RESEARCH_LIMITS.PAGE_MS);
+        : (tinyFishEnabled && jinaEnabled
+            ? Math.max(RESEARCH_LIMITS.PAGE_MS, 7000)
+            : (hasRemoteFallback ? Math.max(RESEARCH_LIMITS.PAGE_MS, 5500) : RESEARCH_LIMITS.PAGE_MS));
     const timeoutMs = Math.min(Number(options.timeoutMs) || defaultPageTimeout, 10000);
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
     const source = preserveDiscoveryMetadata({ ...options.source, url });
@@ -2025,7 +2029,9 @@ export async function crawlArticleBody(url, options = {}) {
         if (scope.signal.aborted || remaining() < 100) return null;
         const htmlTimeout = crawl4AiEnabled
             ? Math.min(1200, remaining())
-            : (hasRemoteFallback ? Math.min(2400, remaining()) : remaining());
+            : (tinyFishEnabled && jinaEnabled
+                ? Math.min(1800, remaining())
+                : (hasRemoteFallback ? Math.min(2400, remaining()) : remaining()));
         const html = await crawlArticleResilient(url, options.query || '', { ...options, signal: scope.signal, timeoutMs: htmlTimeout });
         if (html) return { ...html, ...metadata() };
         if (scope.signal.aborted || remaining() < 500 || !hasRemoteFallback) {
@@ -2039,7 +2045,8 @@ export async function crawlArticleBody(url, options = {}) {
             return { bodyText, url: rendered.url || url, title: rendered.title, pubDate: rendered.date || '', fetchedAt: rendered.fetchedAt, extractor: 'crawl4ai', links: [], ...metadata() };
         }
         if (tinyFishEnabled) {
-            const tf = await extractWithTinyFish({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(3500, remaining()), skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
+            const tfTimeout = jinaEnabled ? Math.min(2500, remaining()) : Math.min(3500, remaining());
+            const tf = await extractWithTinyFish({ url, query: options.query || '', textLimit: 12000, timeoutMs: tfTimeout, skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
             const tfText = String(tf?.text || '').trim();
             if (!scope.signal.aborted && tfText.length >= 100 && assessSourceRelevance(options.query || '', { title: tf?.title, text: tfText }).relevant) {
                 return { bodyText: tfText, url: isPublicWebUrl(tf?.url) ? tf.url : url, title: tf?.title || '', pubDate: tf?.date || '', fetchedAt: tf?.fetchedAt, extractor: 'tinyfish_fetch', links: [], ...metadata() };
@@ -3231,14 +3238,15 @@ export function parseGovernmentRoleQuery(query) {
     let roleText = '';
 
     // 1. "[Who/What is/was the] [Predicate] of/for/in [Subject]?"
-    const hasWhoWhatLead = /^(?:who|what)\s+(?:is|was|are|were)\b/i.test(raw);
+    // Exclude plural conceptual questions ("What are React Server Components in Next.js?").
+    const hasSingularWhoWhatLead = /^(?:who\s+(?:is|was)|what\s+is)\b/i.test(raw) && !isTechnicalDocumentationQuery(raw);
     const ofMatch = raw.match(/^(?:(?:who|what)\s+(?:is|was|are|were)\s+)?(?:the\s+)?(?:current\s+|latest\s+)?(.+?)\s+(?:of|for|in|during)\s+(.+?)[?.!]*$/i);
     if (ofMatch && ofMatch[1] && ofMatch[2]) {
         const candidatePred = cleanPredicateText(ofMatch[1]);
         const candidateSubj = cleanSubjectText(ofMatch[2]);
         const isQuantifierPhrase = /^(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+|many|several|few|all|some)\s+(?:people|persons|things|reasons|ways|places|items|countries|cities|states|rules)\b/i.test(candidatePred);
         const hasVerbInSubject = /\b(?:can|could|would|should|may|might|must|shall|travel|travels|traveled|traveling|walk|fly|drive|swim|sing|eat|sleep|live|die|cost|costs|happen|happens|work|works)\b/i.test(candidateSubj);
-        const isValidPredRole = isLeadershipOrRoleTerm(candidatePred) || hasWhoWhatLead;
+        const isValidPredRole = isLeadershipOrRoleTerm(candidatePred) || hasSingularWhoWhatLead;
 
         if (!isQuantifierPhrase && !hasVerbInSubject && isValidPredRole) {
             if (!/\b(news|updates?|price|prices|reviews?|photos?|pictures?|images?|features?|specs?|specifications?|meaning|definition|weather|temperature|stock|shares?|lyrics|trailer)\b/i.test(candidatePred)) {

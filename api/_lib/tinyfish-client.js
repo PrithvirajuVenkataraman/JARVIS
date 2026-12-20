@@ -108,7 +108,11 @@ function mapDateFilterToRecencyMinutes(dateFilter) {
 export async function searchTinyFish(query, options = {}) {
     const q = String(query || '').trim();
     const apiKey = getTinyFishApiKey(options.apiKey);
-    if (!q || !apiKey || process.env.TINYFISH_DISABLED === 'true' || isTinyFishCoolingDown() || options.signal?.aborted) {
+    if (!q || !apiKey || process.env.TINYFISH_DISABLED === 'true' || options.signal?.aborted) {
+        return [];
+    }
+    if (isTinyFishCoolingDown()) {
+        options.onDiagnostic?.({ reason: 'cooldown' });
         return [];
     }
 
@@ -147,15 +151,18 @@ export async function searchTinyFish(query, options = {}) {
 
         if (response.status === 429) {
             cooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+            options.onDiagnostic?.({ reason: 'http_429' });
             await response.body?.cancel().catch(() => {});
             return [];
         }
         if (response.status === 401 || response.status === 403) {
             cooldownUntil = Date.now() + AUTH_ERROR_COOLDOWN_MS;
+            options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
             return [];
         }
         if (!response.ok) {
+            options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
             return [];
         }
@@ -168,6 +175,7 @@ export async function searchTinyFish(query, options = {}) {
         const out = [];
         const seen = new Set();
 
+        const SOCIAL_WALL_RE = /(?:^|\.)(?:instagram\.com|facebook\.com|tiktok\.com|threads\.net)$/i;
         for (const item of items) {
             const itemUrl = String(item?.url || '').trim();
             if (!isPublicWebUrl(itemUrl) || seen.has(itemUrl)) continue;
@@ -178,6 +186,7 @@ export async function searchTinyFish(query, options = {}) {
             const pubDate = String(item?.published_date || item?.publishedDate || item?.date || '').trim();
             let domain = '';
             try { domain = new URL(itemUrl).hostname.toLowerCase().replace(/^www\./, ''); } catch { /* ignore */ }
+            const isSocialWall = SOCIAL_WALL_RE.test(domain);
             out.push({
                 title: title || domain || itemUrl,
                 url: itemUrl,
@@ -187,12 +196,16 @@ export async function searchTinyFish(query, options = {}) {
                 __provider: 'tinyfish_search',
                 domain,
                 pubDate,
+                ...(isSocialWall ? { lowAuthoritySocial: true } : {}),
                 fetchedAt: nowIso
             });
-            if (out.length >= limit) break;
+            if (out.length >= limit * 2) break;
         }
-        return out;
-    } catch {
+        // Prefer real web/news pages over login-walled social posts whenever available.
+        out.sort((a, b) => Number(Boolean(a.lowAuthoritySocial)) - Number(Boolean(b.lowAuthoritySocial)));
+        return out.slice(0, limit);
+    } catch (err) {
+        options.onDiagnostic?.({ reason: scope.signal.aborted || err?.name === 'AbortError' ? 'timeout' : 'network_error' });
         return [];
     } finally {
         scope.dispose();

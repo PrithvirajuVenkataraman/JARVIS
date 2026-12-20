@@ -3252,3 +3252,149 @@ test('TinyFish Search & Fetch enforce SSRF/key/cooldown rules and integrate into
         if (prevEgress !== undefined) process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED = prevEgress;
     }
 });
+
+test('end-to-end production bugfixes: work pronoun resolution, government_role guard, social down-ranking, diagnostics, and structured verticals', async () => {
+    const {
+        deterministicResearchPlan
+    } = await import('../api/_lib/research-engine.js');
+    const { parseGovernmentRoleQuery } = await import('../api/search.js');
+    const {
+        searchStructuredVerticals,
+        fetchHackerNewsTopStories,
+        searchOpenAlexWorks,
+        searchPubMedArticles,
+        searchMusicCatalog,
+        searchTmdb
+    } = await import('../api/_lib/structured-verticals.js');
+    const { searchJina, clearJinaReaderState } = await import('../api/_lib/jina-reader.js');
+    const { searchTinyFish, clearTinyFishState } = await import('../api/_lib/tinyfish-client.js');
+
+    // 1. Q3 fix: "Who directed it?" resolves "it" to the newly introduced movie, not the actor
+    const q3Plan = deterministicResearchPlan('Who directed it?', [
+        { role: 'user', content: 'What is the most recent movie released starring Indian actor Vijay?' },
+        { role: 'assistant', content: "I couldn't verify the requested identity from the sources available." },
+        { role: 'user', content: 'No, I meant Thalapathy Vijay' },
+        { role: 'assistant', content: "Thalapathy Vijay's Jana Nayagan will release worldwide on July 23, 2026, marking what is expected to be the actor's final film. [23]" }
+    ]);
+    assert.match(q3Plan.query, /Jana Nayagan/i, `Expected Jana Nayagan in resolved query, got: ${q3Plan.query}`);
+    assert.doesNotMatch(q3Plan.query, /^Vijay\b/i);
+
+    // 2. Q4 fix: plural tech question must never trigger government_role
+    assert.equal(parseGovernmentRoleQuery('What are React Server Components in Next.js?'), null);
+    assert.ok(parseGovernmentRoleQuery('Who is the current Prime Minister of India?'));
+
+    // 3. Jina Search emits real HTTP status diagnostic codes instead of silently returning no_results
+    const prevJinaKey = process.env.JINA_API_KEY;
+    const prevTfKey = process.env.TINYFISH_API_KEY;
+    const prevTmdbKey = process.env.TMDB_API_KEY;
+    clearJinaReaderState();
+    clearTinyFishState();
+    const diags = [];
+    try {
+        process.env.JINA_API_KEY = 'bad_jina_key';
+        await searchJina('test query', {
+            onDiagnostic: d => diags.push(d.reason),
+            fetchFn: async () => new Response('Unauthorized', { status: 401 })
+        });
+        assert.ok(diags.includes('http_401'));
+        await searchJina('test query', {
+            onDiagnostic: d => diags.push(d.reason),
+            fetchFn: async () => assert.fail('Must short-circuit during cooldown')
+        });
+        assert.ok(diags.includes('cooldown'));
+
+        // 4. TinyFish deprioritizes social walls behind real news/official sources
+        process.env.TINYFISH_API_KEY = 'tf_rank_test';
+        const ranked = await searchTinyFish('movie release', {
+            limit: 2,
+            fetchFn: async () => Response.json({
+                results: [
+                    { title: 'Reel post', url: 'https://www.instagram.com/p/abc123', snippet: 'Watch reel' },
+                    { title: 'Official Report', url: 'https://www.thehindu.com/entertainment/movie', snippet: 'Release confirmed' }
+                ]
+            })
+        });
+        assert.equal(ranked[0].domain, 'thehindu.com');
+        assert.equal(ranked[1].lowAuthoritySocial, true);
+
+        // 5. Structured verticals: HN official API, OpenAlex, PubMed, MusicBrainz/iTunes, TMDb
+        const hn = await fetchHackerNewsTopStories({
+            limit: 1,
+            fetchFn: async (url) => {
+                if (String(url).endsWith('/topstories.json')) return Response.json([12345]);
+                return Response.json({ id: 12345, title: 'Live HN Top Story', url: 'https://example.org/hn-story', score: 420, descendants: 99, by: 'alice', time: 1797760000 });
+            }
+        });
+        assert.equal(hn.length, 1);
+        assert.match(hn[0].title, /#1 on Hacker News: Live HN Top Story/);
+
+        const oa = await searchOpenAlexWorks('mRNA vaccine efficacy', {
+            limit: 1,
+            fetchFn: async () => Response.json({
+                results: [{
+                    display_name: 'mRNA Efficacy Study',
+                    doi: 'https://doi.org/10.1000/test',
+                    publication_year: 2025,
+                    cited_by_count: 120,
+                    authorships: [{ author: { display_name: 'Jane Doe' } }],
+                    primary_location: { source: { display_name: 'Nature' } },
+                    abstract_inverted_index: { High: [0], efficacy: [1], observed: [2] }
+                }]
+            })
+        });
+        assert.equal(oa.length, 1);
+        assert.match(oa[0].snippet, /High efficacy observed/);
+
+        const pm = await searchPubMedArticles('diabetes randomized trial', {
+            limit: 1,
+            fetchFn: async (url) => {
+                if (String(url).includes('esearch.fcgi')) return Response.json({ esearchresult: { idlist: ['99999'] } });
+                return Response.json({ result: { '99999': { title: 'Trial Results.', authors: [{ name: 'Smith J' }], fulljournalname: 'Lancet', pubdate: '2025 Mar' } } });
+            }
+        });
+        assert.equal(pm.length, 1);
+        assert.equal(pm[0].url, 'https://pubmed.ncbi.nlm.nih.gov/99999/');
+
+        const music = await searchMusicCatalog('latest album sample', {
+            limit: 1,
+            fetchFn: async (url) => {
+                if (String(url).includes('musicbrainz.org')) {
+                    return Response.json({ 'release-groups': [{ id: 'mb-1', title: 'Midnight Echo', 'first-release-date': '2026-01-10', 'primary-type': 'Album', 'artist-credit': [{ name: 'Test Band' }] }] });
+                }
+                return Response.json({ results: [{ trackName: 'Midnight Echo', artistName: 'Test Band', collectionName: 'Midnight Echo', releaseDate: '2026-01-10T00:00:00Z', trackViewUrl: 'https://music.apple.com/album/1' }] });
+            }
+        });
+        assert.ok(music.some(m => m.source === 'musicbrainz'));
+        assert.ok(music.some(m => m.source === 'itunes_catalog'));
+
+        delete process.env.TMDB_API_KEY;
+        assert.deepEqual(await searchTmdb('most recent movie starring Test Actor'), []);
+        process.env.TMDB_API_KEY = 'tmdb_test_key';
+        const tmdb = await searchTmdb('most recent movie starring Test Actor', {
+            fetchFn: async (url) => {
+                const s = String(url);
+                if (s.includes('/search/movie')) return Response.json({ results: [] });
+                if (s.includes('/search/person')) return Response.json({ results: [{ id: 77, name: 'Test Actor', known_for_department: 'Acting' }] });
+                if (s.includes('/person/77/movie_credits')) return Response.json({ cast: [{ title: 'Recent Release', release_date: '2026-07-23' }] });
+                return Response.json({});
+            }
+        });
+        assert.equal(tmdb.length, 1);
+        assert.match(tmdb[0].snippet, /Recent Release \(2026-07-23\)/);
+
+        const dispatched = await searchStructuredVerticals("What is today's top Hacker News story?", {
+            limit: 1,
+            fetchFn: async (url) => {
+                if (String(url).endsWith('/topstories.json')) return Response.json([555]);
+                return Response.json({ id: 555, title: 'Dispatched Story', url: 'https://example.org/d', score: 100, descendants: 20, by: 'bob', time: 1797760000 });
+            }
+        });
+        assert.equal(dispatched[0].source, 'hacker_news_official');
+    } finally {
+        clearJinaReaderState();
+        clearTinyFishState();
+        if (prevJinaKey === undefined) delete process.env.JINA_API_KEY; else process.env.JINA_API_KEY = prevJinaKey;
+        if (prevTfKey === undefined) delete process.env.TINYFISH_API_KEY; else process.env.TINYFISH_API_KEY = prevTfKey;
+        if (prevTmdbKey === undefined) delete process.env.TMDB_API_KEY; else process.env.TMDB_API_KEY = prevTmdbKey;
+    }
+});

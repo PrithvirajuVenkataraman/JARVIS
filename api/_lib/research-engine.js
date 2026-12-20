@@ -241,13 +241,36 @@ export function deterministicResearchPlan(query, context = [], officeLocation = 
         ? switchedUserEntities
         : unique([...protectedEntities(anchor), ...extractProperEntities(anchor)]);
     const assistantPersonCandidates = unique(extractProperEntities(lastAssistant).filter(n => /\s/.test(n) && !NON_PERSON_ENTITY_WORDS.test(n) && !/\d/.test(n)));
-    const assistantEntityList = unique([...assistantPersonCandidates, ...protectedEntities(lastAssistant), ...extractProperEntities(lastAssistant).filter(n => !NON_PERSON_ENTITY_WORDS.test(n))]);
+    // Extract newly introduced works/products from the previous answer (e.g. "Vijay's Jana Nayagan..." or quoted titles)
+    // so "Who directed it?" resolves "it" to the movie/work rather than repeating the actor's name.
+    const userEntityTermSet = new Set(userEntityList.flatMap(e => researchTerms(e).map(t => t.toLowerCase())));
+    const possessiveWorkCandidates = [];
+    const possessiveRe = /[\p{Lu}][\p{L}\p{M}'’\-]+(?:\s+[\p{Lu}][\p{L}\p{M}'’\-]+){0,2}['’]s\s+([\p{Lu}][\p{L}\p{M}0-9'’\-]+(?:\s+[\p{Lu}][\p{L}\p{M}0-9'’\-]+){0,4})/gu;
+    for (const match of lastAssistant.matchAll(possessiveRe)) {
+        const candidate = clean(match[1]).replace(/[.,;:!?]+$/g, '');
+        if (candidate.length >= 2 && !NON_PERSON_ENTITY_WORDS.test(candidate)) possessiveWorkCandidates.push(candidate);
+    }
+    const quotedWorkCandidates = [];
+    for (const match of lastAssistant.matchAll(/["“]([^"”]{2,50})["”]/g)) {
+        const candidate = clean(match[1]).replace(/[.,;:!?]+$/g, '');
+        if (candidate.length >= 2 && !NON_PERSON_ENTITY_WORDS.test(candidate)) quotedWorkCandidates.push(candidate);
+    }
+    const assistantWorkCandidates = unique([...possessiveWorkCandidates, ...quotedWorkCandidates]).filter(c => {
+        const terms = researchTerms(c).map(t => t.toLowerCase());
+        return terms.length > 0 && !terms.every(t => userEntityTermSet.has(t));
+    });
+    const assistantEntityList = unique([...assistantWorkCandidates, ...assistantPersonCandidates, ...protectedEntities(lastAssistant), ...extractProperEntities(lastAssistant).filter(n => !NON_PERSON_ENTITY_WORDS.test(n))]);
     const hasPronounPersonRef = /\b(?:he|him|his|she|her|hers|himself|herself)\b/i.test(q);
+    const hasPronounObjectRef = !hasPronounPersonRef && /\b(?:it|its|that|this)\b/i.test(q)
+        && /\b(?:director|directed|cast|starring|release|released|box\s+office|collection|gross|budget|rating|reviews?|ott|streaming|trailer|sequel|prequel|soundtrack|music|runtime|plot|ending|episodes?|seasons?|author|wrote|written|publisher|album|tracklist|lyrics|price|cost|specs?|features?|created|made|built|produced|producer)\b/i.test(q);
     const hasStrongUserMultiWordEntity = userEntityList.some(n => /\s/.test(n) && !NON_PERSON_ENTITY_WORDS.test(n));
+    const prefersWorkAssistantEntity = hasPronounObjectRef && assistantWorkCandidates.length > 0;
     const prefersPersonAssistantEntity = hasPronounPersonRef && !switchedUserEntities.length && !hasStrongUserMultiWordEntity && assistantPersonCandidates.length > 0;
-    const mergedAnchorEntities = prefersPersonAssistantEntity
-        ? unique([...assistantPersonCandidates.slice(0, 1), ...userEntityList.slice(0, 2)])
-        : unique([...userEntityList, ...(!userEntityList.length ? assistantEntityList : [])]);
+    const mergedAnchorEntities = prefersWorkAssistantEntity
+        ? unique([assistantWorkCandidates[0]])
+        : prefersPersonAssistantEntity
+            ? unique([...assistantPersonCandidates.slice(0, 1), ...userEntityList.slice(0, 2)])
+            : unique([...userEntityList, ...(!userEntityList.length ? assistantEntityList : [])]);
     // Avoid truncating a sentence-initial topic phrase (e.g. "Orbital telescope calibration") to just its first word.
     const isSentenceStartOnly = mergedAnchorEntities.length === 1
         && !/\s/.test(mergedAnchorEntities[0])
