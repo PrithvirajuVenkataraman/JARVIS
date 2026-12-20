@@ -32,6 +32,8 @@ export function createConverseAudioSession(options = {}) {
 
     const vadConfig = { ...CONVERSE_VAD_DEFAULTS, ...(options.vad || {}) };
     const onSpeechStart = options.onSpeechStart || (() => {});
+    const onSpeechTentative = options.onSpeechTentative || (() => {});
+    const onSpeechTentativeCancelled = options.onSpeechTentativeCancelled || (() => {});
     const onSpeechSegment = options.onSpeechSegment || (() => {});
     const onSpeechRejected = options.onSpeechRejected || (() => {});
     const onTelemetry = options.onTelemetry || (() => {});
@@ -388,6 +390,10 @@ export function createConverseAudioSession(options = {}) {
                         workletStallRecoveries = 0;
                         framesProcessed = msg.framesProcessed || framesProcessed + 1;
                         onTelemetry(msg);
+                    } else if (msg.type === 'speech-tentative') {
+                        if (gateOpen && interruptible) onSpeechTentative(msg);
+                    } else if (msg.type === 'speech-tentative-cancelled') {
+                        if (gateOpen) onSpeechTentativeCancelled(msg);
                     } else if (msg.type === 'speech-start') {
                         if (gateOpen) onSpeechStart(msg);
                     } else if (msg.type === 'speech-segment') {

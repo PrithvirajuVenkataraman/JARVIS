@@ -56,6 +56,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.vadState = 'idle'; // 'idle' | 'tentative' | 'speaking'
         this.tentativeVoicedFrames = 0;
         this.tentativeTotalFrames = 0;
+        this.tentativeNotified = false;
         this.utteranceVoicedFrames = 0;
         this.silenceFrames = 0;
         this.utteranceEnergySum = 0;
@@ -143,6 +144,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.utteranceFrames.length = 0;
         this.tentativeVoicedFrames = 0;
         this.tentativeTotalFrames = 0;
+        this.tentativeNotified = false;
         this.utteranceVoicedFrames = 0;
         this.silenceFrames = 0;
         this.utteranceEnergySum = 0;
@@ -180,6 +182,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.tentativeFrames.length = 0;
         this.tentativeVoicedFrames = 0;
         this.tentativeTotalFrames = 0;
+        this.tentativeNotified = false;
         this.vadState = 'speaking';
         this.preSpeechFilled = 0;
         this.port.postMessage({
@@ -261,7 +264,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         // Software gate closed: discard everything silently to enforce half-duplex isolation
         if (!this.gateOpen) {
             this.telemetryFrameCounter++;
-            if (this.telemetryFrameCounter >= 4) {
+            if (this.telemetryFrameCounter >= 2) {
                 this.telemetryFrameCounter = 0;
                 this.port.postMessage({
                     type: 'telemetry',
@@ -280,7 +283,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             this.echoSuppressRemaining--;
             this.pushPreSpeechFrame(frameInt16);
             this.telemetryFrameCounter++;
-            if (this.telemetryFrameCounter >= 4) {
+            if (this.telemetryFrameCounter >= 2) {
                 this.telemetryFrameCounter = 0;
                 this.port.postMessage({
                     type: 'telemetry',
@@ -341,8 +344,18 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
 
             if (this.tentativeVoicedFrames >= requiredOnsetFrames) {
                 this.promoteToSpeaking();
+            } else if (this.interruptible && !this.tentativeNotified && this.tentativeVoicedFrames >= this.minOnsetFrames) {
+                this.tentativeNotified = true;
+                this.port.postMessage({
+                    type: 'speech-tentative',
+                    rms,
+                    noiseFloor: this.noiseFloorRms
+                });
             } else if (this.tentativeTotalFrames >= Math.max(7, requiredOnsetFrames + 4)) {
                 // Transient click / keyboard tap / cough <60ms rejected cleanly
+                if (this.tentativeNotified) {
+                    this.port.postMessage({ type: 'speech-tentative-cancelled' });
+                }
                 for (let i = 0; i < this.tentativeFrames.length; i++) {
                     this.pushPreSpeechFrame(this.tentativeFrames[i]);
                 }
@@ -368,7 +381,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         }
 
         this.telemetryFrameCounter++;
-        if (this.telemetryFrameCounter >= 4) {
+        if (this.telemetryFrameCounter >= 2) {
             this.telemetryFrameCounter = 0;
             this.port.postMessage({
                 type: 'telemetry',

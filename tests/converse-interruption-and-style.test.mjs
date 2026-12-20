@@ -573,3 +573,109 @@ test('Thinking-phase bargeIn rejects brief ambient noise bursts while keeping su
     assert.deepEqual(spokenVoices, ['Flaky Voice', null]);
     assert.equal(ctx.converseRemoteVoiceBroken, true);
 });
+
+
+test('Worklet emits 40ms telemetry, speech-tentative at ~60ms during interruptible playback, and cancels on short cough', () => {
+    const processor = workletHarness();
+    processor.port.onmessage({ data: { type: 'gate', open: true, interruptible: true } });
+    // 200ms = 10 frames @ 20ms -> at 40ms cadence (every 2 frames) expect 5 telemetry events
+    feedFrames(processor, 200, 0.001);
+    const quietTelemetry = processor.sent.filter(m => m.type === 'telemetry');
+    assert.equal(quietTelemetry.length, 5, 'Expected 40ms telemetry cadence (25 Hz)');
+
+    // Brief 60ms burst during interruptible playback emits speech-tentative, then cancels on silence without hard speech-start
+    processor.sent.length = 0;
+    feedFrames(processor, 60, 0.14);
+    assert.equal(processor.sent.filter(m => m.type === 'speech-tentative').length, 1);
+    assert.equal(processor.sent.filter(m => m.type === 'speech-start').length, 0);
+    feedFrames(processor, 240, 0.001);
+    assert.equal(processor.sent.filter(m => m.type === 'speech-tentative-cancelled').length, 1);
+    assert.equal(processor.sent.filter(m => m.type === 'speech-start').length, 0);
+});
+
+test('Converse controller handles soft-pause, 503 retry, 429 Retry-After, and mid-interruption backchannel resume without blocking normal yes', async () => {
+    const { isBackchannelOnlyTranscript, parseRetryAfterMs } = await import('../app/converse-controller.js');
+    assert.equal(isBackchannelOnlyTranscript('yeah'), true);
+    assert.equal(isBackchannelOnlyTranscript('mm-hmm.'), true);
+    assert.equal(isBackchannelOnlyTranscript('no wait tell me more'), false);
+    assert.equal(isBackchannelOnlyTranscript('go on'), false);
+    assert.equal(parseRetryAfterMs('5'), 5000);
+    assert.equal(parseRetryAfterMs('60'), 15000);
+    assert.equal(parseRetryAfterMs('0'), 1000);
+    assert.equal(parseRetryAfterMs(''), 2500);
+
+    const machine = createInteractionStateMachine();
+    let node;
+    const events = [];
+    const submitted = [];
+    class Context {
+        constructor() { this.state = 'running'; this.sampleRate = 16000; this.destination = {}; this.audioWorklet = { addModule: async () => {} }; }
+        addEventListener() {} removeEventListener() {} resume() { return Promise.resolve(); } close() { return Promise.resolve(); }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+    }
+    class Node {
+        constructor() { node = this; this.port = { postMessage() {} }; }
+        connect() {} disconnect() {}
+    }
+    let fetchPlan = [];
+    const ctrl = createConverseController({
+        stateMachine: machine,
+        AudioContext: Context,
+        AudioWorkletNode: Node,
+        frameStallMs: 0,
+        maxSttRetries: 1,
+        continuationGraceMs: 0,
+        acquireMicrophone: async () => {
+            const track = { readyState: 'live', addEventListener() {}, removeEventListener() {}, stop() {} };
+            return { active: true, getAudioTracks: () => [track], getTracks: () => [track] };
+        },
+        onTentativeInterrupt: () => events.push('soft_pause'),
+        onTentativeInterruptCancelled: () => events.push('soft_resume'),
+        onInterrupt: () => events.push('hard_interrupt'),
+        onBackchannelResume: text => { events.push(`backchannel:${text}`); return true; },
+        fetch: async () => fetchPlan.shift()(),
+        onFinal: text => { submitted.push(text); machine.transition('LISTENING'); }
+    });
+    const segPayload = { type: 'speech-segment', pcm16: new Int16Array(16000).fill(2000), sampleRate: 16000, durationMs: 900, voicedMs: 500, peak: 0.2, meanRms: 0.06 };
+    try {
+        await ctrl.start({ converse: true });
+        // 1) Tentative onset soft-pauses and cancels cleanly
+        ctrl.pauseForSpeech();
+        node.port.onmessage({ data: { type: 'speech-tentative', rms: 0.1 } });
+        node.port.onmessage({ data: { type: 'speech-tentative-cancelled' } });
+        assert.deepEqual(events, ['soft_pause', 'soft_resume']);
+
+        // 2) Confirmed interruption + backchannel 'yeah' resumes instead of submitting, after retrying transient 503
+        fetchPlan = [
+            () => new Response('gateway unavailable', { status: 503 }),
+            () => Response.json({ success: true, text: 'yeah' })
+        ];
+        node.port.onmessage({ data: { type: 'speech-start' } });
+        node.port.onmessage({ data: segPayload });
+        await wait(240);
+        assert.equal(submitted.length, 0, 'Backchannel during interruption must not submit a bogus prompt');
+        assert.ok(events.includes('hard_interrupt'));
+        assert.ok(events.includes('backchannel:yeah'));
+
+        // 3) Normal turn (NOT interrupting) saying 'yes' MUST submit normally
+        fetchPlan = [() => Response.json({ success: true, text: 'yes' })];
+        machine.transition('LISTENING');
+        ctrl.resumeListening({ ignoreProcessing: true });
+        node.port.onmessage({ data: { type: 'speech-start' } });
+        node.port.onmessage({ data: segPayload });
+        await wait(50);
+        assert.deepEqual(submitted, ['yes']);
+
+        // 4) 429 Retry-After header is honored cleanly without throwing
+        fetchPlan = [() => new Response(JSON.stringify({ error: { message: 'Slow down' } }), { status: 429, headers: { 'retry-after': '4' } })];
+        machine.transition('LISTENING');
+        ctrl.resumeListening({ ignoreProcessing: true });
+        node.port.onmessage({ data: segPayload });
+        await wait(50);
+        assert.equal(ctrl.getState().lastErrorMessage, 'Slow down');
+    } finally {
+        ctrl.stop({ disableConverse: true, cancelled: true });
+        machine.endSession();
+    }
+});

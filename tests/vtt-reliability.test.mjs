@@ -658,3 +658,53 @@ test('stop keeps shared microphone live until recognition flushes and ignores ab
         assert.equal(sharedTrack.readyState, 'ended');
     } finally { controller.stop({ cancelled: true }); }
 }));
+
+
+test('dictation waveform animates pulse() when AudioContext stays suspended and auto-gains quiet mic RMS', async () => {
+    const { createDictationWaveform } = await import('../app/dictation-waveform.js');
+    // Adaptive auto-gain lifts quiet laptop speech (RMS ~0.035) to a clearly visible level (>0.35)
+    const meter = createWaveformEnvelope();
+    const quietAmp = 0.035 * Math.SQRT2;
+    const quietSamples = Float32Array.from({ length: 1024 }, (_, i) => quietAmp * Math.sin(i * 0.16));
+    let lastLevel = 0;
+    for (let i = 0; i < 4; i++) lastLevel = meter(quietSamples, 33).level;
+    assert.ok(lastLevel > 0.35, `Expected quiet mic auto-gain > 0.35, got ${lastLevel}`);
+
+    // pulse() must still animate when AudioContext remains suspended after async mic start (e.g. iOS Safari)
+    const prevCtx = globalThis.AudioContext;
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCaf = globalThis.cancelAnimationFrame;
+    const prevMatchMedia = globalThis.matchMedia;
+    const paths = [];
+    const queue = [];
+    let rafId = 0;
+    globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    globalThis.requestAnimationFrame = cb => { queue.push(cb); return ++rafId; };
+    globalThis.cancelAnimationFrame = () => {};
+    globalThis.AudioContext = class SuspendedAudioContext {
+        constructor() { this.state = 'suspended'; this.destination = {}; }
+        addEventListener() {} removeEventListener() {}
+        createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+        createAnalyser() { return { fftSize: 2048, connect() {}, disconnect() {} }; }
+        createGain() { return { gain: { value: 0 }, connect() {}, disconnect() {} }; }
+        resume() { return Promise.resolve(); }
+        close() { this.state = 'closed'; return Promise.resolve(); }
+    };
+    try {
+        const mockPath = { setAttribute(name, value) { if (name === 'd') paths.push(value); } };
+        const viz = createDictationWaveform(mockPath);
+        viz.start(stream());
+        await tick();
+        viz.pulse(0.65);
+        assert.ok(queue.length > 0, 'pulse() must schedule a frame while AudioContext stays suspended');
+        queue.shift()(16);
+        queue.shift()(40);
+        assert.ok(paths.some(d => d !== 'M0 20H320'), 'pulse() must draw visible bars when suspended');
+        viz.stop();
+    } finally {
+        if (prevCtx === undefined) delete globalThis.AudioContext; else globalThis.AudioContext = prevCtx;
+        if (prevRaf === undefined) delete globalThis.requestAnimationFrame; else globalThis.requestAnimationFrame = prevRaf;
+        if (prevCaf === undefined) delete globalThis.cancelAnimationFrame; else globalThis.cancelAnimationFrame = prevCaf;
+        if (prevMatchMedia === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = prevMatchMedia;
+    }
+});

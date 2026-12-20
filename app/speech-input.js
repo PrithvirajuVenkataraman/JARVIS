@@ -573,7 +573,8 @@ export function createWhisperRecorder(options = {}) {
                                     audioBase64: base64Audio,
                                     mimeType: mime,
                                     language: language || options.language || 'en-US',
-                                    model: options.model || 'whisper-large-v3-turbo'
+                                    model: options.model || 'whisper-large-v3-turbo',
+                                    filterHallucinations: true
                                 })
                             });
                             const data = await res.json().catch(err => {
@@ -732,7 +733,11 @@ export function createSpeechInputController(options = {}) {
             cleanTranscript: text => cleanPostStopTranscript(text, { preserveSteering: true }),
             evaluateTurnCompleteness,
             isGenuineSpeech,
-            normalizeLanguage: normalizeVoiceInputLanguage
+            normalizeLanguage: normalizeVoiceInputLanguage,
+            onTelemetry(info) {
+                options.onTelemetry?.(info);
+                if (info?.event === 'audio_level') options.onAudioLevel?.(info);
+            }
         });
         return converse;
     }
@@ -895,9 +900,37 @@ export function installSpeechInputUI(options = {}) {
         }
     }
 
+    let orbLevelSmoothed = 0;
+    let orbNoiseFloor = 0.003;
+    function resetConverseOrbLevel() {
+        orbLevelSmoothed = 0;
+        const orb = typeof document !== 'undefined' ? document.getElementById('converse-live-orb') : null;
+        if (orb?.style?.setProperty) orb.style.setProperty('--orb-level', '0');
+        if (orb?.dataset) orb.dataset.speaking = 'false';
+    }
+    function updateConverseOrbLevel(info = {}) {
+        const orb = typeof document !== 'undefined' ? document.getElementById('converse-live-orb') : null;
+        if (!orb) return;
+        const state = controller?.getState?.();
+        if (!state?.converseEnabled || state?.muted || state?.recovering || !info?.gateOpen) {
+            resetConverseOrbLevel();
+            return;
+        }
+        const rms = Math.max(0, Number(info.rms) || 0);
+        const floor = Math.max(0.0012, Number(info.noiseFloor) || orbNoiseFloor);
+        orbNoiseFloor = floor;
+        const normalized = Math.min(1, Math.max(0, (rms - floor * 1.35) / Math.max(0.032, floor * 6.5)));
+        const attack = normalized > orbLevelSmoothed ? 0.55 : 0.22;
+        orbLevelSmoothed += (normalized - orbLevelSmoothed) * attack;
+        if (orbLevelSmoothed < 0.02) orbLevelSmoothed = 0;
+        orb.style?.setProperty?.('--orb-level', orbLevelSmoothed.toFixed(3));
+        if (orb.dataset) orb.dataset.speaking = (info.speaking || orbLevelSmoothed > 0.18) ? 'true' : 'false';
+    }
+
     const controller = createSpeechInputController({
         Recognition,
         language: 'en-US',
+        onAudioLevel: updateConverseOrbLevel,
         onSessionStart({ sessionId }) { dictationDraft.begin(sessionId, input.value); },
         onCaptureStream(stream) { if (stream && !controller?.getState?.()?.converseEnabled) visualizer.start(stream); else stopWaveformMonitor(); },
         onCancel(ids) {

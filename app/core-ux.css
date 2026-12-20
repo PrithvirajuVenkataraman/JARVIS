@@ -125,12 +125,14 @@ body #input-bar-inner #text-input { font-weight:400; min-height:28px; padding:6p
 .converse-live-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 12px; margin:0 0 6px; border-radius:16px; border:1px solid rgba(56,189,248,0.32); background:rgba(15,23,42,0.78); color:var(--core-text,#f4f4f5); font-size:13px; }
 body:not(.dark) .converse-live-bar { background:rgba(241,245,249,0.92); color:#0f172a; border-color:rgba(14,165,233,0.35); }
 .converse-live-status { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 auto; }
-.converse-live-orb { width:9px; height:9px; border-radius:50%; flex:none; background:#38bdf8; box-shadow:0 0 0 3px rgba(56,189,248,0.22); }
-.converse-live-orb.is-thinking { background:#f59e0b; box-shadow:0 0 0 3px rgba(245,158,11,0.22); }
-.converse-live-orb.is-speaking { background:#10b981; box-shadow:0 0 0 3px rgba(16,185,129,0.25); }
-.converse-live-orb.is-muted { background:#71717a; box-shadow:none; }
-.converse-live-orb.is-recovering { background:#ef4444; box-shadow:0 0 0 3px rgba(239,68,68,0.25); }
-.converse-live-orb.is-initializing { background:#38bdf8; opacity:0.65; }
+.converse-live-orb { --orb-level:0; width:9px; height:9px; border-radius:50%; flex:none; background:#38bdf8; box-shadow:0 0 0 calc(3px + var(--orb-level, 0) * 5px) rgba(56,189,248,calc(0.22 + var(--orb-level, 0) * 0.28)); transform:scale(calc(1 + var(--orb-level, 0) * 0.45)); transition:transform 65ms ease-out, box-shadow 85ms ease-out; will-change:transform, box-shadow; }
+.converse-live-orb[data-speaking="true"] { box-shadow:0 0 0 calc(4px + var(--orb-level, 0) * 6px) rgba(56,189,248,0.48), 0 0 12px rgba(56,189,248,0.45); }
+.converse-live-orb.is-thinking { background:#f59e0b; box-shadow:0 0 0 3px rgba(245,158,11,0.22); transform:none; }
+.converse-live-orb.is-speaking { background:#10b981; box-shadow:0 0 0 calc(3px + var(--orb-level, 0) * 5px) rgba(16,185,129,calc(0.25 + var(--orb-level, 0) * 0.25)); }
+.converse-live-orb.is-muted { background:#71717a; box-shadow:none; transform:none; }
+.converse-live-orb.is-recovering { background:#ef4444; box-shadow:0 0 0 3px rgba(239,68,68,0.25); transform:none; }
+.converse-live-orb.is-initializing { background:#38bdf8; opacity:0.65; transform:none; }
+@media (prefers-reduced-motion: reduce) { .converse-live-orb { transform:none !important; } }
 .converse-live-state-label { font-weight:600; white-space:nowrap; }
 .converse-live-state-label:empty, .converse-live-transcript:empty { display:none; }
 .converse-live-transcript { color:var(--core-muted,#a1a1aa); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }

@@ -6,6 +6,7 @@ const MIN_NOISE = 0.001;
 export function createWaveformEnvelope() {
     let noise = MIN_NOISE;
     let level = 0;
+    let peakGain = 0.045;
     let speaking = false;
     let previousRms = 0;
     let steadyMs = 0;
@@ -28,7 +29,14 @@ export function createWaveformEnvelope() {
             const calibration = steadyLowNoise && targetNoise > noise ? 130 : 330;
             noise += (targetNoise - noise) * (1 - Math.exp(-dt / calibration));
         }
-        const target = speaking ? Math.min(1, Math.sqrt(Math.max(0, rms - noise) / 0.16)) : 0;
+        const excess = Math.max(0, rms - noise);
+        if (speaking && excess > peakGain) {
+            peakGain += (Math.min(0.28, excess) - peakGain) * (1 - Math.exp(-dt / 60));
+        } else {
+            peakGain += (0.045 - peakGain) * (1 - Math.exp(-dt / 1600));
+        }
+        peakGain = Math.max(0.045, Math.min(0.28, peakGain));
+        const target = speaking ? Math.min(1, Math.sqrt(excess / peakGain)) : 0;
         level += (target - level) * (1 - Math.exp(-dt / (target > level ? 32 : 125)));
         if (level < 0.015) level = 0;
         return { mean, level };
@@ -70,6 +78,7 @@ export function createDictationWaveform(path) {
     const motion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
     let waveformPath = createWaveformPath();
     let stopMeter = null;
+    let meterRunning = false;
     let stream = null;
     let pulseFrame = null;
     let pulseLevel = 0;
@@ -93,7 +102,7 @@ export function createDictationWaveform(path) {
     }
 
     function pulse(activity = 0.55) {
-        if (!path || stopMeter || motion?.matches || !globalThis.requestAnimationFrame) return;
+        if (!path || meterRunning || motion?.matches || !globalThis.requestAnimationFrame) return;
         pulseLevel = Math.max(pulseLevel, Math.min(1, Number(activity) || 0.45));
         if (pulseFrame !== null) return;
         let last;
@@ -158,6 +167,7 @@ export function createDictationWaveform(path) {
             try { analyser?.disconnect(); } catch { /* Same cleanup applies to incomplete graphs. */ }
             try { silentSink?.disconnect(); } catch { /* Same cleanup applies to sink gain node. */ }
             if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
+            meterRunning = false;
             if (stopMeter === stopGraph) stopMeter = null;
             resetBaseline();
         };
@@ -203,12 +213,14 @@ export function createDictationWaveform(path) {
             syncLoop = () => {
                 if (!disposed && !startedLoop && ctx.state === 'running') {
                     startedLoop = true;
+                    meterRunning = true;
+                    stopPulse();
                     frame = requestAnimationFrame(draw);
                 }
             };
             ctx.addEventListener?.('statechange', syncLoop);
             if (ctx.state === 'running') syncLoop();
-            else void ctx.resume().then(syncLoop).catch(stopGraph);
+            else void ctx.resume().then(syncLoop).catch(() => {});
         } catch { stopGraph(); }
     }
 

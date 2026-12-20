@@ -4,6 +4,27 @@ import { createConverseAudioSession } from './converse-audio-session.js';
 
 const DEFAULT_STT_TIMEOUT_MS = 18000;
 const MAX_SEGMENTS_PER_TURN = 3;
+const BACKCHANNEL_ONLY_RE = /^(?:yeah|yep|yup|yes|uh[\s-]?huh|mm[\s-]?hmm+|mhm+|hmm+|hm+|ok(?:ay)?|right|sure|got\s+it|aha|ah|oh|i\s+see|alright|cool|nice|great)[.!,\s]*$/i;
+
+export function isBackchannelOnlyTranscript(text = '') {
+    const trimmed = String(text || '').trim();
+    if (!trimmed || trimmed.length > 24) return false;
+    return BACKCHANNEL_ONLY_RE.test(trimmed);
+}
+
+export function parseRetryAfterMs(headerValue, fallbackMs = 2500) {
+    const raw = String(headerValue ?? '').trim();
+    if (!raw) return fallbackMs;
+    const seconds = Number(raw);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+        return Math.min(15000, Math.max(1000, Math.round(seconds * 1000)));
+    }
+    const dateMs = Date.parse(raw);
+    if (Number.isFinite(dateMs)) {
+        return Math.min(15000, Math.max(1000, dateMs - Date.now()));
+    }
+    return fallbackMs;
+}
 
 /**
  * Single authoritative Converse Mode controller.
@@ -42,6 +63,7 @@ export function createConverseController(options = {}) {
     let lastErrorMessage = '';
     let monitoringInterruption = false;
     let capturingInterruption = false;
+    let tentativeSoftPaused = false;
     let ttsActive = false;
     let monitoringInterruptible = false;
     let pendingFragment = '';
@@ -88,10 +110,25 @@ export function createConverseController(options = {}) {
         onStreamChanged: stream => {
             callbacks.onCaptureStream(stream);
         },
+        onSpeechTentative: info => {
+            if (!converseEnabled || muted || recovering || !monitoringInterruption || sttTranscribing || tentativeSoftPaused) return;
+            tentativeSoftPaused = true;
+            if (typeof options.onTentativeInterrupt === 'function') options.onTentativeInterrupt(info);
+            else globalThis.softPauseConverseSpeech?.(info);
+            callbacks.onTelemetry({ event: 'speech_tentative', ...info });
+        },
+        onSpeechTentativeCancelled: info => {
+            if (!tentativeSoftPaused) return;
+            tentativeSoftPaused = false;
+            if (typeof options.onTentativeInterruptCancelled === 'function') options.onTentativeInterruptCancelled(info);
+            else globalThis.resumeSoftPausedConverseSpeech?.(info);
+            callbacks.onTelemetry({ event: 'speech_tentative_cancelled', ...info });
+        },
         onSpeechStart: info => {
             if (!converseEnabled || muted || recovering) return;
             continuationInProgress = true;
             if (monitoringInterruption && !sttTranscribing) {
+                tentativeSoftPaused = false;
                 ttsActive = false;
                 monitoringInterruptible = false;
                 capturingInterruption = true;
@@ -134,6 +171,7 @@ export function createConverseController(options = {}) {
         onRecoveryRequired: info => {
             if (!converseEnabled) return;
             recovering = true;
+            tentativeSoftPaused = false;
             localTurnSeq += 1;
             clearPendingFragment();
             abortPendingStt('audio_recovery');
@@ -288,6 +326,7 @@ export function createConverseController(options = {}) {
         }
         monitoringInterruption = false;
         monitoringInterruptible = false;
+        tentativeSoftPaused = false;
         ttsActive = false;
         audioSession.setGate(true, { echoSuppressionMs, preserveSpeech: true });
         if (lastSpeechEndedAt > 0) {
@@ -380,14 +419,18 @@ export function createConverseController(options = {}) {
                 }
                 // A gateway can fail before /api/stt receives the upload. The STT
                 // handler labels its own terminal responses after trying eligible keys.
-                if (attempt < maxRetries && [500, 502, 504].includes(res.status) && !data?.error?.code) {
+                if (attempt < maxRetries && [500, 502, 503, 504].includes(res.status) && !data?.error?.code) {
                     await new Promise(resolve => setTimeout(resolve, 150));
                     continue;
                 }
 
+                const retryAfterMs = res.status === 429
+                    ? parseRetryAfterMs(res.headers?.get?.('retry-after'))
+                    : undefined;
                 return {
                     ok: false,
                     status: res.status,
+                    retryAfterMs,
                     code: data?.error?.code || 'transcription_failed',
                     message: data?.error?.message || 'Voice transcription could not complete.'
                 };
@@ -440,6 +483,8 @@ export function createConverseController(options = {}) {
 
         const mySession = localSessionSeq;
         const myTurn = ++localTurnSeq;
+        const wasInterruptionTurn = capturingInterruption;
+        tentativeSoftPaused = false;
         capturingInterruption = false;
         monitoringInterruption = false;
         getStateMachine()?.beginTurn?.();
@@ -472,7 +517,7 @@ export function createConverseController(options = {}) {
                 audioSession.setGate(false);
                 lastErrorMessage = result.message || 'Transcription failed.';
                 if (result.status === 429) {
-                    rateLimitCooldownUntil = Date.now() + 2500;
+                    rateLimitCooldownUntil = Date.now() + (Number(result.retryAfterMs) || 2500);
                     callbacks.onError(lastErrorMessage);
                 } else if (result.status === 401 || result.status === 403 || result.code === 'api_key_missing') {
                     muted = true;
@@ -559,6 +604,18 @@ export function createConverseController(options = {}) {
                 };
                 pendingFragmentTimer = setTimeout(flushFragment, continuationGraceMs);
                 return;
+            }
+
+            if (wasInterruptionTurn && !hadPendingFragment && isBackchannelOnlyTranscript(combined)) {
+                const resumed = typeof options.onBackchannelResume === 'function'
+                    ? Boolean(options.onBackchannelResume(combined))
+                    : Boolean(globalThis.resumeInterruptedConverseSpeech?.());
+                if (resumed) {
+                    lastErrorMessage = '';
+                    callbacks.onTelemetry({ event: 'backchannel_resumed', text: combined });
+                    emitState();
+                    return;
+                }
             }
 
             await submitFinalTranscript(combined);
@@ -757,6 +814,11 @@ export function createConverseController(options = {}) {
         );
 
         clearPendingFragment();
+        if (tentativeSoftPaused) {
+            tentativeSoftPaused = false;
+            if (typeof options.onTentativeInterruptCancelled === 'function') options.onTentativeInterruptCancelled({ reason: 'stop' });
+            else globalThis.resumeSoftPausedConverseSpeech?.({ reason: 'stop' });
+        }
         ttsActive = false;
         monitoringInterruptible = false;
         if (!shouldDisable && stopOpts.mute && converseEnabled) {

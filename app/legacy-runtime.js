@@ -7539,7 +7539,43 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
         globalThis.getActiveSpokenText = getActiveSpokenText;
 
+        function softPauseConverseSpeech() {
+            if (!isConverseSpeechActive() || globalThis.__jarvisSoftPausedForBargeIn) return false;
+            try {
+                if (typeof window !== 'undefined' && window.speechSynthesis && window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+                    globalThis.__jarvisSoftPausedForBargeIn = true;
+                    window.speechSynthesis.pause();
+                    return true;
+                }
+            } catch (_) {
+                globalThis.__jarvisSoftPausedForBargeIn = false;
+            }
+            return false;
+        }
+
+        function resumeSoftPausedConverseSpeech() {
+            if (!globalThis.__jarvisSoftPausedForBargeIn) return false;
+            globalThis.__jarvisSoftPausedForBargeIn = false;
+            try {
+                if (typeof window !== 'undefined' && window.speechSynthesis && window.speechSynthesis.paused) {
+                    window.speechSynthesis.resume();
+                    return true;
+                }
+            } catch (_) {}
+            return false;
+        }
+
+        function resumeInterruptedConverseSpeech() {
+            const remaining = String(lastInterruptedConverseState?.remainingText || '').trim();
+            if (!remaining) return false;
+            lastInterruptedConverseState = null;
+            globalThis.__jarvisSoftPausedForBargeIn = false;
+            speakConverseReply(remaining);
+            return true;
+        }
+
         function stopConverseSpeech(reason = 'interrupted') {
+            globalThis.__jarvisSoftPausedForBargeIn = false;
             if (streamingConverseSpeech?.active || activeConverseSpeechRun || isConverseSpeechActive()) {
                 const remainingSegments = [...(streamingConverseSpeech?.queue || [])];
                 if (streamingConverseSpeech?.rawBuffer?.trim()) {
@@ -7610,6 +7646,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         globalThis.isConverseSpeechActive = isConverseSpeechActive;
+        globalThis.softPauseConverseSpeech = softPauseConverseSpeech;
+        globalThis.resumeSoftPausedConverseSpeech = resumeSoftPausedConverseSpeech;
+        globalThis.resumeInterruptedConverseSpeech = resumeInterruptedConverseSpeech;
         globalThis.stopConverseSpeech = stopConverseSpeech;
         globalThis.togglePrimaryConverseMode = togglePrimaryConverseMode;
         globalThis.handlePrimaryActionButtonClick = handlePrimaryActionButtonClick;
@@ -11378,6 +11417,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const speechState = window.JarvisSpeechInput?.getState?.() || {};
             const isConverseActive = Boolean(speechState.converseEnabled) && state !== 'idle';
             if (!isConverseActive) {
+                if (orb?.style?.setProperty) orb.style.setProperty('--orb-level', '0');
+                if (orb?.dataset) orb.dataset.speaking = 'false';
                 if (liveBar) { liveBar.classList.add('hidden'); liveBar.hidden = true; }
                 if (transcriptEl) {
                     transcriptEl.textContent = '';
@@ -11420,6 +11461,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (orb) {
                 orb.classList.remove('is-listening', 'is-thinking', 'is-speaking', 'is-muted', 'is-recovering', 'is-initializing');
                 orb.classList.add(`is-${resolvedState}`);
+                if (resolvedState !== 'listening' && resolvedState !== 'speaking') {
+                    if (orb.style?.setProperty) orb.style.setProperty('--orb-level', '0');
+                    if (orb.dataset) orb.dataset.speaking = 'false';
+                }
             }
             const labelMap = {
                 recovering: 'Audio paused',
@@ -11956,14 +12001,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         return;
                     }
                     try {
-                        if (window.speechSynthesis?.paused) window.speechSynthesis.resume();
+                        if (window.speechSynthesis?.paused && !globalThis.__jarvisSoftPausedForBargeIn) window.speechSynthesis.resume();
                     } catch (_) {}
                 }, 3500);
             }
             const triggerSpeak = () => {
                 if (segmentDone || !streamingConverseSpeech?.active || activeConverseSpeechUtterance !== utterance) return;
                 try {
-                    if (window.speechSynthesis.paused) {
+                    if (window.speechSynthesis.paused && !globalThis.__jarvisSoftPausedForBargeIn) {
                         try { window.speechSynthesis.resume(); } catch (_) {}
                     }
                     globalThis.__jarvisWarmupSpeaking = false;
@@ -12161,7 +12206,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const triggerFallbackSpeak = () => {
                     if (segDone || speechRun.cancelled || activeConverseSpeechRun !== speechRun || activeConverseSpeechUtterance !== utterance) return;
                     try {
-                        if (window.speechSynthesis.paused) {
+                        if (window.speechSynthesis.paused && !globalThis.__jarvisSoftPausedForBargeIn) {
                             try { window.speechSynthesis.resume(); } catch (_) {}
                         }
                         globalThis.__jarvisWarmupSpeaking = false;
