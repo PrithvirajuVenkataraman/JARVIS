@@ -10,6 +10,7 @@ import { ingestLatestSources } from './_lib/latest/latest-ingest.js';
 import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGRacer, searchYahooFinanceQuotes, searchExchangeRate, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
 import { extractWithJinaReader, getJinaApiKey, isJinaReaderEnabled, searchJina } from './_lib/jina-reader.js';
+import { extractWithTinyFish, getTinyFishApiKey, isTinyFishEnabled, searchTinyFish } from './_lib/tinyfish-client.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants } from './_lib/query-spelling.js';
@@ -454,6 +455,9 @@ export async function searchResearchSources(query, options = {}) {
         }
         if (!options.disablePaidSearch && isJinaReaderEnabled() && getJinaApiKey()) {
             generalProviders.push(['jina_search', searchJina]);
+        }
+        if (!options.disablePaidSearch && isTinyFishEnabled() && getTinyFishApiKey()) {
+            generalProviders.push(['tinyfish_search', searchTinyFish]);
         }
         if (!hasNamedPersonRoute(options.precomputedRoute) && parseGovernmentRoleQuery(query)) {
             generalProviders.push(['government_role', searchGovernmentRole]);
@@ -1991,10 +1995,12 @@ export async function crawlArticleBody(url, options = {}) {
     if (!isPublicWebUrl(url) || options.signal?.aborted) return null;
     const start = Date.now();
     const crawl4AiEnabled = hasCrawl4AiConfig();
+    const tinyFishEnabled = !crawl4AiEnabled && isTinyFishEnabled();
     const jinaEnabled = !crawl4AiEnabled && isJinaReaderEnabled();
+    const hasRemoteFallback = crawl4AiEnabled || tinyFishEnabled || jinaEnabled;
     const defaultPageTimeout = crawl4AiEnabled
         ? Math.max(RESEARCH_LIMITS.PAGE_MS, 8000)
-        : (jinaEnabled ? Math.max(RESEARCH_LIMITS.PAGE_MS, 5500) : RESEARCH_LIMITS.PAGE_MS);
+        : (hasRemoteFallback ? Math.max(RESEARCH_LIMITS.PAGE_MS, 5500) : RESEARCH_LIMITS.PAGE_MS);
     const timeoutMs = Math.min(Number(options.timeoutMs) || defaultPageTimeout, 10000);
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
     const source = preserveDiscoveryMetadata({ ...options.source, url });
@@ -2019,10 +2025,10 @@ export async function crawlArticleBody(url, options = {}) {
         if (scope.signal.aborted || remaining() < 100) return null;
         const htmlTimeout = crawl4AiEnabled
             ? Math.min(1200, remaining())
-            : (jinaEnabled ? Math.min(2400, remaining()) : remaining());
+            : (hasRemoteFallback ? Math.min(2400, remaining()) : remaining());
         const html = await crawlArticleResilient(url, options.query || '', { ...options, signal: scope.signal, timeoutMs: htmlTimeout });
         if (html) return { ...html, ...metadata() };
-        if (scope.signal.aborted || remaining() < 500 || (!crawl4AiEnabled && !jinaEnabled)) {
+        if (scope.signal.aborted || remaining() < 500 || !hasRemoteFallback) {
             options.onDiagnostic?.({ stage: 'page_reading', provider: 'html', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
             return null;
         }
@@ -2031,6 +2037,17 @@ export async function crawlArticleBody(url, options = {}) {
             const bodyText = String(rendered?.text || rendered?.markdown || '').trim();
             if (scope.signal.aborted || bodyText.length < 100 || !assessSourceRelevance(options.query || '', { title: rendered?.title, text: bodyText }).relevant) return null;
             return { bodyText, url: rendered.url || url, title: rendered.title, pubDate: rendered.date || '', fetchedAt: rendered.fetchedAt, extractor: 'crawl4ai', links: [], ...metadata() };
+        }
+        if (tinyFishEnabled) {
+            const tf = await extractWithTinyFish({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(3500, remaining()), skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
+            const tfText = String(tf?.text || '').trim();
+            if (!scope.signal.aborted && tfText.length >= 100 && assessSourceRelevance(options.query || '', { title: tf?.title, text: tfText }).relevant) {
+                return { bodyText: tfText, url: isPublicWebUrl(tf?.url) ? tf.url : url, title: tf?.title || '', pubDate: tf?.date || '', fetchedAt: tf?.fetchedAt, extractor: 'tinyfish_fetch', links: [], ...metadata() };
+            }
+            if (!jinaEnabled || scope.signal.aborted || remaining() < 500) {
+                options.onDiagnostic?.({ stage: 'page_reading', provider: 'tinyfish_fetch', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
+                return null;
+            }
         }
         const jina = await extractWithJinaReader({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(4000, remaining()), skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
         const bodyText = String(jina?.text || '').trim();

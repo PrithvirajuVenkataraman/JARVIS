@@ -3106,3 +3106,149 @@ test('Jina Search (s.jina.ai) uses locale/auth headers, filters private URLs, an
         else process.env.JINA_READER_DISABLED = prevDisabled;
     }
 });
+
+test('TinyFish Search & Fetch enforce SSRF/key/cooldown rules and integrate into searchResearchSources and crawlArticleBody', async () => {
+    const {
+        searchTinyFish,
+        extractWithTinyFish,
+        clearTinyFishState,
+        isTinyFishCoolingDown
+    } = await import('../api/_lib/tinyfish-client.js');
+    const prevKey = process.env.TINYFISH_API_KEY;
+    const prevDisabled = process.env.TINYFISH_DISABLED;
+    const prevCrawlUrl = process.env.CRAWL4AI_URL;
+    const prevEgress = process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED;
+    const prevFetch = globalThis.fetch;
+
+    clearTinyFishState();
+    clearExtractorCaches();
+    delete process.env.TINYFISH_DISABLED;
+    delete process.env.CRAWL4AI_URL;
+    delete process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED;
+
+    try {
+        // Missing key is a strict no-op
+        delete process.env.TINYFISH_API_KEY;
+        assert.deepEqual(await searchTinyFish('hello', { fetchFn: async () => assert.fail('Must not fetch without key') }), []);
+        assert.equal(await extractWithTinyFish({ url: 'https://example.com', fetchFn: async () => assert.fail('Must not fetch without key') }), null);
+
+        process.env.TINYFISH_API_KEY = 'tf_unit_test_dummy';
+
+        // SSRF & binary guards
+        assert.equal(await extractWithTinyFish({ url: 'http://169.254.169.254/latest/meta-data', fetchFn: async () => assert.fail('Must block metadata IP') }), null);
+        assert.equal(await extractWithTinyFish({ url: 'https://example.com/file.pdf', fetchFn: async () => assert.fail('Must block PDF') }), null);
+
+        // Search request parameters & filtering
+        let searchCall = null;
+        const searchHits = await searchTinyFish('top news', {
+            timeZone: 'Asia/Kolkata',
+            dateFilter: 'd',
+            limit: 5,
+            fetchFn: async (url, init) => {
+                searchCall = { url: new URL(String(url)), init };
+                return Response.json({
+                    results: [
+                        { title: 'Bad', url: 'http://127.0.0.1/admin', snippet: 'Internal' },
+                        { title: 'Top Story 2026', url: 'https://news.example.in/top', snippet: 'Verified breaking report from India.' }
+                    ]
+                });
+            }
+        });
+        assert.equal(searchCall.url.origin, 'https://api.search.tinyfish.ai');
+        assert.equal(searchCall.url.searchParams.get('query'), 'top news');
+        assert.equal(searchCall.url.searchParams.get('location'), 'IN');
+        assert.equal(searchCall.url.searchParams.get('language'), 'en');
+        assert.equal(searchCall.url.searchParams.get('recency_minutes'), '1440');
+        assert.equal(searchCall.init.headers['X-API-Key'], 'tf_unit_test_dummy');
+        assert.equal(searchCall.init.redirect, 'error');
+        assert.equal(searchHits.length, 1);
+        assert.equal(searchHits[0].source, 'tinyfish_search');
+
+        // Fetch request & spoofed final_url safety
+        let fetchCall = null;
+        const fetched = await extractWithTinyFish({
+            url: 'https://news.example.in/top',
+            skipCache: true,
+            fetchFn: async (url, init) => {
+                fetchCall = { url: String(url), init };
+                return Response.json({
+                    results: [{
+                        url: 'https://news.example.in/top',
+                        final_url: 'http://10.0.0.5/spoof',
+                        title: 'Top Story 2026',
+                        published_date: '2026-12-20T10:00:00Z',
+                        text: 'This verified breaking report explains the full sequence of events reported across multiple official sources on December 20, 2026 with complete supporting context.'
+                    }]
+                });
+            }
+        });
+        assert.equal(fetchCall.url, 'https://api.fetch.tinyfish.ai');
+        assert.equal(fetchCall.init.method, 'POST');
+        assert.equal(fetchCall.init.headers['X-API-Key'], 'tf_unit_test_dummy');
+        assert.deepEqual(JSON.parse(fetchCall.init.body), { urls: ['https://news.example.in/top'], format: 'markdown' });
+        assert.equal(fetched.url, 'https://news.example.in/top');
+        assert.equal(fetched.extractor, 'tinyfish_fetch');
+
+        // 429 cooldown
+        assert.equal(await searchTinyFish('retry', { fetchFn: async () => new Response('rate limit', { status: 429 }) }).then(r => r.length), 0);
+        assert.equal(isTinyFishCoolingDown(), true);
+
+        // Integration into searchResearchSources and crawlArticleBody (prioritized before r.jina.ai)
+        clearTinyFishState();
+        let sawTfSearch = false;
+        let sawJinaReader = false;
+        globalThis.fetch = async (url) => {
+            const href = String(url);
+            if (href.startsWith('https://api.search.tinyfish.ai')) {
+                sawTfSearch = true;
+                return Response.json({
+                    results: [{
+                        title: 'TinyFish Live Result',
+                        url: 'https://tf-spa.example.org/orbital-calibration',
+                        snippet: 'Orbital telescope calibration aligns mirrors with reference stars.'
+                    }]
+                });
+            }
+            if (href === 'https://api.fetch.tinyfish.ai') {
+                return Response.json({
+                    results: [{
+                        url: 'https://tf-spa.example.org/orbital-calibration',
+                        title: 'Orbital Telescope Calibration',
+                        text: 'Orbital telescope calibration aligns primary mirrors against known reference stars to eliminate thermal drift and preserve optical sharpness during deep-space science observations.'
+                    }]
+                });
+            }
+            if (href === 'https://tf-spa.example.org/orbital-calibration') {
+                return new Response('<html><body><div id="root"></div></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+            }
+            if (href.startsWith('https://r.jina.ai/')) {
+                sawJinaReader = true;
+                return new Response('', { status: 500 });
+            }
+            if (href.includes('duckduckgo.com')) return new Response('', { status: 202 });
+            return new Response('', { status: 404 });
+        };
+
+        const searchResults = await searchResearchSources('orbital telescope calibration reference stars', { timeZone: 'Asia/Kolkata', timeoutMs: 2500 });
+        assert.equal(sawTfSearch, true, 'searchResearchSources must call TinyFish Search when TINYFISH_API_KEY is set');
+        assert.ok(searchResults.some(r => r.url === 'https://tf-spa.example.org/orbital-calibration'));
+
+        const article = await crawlArticleBody('https://tf-spa.example.org/orbital-calibration', {
+            query: 'orbital telescope calibration reference stars',
+            timeoutMs: 4000,
+            skipCache: true
+        });
+        assert.ok(article);
+        assert.equal(article.extractor, 'tinyfish_fetch');
+        assert.equal(sawJinaReader, false, 'TinyFish Fetch should satisfy fallback before r.jina.ai is invoked');
+    } finally {
+        globalThis.fetch = prevFetch;
+        clearTinyFishState();
+        if (prevKey === undefined) delete process.env.TINYFISH_API_KEY;
+        else process.env.TINYFISH_API_KEY = prevKey;
+        if (prevDisabled === undefined) delete process.env.TINYFISH_DISABLED;
+        else process.env.TINYFISH_DISABLED = prevDisabled;
+        if (prevCrawlUrl !== undefined) process.env.CRAWL4AI_URL = prevCrawlUrl;
+        if (prevEgress !== undefined) process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED = prevEgress;
+    }
+});
