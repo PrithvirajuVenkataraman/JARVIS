@@ -394,8 +394,15 @@ export async function searchResearchSources(query, options = {}) {
     const results = [];
     const limit = Math.min(8, options.limit || 8);
     const relevant = () => dedupeSearchResults(results).filter(s => (assessSourceRelevance(query, s).relevant || (options.originalQuery && assessSourceRelevance(options.originalQuery, s).relevant)) && !isUnrelatedSoftwareIncident(options.originalQuery || query, s) && matchesComparisonAttribute(options.originalQuery || query, s));
+    const executedProviders = new Set();
     const stage = async (entries, candidateQuery, budgetMs, stageName) => {
         if (scope.signal.aborted || budgetMs < 50) return;
+        const dedupedEntries = entries.filter(([provider]) => {
+            if (executedProviders.has(provider)) return false;
+            executedProviders.add(provider);
+            return true;
+        });
+        if (!dedupedEntries.length) return;
         const stageScope = researchTimeoutSignal(budgetMs, scope.signal);
         let stop;
         const cancelled = new Promise(resolve => {
@@ -404,7 +411,7 @@ export async function searchResearchSources(query, options = {}) {
             if (stageScope.signal.aborted) resolve();
         });
         try {
-            const jobs = entries.map(async ([provider, search, overrides = {}]) => {
+            const jobs = dedupedEntries.map(async ([provider, search, overrides = {}]) => {
                 const began = Date.now();
                 try {
                     const items = await search(candidateQuery, {
@@ -432,17 +439,31 @@ export async function searchResearchSources(query, options = {}) {
         // Broad web indexes lead. News indexes cannot substitute a flood of headlines
         // for answer-bearing general results, especially on conceptual software questions.
         const generalProviders = [];
-        if (!options.retrievalOnly && process.env.SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE === 'true' && hasGeminiKey(options.customGeminiKey)) {
-        generalProviders.push(['gemini_grounding', async (q, cfg) => {
+        if (!options.retrievalOnly && !options.disableGrounding && process.env.SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE === 'true' && hasGeminiKey(options.customGeminiKey)) {
+            generalProviders.push(['gemini_grounding', async (q, cfg) => {
                 const res = await searchGeminiGrounding(q, { ...cfg, customGeminiKey: options.customGeminiKey });
                 return res?.results || [];
             }]);
+        }
+        if (!options.disablePaidSearch && getSerperApiKey()) {
+            generalProviders.push(['serper', searchSerper]);
+        }
+        if (!options.disablePaidSearch && getExaApiKey()) {
+            generalProviders.push(['exa', searchExa]);
         }
         if (!hasNamedPersonRoute(options.precomputedRoute) && parseGovernmentRoleQuery(query)) {
             generalProviders.push(['government_role', searchGovernmentRole]);
         }
         const hasSelfHostedSearx = Boolean(String(process.env.SEARXNG_URL || process.env.SEARX_URL || '').trim());
-        generalProviders.push(['duckduckgo', searchDuckDuckGoHtml], ...(hasSelfHostedSearx ? [['searxng', searchSearXNGRacer]] : []), ['wikipedia', searchWikipedia, { limit: 2 }]);
+        const entityList = Array.isArray(options.entities) && options.entities.length
+            ? options.entities
+            : (Array.isArray(options.precomputedRoute?.entities) ? options.precomputedRoute.entities : []);
+        const primaryEntity = entityList.find(e => e?.name && e.type === 'person') || entityList[0];
+        const isLongQuestion = query.split(/\s+/).length > 5 || /^(?:who|what|when|where|why|how|which)\b/i.test(query);
+        const wikiQuery = (primaryEntity?.name && isLongQuestion)
+            ? [primaryEntity.name, primaryEntity.roleOrContext].filter(Boolean).join(' ').trim()
+            : query;
+        generalProviders.push(['duckduckgo', searchDuckDuckGoHtml], ...(hasSelfHostedSearx ? [['searxng', searchSearXNGRacer]] : []), ['wikipedia', (_, cfg) => searchWikipedia(wikiQuery, { ...cfg, limit: 3 })]);
         const comparisonCandidates = buildComparisonSearchQueries(query); for (const [index, candidate] of comparisonCandidates.entries()) {
             generalProviders.push([`wikipedia_subject_${index + 1}`, (_, config) => searchWikipedia(candidate.replace(/\s+overview\s+features\s+specs$/i, ''), { ...config, limit: 1 })], ...(hasSelfHostedSearx ? [[`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]] : []));
         }
@@ -498,7 +519,7 @@ export async function searchResearchSources(query, options = {}) {
             } else {
                 await stage([
                     ['google_news', searchGoogleNewsRss, { decodeUrls: true }],
-                    ['yahoo_news', searchYahooNewsRss], ['bing_news', searchBingNewsRss], ['gdelt', searchGdeltNews], ...(!hasSelfHostedSearx && direct.length === 0 && (relevant().length === 0 || options.recovery === true) ? [['searxng', searchSearXNGRacer]] : [])
+                    ['bing_news', searchBingNewsRss], ['gdelt', searchGdeltNews], ...(!hasSelfHostedSearx && direct.length < 2 ? [['searxng', searchSearXNGRacer]] : [])
                 ], query, Math.max(0, timeoutMs - (Date.now() - startedAt)), 'supplementary_news');
             }
         }
@@ -537,7 +558,8 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
     let resolvedVisuals = null;
     let entityEmitted = false;
     const rawContextTurns = Array.isArray(req.body?.context) ? req.body.context : [];
-    if (!rawContextTurns.length || !needsContextualReformulation(rawQuery, rawContextTurns)) {
+    const looksLikeCorrectionOrFollowUp = rawContextTurns.length > 0 && needsContextualReformulation(rawQuery, rawContextTurns);
+    if (!looksLikeCorrectionOrFollowUp) {
         void resolveEntityVisuals(rawQuery, { signal: controller.signal })
             .then(visuals => {
                 if (visuals?.entity && !controller.signal.aborted) {
@@ -560,7 +582,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             customGeminiKey,
             customGroqKey,
             signal: controller.signal,
-            timeoutMs: 1400,
+            timeoutMs: 2500,
             cacheScope: req.headers?.['x-session-id'] || ''
         }).catch(() => null);
         if (routed?.source === 'llm_router') precomputedRoute = routed;
@@ -600,7 +622,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
                 }
                 if (event === 'done') {
                     const visuals = resolvedVisuals;
-                    if (visuals?.entity) {
+                    if (!data.entity && visuals?.entity) {
                         data.entity = visuals.entity;
                         data.notableWorks = visuals.notableWorks || [];
                     }
@@ -880,7 +902,7 @@ async function handler(req, res) {
     let resolvedQuery = groundedInputQuery;
     const shouldRewriteRagFollowUp = !focusedPersonLookup && contextTurns.length > 0 && needsContextualReformulation(groundedInputQuery, contextTurns);
     if (contextTurns.length > 0 && shouldRewriteRagFollowUp) {
-        resolvedQuery = await reformulateQueryWithGroq(groundedInputQuery, contextTurns, { timeoutMs: 250, threadState: incomingThreadState });
+        resolvedQuery = await reformulateQueryWithGroq(groundedInputQuery, contextTurns, { timeoutMs: 2000, threadState: incomingThreadState });
     }
     const rewrite = (requestedMode === 'rag' && !shouldRewriteRagFollowUp)
         ? { query: groundedInputQuery }
@@ -1813,7 +1835,8 @@ export async function searchWikipedia(query, options = {}) {
             return normalizeWikipediaItem(summary || hit, query, infobox);
         })
     );
-    return summaries.filter(item => item && item.title && item.url);
+    const valid = summaries.filter(item => item && item.title && item.url && !/\bmay refer to:/i.test(item.description || ''));
+    return valid.length ? valid : summaries.filter(item => item && item.title && item.url);
 }
 
 export async function searchGoogleNewsRss(query, options = {}) {
@@ -1838,11 +1861,11 @@ export async function searchGoogleNewsRss(query, options = {}) {
 
     const items = parseGoogleNewsRssXml(xml, rawQ, limit);
 
-    // Concurrently decode Google News JS-redirect URLs into direct publisher links
+    // Concurrently decode top Google News JS-redirect URLs into direct publisher links
     if (options.decodeUrls !== false && items.length > 0) {
-        await Promise.allSettled(items.map(async (item) => {
+        await Promise.allSettled(items.slice(0, 5).map(async (item) => {
             if (item.url && item.url.includes('news.google.com')) {
-                const resolved = await decodeGoogleNewsUrl(item.url, { timeoutMs: 1800, signal: options.signal });
+                const resolved = await decodeGoogleNewsUrl(item.url, { timeoutMs: 1400, signal: options.signal });
                 if (resolved && resolved.startsWith('http') && !resolved.includes('news.google.com')) {
                     item.url = resolved;
                     const host = getDomainFromUrl(resolved);
@@ -1963,7 +1986,9 @@ export async function recoverPublisherArticleUrl(source, options = {}) {
 export async function crawlArticleBody(url, options = {}) {
     if (!isPublicWebUrl(url) || options.signal?.aborted) return null;
     const start = Date.now();
-    const timeoutMs = Math.min(Number(options.timeoutMs) || RESEARCH_LIMITS.PAGE_MS, 10000);
+    const crawl4AiEnabled = hasCrawl4AiConfig();
+    const defaultPageTimeout = crawl4AiEnabled ? Math.max(RESEARCH_LIMITS.PAGE_MS, 8000) : RESEARCH_LIMITS.PAGE_MS;
+    const timeoutMs = Math.min(Number(options.timeoutMs) || defaultPageTimeout, 10000);
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
     const source = preserveDiscoveryMetadata({ ...options.source, url });
     const remaining = () => Math.max(0, timeoutMs - (Date.now() - start));
@@ -1985,13 +2010,13 @@ export async function crawlArticleBody(url, options = {}) {
             }
         }
         if (scope.signal.aborted || remaining() < 100) return null;
-        const html = await crawlArticleResilient(url, options.query || '', { ...options, signal: scope.signal, timeoutMs: hasCrawl4AiConfig() ? Math.min(1500, remaining()) : remaining() });
+        const html = await crawlArticleResilient(url, options.query || '', { ...options, signal: scope.signal, timeoutMs: crawl4AiEnabled ? Math.min(1200, remaining()) : remaining() });
         if (html) return { ...html, ...metadata() };
-        if (!hasCrawl4AiConfig() || remaining() < 500 || scope.signal.aborted) {
+        if (!crawl4AiEnabled || remaining() < 500 || scope.signal.aborted) {
             options.onDiagnostic?.({ stage: 'page_reading', provider: 'html', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
             return null;
         }
-        const rendered = await extractWithCrawl4Ai({ url, query: options.query || '', textLimit: 12000, timeoutMs: remaining(), signal: scope.signal }).catch(() => null);
+        const rendered = await extractWithCrawl4Ai({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(7500, remaining()), skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
         const bodyText = String(rendered?.text || rendered?.markdown || '').trim();
         if (scope.signal.aborted || bodyText.length < 100 || !assessSourceRelevance(options.query || '', { title: rendered?.title, text: bodyText }).relevant) return null;
         return { bodyText, url: rendered.url || url, title: rendered.title, pubDate: rendered.date || '', fetchedAt: rendered.fetchedAt, extractor: 'crawl4ai', links: [], ...metadata() };
@@ -2254,6 +2279,7 @@ export async function searchSerper(query, options = {}) {
     try {
         response = await fetchWithTimeout(SERPER_SEARCH_URL, {
             method: 'POST',
+            signal: options.signal,
             headers: {
                 'Content-Type': 'application/json',
                 'X-API-KEY': apiKey
@@ -2262,7 +2288,7 @@ export async function searchSerper(query, options = {}) {
                 q: normalizedQuery,
                 num: Math.min(20, Math.max(10, limit))
             })
-        }, SEARCH_TIMEOUT_MS);
+        }, Math.min(Number(options.timeoutMs) || SEARCH_TIMEOUT_MS, 5000));
     } catch (error) {
         if (error?.name === 'AbortError') {
             throw createSearchError({
@@ -2340,12 +2366,13 @@ export async function searchExa(query, options = {}) {
     const settled = await Promise.allSettled(querySet.map(async (candidate, queryIndex) => {
         const response = await fetchWithTimeout(exaEndpoint, {
             method: 'POST',
+            signal: options.signal,
             headers,
             body: JSON.stringify({
                 ...searchPayload,
                 query: candidate
             })
-        }, SEARCH_TIMEOUT_MS);
+        }, Math.min(Number(options.timeoutMs) || SEARCH_TIMEOUT_MS, 5000));
         if (!response.ok) {
             const detail = await response.text().catch(() => '');
             throw createSearchError({
@@ -5499,7 +5526,7 @@ export function scoreSearchResult(item, terms, query = '') {
     if (hasSubstantiveFull) score += 20;
     else if (hasSubstantiveSnippet) score += 10;
     else score -= 35;
-    if (item?.url && item.url.includes('news.google.com/rss/articles/') && !hasSubstantiveFull) score -= 50;
+    if (item?.url && item.url.includes('news.google.com/rss/articles/') && !hasSubstantiveFull) score -= (hasSubstantiveSnippet ? 15 : 40);
 
     // Tier 0: Direct Primary Source Engine.
     // If the search result domain belongs directly to the subject/brand/entity being asked about,
@@ -5923,7 +5950,8 @@ export function needsContextualReformulation(query, contextTurns = []) {
     // Follow-up signals: pronouns, demonstratives, elliptical modifiers, comparative markers, short fragments, and implicit definite references
     const hasReferentialPronoun = /\b(?:he|him|his|she|her|hers|they|them|their|theirs|it|its)\b/i.test(raw);
     const hasDemonstrative = /\b(?:this|that|these|those|the two|both|the former|the latter)\b/i.test(raw);
-    const hasElliptical = /^(?:(?:and|what|how|why|when|where|who)\s+about|and\s+(?:in|on|at|for)|what\s+if|why|how\s+so|more\s+(?:on|about)|go\s+deeper|continue|elaborate|tell\s+me\s+more)\b/i.test(raw);
+    const hasCorrection = /^(?:no[,!\s]+(?:i\s+meant?|not\b)|i\s+mean(?:t)?\b|actually[,!\s]+(?:i\s+meant?|for\b|about\b)|wrong\s+(?:one|person|actor|movie|film|company|subject)\b|same\s+(?:for|about|on|question)\b|not\s+[A-Z][\w\s.'-]{1,30},\s*)/i.test(raw);
+    const hasElliptical = hasCorrection || /^(?:(?:and|what|how|why|when|where|who)\s+about|and\s+(?:in|on|at|for)|what\s+if|why|how\s+so|more\s+(?:on|about)|go\s+deeper|continue|elaborate|tell\s+me\s+more)\b/i.test(raw);
     const hasComparative = /\b(?:compare\s+(?:the\s+two|them|both)|difference\s+between|which\s+one\s+is\s+(?:better|faster|cheaper|larger|recommended)|who\s+won|head\s+to\s+head)\b/i.test(raw);
     const isFragment = raw.split(/\s+/).length <= 5 && /^(?:why|how\s+much|how\s+many|when|where|who|any\s+updates?|latest\s+update|current\s+status|what\s+happened\s+next|what\s+else|salary|net\s+worth|age|height|founder|price|status|cost|results?)\??$/i.test(raw);
     const hasOrdinal = /\b(?:(?:back\s+to\s+(?:the\s+)?)|(?:in\s+the\s+)|(?:about\s+the\s+)|(?:going\s+back\s+to\s+(?:the\s+)?))?(?:first|1st|initial|original|earliest|beginning|start|second|2nd|third|3rd|fourth|4th|fifth|5th|last|previous)\s+(?:question|query|topic|subject|company|person|artist|thing|one|entity|firm|place|turn)\b|\b(?:back\s+to\s+(?:the\s+)?(?:first|initial|beginning|original))\b/i.test(raw);

@@ -316,11 +316,12 @@ export async function searchDuckDuckGoHtml(query, options = {}) {
 
     try {
         const primary = await fetchDdgWithFallback(dateFilter?.ddg);
-        if (primary.length > 0) return primary;
+        if (primary.length >= 2) return primary;
         if (dateFilter?.ddg) {
             const unconstrainedResults = await fetchDdgWithFallback(null);
-            if (unconstrainedResults.length > 0) return unconstrainedResults;
+            if (unconstrainedResults.length > primary.length) return unconstrainedResults;
         }
+        if (primary.length > 0) return primary;
         const apiResults = await tryDdgApi().catch(() => []);
         if (apiResults.length > 0) return apiResults;
         return [];
@@ -729,8 +730,9 @@ export async function searchGoogleNewsRss(query, options = {}) {
     if (!rawQ) return [];
     const limit = clampInt(options.limit, 8, 1, 20);
     const timeoutMs = Math.min(options.timeoutMs || 2200, 2800);
+    const region = resolveRegionFromTimeZone(options.timeZone);
     try {
-        const url = `https://news.google.com/rss/search?q=${encodeURIComponent(rawQ)}&hl=en&gl=US&ceid=US:en`;
+        const url = `https://news.google.com/rss/search?q=${encodeURIComponent(rawQ)}&hl=${encodeURIComponent(options.timeZone ? region.hl : 'en')}&gl=${encodeURIComponent(region.gl)}&ceid=${encodeURIComponent(region.ceid)}`;
         const response = await fetchWithTimeout(url, {
             headers: {
                 'Accept': 'application/rss+xml, application/xml, text/xml, */*',
@@ -743,10 +745,10 @@ export async function searchGoogleNewsRss(query, options = {}) {
         if (!xml || !xml.includes('<item>')) return [];
         const items = parseGoogleNewsRssXml(xml, rawQ, limit);
 
-        // Concurrently decode Google News JS-redirect URLs into direct publisher links
+        // Concurrently decode top Google News JS-redirect URLs into direct publisher links
         if (options.decodeUrls !== false && items.length > 0) {
-            const decodeTimeout = Math.min(1800, timeoutMs);
-            await Promise.allSettled(items.map(async (item) => {
+            const decodeTimeout = Math.min(1400, timeoutMs);
+            await Promise.allSettled(items.slice(0, 5).map(async (item) => {
                 if (item.url && item.url.includes('news.google.com')) {
                     const resolved = await decodeGoogleNewsUrl(item.url, { timeoutMs: decodeTimeout, signal: options.signal });
                     if (resolved && resolved.startsWith('http') && !resolved.includes('news.google.com')) {
@@ -825,11 +827,14 @@ export function parseYahooNewsRssXml(xml, query, limit = 6) {
     }
 
     if (queryTokens.length > 0) {
-        const matching = items.filter(it => it.relevance > 0);
+        const minHits = Math.min(2, queryTokens.length);
+        const matching = items.filter(it => it.relevance >= minHits);
         if (matching.length > 0) {
             matching.sort((a, b) => b.relevance - a.relevance);
             return matching.slice(0, limit);
         }
+        // Static homepage RSS must never return unrelated headlines for a targeted query.
+        return [];
     }
 
     return items.slice(0, limit);
@@ -985,11 +990,14 @@ export function parseWorldWireRssXml(xml, query, limit = 6, providerName = 'BBC 
     }
 
     if (queryTokens.length > 0) {
-        const matching = items.filter(it => it.relevance > 0);
+        const minHits = Math.min(2, queryTokens.length);
+        const matching = items.filter(it => it.relevance >= minHits);
         if (matching.length > 0) {
             matching.sort((a, b) => b.relevance - a.relevance);
             return matching.slice(0, limit);
         }
+        // Static homepage RSS must never return unrelated headlines for a targeted query.
+        return [];
     }
 
     return items.slice(0, limit);

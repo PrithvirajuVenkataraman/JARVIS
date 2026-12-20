@@ -147,7 +147,19 @@ export function classifyTemporalScope(rawQuery = '', frame = resolveTemporalFram
         };
     }
 
-    // 5. General Recency cues (latest, recent, newest, release, changelog, update)
+    // 5. Superlative release/work recency (most recent movie, latest album, newest book, last film):
+    // works may have released 2-18 months ago, so avoid a hard 30-day filter.
+    if (/\b(?:most\s+recent|latest|newest|last)\s+(?:movie|film|album|song|single|book|novel|series|show|game|season|episode|release|model|version|product|smartphone|phone|update|paper|study|report)\b|\b(?:most\s+recent)\b.*\b(?:released?|published?|launched?|directed?|starring|authored?|announced?)\b/i.test(lower)) {
+        return {
+            scope: 'ACTIVE_PERIOD',
+            isTimeSensitive: true,
+            filter: Object.freeze({ ddg: 'y', searx: 'year', windowDays: 365 }),
+            targetYear: frame.year,
+            matchedOperator: 'most_recent_work'
+        };
+    }
+
+    // 6. General Recency cues (latest, recent, newest, release, changelog, update)
     if (/\b(?:latest|newest|recent|recently|just\s+in|breaking|what('?s|\s+is)\s+new|updates?|changelog|release\s+notes)\b/i.test(lower)) {
         return {
             scope: 'ACTIVE_PERIOD',

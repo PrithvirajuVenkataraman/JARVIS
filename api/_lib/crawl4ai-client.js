@@ -72,6 +72,10 @@ export async function extractWithCrawl4Ai(options = {}) {
     // A remote renderer resolves its own DNS. Local URL checks cannot protect
     // its network; require an operator-confirmed private-network egress block.
     if (process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED !== 'true') {
+        if (!extractWithCrawl4Ai._warnedEgress) {
+            extractWithCrawl4Ai._warnedEgress = true;
+            console.warn('[Crawl4AI] CRAWL4AI_URL is configured but CRAWL4AI_PUBLIC_EGRESS_VERIFIED is not "true"; remote browser extraction is disabled.');
+        }
         throw createExtractError({ code: 'crawl4ai_egress_unverified', status: 503,
             publicMessage: 'Remote extraction is unavailable until its public-network-only egress policy is configured.', retryable: false });
     }
@@ -143,7 +147,8 @@ export function normalizeExtractRequest(body = {}) {
             query: String(body.query || '').replace(/\s+/g, ' ').trim().slice(0, 500),
             textLimit,
             timeoutMs: clampInt(body.timeoutMs, DEFAULT_TIMEOUT_MS, 100, 30000),
-            respectRobots: body.respectRobots !== false
+            respectRobots: body.respectRobots !== false,
+            skipCache: body.skipCache === true
         }
     };
 }
@@ -170,10 +175,21 @@ export function normalizeCrawl4AiResult(data, originalUrl, request = {}) {
     const metadata = payload?.metadata && typeof payload.metadata === 'object' ? payload.metadata : {};
     const title = firstString(payload?.title, metadata.title, payload?.page_title, getHost(originalUrl) || originalUrl);
     const description = firstString(payload?.description, metadata.description, payload?.excerpt, text.slice(0, 220));
+    const date = firstString(
+        payload?.date,
+        payload?.published_date,
+        payload?.publishedDate,
+        metadata.article_published_time,
+        metadata['article:published_time'],
+        metadata.published_time,
+        metadata.datePublished,
+        metadata.date
+    );
     return {
         title: title.slice(0, 220),
         url: normalizeUrl(payload?.url || payload?.source_url || originalUrl),
         description: description.replace(/\s+/g, ' ').trim().slice(0, 320),
+        date: date.slice(0, 64),
         markdown: markdown.slice(0, request.textLimit || DEFAULT_TEXT_LIMIT),
         text,
         sourceType: 'crawl4ai_extract',
@@ -204,7 +220,7 @@ function buildCrawl4AiPayload(request) {
             type: 'CrawlerRunConfig',
             params: {
                 stream: false,
-                cache_mode: 'bypass',
+                cache_mode: request.skipCache ? 'bypass' : 'enabled',
                 word_count_threshold: 10,
                 excluded_tags: ['script', 'style', 'noscript', 'iframe'],
                 check_robots_txt: request.respectRobots,

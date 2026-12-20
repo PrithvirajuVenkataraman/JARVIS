@@ -1915,32 +1915,36 @@ test('Multi-question prompts and named-person live searches preserve all questio
     const singlePersonSpecificQ = buildResearchRequirements('When is Taylor Swift next concert tour?', [], {
         entities: [{ name: 'Taylor Swift', type: 'person' }]
     });
-    assert.ok(singlePersonSpecificQ.some(r => /brief background introducing Taylor Swift/i.test(r.description)), 'Specific question about a person must introduce the person first');
-    assert.ok(singlePersonSpecificQ.some(r => /latest news, current status/i.test(r.description)), 'Specific question about a person must include latest ongoing updates');
-    assert.ok(singlePersonSpecificQ.some(r => r.type === 'date'), 'Specific question detail (date) must be retained alongside person overview');
+    assert.ok(singlePersonSpecificQ.some(r => r.type === 'date'), 'Specific question detail (date) must be retained');
+    assert.ok(!singlePersonSpecificQ.some(r => /vital status|controversies/i.test(r.description)), 'Narrow person question must not inject unasked biography/vital-status/controversy bloat');
 
-    // Role questions mentioning a person name resolve via LLM-extracted entities/answerScope rather than hardcoded phrase lists
+    // Role questions mentioning a person name keep full bio only when answerScope is explicitly person_bio
     const roleCasesWithNamedPerson = [
-        { q: "What is Jordan Mercer's role as founder of Fixture Labs?", opts: { llmRouted: true, answerScope: 'person_bio', entities: [{ name: 'Jordan Mercer', type: 'person' }] } },
-        { q: 'what is jordan mercer role in Fixture Labs?', opts: { llmRouted: true, entities: [{ name: 'Jordan Mercer', type: 'person' }] } },
-        { q: 'What part does Jordan Mercer play at Fixture Labs?', opts: { llmRouted: true, answerScope: 'narrow_fact', entities: [{ name: 'Jordan Mercer', type: 'person' }] } },
-        { q: 'Is Jordan Mercer the CEO of Fixture Labs?', opts: { llmRouted: true, answerScope: 'person_bio', entities: [{ name: 'Jordan Mercer', type: 'person' }] } }
+        { q: "What is Jordan Mercer's role as founder of Fixture Labs?", opts: { llmRouted: true, answerScope: 'person_bio', entities: [{ name: 'Jordan Mercer', type: 'person' }] }, expectBio: true },
+        { q: 'what is jordan mercer role in Fixture Labs?', opts: { llmRouted: true, entities: [{ name: 'Jordan Mercer', type: 'person' }] }, expectBio: true },
+        { q: 'What part does Jordan Mercer play at Fixture Labs?', opts: { llmRouted: true, answerScope: 'narrow_fact', entities: [{ name: 'Jordan Mercer', type: 'person' }] }, expectBio: false },
+        { q: 'Is Jordan Mercer the CEO of Fixture Labs?', opts: { llmRouted: true, answerScope: 'person_bio', entities: [{ name: 'Jordan Mercer', type: 'person' }] }, expectBio: true }
     ];
-    for (const { q: roleQ, opts } of roleCasesWithNamedPerson) {
+    for (const { q: roleQ, opts, expectBio } of roleCasesWithNamedPerson) {
         const reqs = buildResearchRequirements(roleQ, [], opts);
         assert.ok(reqs.every(r => r.type === 'explanation'), `"${roleQ}" must use explanation requirements rather than capped names lookup`);
-        assert.ok(reqs.length >= 3, `"${roleQ}" must include background, role/work, and ongoing updates`);
-        assert.ok(reqs.some(r => /latest news recent updates ongoing/i.test(r.searchQuery || '')), `"${roleQ}" must search latest ongoing updates`);
-        const samplePassage = 'Jordan Mercer is an aerospace engineer who serves as the Chief Executive Officer and founder of Fixture Labs.';
-        const validatedRole = validateResearchAnswer({
-            facts: [
-                { id: 'f1', requirementId: reqs[0].id, value: 'Jordan Mercer is an aerospace engineer', quote: samplePassage, sourceId: 1 },
-                { id: 'f2', requirementId: reqs[1].id, value: 'Chief Executive Officer and founder of Fixture Labs', quote: samplePassage, sourceId: 1 },
-                { id: 'f3', requirementId: reqs[2].id, value: 'serves as the Chief Executive Officer and founder of Fixture Labs.', quote: samplePassage, sourceId: 1 }
-            ],
-            gaps: []
-        }, reqs, [{ id: 1, title: 'Jordan Mercer Leadership Profile', url: 'https://fixturelabs.example/mercer', fullArticleText: samplePassage, pageFetched: true }]);
-        assert.equal(validatedRole.answerStatus, 'complete', `"${roleQ}" role answer must validate cleanly without names-cap rejection`);
+        if (expectBio) {
+            assert.ok(reqs.length >= 3, `"${roleQ}" must include background, role/work, and ongoing updates`);
+            assert.ok(reqs.some(r => /latest news recent updates ongoing/i.test(r.searchQuery || '')), `"${roleQ}" must search latest ongoing updates`);
+            const samplePassage = 'Jordan Mercer is an aerospace engineer who serves as the Chief Executive Officer and founder of Fixture Labs.';
+            const validatedRole = validateResearchAnswer({
+                facts: [
+                    { id: 'f1', requirementId: reqs[0].id, value: 'Jordan Mercer is an aerospace engineer', quote: samplePassage, sourceId: 1 },
+                    { id: 'f2', requirementId: reqs[1].id, value: 'Chief Executive Officer and founder of Fixture Labs', quote: samplePassage, sourceId: 1 },
+                    { id: 'f3', requirementId: reqs[2].id, value: 'serves as the Chief Executive Officer and founder of Fixture Labs.', quote: samplePassage, sourceId: 1 }
+                ],
+                gaps: []
+            }, reqs, [{ id: 1, title: 'Jordan Mercer Leadership Profile', url: 'https://fixturelabs.example/mercer', fullArticleText: samplePassage, pageFetched: true }]);
+            assert.equal(validatedRole.answerStatus, 'complete', `"${roleQ}" role answer must validate cleanly without names-cap rejection`);
+        } else {
+            assert.equal(reqs.length, 1, `"${roleQ}" with narrow_fact scope must stay focused on the question`);
+            assert.ok(!/vital status|controversies/i.test(reqs[0].description));
+        }
     }
 
     // Verify balanced source relevance across unrelated sub-questions (Next.js & Tokyo)
@@ -2735,4 +2739,132 @@ test('stale or different jurisdictions do not support an incumbent claim', async
     assert.equal(result.answerStatus, 'unavailable');
     assert.match(result.content, /couldn’t verify who currently serves as Mayor of New Harbor/i);
     assert.doesNotMatch(result.content, /Eli Reed/);
+});
+
+test('narrow person release questions stay focused without bio/vital-status bloat or 30-day cutoff', async () => {
+    const { classifyTemporalScope } = await import('../api/_lib/temporal-query-planner.js');
+    const q = 'What is the most recent movie released starring Indian actor Vijay?';
+    const scope = classifyTemporalScope(q);
+    assert.equal(scope.filter?.ddg, 'y', 'Superlative release questions must not drop works older than 30 days');
+    assert.equal(scope.filter?.searx, 'year');
+
+    const reqsNoLlm = buildResearchRequirements(q, []);
+    assert.equal(reqsNoLlm.length, 1);
+    assert.doesNotMatch(reqsNoLlm[0].description, /most movie released starring|vital status|controversies/i);
+    assert.equal(reqsNoLlm[0].searchQuery, q);
+
+    const reqsNarrow = buildResearchRequirements(q, [], {
+        llmRouted: true,
+        answerScope: 'narrow_fact',
+        entities: [{ name: 'Vijay', type: 'person', roleOrContext: 'Tamil actor' }]
+    });
+    assert.equal(reqsNarrow.length, 1);
+    assert.doesNotMatch(reqsNarrow[0].description, /vital status|controversies|personal life/i);
+});
+
+test('live follow-ups handle corrections, entity switches, box-office fragments, and avoid assistant bio leaks', async () => {
+    const { needsContextualReformulation } = await import('../api/search.js');
+    const ctx = [
+        { role: 'user', content: 'What is the most recent movie released starring Indian actor Vijay?' },
+        { role: 'assistant', content: 'He graduated from the Film and Television Institute of India. He has starred in Mirzapur (2020-present), Darlings (2022), Dahaad (2023).' }
+    ];
+    assert.equal(needsContextualReformulation('No, I meant Thalapathy Vijay', ctx), true);
+    assert.equal(needsContextualReformulation('Same for Ajith Kumar', ctx), true);
+    assert.equal(needsContextualReformulation('What was the box office collection?', ctx), true);
+
+    const corr = deterministicResearchPlan('No, I meant Thalapathy Vijay', ctx);
+    assert.match(corr.queries.join(' '), /Thalapathy Vijay/i);
+    assert.match(corr.queries.join(' '), /movie|released/i);
+
+    const swap = deterministicResearchPlan('Same for Ajith Kumar', ctx);
+    assert.match(swap.queries.join(' '), /Ajith Kumar/i);
+    assert.match(swap.queries.join(' '), /movie|released/i);
+
+    const nextMovie = deterministicResearchPlan('What about his next movie?', ctx);
+    assert.doesNotMatch(nextMovie.queries.join(' '), /Television Institute/i);
+
+    const ctxAfterSwitch = [
+        ...ctx,
+        { role: 'user', content: 'What about Ajith Kumar?' },
+        { role: 'assistant', content: 'Ajith Kumar starred in Vidaamuyarchi and Good Bad Ugly.' }
+    ];
+    const turn3 = deterministicResearchPlan('What is his next movie?', ctxAfterSwitch);
+    assert.match(turn3.queries[0], /Ajith Kumar/i);
+    assert.doesNotMatch(turn3.queries[0], /Vijay/i);
+});
+
+test('HTML scraper extracts table rows and preserves recent-year entries beyond paragraph 24', () => {
+    const filler = Array.from({ length: 28 }, (_, i) => `<p>Early career background paragraph ${i + 1} discussing actor theater history and early training.</p>`).join('\n');
+    const html = `<html><head><title>Actor Filmography</title></head><body><main>
+        ${filler}
+        <table><tr><th>Year</th><th>Title</th><th>Role</th></tr><tr><td>2026</td><td>Final Horizon</td><td>Lead Actor</td></tr></table>
+    </main></body></html>`;
+    const extracted = extractArticleFromHtml(html, 'https://example.org/actor', 'most recent movie actor 2026');
+    assert.ok(extracted, 'Extractor must return article content');
+    assert.match(extracted.bodyText, /2026 \| Final Horizon \| Lead Actor/);
+});
+
+test('Crawl4AI normalizer preserves published date metadata and fluent verifier accepts concise narrow_fact prose', async () => {
+    const { __test: crawlTest } = await import('../api/_lib/crawl4ai-client.js');
+    const normalized = crawlTest.normalizeCrawl4AiResult({
+        results: [{ url: 'https://news.example.org/story', markdown: 'Latest film released in 2026.', metadata: { title: 'Release', article_published_time: '2026-09-05T10:00:00Z' } }]
+    }, 'https://news.example.org/story');
+    assert.equal(normalized.date, '2026-09-05T10:00:00Z');
+
+    const { verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
+    const facts = [
+        { sourceId: 1, value: 'Film A released in 2023.', quote: 'Film A released in 2023.' },
+        { sourceId: 1, value: 'Film B released in 2024.', quote: 'Film B released in 2024.' },
+        { sourceId: 2, value: 'Film C released in 2025.', quote: 'Film C released in 2025.' },
+        { sourceId: 2, value: 'His most recent movie is Final Horizon, released on September 5, 2026.', quote: 'His most recent movie is Final Horizon, released on September 5, 2026.' }
+    ];
+    assert.equal(
+        verifyFluentProseAgainstFacts('His most recent movie is Final Horizon, released on September 5, 2026 [2].', facts, 'most recent movie?', { answerScope: 'narrow_fact' }),
+        true
+    );
+    assert.equal(
+        verifyFluentProseAgainstFacts('His most recent movie is Final Horizon, released on September 5, 2029 [2].', facts, 'most recent movie?', { answerScope: 'narrow_fact' }),
+        false
+    );
+});
+
+test('searchResearchSources runs public SearXNG even when Wikipedia returns a hit and does not double-call news providers', async () => {
+    const prevFetch = globalThis.fetch;
+    const prevSearx = process.env.SEARXNG_URL;
+    delete process.env.SEARXNG_URL;
+    let searxCalls = 0;
+    let gnewsCalls = 0;
+    globalThis.fetch = async (url) => {
+        const href = String(url);
+        if (href.includes('en.wikipedia.org/w/api.php')) {
+            return new Response(JSON.stringify({ query: { search: [{ title: 'Vijay Varma', snippet: 'Indian actor Vijay Varma works in Hindi cinema' }] } }), { status: 200 });
+        }
+        if (href.includes('en.wikipedia.org/api/rest_v1/page/summary')) {
+            return new Response(JSON.stringify({ title: 'Vijay Varma', extract: 'Vijay Varma is an Indian actor known for recent movies.', content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Vijay_Varma' } } }), { status: 200 });
+        }
+        if (href.includes('duckduckgo.com')) {
+            return new Response('', { status: 202 });
+        }
+        if (href.includes('news.google.com/rss/search')) {
+            gnewsCalls++;
+            return new Response('<rss><channel></channel></rss>', { status: 200 });
+        }
+        if (href.includes('bing.com/news/search')) {
+            return new Response('<rss><channel></channel></rss>', { status: 200 });
+        }
+        if (href.includes('format=json')) {
+            searxCalls++;
+            return new Response(JSON.stringify({ results: [{ title: 'Vijay latest movie released', url: 'https://cinema.example.com/vijay-latest', content: 'Indian actor Vijay recent movie released in 2026.' }] }), { status: 200 });
+        }
+        return new Response('', { status: 404 });
+    };
+    try {
+        const results = await searchResearchSources('What is the most recent movie released starring Indian actor Vijay?', { timeoutMs: 2500 });
+        assert.ok(searxCalls > 0, 'Public SearXNG must run when DDG returns 202 and only Wikipedia responded');
+        assert.equal(gnewsCalls, 1, 'Google News RSS must not be called twice in the same searchResearchSources invocation');
+        assert.ok(results.some(r => r.url.includes('cinema.example.com')));
+    } finally {
+        globalThis.fetch = prevFetch;
+        if (prevSearx !== undefined) process.env.SEARXNG_URL = prevSearx;
+    }
 });

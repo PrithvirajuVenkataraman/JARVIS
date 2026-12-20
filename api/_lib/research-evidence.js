@@ -394,7 +394,7 @@ export function rankResearchEvidence(plan, sources, limit = 8, options = {}) {
             : 0;
         const primary = s.qualitySignals?.includes('direct_primary_source') ? 0.9 : 0;
         const structuredBoost = (s.qualitySignals?.includes('free_public_api') || s.evidenceLevel === 'structured_claim') ? 2.5 : 0;
-        const isRef = s.infobox || s.sourceType === 'encyclopedia' || /wikipedia\.org|britannica\.com|\.gov(?:\.|$)/i.test(s.url) ? 0.35 : 0;
+        const isRef = s.infobox || s.sourceType === 'encyclopedia' || /wikipedia\.org|britannica\.com|\.gov(?:\.|$)/i.test(s.url) ? (dated || (plan?.answerScope === 'narrow_fact' && !isPastQuery) ? 0.05 : 0.35) : 0;
         return { ...s, __publishedMs: published || 0, retrievalScore: (lexical[i] || 0) / max + s.relevance + (s.pageFetched ? 0.4 : 0) + primary + structuredBoost + isRef + trust.delta / 200 + freshness + stalenessPenalty };
     }).sort((a, b) => b.retrievalScore - a.retrievalScore);
     const selected = [];
@@ -463,7 +463,10 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     const routedEntities = Array.isArray(options.entities) ? options.entities : [];
     const matchingPersonEntity = routedEntities.find(e => e?.type === 'person' && e.name
         && researchTerms(e.name).some(t => researchTerms(q).includes(t)));
-    const hasLlmPersonSignal = options.answerScope === 'person_bio' || Boolean(matchingPersonEntity);
+    const hasLlmPersonBioScope = options.answerScope === 'person_bio';
+    const hasNarrowPersonQuestion = options.answerScope === 'narrow_fact'
+        || (!hasLlmPersonBioScope && /\b(?:most\s+recent|latest|newest|last|next|upcoming)\s+(?:movie|film|album|song|book|novel|single|series|show|release|concert|tour|game|award|project|role|match|interview)\b|\b(?:when\s+(?:is|was|did|does|will)|release\s+date|box\s+office|net\s+worth|height|age|born\s+in|died\s+in|married\s+to|spouse|wife|husband|salary)\b/i.test(focusQ));
+    const hasLlmPersonSignal = hasLlmPersonBioScope || (Boolean(matchingPersonEntity) && !hasNarrowPersonQuestion);
     const llmOverviewOverride = options.llmRouted === true && options.answerScope && !['narrow_fact', 'comparison'].includes(options.answerScope);
     const isRole = !hasLlmPersonSignal && !llmOverviewOverride && !isExplanationIntent && /\b(?:c[efot]o|chief\s+(?:executive|financial|operating|technology|information)\s+officer|managing\s+director|chair(?:person|man|woman)?|(?:prime|chief)\s+minister|[cp]m|president|vice\s+president|vp|governor|mayor|chancellor|premier|minister|director|head\s+of\s+(?:state|government)|leader|civic\s+leader|captain|coach|commander|founder|co-founder|secretary[\s-]+general|monarch|king|queen|emperor|empress|pope|author|writer|novelist|actor|actress|inventor|creator|discoverer|discoverers|winner|champion)\b/i.test(focusQ);
     const isEntityLookup = !hasLlmPersonSignal && !llmOverviewOverride && !isExplanationIntent && /\b(?:capital|headquarters|hq|birthplace|currency|symbol|mascot|national\s+(?:animal|bird|flower|anthem|tree|fruit|sport|flag)|official\s+language)\b/i.test(focusQ);
@@ -485,13 +488,16 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
 
     const isDirectWhoIdentity = !isRole && !isEntityLookup && !count
         && /^who\s+(?:is|was)\s+(?!the\s|a\s|an\s)[^\s?!]+(?:\s+[^\s?!]+){0,3}\s*[?.,!]*$/i.test(focusQ);
-    const isNamedPersonSubject = !isRole && !isEntityLookup && !count && comparison.entities.length === 0 && (
-        hasLlmPersonSignal
+    const isBroadPersonPrompt = hasLlmPersonBioScope
         || isDirectWhoIdentity
-        || (Array.isArray(_context) && _context.some(c => c?.entityKind === 'person' || c?.type === 'person'))
-        || PERSON_ROLE_PROFESSION_RE.test(q)
-        || /^(?:dr|prof|mr|mrs|ms|sir|lord)\.?\s+[A-Za-z]/i.test(q)
+        || /^(?:tell\s+me\s+(?:all\s+)?about|biography\s+of|bio\s+of|profile\s+of|who\s+(?:is|was))\s+/i.test(focusQ)
+        || (PERSON_ROLE_PROFESSION_RE.test(focusQ) && !/^(?:who|what|when|where|why|how|which|is|are|was|were|did|does|do)\b/i.test(focusQ))
+        || (Array.isArray(_context) && _context.some(c => c?.entityKind === 'person' || c?.type === 'person') && !hasNarrowPersonQuestion);
+    const isNamedPersonSubject = !isRole && !isEntityLookup && !count && comparison.entities.length === 0 && !hasNarrowPersonQuestion && (
+        hasLlmPersonSignal
+        || (isBroadPersonPrompt && (PERSON_ROLE_PROFESSION_RE.test(q) || /^(?:dr|prof|mr|mrs|ms|sir|lord)\.?\s+[A-Za-z]/i.test(q) || isDirectWhoIdentity))
     );
+    const hasExtractedPersonLabel = hasLlmPersonBioScope || Boolean(matchingPersonEntity?.name) || isDirectWhoIdentity || /^(?:tell\s+me\s+(?:all\s+)?about|biography\s+of|bio\s+of|profile\s+of)\s+/i.test(focusQ) || (PERSON_ROLE_PROFESSION_RE.test(focusQ) && !/^(?:who|what|when|where|why|how|which|is|are|was|were|did|does|do)\b/i.test(focusQ));
     const isLocationQualifierOnly = (entity, queryText, queryTerms) => {
         if (String(entity?.type || '').toLowerCase() !== 'place') return false;
         const name = String(entity?.name || '').trim();
@@ -515,9 +521,10 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
                 add(/\bdate/.test(attribute) ? 'date' : 'comparison', `${attribute} of ${entity}`, { entities: [entity], attribute, searchQuery: `${entity} ${/\bdate/.test(attribute) ? `${comparison.attributes.filter(a => !/\bdate/.test(a)).join(' ')} estimate ` : ''}${attribute}` });
             }
         }
-    } else if (isNamedPersonSubject) {
-        const subjectLabel = matchingPersonEntity?.name || researchTerms(focusQ).slice(0, 4).join(' ') || q;
-        const subjectTerms = researchTerms(matchingPersonEntity?.name || focusQ).slice(0, 5).join(' ') || q;
+    } else if (isNamedPersonSubject && hasExtractedPersonLabel) {
+        const cleanFocusLabel = focusQ.replace(/^(?:who\s+(?:is|was)|tell\s+me\s+(?:all\s+)?about|biography\s+of|bio\s+of|profile\s+of)\s+/i, '').replace(/[?!.,;:]+$/g, '').trim();
+        const subjectLabel = matchingPersonEntity?.name || cleanFocusLabel || researchTerms(focusQ).slice(0, 4).join(' ') || q;
+        const subjectTerms = researchTerms(subjectLabel).slice(0, 5).join(' ') || q;
         add('explanation', `Core identity, brief background introducing ${subjectLabel}, who they are, their personal life and origins (where documented), and significance`, options.compactMultiQuestion !== true && subjectTerms ? { searchQuery: `${subjectTerms} personal life biography works` } : {});
         if (options.compactMultiQuestion !== true || hasLlmPersonSignal) {
             add('explanation', hasLlmPersonSignal && q.toLowerCase() !== subjectLabel.toLowerCase()
@@ -532,7 +539,7 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
         const specificDate = !/\bwho\s+(?:is|was)\b/i.test(focusQ)
             && /\bwhen\b|\b(?:what|which)\s+(?:is\s+the\s+)?(?:date|year)|\b(?:release|birth|publication|election|founding|launch|start|end|next|upcoming)?\s*dates?\b/i.test(focusQ);
         if (specificDate) add('date', `Establish the requested date or timing for ${q}`);
-    } else if (matchingGeneralEntity) {
+    } else if (matchingGeneralEntity && options.answerScope !== 'narrow_fact') {
         const entityLabel = matchingGeneralEntity.name;
         const entityType = matchingGeneralEntity.type || 'subject';
         const entityTerms = researchTerms(entityLabel).slice(0, 5).join(' ') || q;
@@ -575,11 +582,18 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
         if (date) add('date', `Establish the requested date or year for ${q}`, { expectedCount: names && /\bdates\b/i.test(q) ? expectedCount : undefined });
         if (value) add('value', `Establish the requested numerical value for ${q}`);
         if (!requirements.length) {
-            const subjectTerms = researchTerms(focusQ).slice(0, 5).join(' ') || q;
-            add('explanation', `Comprehensive overview explaining ${q}: background, key details, current real-world status or lifecycle state (e.g. living or deceased for people, private vs publicly traded/IPO amount for companies, active/released/discontinued state and key figures for any subject), impact, and latest developments`, {
-                expectedCount: /^(?:reasons|ways|steps)$/i.test(count?.[2] || '') ? expectedCount : undefined,
-                searchQuery: `${subjectTerms} current status latest updates`
-            });
+            if (options.answerScope === 'narrow_fact' || hasNarrowPersonQuestion) {
+                add('explanation', `Direct factual answer to: ${q}`, {
+                    expectedCount: /^(?:reasons|ways|steps)$/i.test(count?.[2] || '') ? expectedCount : undefined,
+                    searchQuery: q
+                });
+            } else {
+                const subjectTerms = researchTerms(focusQ).slice(0, 5).join(' ') || q;
+                add('explanation', `Comprehensive overview explaining ${q}: background, key details, current real-world status or lifecycle state (e.g. living or deceased for people, private vs publicly traded/IPO amount for companies, active/released/discontinued state and key figures for any subject), impact, and latest developments`, {
+                    expectedCount: /^(?:reasons|ways|steps)$/i.test(count?.[2] || '') ? expectedCount : undefined,
+                    searchQuery: `${subjectTerms} current status latest updates`
+                });
+            }
         }
     }
     const hasUniversalScopeClaim = /\b(?:worldwide|every\s+country|all\s+countries|everywhere|anywhere|without\s+exception)\b/i.test(q)
@@ -899,11 +913,12 @@ export function validateResearchAnswer(data, requirements, sources) {
     let content = '';
     content = lines.map(line => line.text).join('\n\n');
     const hasUnmetCountClaim = requested.some(r => r.countIsClaim && missing.some(m => m.id === r.id));
+    const hasUnmetExplicitRequirement = missing.some(m => m.type === 'date' || m.type === 'value' || m.type === 'names' || m.type === 'comparison' || m.type === 'attribution' || m.type === 'qualification' || m.officeholder || m.careerPerson);
     if (gaps.length) {
         const details = formatPublicResearchGaps(gaps);
         if (!content) {
             content = `I couldn't verify ${details} from the sources available.`;
-        } else if (hasUnmetCountClaim || gaps.length) {
+        } else if (hasUnmetCountClaim || hasUnmetExplicitRequirement || requested.length === 1) {
             content = `${content}\n\nStill unverified: ${details}.`;
         }
     }

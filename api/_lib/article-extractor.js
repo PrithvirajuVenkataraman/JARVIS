@@ -20,7 +20,8 @@ import { assessSourceRelevance, researchTerms } from './research-evidence.js';
 // Caching & Domain Health State
 // =========================================================================
 
-const DOMAIN_FAILURE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const DOMAIN_FAILURE_TTL_MS = 2 * 60 * 1000; // 2 minutes base cooldown (escalates on repeat failures)
+const DOMAIN_REPEAT_FAILURE_TTL_MS = 10 * 60 * 1000; // 10 minutes after repeated blocks
 const ARTICLE_CACHE_TTL_MS = 15 * 60 * 1000;  // 15 minutes
 const MAX_CACHE_ENTRIES = 500;
 
@@ -50,7 +51,7 @@ export function isDomainTemporarilyBlocked(domain) {
     if (!host) return false;
     const entry = DOMAIN_FAILURE_CACHE.get(host);
     if (!entry) return false;
-    const ttl = entry.reason === 'timeout' ? 30000 : DOMAIN_FAILURE_TTL_MS;
+    const ttl = entry.reason === 'timeout' ? 30000 : ((entry.count || 1) >= 2 ? DOMAIN_REPEAT_FAILURE_TTL_MS : DOMAIN_FAILURE_TTL_MS);
     if (Date.now() - entry.failedAt < ttl) {
         return true;
     }
@@ -64,11 +65,13 @@ export function isDomainTemporarilyBlocked(domain) {
 export function recordDomainFailure(domain, reason = 'bot_blocked') {
     const host = String(domain || '').toLowerCase().trim();
     if (!host) return;
-    if (DOMAIN_FAILURE_CACHE.size >= MAX_CACHE_ENTRIES) {
+    const prev = DOMAIN_FAILURE_CACHE.get(host);
+    if (!prev && DOMAIN_FAILURE_CACHE.size >= MAX_CACHE_ENTRIES) {
         const oldest = DOMAIN_FAILURE_CACHE.keys().next().value;
         DOMAIN_FAILURE_CACHE.delete(oldest);
     }
-    DOMAIN_FAILURE_CACHE.set(host, { failedAt: Date.now(), reason });
+    const count = prev && (Date.now() - prev.failedAt < DOMAIN_REPEAT_FAILURE_TTL_MS) ? (prev.count || 1) + 1 : 1;
+    DOMAIN_FAILURE_CACHE.set(host, { failedAt: Date.now(), reason, count });
 }
 
 /**
@@ -322,13 +325,22 @@ function extractJsonLdAndMetaFallback(html) {
 }
 
 function extractParagraphCandidates(scopedHtml) {
-    const rawParagraphMatches = String(scopedHtml || '').match(/<(?:p|li|blockquote|h[2-4])\b[^>]*>([\s\S]*?)<\/(?:p|li|blockquote|h[2-4])>/gi) || [];
+    const rawParagraphMatches = String(scopedHtml || '').match(/<(?:p|li|blockquote|h[2-4]|tr)\b[^>]*>[\s\S]*?<\/(?:p|li|blockquote|h[2-4]|tr)>/gi) || [];
     const candidateParagraphs = [];
     const candidateTags = [];
     for (const p of rawParagraphMatches) {
-        const cleanedP = stripHtmlTags(p);
         const tag = /^<([a-z0-9]+)/i.exec(p)?.[1]?.toLowerCase() || 'p';
-        const minLength = /^(?:li|h[2-4])$/.test(tag) ? 5 : 40;
+        let cleanedP = '';
+        if (tag === 'tr') {
+            const cells = [...p.matchAll(/<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/gi)]
+                .map(m => stripHtmlTags(m[1]).trim())
+                .filter(Boolean);
+            cleanedP = cells.join(' | ');
+            if (cells.length < 2 || cleanedP.length < 10) continue;
+        } else {
+            cleanedP = stripHtmlTags(p);
+        }
+        const minLength = /^(?:li|h[2-4]|tr)$/.test(tag) ? 5 : 40;
         if (cleanedP.length >= minLength && !/\b(?:all rights reserved|terms of service|privacy policy|cookie settings|subscribe to our newsletter|sign up for free)\b/i.test(cleanedP)) {
             candidateParagraphs.push(cleanedP);
             candidateTags.push(tag);
@@ -447,7 +459,27 @@ export function extractArticleFromHtml(html, url = '', query = '') {
             selected.add(candidateParagraphs[next]);
         }
     });
-    const bodyText = candidateParagraphs.filter(p => selected.has(p)).slice(0, 24).join('\n\n').slice(0, 12000).trim();
+    const selectedList = candidateParagraphs.filter(p => selected.has(p));
+    let finalParagraphs = selectedList;
+    if (selectedList.length > 24) {
+        const queryTokens = query ? extractSignificantTokens(query) : [];
+        const currentYear = new Date().getUTCFullYear();
+        const leadSet = new Set(selectedList.slice(0, 4));
+        const scored = selectedList.map((p, idx) => {
+            if (leadSet.has(p)) return { p, idx, score: 1000 - idx };
+            const low = p.toLowerCase();
+            let score = queryTokens.reduce((acc, tok) => acc + (low.includes(tok) ? 3 : 0), 0);
+            const years = (p.match(/\b(19\d{2}|20\d{2})\b/g) || []).map(Number);
+            if (years.length) {
+                const maxYr = Math.max(...years);
+                if (maxYr >= currentYear - 2 && maxYr <= currentYear + 1) score += 8 + (maxYr - (currentYear - 2));
+            }
+            return { p, idx, score };
+        });
+        const keepIdx = new Set(scored.sort((a, b) => b.score - a.score).slice(0, 24).map(x => x.idx));
+        finalParagraphs = selectedList.filter((_, idx) => keepIdx.has(idx));
+    }
+    const bodyText = finalParagraphs.join('\n\n').slice(0, 12000).trim();
     const links = [];
     for (const match of scopedHtml.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
         try {
@@ -507,10 +539,12 @@ export async function crawlArticleResilient(url, query = '', options = {}) {
     const initialProfile = options.profile === 'mobile' ? BROWSER_PROFILES.mobile : BROWSER_PROFILES.desktop;
     const profilesToTry = options.profile ? [initialProfile] : [BROWSER_PROFILES.desktop, BROWSER_PROFILES.mobile];
 
+    const deadline = Date.now() + timeoutMs;
     try {
         let lastBlockReason = '';
         for (let attempt = 0; attempt < profilesToTry.length; attempt++) {
             if (scope.signal.aborted) return null;
+            if (attempt > 0 && deadline - Date.now() < 800) break;
             const page = await fetchPublicPage(targetUrl, {
                 headers: profilesToTry[attempt],
                 signal: scope.signal
