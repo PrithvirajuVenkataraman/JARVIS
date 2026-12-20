@@ -283,10 +283,14 @@ function collectJsonLdStrings(node, out = { bodies: [], titles: [], dates: [] })
     if (typeof node.description === 'string' && node.description.trim()) out.bodies.push(node.description.trim());
     const entityName = extractJsonLdEntityName(node.name || node.legalName);
     const schemaType = String(Array.isArray(node['@type']) ? node['@type'].join(' ') : (node['@type'] || '')).trim();
-    if (entityName && /\b(?:Organization|Corporation|Company|Person|Product|SoftwareApplication|GovernmentOrganization)\b/i.test(schemaType)) {
+    if (entityName && /\b(?:Organization|Corporation|Company|Person|Product|SoftwareApplication|GovernmentOrganization|Movie|TVSeries|Film|MusicAlbum|MusicRecording|ScholarlyArticle|NewsArticle)\b/i.test(schemaType)) {
         const parts = [];
         const founders = extractJsonLdEntityName(node.founder || node.founders);
         const leadership = extractJsonLdEntityName(node.ceo || node.chiefExecutiveOfficer || node.leader);
+        const director = extractJsonLdEntityName(node.director || node.directors);
+        const actors = extractJsonLdEntityName(node.actor || node.actors || node.cast);
+        const artists = extractJsonLdEntityName(node.byArtist || node.author);
+        const releaseDate = String(node.datePublished || node.releaseDate || node.releasedEvent?.startDate || (Array.isArray(node.releasedEvent) ? node.releasedEvent[0]?.startDate : '') || '').trim();
         const jobTitle = String(node.jobTitle || '').trim();
         const worksFor = extractJsonLdEntityName(node.worksFor || node.affiliation);
         const version = String(node.softwareVersion || node.version || '').trim();
@@ -295,6 +299,10 @@ function collectJsonLdStrings(node, out = { bodies: [], titles: [], dates: [] })
             : '';
         if (leadership) parts.push(`CEO / leader: ${leadership}`);
         if (founders) parts.push(`founder: ${founders}`);
+        if (director) parts.push(`director: ${director}`);
+        if (actors) parts.push(`cast: ${actors}`);
+        if (artists) parts.push(`by: ${artists}`);
+        if (releaseDate) parts.push(`released: ${releaseDate}`);
         if (jobTitle) parts.push(`role: ${jobTitle}${worksFor ? ` at ${worksFor}` : ''}`);
         else if (worksFor) parts.push(`organization: ${worksFor}`);
         if (version) parts.push(`version: ${version}`);
@@ -310,6 +318,29 @@ function collectJsonLdStrings(node, out = { bodies: [], titles: [], dates: [] })
     return out;
 }
 
+function collectHydratedText(node, out, depth = 0, seen = new Set()) {
+    if (!node || typeof node !== 'object' || depth > 8 || out.length >= 16) return;
+    if (seen.has(node)) return;
+    seen.add(node);
+    const TEXT_KEYS = new Set(['articleBody', 'body', 'content', 'summary', 'description', 'excerpt', 'text', 'lead', 'subtitle', 'synopsis']);
+    const SKIP_KEYS = new Set(['css', 'styles', 'style', 'html', 'scripts', 'assets', 'images', 'ads', 'menu', 'nav', 'footer', 'header', 'config', 'translations', 'i18n']);
+    if (Array.isArray(node)) {
+        for (const item of node.slice(0, 25)) collectHydratedText(item, out, depth + 1, seen);
+        return;
+    }
+    for (const [key, val] of Object.entries(node)) {
+        if (out.length >= 16 || SKIP_KEYS.has(key.toLowerCase())) continue;
+        if (typeof val === 'string' && TEXT_KEYS.has(key)) {
+            const clean = stripHtmlTags(val);
+            if (clean.length >= 60 && clean.length <= 2500 && !/[{};]{3,}/.test(clean) && !out.includes(clean)) {
+                out.push(clean);
+            }
+        } else if (val && typeof val === 'object') {
+            collectHydratedText(val, out, depth + 1, seen);
+        }
+    }
+}
+
 function extractJsonLdAndMetaFallback(html) {
     const out = { bodies: [], titles: [], dates: [] };
     for (const m of String(html || '').matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
@@ -317,6 +348,16 @@ function extractJsonLdAndMetaFallback(html) {
             const parsed = JSON.parse(m[1].trim());
             collectJsonLdStrings(parsed, out);
         } catch { /* Ignore malformed JSON-LD blocks */ }
+    }
+    // Extract hydrated article text from Next.js __NEXT_DATA__ payloads when the visible DOM is JS-rendered.
+    const nextDataMatch = String(html || '').match(/<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+    if (nextDataMatch?.[1] && nextDataMatch[1].length <= 250_000) {
+        try {
+            const nextJson = JSON.parse(nextDataMatch[1].trim());
+            const hydrated = [];
+            collectHydratedText(nextJson?.props?.pageProps || nextJson, hydrated);
+            for (const block of hydrated) out.bodies.push(block);
+        } catch { /* Ignore malformed hydration JSON */ }
     }
     const metaDesc = String(html || '').match(/<meta\s+(?:property|name)=["'](?:description|og:description|twitter:description)["']\s+content=["']([^"']+)["']/i)
         || String(html || '').match(/<meta\s+content=["']([^"']+)["']\s+(?:property|name)=["'](?:description|og:description|twitter:description)["']/i);

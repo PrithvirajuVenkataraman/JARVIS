@@ -3398,3 +3398,82 @@ test('end-to-end production bugfixes: work pronoun resolution, government_role g
         if (prevTmdbKey === undefined) delete process.env.TMDB_API_KEY; else process.env.TMDB_API_KEY = prevTmdbKey;
     }
 });
+
+test('crawler upgrades extract Movie JSON-LD and __NEXT_DATA__, cool down on 402, dedup punctuated facts, and tailor HN requirements', async () => {
+    const { extractArticleFromHtml } = await import('../api/_lib/article-extractor.js');
+    const { validateResearchAnswer, buildResearchRequirements, rankResearchEvidence } = await import('../api/_lib/research-evidence.js');
+    const { searchJina, clearJinaReaderState, isJinaReaderCoolingDown } = await import('../api/_lib/jina-reader.js');
+    const { searchTinyFish, clearTinyFishState, isTinyFishCoolingDown } = await import('../api/_lib/tinyfish-client.js');
+
+    // 1. Movie JSON-LD extraction
+    const movieHtml = `<html><head><title>Sample Film</title><script type="application/ld+json">${JSON.stringify({
+        '@type': 'Movie',
+        name: 'Sample Film',
+        director: { name: 'Example Director' },
+        actor: [{ name: 'Lead Actor' }],
+        datePublished: '2026-07-23'
+    })}</script></head><body><div id="root"></div></body></html>`;
+    const movieExtracted = extractArticleFromHtml(movieHtml, 'https://film.example.org/sample', 'Sample Film director');
+    assert.ok(movieExtracted);
+    assert.match(movieExtracted.bodyText, /director: Example Director/);
+    assert.match(movieExtracted.bodyText, /released: 2026-07-23/);
+
+    // 2. __NEXT_DATA__ extraction when visible DOM is empty
+    const nextHtml = `<html><head><title>Next Article</title></head><body><div id="__next"></div><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+        props: {
+            pageProps: {
+                article: {
+                    articleBody: 'This Next.js hydration payload contains the complete verified article text about orbital telescope calibration and thermal mirror alignment.'
+                }
+            }
+        }
+    })}</script></body></html>`;
+    const nextExtracted = extractArticleFromHtml(nextHtml, 'https://news.example.org/next', 'orbital telescope calibration');
+    assert.ok(nextExtracted);
+    assert.match(nextExtracted.bodyText, /thermal mirror alignment/);
+
+    // 3. Punctuation-insensitive fact deduplication ("H. Vinoth" vs "H Vinoth")
+    const src = [{ id: 10, url: 'https://news.example.org/film', title: 'Film Crew', fullArticleText: 'The upcoming action film was directed by H. Vinoth according to the official production announcement, and H Vinoth confirmed filming wrapped.', pageFetched: true }];
+    const reqs = [{ id: 'r1', type: 'names', query: 'Who directed the film?', description: 'Who directed the film?' }];
+    const validated = validateResearchAnswer({
+        facts: [
+            { requirementId: 'r1', sourceId: 10, value: 'H. Vinoth', quote: 'The upcoming action film was directed by H. Vinoth according to the official production announcement' },
+            { requirementId: 'r1', sourceId: 10, value: 'H Vinoth', quote: 'and H Vinoth confirmed filming wrapped.' }
+        ]
+    }, reqs, src);
+    assert.equal(validated.content.trim(), 'H. Vinoth [10]');
+
+    // 4. HN requirement skips generic "background details"
+    const hnReqs = buildResearchRequirements("What is today's top Hacker News story?");
+    assert.match(hnReqs[0].description, /#1 top story on Hacker News/i);
+
+    // 5. Social penalty ranks real news above instagram
+    const ranked = rankResearchEvidence(
+        { query: 'sample movie release' },
+        [
+            { url: 'https://www.instagram.com/p/1', domain: 'instagram.com', publisherDomain: 'instagram.com', title: 'Sample movie update', description: 'Sample movie release details', relevance: 0.8, lowAuthoritySocial: true },
+            { url: 'https://www.thehindu.com/film', domain: 'thehindu.com', publisherDomain: 'thehindu.com', title: 'Sample movie update', description: 'Sample movie release details', relevance: 0.8 }
+        ],
+        2
+    );
+    assert.equal(ranked[0].domain, 'thehindu.com');
+
+    // 6. HTTP 402 triggers cooldown in both Jina and TinyFish
+    const prevJ = process.env.JINA_API_KEY;
+    const prevT = process.env.TINYFISH_API_KEY;
+    clearJinaReaderState();
+    clearTinyFishState();
+    try {
+        process.env.JINA_API_KEY = 'empty_jina';
+        process.env.TINYFISH_API_KEY = 'empty_tf';
+        await searchJina('test', { fetchFn: async () => new Response('Payment Required', { status: 402 }) });
+        assert.equal(isJinaReaderCoolingDown(), true);
+        await searchTinyFish('test', { fetchFn: async () => new Response('Payment Required', { status: 402 }) });
+        assert.equal(isTinyFishCoolingDown(), true);
+    } finally {
+        clearJinaReaderState();
+        clearTinyFishState();
+        if (prevJ === undefined) delete process.env.JINA_API_KEY; else process.env.JINA_API_KEY = prevJ;
+        if (prevT === undefined) delete process.env.TINYFISH_API_KEY; else process.env.TINYFISH_API_KEY = prevT;
+    }
+});

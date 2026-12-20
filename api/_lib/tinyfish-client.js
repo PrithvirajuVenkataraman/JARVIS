@@ -155,7 +155,7 @@ export async function searchTinyFish(query, options = {}) {
             await response.body?.cancel().catch(() => {});
             return [];
         }
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401 || response.status === 402 || response.status === 403) {
             cooldownUntil = Date.now() + AUTH_ERROR_COOLDOWN_MS;
             options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
@@ -267,7 +267,7 @@ export async function extractWithTinyFish(options = {}) {
             await response.body?.cancel().catch(() => {});
             return null;
         }
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401 || response.status === 402 || response.status === 403) {
             cooldownUntil = Date.now() + AUTH_ERROR_COOLDOWN_MS;
             await response.body?.cancel().catch(() => {});
             return null;

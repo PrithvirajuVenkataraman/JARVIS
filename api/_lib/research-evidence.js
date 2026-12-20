@@ -394,8 +394,9 @@ export function rankResearchEvidence(plan, sources, limit = 8, options = {}) {
             : 0;
         const primary = s.qualitySignals?.includes('direct_primary_source') ? 0.9 : 0;
         const structuredBoost = (s.qualitySignals?.includes('free_public_api') || s.evidenceLevel === 'structured_claim') ? 2.5 : 0;
+        const socialPenalty = s.lowAuthoritySocial || /(?:^|\.)(?:instagram\.com|facebook\.com|tiktok\.com|threads\.net)$/i.test(s.domain || '') ? -0.45 : 0;
         const isRef = s.infobox || s.sourceType === 'encyclopedia' || /wikipedia\.org|britannica\.com|\.gov(?:\.|$)/i.test(s.url) ? (dated || (plan?.answerScope === 'narrow_fact' && !isPastQuery) ? 0.05 : 0.35) : 0;
-        return { ...s, __publishedMs: published || 0, retrievalScore: (lexical[i] || 0) / max + s.relevance + (s.pageFetched ? 0.4 : 0) + primary + structuredBoost + isRef + trust.delta / 200 + freshness + stalenessPenalty };
+        return { ...s, __publishedMs: published || 0, retrievalScore: (lexical[i] || 0) / max + s.relevance + (s.pageFetched ? 0.4 : 0) + primary + structuredBoost + socialPenalty + isRef + trust.delta / 200 + freshness + stalenessPenalty };
     }).sort((a, b) => b.retrievalScore - a.retrievalScore);
     const selected = [];
     const domains = new Map();
@@ -584,7 +585,9 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
         if (date) add('date', `Establish the requested date or year for ${q}`, { expectedCount: names && /\bdates\b/i.test(q) ? expectedCount : undefined });
         if (value) add('value', `Establish the requested numerical value for ${q}`);
         if (!requirements.length) {
-            if (options.answerScope === 'narrow_fact' || hasNarrowPersonQuestion) {
+            if (/\bhacker\s*news\b/i.test(q) && /\b(?:top|front\s*page|best|today'?s|trending|latest|#\s*1)\b/i.test(q)) {
+                add('explanation', `Identify the current #1 top story on Hacker News with its title, link/domain, points, and comments: ${q}`, { searchQuery: q });
+            } else if (options.answerScope === 'narrow_fact' || hasNarrowPersonQuestion) {
                 add('explanation', `Direct factual answer to: ${q}`, {
                     expectedCount: /^(?:reasons|ways|steps)$/i.test(count?.[2] || '') ? expectedCount : undefined,
                     searchQuery: q
@@ -908,7 +911,7 @@ export function validateResearchAnswer(data, requirements, sources) {
         const requirement = requested.find(r => r.id === fact.requirementId);
         const label = requirement?.type === 'attribution' ? `**${requirement.attribute}**\n\n` :
             requirement?.entities?.length && requirement.attribute ? `${requirement.entities.join(', ')} (${requirement.attribute}): ` : '';
-        const lineKey = `${label}${normalizedText(fact.value)}`;
+        const lineKey = `${label}${normalizedText(fact.value).replace(/[.,;:!?'"’_-]+/g, ' ').replace(/\s+/g, ' ').trim()}`;
         if (lines.some(line => line.key === lineKey)) continue;
         lines.push({ key: lineKey, value: normalizedText(fact.value), text: `${label}${literalEvidenceText(fact.value)} [${fact.sourceId}]` });
     }

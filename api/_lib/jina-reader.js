@@ -167,9 +167,9 @@ export async function extractWithJinaReader(options = {}) {
             await response.body?.cancel().catch(() => {});
             return null;
         }
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401 || response.status === 402 || response.status === 403) {
             // Avoid disabling anonymous traffic for 5m if a specific target page triggered 403,
-            // only cool down on auth failures when an explicit API key was rejected.
+            // only cool down on auth/billing failures when an explicit API key was rejected.
             if (apiKey) cooldownUntil = Date.now() + AUTH_ERROR_COOLDOWN_MS;
             await response.body?.cancel().catch(() => {});
             return null;
@@ -302,7 +302,7 @@ export async function searchJina(query, options = {}) {
             await response.body?.cancel().catch(() => {});
             return [];
         }
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401 || response.status === 402 || response.status === 403) {
             cooldownUntil = Date.now() + AUTH_ERROR_COOLDOWN_MS;
             options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
