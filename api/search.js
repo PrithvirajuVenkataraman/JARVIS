@@ -40,7 +40,7 @@ import { sanitizeModelHistory } from './_lib/model-context.js';
 import { matchesProtectedEntities, assessSourceRelevance } from './_lib/research-evidence.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../app/search/research-contract.mjs';
 import { isPublicWebUrl } from './_lib/public-web-url.js';
-import { resolveEntityVisuals } from './_lib/visual-answer-engine.js';
+import { resolveEntityVisuals, EVENT_QUERY_RE, CREATIVE_WORK_INTENT_RE, CREATIVE_ADAPTATION_SOURCE_RE } from './_lib/visual-answer-engine.js';
 import { resolvePersonPhoto } from './_lib/person-photos.js';
 import { MCP_TOOL_DEFINITIONS, executeMcpToolCall, retrieveIntegrationEvidence } from './_lib/mcp-tools.js';
 import { isConceptualSoftwareQuery, buildOfficialDocumentationQuery, isGoogleNewsWrapper, preserveDiscoveryMetadata, buildPublisherRecoveryQuery, isMatchingPublisherArticle, isUnrelatedSoftwareIncident, buildComparisonSearchQueries, matchesComparisonAttribute } from './_lib/research-retrieval.js';
@@ -954,8 +954,8 @@ async function handler(req, res) {
             visualController.abort();
             return res.status(200).json({
                 ...search,
-                entity: visuals?.entity || null,
-                notableWorks: visuals?.notableWorks || [],
+                entity: search.entity || ((search.research?.plan?.entities?.[0]?.type === 'event' && ['movie', 'tv_series', 'album', 'book'].includes(visuals?.entity?.type)) ? null : (visuals?.entity || null)),
+                notableWorks: (Array.isArray(search.notableWorks) && search.notableWorks.length) ? search.notableWorks : (search.research?.plan?.entities?.[0]?.type === 'event' ? [] : (visuals?.notableWorks || [])),
                 query,
                 originalQuery: originalQuery === query ? undefined : originalQuery,
                 searchRewrite: rewrite,
@@ -1847,8 +1847,12 @@ export async function searchWikipedia(query, options = {}) {
             return normalizeWikipediaItem(summary || hit, query, infobox);
         })
     );
-    const valid = summaries.filter(item => item && item.title && item.url && !/\bmay refer to:/i.test(item.description || ''));
-    return valid.length ? valid : summaries.filter(item => item && item.title && item.url);
+    const isEventQuery = EVENT_QUERY_RE.test(query) && !CREATIVE_WORK_INTENT_RE.test(query);
+    const nonDisambig = summaries.filter(item => item && item.title && item.url && !/\bmay refer to:/i.test(item.description || ''));
+    const valid = isEventQuery
+        ? nonDisambig.filter(item => !CREATIVE_ADAPTATION_SOURCE_RE.test(`${item.title || ''} ${item.description || ''} ${String(item.snippet || '').slice(0, 260)}`))
+        : nonDisambig;
+    return valid.length ? valid : (nonDisambig.length ? nonDisambig : summaries.filter(item => item && item.title && item.url));
 }
 
 export async function searchGoogleNewsRss(query, options = {}) {

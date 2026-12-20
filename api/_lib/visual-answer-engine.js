@@ -348,8 +348,9 @@ export function isSemanticCreativeWork(summary) {
  * Universal: Queries Wikipedia articles for mentioned titles, films, books, or albums
  * and fetches their verified posters/covers and release years.
  */
-const EVENT_QUERY_RE = /\b(?:attack|attacks|bombing|blast|massacre|war|battle|treaty|riot|riots|earthquake|tsunami|cyclone|hurricane|disaster|crash|hijack|assassination|genocide|revolution|protest|pandemic|outbreak|incident|siege|strike|airstrike|terror(?:ist|ism)?)\b/i;
-const CREATIVE_WORK_INTENT_RE = /\b(?:movies?|films?|cinema|blockbusters?|documentary|tv\s+series|tv\s+shows?|series|albums?|songs?|tracks?|soundtracks?|ost|books?|novels?|watch|trailer|cast|actors?|actress|directors?|directed\s+by|starring|release\s+date|box\s+office)\b/i;
+export const EVENT_QUERY_RE = /\b(?:attack|attacks|bombing|blast|massacre|war|battle|treaty|riot|riots|earthquake|tsunami|cyclone|hurricane|disaster|crash|hijack|assassination|genocide|revolution|protest|pandemic|outbreak|incident|siege|strike|airstrike|terror(?:ist|ism)?)\b/i;
+export const CREATIVE_WORK_INTENT_RE = /\b(?:movies?|films?|cinema|blockbusters?|documentary|tv\s+series|tv\s+shows?|series|albums?|songs?|tracks?|soundtracks?|ost|books?|novels?|watch|trailer|cast|actors?|actress|directors?|directed\s+by|starring|release\s+date|box\s+office)\b/i;
+export const CREATIVE_ADAPTATION_SOURCE_RE = /\b(?:feature\s+film|action\s+thriller\s+film|drama\s+film|docudrama|docuseries|web\s+series|television\s+series|tv\s+series|miniseries|mini-series|hindi-language.*film|tamil-language.*film|telugu-language.*film|malayalam-language.*film|kannada-language.*film|english-language.*film|motion\s+picture|soundtrack|novel\s+by|video\s+game|film\s+adaptation)\b|\((?:\d{4}\s+)?(?:film|movie|tv\s+series|web\s+series|miniseries|documentary|novel|album|song|video\s+game)\)/i;
 
 export async function discoverNotableWorks(entityTitle, entityType, summaryData, signal, textContext = '') {
     if (!['musician', 'actor', 'director', 'author', 'company', 'movie', 'scientist'].includes(entityType)) {
@@ -563,7 +564,9 @@ export async function resolveEntityVisuals(query = '', options = {}) {
     const candidate = cleanSubject || rawCandidate;
     if (!candidate) return null;
 
-    const cacheKey = `${candidate.toLowerCase()}__${targetDomain || 'any'}__${options.includeNotableWorks !== false}__${Boolean(options.personPhoto)}`;
+    const isExplicitCreativeQuery = CREATIVE_WORK_INTENT_RE.test(query);
+    const isEventLikeQuery = options.expectedType === 'event' || (!isExplicitCreativeQuery && EVENT_QUERY_RE.test(query));
+    const cacheKey = `${candidate.toLowerCase()}__${targetDomain || 'any'}__${isEventLikeQuery ? 'event' : 'any'}__${options.includeNotableWorks !== false}__${Boolean(options.personPhoto)}`;
     const cached = entityVisualCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < ENTITY_CACHE_TTL_MS) {
         return cached.data;
@@ -575,8 +578,6 @@ export async function resolveEntityVisuals(query = '', options = {}) {
     if (options.signal?.aborted) { clearTimeout(timeout); return null; }
     options.signal?.addEventListener('abort', abort, { once: true });
 
-    const isExplicitCreativeQuery = CREATIVE_WORK_INTENT_RE.test(query);
-    const isEventLikeQuery = options.expectedType === 'event' || (!isExplicitCreativeQuery && EVENT_QUERY_RE.test(query));
     const isDisallowedCreativeCandidate = (cType, desc = '') => {
         if (!isEventLikeQuery || isExplicitCreativeQuery || targetDomain) return false;
         return ['movie', 'tv_series', 'album', 'book'].includes(cType)

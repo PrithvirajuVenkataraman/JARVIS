@@ -126,7 +126,9 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
     }
     const tried = new Set();
     let lastProviderName = '';
-    for (let index = 0; index < allowance; index++) {
+    let networkAttempts = 0;
+    const maxLoopIterations = Math.max(allowance, 6);
+    for (let index = 0; index < maxLoopIterations && networkAttempts < allowance; index++) {
         if (signal?.aborted || ledger.calls >= ledger.maxCalls - reserveAttempts) break;
         const available = deadline - Date.now();
         if (available <= 0) break;
@@ -165,7 +167,9 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                 attempt.httpStatus = response.status;
                 if (!response.ok) {
                     attempt.outcome = response.headers?.get('x-jarvis-error-category') || (response.status === 429 ? 'rate_limited' : `http_${response.status}`);
-                    if (response.headers?.get('x-jarvis-local-rejection') === 'true') ledger.calls--;
+                    const isLocalRejection = response.headers?.get('x-jarvis-local-rejection') === 'true';
+                    if (isLocalRejection) ledger.calls--;
+                    else networkAttempts++;
                     if (attempt.outcome === 'authentication_failed') {
                         recordCooldown(providerHealthKey(provider), 900000);
                     } else if (response.status === 429 && response.headers?.get('x-jarvis-local-rejection') !== 'true') {
@@ -178,6 +182,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     await response.body?.cancel().catch(() => {});
                     return null;
                 }
+                networkAttempts++;
                 if (streaming) {
                     let text = '';
                     let finished = false;
@@ -214,6 +219,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
             if (result !== null) return result;
             if (emitted) return null;
         } catch {
+            networkAttempts++;
             attempt.outcome = signal?.aborted ? 'cancelled' : scope.signal.aborted ? 'timeout' : 'network_error';
             if (!signal?.aborted) recordCooldown(modelHealthKey(provider), TRANSIENT_COOLDOWN_MS);
             if (emitted) return null;

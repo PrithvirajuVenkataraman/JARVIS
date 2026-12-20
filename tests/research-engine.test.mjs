@@ -3567,4 +3567,28 @@ test('26/11 & Pulwama root-cause fixes: no Movie card on events, anchor relevanc
     ]);
     assert.match(copularPlan.query, /Jana Nayagan/i);
     assert.doesNotMatch(copularPlan.query, /^Who directed Thalapathy Vijay/i);
+
+    // 7. Real-event ranking demotes movie/TV/web-series adaptations & YouTube/TikTok noise
+    const eventRanked = rankResearchEvidence(
+        { query: '26/11 attack which happened in Mumbai, India', entities: [{ name: '26/11 Mumbai attack', type: 'event' }] },
+        [
+            { title: 'The Attacks of 26/11', url: 'https://en.wikipedia.org/wiki/The_Attacks_of_26/11', domain: 'en.wikipedia.org', snippet: 'The Attacks of 26/11 is a 2013 Indian Hindi-language action thriller film directed by Ram Gopal Varma.', description: '2013 Indian Hindi-language action thriller film', relevance: 0.9 },
+            { title: 'State of Siege: 26/11', url: 'https://en.wikipedia.org/wiki/State_of_Siege:_26/11', domain: 'en.wikipedia.org', snippet: 'State of Siege: 26/11 is an Indian web series based on the 2008 Mumbai attacks.', description: '2020 Indian web series', relevance: 0.9 },
+            { title: '2008 Mumbai attacks', url: 'https://en.wikipedia.org/wiki/2008_Mumbai_attacks', domain: 'en.wikipedia.org', snippet: 'The 2008 Mumbai attacks were a series of terrorist attacks carried out in Mumbai, India from 26 to 29 November 2008.', description: '2008 terrorist attacks in Mumbai, India', relevance: 0.9 }
+        ],
+        3
+    );
+    assert.equal(eventRanked[0].title, '2008 Mumbai attacks');
+    assert.ok(eventRanked[0].retrievalScore > eventRanked[1].retrievalScore + 0.5);
+
+    // 8. formatResearchEvidence stays within Groq free-tier TPM-safe excerpt budget
+    const bigSources = Array.from({ length: 8 }, (_, idx) => ({
+        title: `Source ${idx + 1} on 26/11 Mumbai attacks`,
+        url: `https://example${idx}.com/26-11`,
+        snippet: 'Mumbai 26/11 terrorist attack details. '.repeat(250),
+        fullArticleText: 'Mumbai 26/11 terrorist attack timeline and casualties. '.repeat(300)
+    }));
+    const formatted = formatResearchEvidence(bigSources, '26/11 attack which happened in Mumbai, India');
+    const formattedLen = JSON.stringify(formatted).length;
+    assert.ok(formattedLen <= 18500, `Expected TPM-safe evidence budget, got ${formattedLen} chars`);
 });

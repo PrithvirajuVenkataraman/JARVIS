@@ -5,6 +5,7 @@ import { parseDocumentDate, extractQueryDateIntent } from './hybrid-reranker.js'
 import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMatch } from './query-spelling.js';
 import { classifyWorkAttribution } from './work-attribution.js';
 import { normalizeOfficeholderRole, officeholderRoleNames, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
+import { EVENT_QUERY_RE, CREATIVE_WORK_INTENT_RE, CREATIVE_ADAPTATION_SOURCE_RE } from './visual-answer-engine.js';
 
 const STOP = new Set(('a an the and or to of in on at for from by with without as is are was were be been being do does did can could would should will may how what which who where when why tell me please explain compare comparison between versus vs give list name names people persons three two four five six seven eight nine ten official documentation docs information details overview latest current today yesterday recent news updates year').split(' '));
 
@@ -398,9 +399,17 @@ export function rankResearchEvidence(plan, sources, limit = 8, options = {}) {
             : 0;
         const primary = s.qualitySignals?.includes('direct_primary_source') ? 0.9 : 0;
         const structuredBoost = (s.qualitySignals?.includes('free_public_api') || s.evidenceLevel === 'structured_claim') ? 2.5 : 0;
-        const socialPenalty = s.lowAuthoritySocial || /(?:^|\.)(?:instagram\.com|facebook\.com|tiktok\.com|threads\.net)$/i.test(s.domain || '') ? -0.45 : 0;
+        const isEventQuery = plan?.entities?.[0]?.type === 'event' || (EVENT_QUERY_RE.test(plan?.query || '') && !CREATIVE_WORK_INTENT_RE.test(plan?.query || ''));
+        const socialPenalty = s.lowAuthoritySocial || /(?:^|\.)(?:instagram\.com|facebook\.com|tiktok\.com|threads\.net)$/i.test(s.domain || '') || (isEventQuery && /(?:^|\.)youtube\.com$/i.test(s.domain || '')) ? -0.45 : 0;
+        const adaptationMeta = `${s.title || ''} ${s.description || ''} ${s.snippet || ''} ${evidenceText(s).slice(0, 320)}`;
+        const isCreativeAdaptation = isEventQuery && (
+            CREATIVE_ADAPTATION_SOURCE_RE.test(adaptationMeta)
+            || (/wikipedia\.org/i.test(s.url || '') && /\b(?:is an? (?:\d{4}\s+)?(?:[a-z\-]+\s+){0,3}(?:film|movie|television series|web series|docuseries|miniseries|novel|soundtrack|album|video game)|directed by|starring)\b/i.test(adaptationMeta))
+            || /\b(?:imdb\.com|rottentomatoes\.com|letterboxd\.com|themoviedb\.org|netflix\.com|primevideo\.com)\b/i.test(s.domain || '')
+        );
+        const creativeAdaptationPenalty = isCreativeAdaptation ? -1.5 : 0;
         const isRef = s.infobox || s.sourceType === 'encyclopedia' || /wikipedia\.org|britannica\.com|\.gov(?:\.|$)/i.test(s.url) ? (dated || (plan?.answerScope === 'narrow_fact' && !isPastQuery) ? 0.05 : 0.35) : 0;
-        return { ...s, __publishedMs: published || 0, retrievalScore: (lexical[i] || 0) / max + s.relevance + (s.pageFetched ? 0.4 : 0) + primary + structuredBoost + socialPenalty + isRef + trust.delta / 200 + freshness + stalenessPenalty };
+        return { ...s, __publishedMs: published || 0, retrievalScore: (lexical[i] || 0) / max + s.relevance + (s.pageFetched ? 0.4 : 0) + primary + structuredBoost + socialPenalty + creativeAdaptationPenalty + isRef + trust.delta / 200 + freshness + stalenessPenalty };
     }).sort((a, b) => b.retrievalScore - a.retrievalScore);
     const selected = [];
     const domains = new Map();
@@ -1066,8 +1075,8 @@ export function selectResearchExcerpt(text, query, limit = 1600) {
 }
 
 export function formatResearchEvidence(sources, query = '') {
-    // Allow generous multi-source context so comprehensive answers are never starved.
-    const perSource = Math.min(6000, Math.floor(32000 / Math.max(1, sources.length)));
+    // Balance generous multi-source depth with free-tier TPM limits (e.g. Groq 8k TPM) so extraction is never locally rejected.
+    const perSource = Math.min(3600, Math.floor(16000 / Math.max(1, sources.length)));
     const comparedEntities = comparisonParts(query).entities;
     return sources.map((s, i) => {
         const excerpt = selectResearchExcerpt(evidenceText(s), query || s.query || s.title, perSource);
