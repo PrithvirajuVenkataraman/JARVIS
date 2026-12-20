@@ -9,7 +9,7 @@ import { searchItems } from './_lib/latest/latest-cache.js';
 import { ingestLatestSources } from './_lib/latest/latest-ingest.js';
 import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGRacer, searchYahooFinanceQuotes, searchExchangeRate, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
-import { extractWithJinaReader, isJinaReaderEnabled } from './_lib/jina-reader.js';
+import { extractWithJinaReader, getJinaApiKey, isJinaReaderEnabled, searchJina } from './_lib/jina-reader.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants } from './_lib/query-spelling.js';
@@ -451,6 +451,9 @@ export async function searchResearchSources(query, options = {}) {
         }
         if (!options.disablePaidSearch && getExaApiKey()) {
             generalProviders.push(['exa', searchExa]);
+        }
+        if (!options.disablePaidSearch && isJinaReaderEnabled() && getJinaApiKey()) {
+            generalProviders.push(['jina_search', searchJina]);
         }
         if (!hasNamedPersonRoute(options.precomputedRoute) && parseGovernmentRoleQuery(query)) {
             generalProviders.push(['government_role', searchGovernmentRole]);

@@ -3018,3 +3018,91 @@ test('crawlArticleBody automatically falls back to Jina Reader when HTML is empt
         if (prevDisabled !== undefined) process.env.JINA_READER_DISABLED = prevDisabled;
     }
 });
+
+test('Jina Search (s.jina.ai) uses locale/auth headers, filters private URLs, and integrates into searchResearchSources', async () => {
+    const { searchJina, clearJinaReaderState } = await import('../api/_lib/jina-reader.js');
+    const prevKey = process.env.JINA_API_KEY;
+    const prevDisabled = process.env.JINA_READER_DISABLED;
+    const prevFetch = globalThis.fetch;
+    clearJinaReaderState();
+    delete process.env.JINA_READER_DISABLED;
+    try {
+        // Without JINA_API_KEY, searchJina returns [] without making network calls
+        delete process.env.JINA_API_KEY;
+        const empty = await searchJina('latest movie', {
+            fetchFn: async () => { assert.fail('Must not call s.jina.ai without JINA_API_KEY'); }
+        });
+        assert.deepEqual(empty, []);
+
+        // With JINA_API_KEY, passes gl=IN&hl=en from Asia/Kolkata, Bearer auth, X-Retain-Images: none, X-No-Cache: true
+        process.env.JINA_API_KEY = 'jina_search_test_key';
+        let capturedUrl = '';
+        let capturedInit = null;
+        const hits = await searchJina('recent movie starring Vijay', {
+            timeZone: 'Asia/Kolkata',
+            skipCache: true,
+            limit: 5,
+            fetchFn: async (url, init) => {
+                capturedUrl = String(url);
+                capturedInit = init;
+                return Response.json({
+                    code: 200,
+                    data: [
+                        { title: 'Blocked Private', url: 'http://127.0.0.1/internal', description: 'Should be skipped' },
+                        {
+                            title: 'Recent Vijay Movie Release 2026',
+                            url: 'https://cinema.example.in/vijay-2026',
+                            description: 'Complete details on the latest movie starring actor Vijay released in 2026.',
+                            publishedTime: '2026-09-18T10:00:00Z'
+                        }
+                    ]
+                });
+            }
+        });
+        const parsedUrl = new URL(capturedUrl);
+        assert.equal(parsedUrl.origin, 'https://s.jina.ai');
+        assert.equal(parsedUrl.searchParams.get('gl'), 'IN');
+        assert.equal(parsedUrl.searchParams.get('hl'), 'en');
+        assert.equal(parsedUrl.searchParams.get('q'), 'recent movie starring Vijay');
+        assert.equal(capturedInit.headers.Authorization, 'Bearer jina_search_test_key');
+        assert.equal(capturedInit.headers['X-Retain-Images'], 'none');
+        assert.equal(capturedInit.headers['X-No-Cache'], 'true');
+        assert.equal(capturedInit.redirect, 'error');
+        assert.equal(hits.length, 1);
+        assert.equal(hits[0].url, 'https://cinema.example.in/vijay-2026');
+        assert.equal(hits[0].source, 'jina_search');
+        assert.equal(hits[0].pubDate, '2026-09-18T10:00:00Z');
+
+        // Wired into searchResearchSources when JINA_API_KEY is present
+        let sawJinaSearch = false;
+        globalThis.fetch = async (url) => {
+            const href = String(url);
+            if (href.startsWith('https://s.jina.ai/')) {
+                sawJinaSearch = true;
+                return Response.json({
+                    code: 200,
+                    data: [{
+                        title: 'Recent Vijay Movie Release 2026',
+                        url: 'https://cinema.example.in/vijay-2026',
+                        description: 'Latest theatrical movie starring Indian actor Vijay released in 2026 with verified cast details.'
+                    }]
+                });
+            }
+            if (href.includes('duckduckgo.com')) return new Response('', { status: 202 });
+            return new Response('', { status: 404 });
+        };
+        const results = await searchResearchSources('What is the most recent movie released starring Indian actor Vijay?', {
+            timeZone: 'Asia/Kolkata',
+            timeoutMs: 2500
+        });
+        assert.equal(sawJinaSearch, true, 'searchResearchSources must call s.jina.ai when JINA_API_KEY is set');
+        assert.ok(results.some(r => r.url === 'https://cinema.example.in/vijay-2026'));
+    } finally {
+        globalThis.fetch = prevFetch;
+        clearJinaReaderState();
+        if (prevKey === undefined) delete process.env.JINA_API_KEY;
+        else process.env.JINA_API_KEY = prevKey;
+        if (prevDisabled === undefined) delete process.env.JINA_READER_DISABLED;
+        else process.env.JINA_READER_DISABLED = prevDisabled;
+    }
+});

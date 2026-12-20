@@ -13,8 +13,10 @@
 import { Agent } from 'undici';
 import { createPublicLookup, isPublicWebUrl } from './public-web-url.js';
 import { researchTimeoutSignal } from '../../app/search/research-contract.mjs';
+import { resolveRegionFromTimeZone } from './temporal-query-planner.js';
 
 const JINA_READER_BASE_URL = 'https://r.jina.ai/';
+const JINA_SEARCH_BASE_URL = 'https://s.jina.ai/';
 const MAX_RESPONSE_BYTES = 512_000;
 const MAX_CACHE_ENTRIES = 200;
 const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000;
@@ -142,7 +144,9 @@ export async function extractWithJinaReader(options = {}) {
     const headers = {
         Accept: 'application/json',
         'X-Return-Format': 'markdown',
+        'X-Retain-Images': 'none',
         'X-Timeout': String(Math.max(1, Math.floor(timeoutMs / 1000))),
+        ...(skipCache ? { 'X-No-Cache': 'true' } : {}),
         ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
     };
 
@@ -243,8 +247,143 @@ export async function extractWithJinaReader(options = {}) {
     }
 }
 
+/**
+ * Searches the live web via Jina Search (https://s.jina.ai/?q=...&gl=...&hl=...).
+ * Requires JINA_API_KEY (anonymous s.jina.ai requests are rejected by Jina).
+ * Returns normalized public search results or [] on missing key, cooldown, or error.
+ */
+export async function searchJina(query, options = {}) {
+    const q = String(query || '').trim();
+    const apiKey = getJinaApiKey(options.apiKey);
+    if (!q || !apiKey || !isJinaReaderEnabled() || isJinaReaderCoolingDown() || options.signal?.aborted) {
+        return [];
+    }
+
+    const limit = Math.max(1, Math.min(10, Number(options.limit) || 8));
+    const timeoutMs = Math.max(500, Math.min(8000, Number(options.timeoutMs) || 3500));
+    const scope = researchTimeoutSignal(timeoutMs, options.signal);
+    const fetchFn = options.fetchFn || globalThis.fetch;
+    const dispatcher = fetchFn === globalThis.fetch
+        ? new Agent({ connect: { lookup: createPublicLookup() }, headersTimeout: timeoutMs, bodyTimeout: timeoutMs })
+        : null;
+
+    const region = resolveRegionFromTimeZone(options.timeZone);
+    const hl = String(options.hl || region.hl || 'en').split('-')[0].toLowerCase() || 'en';
+    const gl = String(options.gl || region.gl || 'US').toUpperCase();
+    const searchUrl = new URL(JINA_SEARCH_BASE_URL);
+    searchUrl.searchParams.set('q', q);
+    searchUrl.searchParams.set('gl', gl);
+    searchUrl.searchParams.set('hl', hl);
+
+    const headers = {
+        Accept: 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+        'X-Retain-Images': 'none',
+        ...(options.skipCache === true ? { 'X-No-Cache': 'true' } : {})
+    };
+
+    let reader;
+    try {
+        const response = await fetchFn(searchUrl.toString(), {
+            method: 'GET',
+            headers,
+            signal: scope.signal,
+            redirect: 'error',
+            ...(dispatcher ? { dispatcher } : {})
+        });
+
+        if (response.status === 429) {
+            cooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+            await response.body?.cancel().catch(() => {});
+            return [];
+        }
+        if (response.status === 401 || response.status === 403) {
+            cooldownUntil = Date.now() + AUTH_ERROR_COOLDOWN_MS;
+            await response.body?.cancel().catch(() => {});
+            return [];
+        }
+        if (!response.ok) {
+            await response.body?.cancel().catch(() => {});
+            return [];
+        }
+
+        const declaredLen = Number(response.headers?.get('content-length'));
+        if (Number.isFinite(declaredLen) && declaredLen > MAX_RESPONSE_BYTES) {
+            await response.body?.cancel().catch(() => {});
+            return [];
+        }
+
+        let raw = '';
+        if (response.body?.getReader) {
+            reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let bytes = 0;
+            try {
+                while (!scope.signal.aborted) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    const available = Math.max(0, MAX_RESPONSE_BYTES - bytes);
+                    if (available <= 0) break;
+                    const chunk = value.length > available ? value.subarray(0, available) : value;
+                    bytes += chunk.length;
+                    raw += decoder.decode(chunk, { stream: true });
+                    if (value.length > available) break;
+                }
+                raw += decoder.decode();
+            } finally {
+                reader.releaseLock();
+                reader = null;
+            }
+        } else {
+            raw = String(await response.text()).slice(0, MAX_RESPONSE_BYTES);
+        }
+
+        if (scope.signal.aborted || !raw) return [];
+        const parsed = JSON.parse(raw);
+        const items = Array.isArray(parsed?.data) ? parsed.data : (Array.isArray(parsed?.results) ? parsed.results : []);
+        const nowIso = new Date().toISOString();
+        const out = [];
+        const seen = new Set();
+
+        for (const item of items) {
+            const itemUrl = String(item?.url || '').trim();
+            if (!isPublicWebUrl(itemUrl) || seen.has(itemUrl)) continue;
+            seen.add(itemUrl);
+            const title = String(item?.title || '').trim();
+            const description = cleanExtractedText(item?.description || item?.snippet || '', 800);
+            const content = cleanExtractedText(item?.content || '', 3000);
+            const snippet = description || content.slice(0, 600);
+            if (!title && !snippet) continue;
+            const pubDate = String(item?.publishedTime || item?.published_time || item?.date || '').trim();
+            let domain = '';
+            try { domain = new URL(itemUrl).hostname.toLowerCase().replace(/^www\./, ''); } catch { /* ignore */ }
+            out.push({
+                title: title || domain || itemUrl,
+                url: itemUrl,
+                snippet,
+                description: snippet,
+                body: content.length >= 120 ? content : '',
+                source: 'jina_search',
+                __provider: 'jina_search',
+                domain,
+                pubDate,
+                fetchedAt: nowIso
+            });
+            if (out.length >= limit) break;
+        }
+        return out;
+    } catch {
+        return [];
+    } finally {
+        reader?.cancel().catch(() => {});
+        scope.dispose();
+        if (dispatcher) await dispatcher.destroy().catch(() => {});
+    }
+}
+
 export const __test = {
     JINA_READER_BASE_URL,
+    JINA_SEARCH_BASE_URL,
     MAX_RESPONSE_BYTES,
     cleanExtractedText,
     parseJinaReaderResponse
