@@ -1239,3 +1239,123 @@ test('Edge 52: formatVerifiedFactsMarkdown renders newspaper-style headline + na
     const bulleted = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'List the 2019 Pulwama attack facts in bullet points');
     assert.ok(/^-\s/m.test(bulleted), 'Must still use bullets when user explicitly asks for bullet points');
 });
+
+test('Edge 53: researchModelProviders never downgrades full research extraction/synthesis to lite models on router complexity="instant"', async () => {
+    const { researchModelProviders, clearResearchModelHealth } = await import('../api/_lib/research-model.js');
+    clearResearchModelHealth();
+    const keys = { customGroqKey: 'gsk_test_key', customGeminiKey: 'AIza_test_key' };
+
+    const extraction = researchModelProviders({ ...keys, complexity: 'instant', stage: 'initial_answer', promptChars: 14000 });
+    assert.equal(extraction[0]?.model, 'gemini-3.6-flash', `Full research extraction must use strong Gemini model even when router tags instant, got ${extraction[0]?.model}`);
+    const groqExt = extraction.find(p => p.name === 'groq');
+    assert.equal(groqExt?.model, 'openai/gpt-oss-120b', `Full research extraction must use strong Groq model, got ${groqExt?.model}`);
+
+    const fluent = researchModelProviders({ ...keys, complexity: 'instant', stage: 'fluent_answer', promptChars: 5500 });
+    assert.equal(fluent[0]?.model, 'gemini-3.6-flash', `Full fluent synthesis must use strong Gemini model, got ${fluent[0]?.model}`);
+
+    // Planning stage still keeps fast lite model for low latency
+    const plan = researchModelProviders({ ...keys, complexity: 'instant', stage: 'plan', promptChars: 800 });
+    assert.equal(plan.find(p => p.name === 'gemini')?.model, 'gemini-3.5-flash-lite', 'Plan stage stays on fast lite model');
+});
+
+test('Edge 54: callResearchModel reserves fallback time on attempt 1 even when only one provider is configured so model 2 is not starved', async () => {
+    const { callResearchModel, clearResearchModelHealth } = await import('../api/_lib/research-model.js');
+    clearResearchModelHealth();
+    const origFetch = globalThis.fetch;
+    const callStarts = [];
+    let callCount = 0;
+    globalThis.fetch = async (url, init = {}) => {
+        callCount++;
+        const start = Date.now();
+        callStarts.push(start);
+        if (callCount === 1) {
+            // Simulate a hung first Gemini model that never answers until aborted
+            return new Promise((_, reject) => {
+                init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+            });
+        }
+        return Response.json({
+            candidates: [{ content: { parts: [{ text: JSON.stringify({ facts: [], gaps: [] }) }] }, finishReason: 'STOP' }]
+        });
+    };
+    try {
+        const ledger = { calls: 0, maxCalls: 4, attempts: [] };
+        const res = await callResearchModel({
+            system: 'Extract facts JSON.',
+            prompt: '{"question":"test"}',
+            json: true,
+            budget: ledger,
+            stage: 'final_answer',
+            maxAttempts: 2,
+            timeoutMs: 10000,
+            customGeminiKey: 'AIza_only_gemini',
+            customGroqKey: ''
+        });
+        assert.ok(res && typeof res === 'object', 'Expected fallback Gemini model to succeed after first model hung');
+        assert.equal(callCount, 2, 'Expected second Gemini model to be invoked');
+        const elapsedFirst = callStarts[1] - callStarts[0];
+        assert.ok(elapsedFirst <= 6800, `First attempt should yield before starving fallback on a 10s budget, waited ${elapsedFirst}ms`);
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+});
+
+test('Edge 55: extractVerifiedPassagesFallback rescues sparse (<4 facts) or failed LLM extraction with rich verbatim passages from fetched articles', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    assert.equal(typeof engine.extractVerifiedPassagesFallback, 'function', 'Expected extractVerifiedPassagesFallback to be exported');
+
+    const wikiBody = [
+        'Subscribe to our newsletter for daily updates and sign in to comment.',
+        'The 2008 Mumbai attacks were a series of coordinated terrorist assaults carried out in November 2008 across Mumbai, India, by ten gunmen from Lashkar-e-Taiba.',
+        'The attackers arrived by sea on 26 November 2008 after hijacking an Indian fishing trawler and travelling from Karachi, Pakistan.',
+        'They split into pairs and struck multiple prominent landmarks including Chhatrapati Shivaji Terminus, the Taj Mahal Palace Hotel, the Oberoi Trident, Leopold Cafe, and Nariman House.',
+        'During the 60-hour siege, 166 people were killed and more than 300 others were wounded, including foreign nationals from several countries.',
+        'Indian National Security Guard commandos launched Operation Black Tornado to secure the hotels and ended the final standoff on 29 November 2008.',
+        'Nine attackers were killed during the operations, and Ajmal Amir Kasab was the sole gunman captured alive by Mumbai police.',
+        'Kasab was convicted by a special Indian court in 2010 and executed in November 2012 after exhausting appeals.'
+    ].join(' ');
+    const newsBody = [
+        'All rights reserved. Privacy policy. Cookie preferences apply to all visitors.',
+        'The 2008 Mumbai attacks led India to overhaul coastal security, establish regional National Security Guard hubs, and strengthen counterterrorism intelligence sharing.',
+        'International investigators in the United States and India later traced reconnaissance planning and communications linked to the Mumbai attacks plot.'
+    ].join(' ');
+
+    const sources = [
+        { id: 1, url: 'https://en.wikipedia.org/wiki/2008_Mumbai_attacks', title: '2008 Mumbai attacks', domain: 'en.wikipedia.org', pageFetched: true, fullArticleText: wikiBody },
+        { id: 2, url: 'https://www.thehindu.com/news/mumbai-attacks', title: 'Mumbai attacks aftermath', domain: 'thehindu.com', pageFetched: true, fullArticleText: newsBody }
+    ];
+    const reqs = [{ id: 'r1', type: 'explanation', query: 'Explain the 2008 Mumbai attacks in detail', description: 'Detailed overview' }];
+    const extracted = engine.extractVerifiedPassagesFallback('Explain the 2008 Mumbai attacks in detail', sources, reqs);
+
+    assert.ok(extracted.length >= 6, `Expected >= 6 verbatim passages extracted, got ${extracted.length}`);
+    assert.ok(extracted.some(f => f.sourceId === 1) && extracted.some(f => f.sourceId === 2), 'Expected diverse passages from both sources');
+    assert.ok(!extracted.some(f => /newsletter|cookie|all rights reserved|privacy policy/i.test(f.value)), 'Must skip boilerplate sentences');
+    assert.ok(extracted.every(f => f.value === f.quote && (f.sourceId === 1 ? wikiBody : newsBody).includes(f.quote)), 'Every rescued passage must be 100% verbatim from its cited source');
+
+    // End-to-end check inside runResearch when generate() returns null (all models failed!)
+    const res = await engine.runResearch(
+        'Explain the 2008 Mumbai attacks in detail',
+        { productionMode: true, finalOnly: true, timeoutMs: 8000 },
+        {
+            search: async () => sources.map(s => ({ ...s, snippet: s.fullArticleText })),
+            extract: async url => ({ url, bodyText: url.includes('wikipedia') ? wikiBody : newsBody, extractor: 'html' }),
+            generate: async () => null
+        }
+    );
+    const words = res.content.split(/\s+/).filter(Boolean).length;
+    assert.ok(words >= 120, `Expected detailed extractive newspaper-style rescue (>=120 words) when LLM fails, got ${words} words:\n${res.content}`);
+    assert.match(res.content, /^# /m, `Expected # Headline in extractive fallback, got:\n${res.content}`);
+});
+
+test('Edge 56: formatVerifiedFactsMarkdown includes # Headline even when only 1-2 verified facts remain unless brevity or bullets requested', async () => {
+    const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const twoFacts = [
+        { sourceId: 1, value: 'The 2019 Pulwama attack occurred on 14 February 2019 on the Jammu-Srinagar highway.', quote: 'The 2019 Pulwama attack occurred on 14 February 2019 on the Jammu-Srinagar highway.' },
+        { sourceId: 1, value: 'Forty CRPF personnel were killed in the suicide bombing.', quote: 'Forty CRPF personnel were killed in the suicide bombing.' }
+    ];
+    const article = formatVerifiedFactsMarkdown({ facts: twoFacts, gaps: [] }, 'What happened in the 2019 Pulwama attack?');
+    assert.match(article, /^# 2019 Pulwama Attack\b/i, `Expected # Headline even with 2 facts, got:\n${article}`);
+
+    const brief = formatVerifiedFactsMarkdown({ facts: twoFacts, gaps: [] }, 'Explain the 2019 Pulwama attack briefly');
+    assert.doesNotMatch(brief, /^# /m, 'Must omit headline when user explicitly requests brevity');
+});

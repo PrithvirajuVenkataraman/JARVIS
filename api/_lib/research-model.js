@@ -36,7 +36,10 @@ export function researchModelProviders(options = {}) {
     const allowedGroq = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
     const allowedGemini = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-pro'];
 
-    const isFastResearch = options?.complexity === 'instant' || options?.preferSpeed === true || options?.stage === 'plan';
+    const isAnswerStage = ['initial_answer', 'final_answer', 'fluent_answer'].includes(options?.stage);
+    const isFastResearch = options?.stage === 'plan'
+        || options?.preferSpeed === true
+        || (options?.complexity === 'instant' && (!isAnswerStage || options?.narrowExtraction === true));
     const defaultGeminiOrder = isFastResearch
         ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']
         : ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
@@ -149,9 +152,9 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         lastProviderName = provider.name;
         if (options.onProviderSelected) options.onProviderSelected(`${provider.name}:${provider.model}`);
 
-        const hasRemainingAlternative = candidates.length > 1;
-        const fallbackReserve = hasRemainingAlternative ? Math.min(4500, Math.max(1, Math.floor(available * 0.42))) : 0;
-        const attemptMs = Math.max(1, Math.min(14000, available - fallbackReserve));
+        const hasRemainingAlternative = candidates.length > 1 || (networkAttempts === 0 && allowance > 1 && available > 6000);
+        const fallbackReserve = hasRemainingAlternative ? Math.min(6000, Math.max(1, Math.floor(available * 0.42))) : 0;
+        const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? 8500 : 14000, available - fallbackReserve));
         const scope = researchTimeoutSignal(attemptMs, signal);
         const attempt = { stage, provider: provider.name, model: provider.model, outcome: 'network_error', durationMs: 0 };
         const started = Date.now();

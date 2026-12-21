@@ -526,10 +526,13 @@ export function formatVerifiedFactsMarkdown(validation = {}, question = '') {
     const formatted = facts.map(f => ({ sourceId: f.sourceId, text: String(f.value || '').trim() })).filter(f => f.text);
     const hasQuestion = Boolean(String(question || '').trim());
     const explicitFormat = hasQuestion ? detectExplicitFormatRequest(question) : 'bullets';
+    const wantsBrevity = hasQuestion && detectExplicitBrevityRequest(question);
     const wantsBullets = !hasQuestion || explicitFormat === 'bullets' || explicitFormat === 'steps';
     let body = '';
     if (formatted.length <= 2) {
-        body = formatted.map(f => `${f.text} [${f.sourceId}]`).join(' ');
+        const prose = formatted.map(f => `${f.text} [${f.sourceId}]`).join(' ');
+        const headline = hasQuestion && !wantsBullets && !wantsBrevity ? deriveArticleHeadline(question) : '';
+        body = headline ? `# ${headline}\n\n${prose}` : prose;
     } else if (wantsBullets) {
         const leadCount = formatted.length >= 4 ? 2 : 1;
         const leadParagraph = formatted.slice(0, leadCount).map(f => `${f.text} [${f.sourceId}]`).join(' ');
@@ -740,6 +743,91 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
         if (!selected.includes(item)) selected.push(item);
     }
     return selected;
+}
+
+const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*©|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+the\s+app|enable\s+javascript)\b/i;
+
+function sentenceTokenSet(text = '') {
+    return new Set(researchTerms(text));
+}
+
+function tokenJaccard(a, b) {
+    if (!a.size || !b.size) return 0;
+    let inter = 0;
+    for (const t of a) if (b.has(t)) inter++;
+    return inter / (a.size + b.size - inter);
+}
+
+/**
+ * Zero-hallucination extractive rescue: selects diverse, verbatim, boilerplate-free sentences
+ * from fetched articles when LLM extraction fails or returns too few facts (<4) on a detailed query.
+ */
+export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12) {
+    const req = Array.isArray(requirements) && requirements.length ? requirements[0] : { id: 'r1', type: 'explanation', query };
+    const queryTerms = researchTerms(query);
+    const seenSets = (Array.isArray(existingFacts) ? existingFacts : []).map(f => sentenceTokenSet(f?.value || ''));
+    const perSourceBuckets = [];
+
+    for (const source of Array.isArray(sources) ? sources : []) {
+        const text = String(source?.fullArticleText || source?.extract || '').trim();
+        if (!source?.id || !text || text.length < 250) continue;
+        const url = String(source?.url || '');
+        const refBonus = /wikipedia\.org\/wiki\//i.test(url) && !WIKI_NAMESPACE_RE.test(url) ? 0.9
+            : BRITANNICA_CANONICAL_RE.test(url) ? 0.8
+            : /\.gov(?:\.|$)|\.edu(?:\.|$)/i.test(url) ? 0.65
+            : 0.35;
+
+        const rawSentences = text.split(/(?<=[.!?])\s+(?=[A-Z"'(\[])|\n+/)
+            .map(s => s.replace(/\s+/g, ' ').trim())
+            .filter(s => s.length >= 50 && s.length <= 380 && /[.!?]$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
+
+        const scored = [];
+        const localSeen = new Set();
+        rawSentences.forEach((sentence, idx) => {
+            const norm = sentence.toLowerCase();
+            if (localSeen.has(norm)) return;
+            localSeen.add(norm);
+            const sTokens = sentenceTokenSet(sentence);
+            if (sTokens.size < 5) return;
+            const overlap = queryTerms.length ? queryTerms.filter(t => sTokens.has(t)).length / queryTerms.length : 0;
+            const leadBonus = idx < 5 ? 0.45 : (idx < 12 ? 0.2 : 0);
+            const numBonus = /\b(?:1[89]\d{2}|20\d{2})\b/.test(sentence) ? 0.25 : (/\d/.test(sentence) ? 0.12 : 0);
+            const score = overlap * 1.6 + leadBonus + refBonus + numBonus;
+            scored.push({ sentence, score, idx, tokens: sTokens, source });
+        });
+        scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+        if (scored.length) perSourceBuckets.push(scored.slice(0, 8));
+    }
+
+    perSourceBuckets.sort((a, b) => (b[0]?.score || 0) - (a[0]?.score || 0));
+    const picked = [];
+    const maxPerSource = 5;
+    const sourceCounts = new Map();
+
+    // Round-robin across top sources so multi-source diversity is preserved.
+    for (let pass = 0; pass < maxPerSource && picked.length < maxPassages; pass++) {
+        for (const bucket of perSourceBuckets) {
+            if (picked.length >= maxPassages) break;
+            const candidate = bucket.find(item => {
+                const count = sourceCounts.get(item.source.id) || 0;
+                if (count >= maxPerSource || picked.some(p => p.quote === item.sentence)) return false;
+                return !seenSets.some(set => tokenJaccard(set, item.tokens) >= 0.72);
+            });
+            if (!candidate) continue;
+            seenSets.push(candidate.tokens);
+            sourceCounts.set(candidate.source.id, (sourceCounts.get(candidate.source.id) || 0) + 1);
+            picked.push({
+                id: `ext${picked.length + 1}`,
+                requirementId: req.id,
+                value: candidate.sentence,
+                sourceId: candidate.source.id,
+                sourceUrl: candidate.source.url,
+                quote: candidate.sentence,
+                extractiveFallback: true
+            });
+        }
+    }
+    return picked;
 }
 
 export async function runResearch(query, options = {}, dependencies = {}) {
@@ -1158,7 +1246,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     .slice(0, 2);
             }
             if (!pending.length) {
-                const references = [...sources.values()].filter(source => !source.pageFetched && !fetched.has(source.url));
+                const references = [...sources.values()].filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url));
                 if (references.length) pending = [plan.query]; else break;
             }
         }
@@ -1167,6 +1255,33 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             await generate(true, true);
         }
         const finalSources = rankedSources();
+        const wantsBrevityFinal = detectExplicitBrevityRequest(plan.query);
+        const isBroadExplanation = requirements.some(r => r.type === 'explanation' || r.type === 'comparison');
+        const allowExtractiveRescue = (isProductionRetrieval || options.allowExtractiveFallback === true)
+            && options.answer !== false
+            && options.strictNoFallback !== true
+            && !wantsBrevityFinal
+            && !focusedLookup
+            && !plan.historicalAttribution
+            && !plan.officeholder
+            && !plan.narrowDate
+            && plan.answerScope !== 'narrow_fact'
+            && (validation.facts.length === 0 || isBroadExplanation);
+        if (allowExtractiveRescue && validation.facts.length < 4 && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 250)) {
+            const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, 12);
+            if (rescued.length > 0) {
+                const mergedFacts = [...validation.facts, ...rescued];
+                validation = {
+                    ...validation,
+                    facts: mergedFacts,
+                    claims: mergedFacts,
+                    answerStatus: validation.answerStatus === 'unavailable' ? 'partial' : validation.answerStatus,
+                    verified: validation.verified === true && validation.answerStatus === 'complete',
+                    content: formatVerifiedFactsMarkdown({ facts: mergedFacts, gaps: validation.gaps || [] }, plan.query)
+                };
+                warnings.add('extractive_fallback');
+            }
+        }
         const gaps = validation.gaps || [];
         let content = validation.content || researchFallback(plan.query, finalSources, gaps);
         let fallbackProvenance = null;
