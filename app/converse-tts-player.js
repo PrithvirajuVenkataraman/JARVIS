@@ -40,13 +40,14 @@ function readNeuralTtsPreference() {
 
 export function createConverseTtsPlayer(options = {}) {
     const fetchImpl = options.fetch || (typeof fetch === 'function' ? (...args) => fetch(...args) : null);
+    const getSharedAudioContext = typeof options.getAudioContext === 'function' ? options.getAudioContext : null;
     const getAudioContextCtor = () => options.AudioContext || globalThis.AudioContext || globalThis.webkitAudioContext || null;
     const onOutputLevel = options.onOutputLevel || (() => {});
     const onTtsReference = options.onTtsReference || (() => {});
     const onStateChange = options.onStateChange || (() => {});
     const endpoint = options.endpoint || '/api/tts';
     const maxPrefetch = Math.max(1, Math.min(3, Number(options.prefetchCount ?? 2)));
-    const fetchTimeoutMs = Math.max(2000, Number(options.fetchTimeoutMs ?? 12000));
+    const fetchTimeoutMs = Math.max(2000, Number(options.fetchTimeoutMs ?? 6500));
 
     let audioContext = null;
     let gainNode = null;
@@ -88,6 +89,24 @@ export function createConverseTtsPlayer(options = {}) {
     }
 
     function ensureAudioGraph() {
+        const shared = getSharedAudioContext?.() || null;
+        if (shared && shared.state !== 'closed') {
+            if (audioContext !== shared) {
+                audioContext = shared;
+                gainNode = audioContext.createGain();
+                gainNode.gain.value = 1;
+                analyserNode = typeof audioContext.createAnalyser === 'function' ? audioContext.createAnalyser() : null;
+                if (analyserNode) {
+                    analyserNode.fftSize = 512;
+                    timeDomainSamples = new Float32Array(analyserNode.fftSize);
+                    gainNode.connect(analyserNode);
+                    analyserNode.connect(audioContext.destination);
+                } else {
+                    gainNode.connect(audioContext.destination);
+                }
+            }
+            return audioContext;
+        }
         const Ctor = getAudioContextCtor();
         if (!Ctor) return null;
         if (!audioContext || audioContext.state === 'closed') {
@@ -108,6 +127,8 @@ export function createConverseTtsPlayer(options = {}) {
     }
 
     async function unlock() {
+        const shared = getSharedAudioContext?.() || null;
+        if (!shared) return false;
         const ctx = ensureAudioGraph();
         if (!ctx) return false;
         if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
@@ -222,7 +243,7 @@ export function createConverseTtsPlayer(options = {}) {
                     const code = data?.error?.code || 'tts_unavailable';
                     if (res.status === 429) {
                         cooldownUntil = Date.now() + parseRetryAfterMs(res.headers?.get?.('retry-after'));
-                    } else if ([401, 403].includes(res.status) || code === 'api_key_missing' || code === 'tts_disabled') {
+                    } else if ([401, 403, 404, 503].includes(res.status) || code === 'api_key_missing' || code === 'tts_disabled') {
                         cooldownUntil = Date.now() + AUTH_COOLDOWN_MS;
                     } else {
                         consecutiveErrors += 1;

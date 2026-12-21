@@ -8763,7 +8763,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const upHiddenAttr = savedRating === -1 ? 'hidden' : '';
             const downHiddenAttr = savedRating === 1 ? 'hidden' : '';
             const badgeHtml = modelInfo && modelInfo.label
-                ? `<span class="assistant-model-badge ${modelInfo.isFailover ? 'is-failover' : ''}" title="${escapeHtml(modelInfo.title || modelInfo.label)}">${escapeHtml(modelInfo.label)}</span>`
+                ? `<span class="assistant-model-badge ${modelInfo.isFailover ? 'is-failover' : ''}" title="${escapeHtml(modelInfo.title || modelInfo.label)}">${modelInfo.logoHtml || ''}<span class="model-badge-label">${escapeHtml(modelInfo.label)}</span></span>`
                 : '';
             return `
                 <div class="assistant-action-row" data-message-id="${safeId}">
@@ -10242,6 +10242,33 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return summary ? `${label} — after ${summary}` : label;
         }
 
+        function getProviderLogoSvg(model, provider = '') {
+            const raw = String(model || '').trim().toLowerCase();
+            const prov = String(provider || '').trim().toLowerCase();
+            if (raw.includes('gpt') || raw.includes('openai') || /\bo[134](?:-|\b)/.test(raw)) {
+                return `<span class="model-brand-logo is-openai" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5a4.8 4.8 0 0 1 4.5 3.1 4.8 4.8 0 0 1 3.7 7.1 4.8 4.8 0 0 1-2.1 6.7 4.8 4.8 0 0 1-6.1 2.1 4.8 4.8 0 0 1-6.1-2.1 4.8 4.8 0 0 1-2.1-6.7 4.8 4.8 0 0 1 3.7-7.1A4.8 4.8 0 0 1 12 2.5Z"/><polygon points="12 7.5 16 9.8 16 14.2 12 16.5 8 14.2 8 9.8"/></svg></span>`;
+            }
+            if (raw.includes('gemini') || raw.includes('gemma') || prov === 'google' || prov === 'gemini') {
+                return `<span class="model-brand-logo is-gemini" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24"><path d="M12 2 C12.4 7.5 16.5 11.6 22 12 L12 12 Z" fill="#4285F4"/><path d="M12 2 L12 12 L2 12 C7.5 11.6 11.6 7.5 12 2 Z" fill="#EA4335"/><path d="M2 12 L12 12 L12 22 C11.6 16.5 7.5 12.4 2 12 Z" fill="#FBBC05"/><path d="M12 12 L22 12 C16.5 12.4 12.4 16.5 12 22 Z" fill="#34A853"/></svg></span>`;
+            }
+            if (raw.includes('qwen') || raw.includes('alibaba')) {
+                return `<span class="model-brand-logo is-qwen" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 20.5 7v10L12 22 3.5 17V7L12 2Zm0 4.2L7.2 9v6l4.8 2.8 4.8-2.8V9L12 6.2Z"/></svg></span>`;
+            }
+            if (raw.includes('llama') || raw.includes('meta')) {
+                return `<span class="model-brand-logo is-meta" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16c-2.5 0-4-1.8-4-4.2C2 8.7 4.4 6 6.8 6c2 0 3.6 1.9 5.2 4.9C13.6 7.9 15.2 6 17.2 6 19.6 6 22 8.7 22 11.8c0 2.4-1.5 4.2-4 4.2-2.2 0-3.7-2-6-6-2.3 4-3.8 6-6 6Z"/></svg></span>`;
+            }
+            if (raw.includes('deepseek')) {
+                return `<span class="model-brand-logo is-deepseek" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3a9 9 0 1 0 8.5 11.9 7 7 0 0 1-8.4-10.9A8.9 8.9 0 0 0 12 3Z"/></svg></span>`;
+            }
+            if (raw.includes('mistral') || raw.includes('mixtral')) {
+                return `<span class="model-brand-logo is-mistral" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="4" width="4" height="4"/><rect x="17" y="4" width="4" height="4"/><rect x="3" y="9" width="8" height="4"/><rect x="13" y="9" width="8" height="4"/><rect x="3" y="14" width="18" height="4"/></svg></span>`;
+            }
+            if (raw.includes('nvidia') || raw.includes('nemotron')) {
+                return `<span class="model-brand-logo is-nvidia" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg></span>`;
+            }
+            return `<span class="model-brand-logo is-groq" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4.5 13h6l-1.5 9L19.5 11h-6L13 2Z"/></svg></span>`;
+        }
+
         function formatModelDisplayName(model, provider, failover = false, upstreamAttempts = null) {
             const raw = String(model || '').trim().toLowerCase();
             const prov = String(provider || '').trim().toLowerCase();
@@ -10250,6 +10277,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const config = (window.APP_CONFIG || APP_CONFIG).models.find(m => m.id !== 'auto' && (raw.includes(m.id.toLowerCase()) || (m.displayName && raw.includes(m.displayName.toLowerCase()))));
             let name = config?.displayName || (raw.includes('3.7') ? 'Gemini 3.7 Flash' : raw.includes('gemini') ? 'Gemini' : raw.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase()));
             let icon = config?.icon || (raw.includes('gemini') ? '✦' : '⚡');
+            const logoHtml = getProviderLogoSvg(raw, prov);
 
             const isGoogle = prov === 'google' || prov === 'gemini' || raw.includes('gemini');
             const isFailover = Boolean(failover);
@@ -10261,6 +10289,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 title: isFailover ? formatFailoverAttemptsTooltip(label, upstreamAttempts) : label,
                 name,
                 icon,
+                logoHtml,
                 providerLabel,
                 isFailover
             };
@@ -10277,7 +10306,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const labelText = isStreaming ? `Thinking... ${safeElapsed}s` : `Thought for ${safeElapsed}s`;
             const cardState = isStreaming ? 'is-active is-expanded' : 'is-finished';
             const modelTagHtml = modelInfo?.label
-                ? `<span class="thinking-model-tag ${modelInfo.isFailover ? 'is-failover' : ''}" title="${esc(modelInfo.title || modelInfo.label)}">${esc(modelInfo.label)}</span>`
+                ? `<span class="thinking-model-tag ${modelInfo.isFailover ? 'is-failover' : ''}" title="${esc(modelInfo.title || modelInfo.label)}">${modelInfo.logoHtml || ''}<span class="model-badge-label">${esc(modelInfo.label)}</span></span>`
                 : '';
             const recoveryHtml = selfHealing?.thought ? `<div class="thinking-recovery-note">${esc(selfHealing.thought)}</div>` : '';
             const bodyContent = `${recoveryHtml}${thought ? `<div class="thinking-raw-content">${esc(thought)}</div>` : ''}${checksHtml}`;
@@ -10899,7 +10928,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         actionRow.insertBefore(badge, actionRow.firstChild);
                     }
                     badge.className = `assistant-model-badge ${safeModelInfo.isFailover ? 'is-failover' : ''}`;
-                    badge.textContent = safeModelInfo.label;
+                    badge.innerHTML = `${safeModelInfo.logoHtml || ''}<span class="model-badge-label">${escapeHtml(safeModelInfo.label)}</span>`;
                     badge.title = safeModelInfo.title || safeModelInfo.label;
                 }
             } catch (_) {
@@ -11503,11 +11532,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 speaking: 'Speaking...',
                 thinking: 'Thinking...',
                 muted: 'Muted',
-                listening: 'Listening...'
+                listening: ''
             };
             const labelText = labelMap[resolvedState] || '';
             if (stateLabel) stateLabel.textContent = labelText;
-            if (statusText) statusText.textContent = labelText;
+            if (statusText) statusText.textContent = labelText || (resolvedState === 'listening' ? 'Listening' : '');
 
             const isRecovering = resolvedState === 'recovering';
             const isMuted = resolvedState === 'muted';
@@ -11898,6 +11927,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
                         neuralQueue.telemetry?.mark?.('firstTtsAudio');
                         window.JarvisInteractionState?.touch?.();
+                        const lookahead = neuralQueue.queue[0];
+                        if (lookahead) neuralPlayer.prefetch?.(lookahead, neuralLang);
                     },
                     onEnd() {
                         if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
@@ -11915,8 +11946,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     }
                 });
                 if (started) {
-                    const lookahead = streamingConverseSpeech.queue[0];
-                    if (lookahead) neuralPlayer.prefetch?.(lookahead, neuralLang);
                     return;
                 }
                 streamingConverseSpeech.__disableNeuralForTurn = true;
@@ -12017,7 +12046,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
                 processStreamingSpeechQueue();
             };
-            startWatchdog = setTimeout(handleStartTimeout, streamingConverseSpeech.__forceDefaultVoice ? 1800 : 2200);
+            startWatchdog = setTimeout(handleStartTimeout, (utterance.voice && utterance.voice.localService === false) ? 1800 : 1400);
 
             utterance.onstart = () => {
                 if (staleSegment()) return;

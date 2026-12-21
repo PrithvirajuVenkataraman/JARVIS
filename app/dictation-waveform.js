@@ -6,7 +6,7 @@ const MIN_NOISE = 0.001;
 export function createWaveformEnvelope() {
     let noise = MIN_NOISE;
     let level = 0;
-    let peakGain = 0.045;
+    let peakGain = 0.11;
     let speaking = false;
     let previousRms = 0;
     let steadyMs = 0;
@@ -31,11 +31,11 @@ export function createWaveformEnvelope() {
         }
         const excess = Math.max(0, rms - noise);
         if (speaking && excess > peakGain) {
-            peakGain += (Math.min(0.28, excess) - peakGain) * (1 - Math.exp(-dt / 60));
+            peakGain += (Math.min(0.36, excess) - peakGain) * (1 - Math.exp(-dt / 60));
         } else {
-            peakGain += (0.045 - peakGain) * (1 - Math.exp(-dt / 1600));
+            peakGain += (0.11 - peakGain) * (1 - Math.exp(-dt / 2200));
         }
-        peakGain = Math.max(0.045, Math.min(0.28, peakGain));
+        peakGain = Math.max(0.11, Math.min(0.36, peakGain));
         const target = speaking ? Math.min(1, Math.sqrt(excess / peakGain)) : 0;
         level += (target - level) * (1 - Math.exp(-dt / (target > level ? 32 : 125)));
         if (level < 0.015) level = 0;

@@ -494,7 +494,17 @@ body :where(button, a, input, textarea, select):focus-visible { outline:2px soli
 .person-photo figcaption { max-width:360px; margin-top:8px; color:var(--core-muted); font-size:12px; line-height:1.5; word-break:normal; overflow-wrap:break-word; }
 .person-photo figcaption a { text-decoration:underline; text-underline-offset:2px; }
 .person-photo-credit { display:block; margin-top:3px; }
-body .assistant-model-badge { grid-column:1/-1; margin:0 0 4px; margin-inline-start:13px; padding:0; background:transparent; border:0; border-radius:0; color:var(--core-muted); font-size:12px; line-height:1.5; font-weight:400; white-space:normal; word-break:normal; overflow-wrap:break-word; }
+body .assistant-model-badge { grid-column:1/-1; margin:0 0 4px; margin-inline-start:13px; padding:0; background:transparent; border:0; border-radius:0; color:var(--core-muted); font-size:12px; line-height:1.5; font-weight:400; white-space:normal; word-break:normal; overflow-wrap:break-word; display:inline-flex; align-items:center; gap:5px; }
+body .thinking-model-tag { display:inline-flex; align-items:center; gap:4px; }
+body .model-brand-logo { display:inline-flex; align-items:center; justify-content:center; flex:none; line-height:0; }
+body .model-brand-logo svg { display:block; width:13px; height:13px; }
+body .model-brand-logo.is-openai { color:#10a37f; }
+body .model-brand-logo.is-qwen { color:#818cf8; }
+body .model-brand-logo.is-meta { color:#0a84ff; }
+body .model-brand-logo.is-deepseek { color:#60a5fa; }
+body .model-brand-logo.is-mistral { color:#f97316; }
+body .model-brand-logo.is-nvidia { color:#76b900; }
+body .model-brand-logo.is-groq { color:#f55036; }
 body .assistant-action-row { display:grid; grid-template-columns:repeat(4,44px); gap:0; width:max-content; max-width:100%; margin-inline-start:-13px; padding:4px 0 0; }
 body .assistant-action-icon { width:44px; height:44px; min-width:44px; min-height:44px; padding:0; -webkit-tap-highlight-color:transparent; }
 body .assistant-action-icon:focus,

@@ -754,7 +754,6 @@ export function createSpeechInputController(options = {}) {
         start(settings = {}) {
             if (settings.converse || converseActive) {
                 if (isMicBlockedSync()) return Promise.resolve(false);
-                void globalThis.JarvisConverseTts?.unlock?.();
                 dictation.stop({ cancelled: true });
                 const activeConverse = getConverseController();
                 converseActive = true;
@@ -1109,6 +1108,7 @@ export function installSpeechInputUI(options = {}) {
 
     if (!globalThis.JarvisConverseTts) {
         globalThis.JarvisConverseTts = createConverseTtsPlayer({
+            getAudioContext: () => controller.getConverseAudioSession?.()?.getAudioContext?.() || null,
             onOutputLevel: updateConverseOrbOutputLevel,
             onTtsReference: info => controller.setTtsReference?.(info)
         });

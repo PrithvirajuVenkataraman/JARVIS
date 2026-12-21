@@ -640,6 +640,8 @@ test('primary action button morphs between Converse and Send on typing and runs 
 
     for (let i = 0; i < phrases.length; i++) {
         const streamReqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+        // Allow the 420ms post-TTS echo suppression window to expire before speaking the next turn
+        if (i > 0) await page.waitForTimeout(460);
         await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
 
         const streamReq = await streamReqPromise;
@@ -702,6 +704,9 @@ test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and comp
         const s = window.JarvisSpeechInput?.getState?.();
         return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
     }), { timeout: 4500 }).toBe(true);
+
+    // Allow the 420ms post-TTS echo suppression window to expire before speaking Turn 2
+    await page.waitForTimeout(460);
 
     // Now Turn 2 speech must submit and receive a normal response
     const req2Promise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
@@ -967,6 +972,8 @@ test('Converse supports unlimited consecutive voice turns including repeated phr
 
     for (let i = 0; i < turns.length; i++) {
         const reqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+        // Allow the 420ms post-TTS echo suppression window to expire before speaking the next turn
+        if (i > 0) await page.waitForTimeout(460);
         await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
         const req = await reqPromise;
         expect(req.postDataJSON().voiceMode).toBe(true);

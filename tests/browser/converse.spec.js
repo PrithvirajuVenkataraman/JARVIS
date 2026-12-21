@@ -333,6 +333,8 @@ test('Converse Mode sustains 10 hands-free turns with single AudioContext/MediaS
 
     for (let turn = 0; turn < 10; turn++) {
         const reqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+        // Allow the 420ms post-TTS echo suppression window to expire before speaking the next turn
+        if (turn > 1) await page.waitForTimeout(460);
         if (turn === 4) {
             // Turn 5 tests a 320ms natural mid-sentence pause (< 800ms endpoint threshold)
             await page.evaluate(() => window.__audioDriver.speakUtterance(320, 320, 320, 0.34));
@@ -560,6 +562,8 @@ test('Converse without AudioWorklet uses MediaRecorder or releases the mic when 
 
     for (let i = 0; i < 2; i++) {
         const reqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
+        // Allow the 420ms post-TTS echo suppression window to expire before speaking Turn 2
+        if (i > 0) await page.waitForTimeout(460);
         await page.evaluate(() => window.__audioDriver.speakUtterance(420, 0, 0, 0.38));
         await reqPromise;
         await expect(page.locator('#request-status')).toHaveText('Response finished.');
