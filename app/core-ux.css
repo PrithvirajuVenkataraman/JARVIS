@@ -873,7 +873,16 @@ body #help-modal .settings-location-manual-check input[type="checkbox"] { width:
 body #help-modal .settings-location-input { width:100%; max-width:340px; min-height:42px; padding:8px 12px; border:1px solid var(--core-border); border-radius:9px; background:var(--core-raised); color:var(--core-text); font-size:14px; line-height:1.4; }
 body #help-modal .settings-location-input::placeholder { color:var(--core-muted); }
 body #help-modal .settings-location-input:focus-visible { outline:2px solid #d4d4d8; outline-offset:2px; }
-@media(max-width:640px) { body #help-modal .settings-location-details { padding-inline-start:0; } body #help-modal .settings-location-input { max-width:none; } }
+body #help-modal .settings-location-manual-wrap { position:relative; width:100%; max-width:340px; }
+body #help-modal .settings-location-suggestions { display:flex; flex-direction:column; margin-top:6px; padding:4px; border:1px solid var(--core-border); border-radius:10px; background:var(--core-raised); max-height:220px; overflow-y:auto; overscroll-behavior:contain; box-shadow:0 12px 28px rgba(0,0,0,.45); }
+body #help-modal .settings-location-suggestions[hidden] { display:none; }
+body #help-modal .settings-location-suggestion { display:flex; flex-direction:column; align-items:flex-start; gap:2px; width:100%; min-height:40px; padding:8px 10px; border:0; border-radius:7px; background:transparent; color:var(--core-text); text-align:start; cursor:pointer; }
+body #help-modal .settings-location-suggestion:hover,
+body #help-modal .settings-location-suggestion.is-active { background:rgba(255,255,255,.09); }
+body #help-modal .settings-location-suggestion:focus-visible { outline:2px solid #d4d4d8; outline-offset:-2px; }
+body #help-modal .settings-location-suggestion-label { font-size:13.5px; font-weight:500; line-height:1.3; color:var(--core-text); }
+body #help-modal .settings-location-suggestion-detail { font-size:12px; line-height:1.3; color:var(--core-muted); }
+@media(max-width:640px) { body #help-modal .settings-location-details { padding-inline-start:0; } body #help-modal .settings-location-input, body #help-modal .settings-location-manual-wrap { max-width:none; } }
 .music-workbench-controls { display: flex; flex-wrap: wrap; gap: .5rem; padding: .75rem; }
 .music-workbench-controls button { min-height: 44px; }
 .music-workbench-controls input { display: block; max-width: 100%; margin-top: .5rem; }

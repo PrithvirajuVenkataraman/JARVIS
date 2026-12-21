@@ -44,6 +44,152 @@ function syncLocationSettingsUi(root = document, { detecting = false } = {}) {
     }
 }
 
+const locationSuggestionCache = new Map();
+
+function bindLocationAutocomplete(modal) {
+    const input = modal.querySelector('#settings-geographic-preference');
+    const list = modal.querySelector('#settings-location-suggestions');
+    const manualToggle = modal.querySelector('#settings-location-manual-toggle');
+    if (!input || !list || input.dataset.autocompleteBound === '1') return;
+    input.dataset.autocompleteBound = '1';
+
+    let timer = null;
+    let controller = null;
+    let activeIndex = -1;
+    let items = [];
+
+    const closeList = () => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        controller?.abort();
+        controller = null;
+        items = [];
+        activeIndex = -1;
+        list.replaceChildren();
+        list.hidden = true;
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+    };
+
+    const acceptSuggestion = item => {
+        if (!item?.value) return;
+        const val = String(item.value).trim().slice(0, 80);
+        input.value = val;
+        if (val) localStorage.setItem('jarvis_geographic_preference', val);
+        else localStorage.removeItem('jarvis_geographic_preference');
+        closeList();
+        syncLocationSettingsUi(document);
+    };
+
+    const updateHighlight = () => {
+        const buttons = list.querySelectorAll('.settings-location-suggestion');
+        buttons.forEach((btn, idx) => {
+            const isActive = idx === activeIndex;
+            btn.classList.toggle('is-active', isActive);
+            btn.setAttribute('aria-selected', String(isActive));
+            if (isActive) {
+                input.setAttribute('aria-activedescendant', btn.id);
+                btn.scrollIntoView?.({ block: 'nearest' });
+            }
+        });
+        if (activeIndex < 0) input.removeAttribute('aria-activedescendant');
+    };
+
+    const renderList = suggestions => {
+        list.replaceChildren();
+        items = Array.isArray(suggestions) ? suggestions : [];
+        activeIndex = -1;
+        if (!items.length) {
+            list.hidden = true;
+            input.setAttribute('aria-expanded', 'false');
+            input.removeAttribute('aria-activedescendant');
+            return;
+        }
+        items.forEach((item, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.id = `settings-location-option-${idx}`;
+            btn.className = 'settings-location-suggestion';
+            btn.setAttribute('role', 'option');
+            btn.setAttribute('aria-selected', 'false');
+            const primary = document.createElement('span');
+            primary.className = 'settings-location-suggestion-label';
+            primary.textContent = item.label || item.value;
+            btn.appendChild(primary);
+            if (item.detail) {
+                const detail = document.createElement('span');
+                detail.className = 'settings-location-suggestion-detail';
+                detail.textContent = item.detail;
+                btn.appendChild(detail);
+            }
+            btn.addEventListener('pointerdown', event => { event.preventDefault(); });
+            btn.addEventListener('click', () => acceptSuggestion(item));
+            list.appendChild(btn);
+        });
+        list.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+    };
+
+    const fetchSuggestions = raw => {
+        const query = String(raw || '').trim();
+        if (query.length < 2) { closeList(); return; }
+        const cacheKey = query.toLowerCase();
+        if (locationSuggestionCache.has(cacheKey)) {
+            renderList(locationSuggestionCache.get(cacheKey));
+            return;
+        }
+        controller?.abort();
+        const reqController = new AbortController();
+        controller = reqController;
+        const lookup = window.JarvisLocation?.searchLocationSuggestions;
+        if (typeof lookup !== 'function') return;
+        Promise.resolve(lookup(query, { signal: reqController.signal, limit: 6 })).then(results => {
+            if (controller !== reqController || reqController.signal.aborted || !input.isConnected) return;
+            const listData = Array.isArray(results) ? results : [];
+            if (locationSuggestionCache.size > 40) locationSuggestionCache.clear();
+            locationSuggestionCache.set(cacheKey, listData);
+            if (input.value.trim().toLowerCase() === cacheKey) renderList(listData);
+        }).catch(() => {});
+    };
+
+    input.addEventListener('input', () => {
+        if (timer) clearTimeout(timer);
+        const current = input.value;
+        if (current.trim().length < 2) { closeList(); return; }
+        timer = setTimeout(() => { timer = null; fetchSuggestions(current); }, 200);
+    });
+
+    input.addEventListener('keydown', event => {
+        if (list.hidden || !items.length) return;
+        if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            activeIndex = (activeIndex + 1) % items.length;
+            updateHighlight();
+        } else if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            activeIndex = activeIndex <= 0 ? items.length - 1 : activeIndex - 1;
+            updateHighlight();
+        } else if (event.key === 'Enter' && activeIndex >= 0 && items[activeIndex]) {
+            event.preventDefault();
+            event.stopPropagation();
+            acceptSuggestion(items[activeIndex]);
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            closeList();
+        }
+    });
+
+    input.addEventListener('blur', () => {
+        setTimeout(() => {
+            if (!list.contains(document.activeElement)) closeList();
+        }, 120);
+    });
+
+    manualToggle?.addEventListener('change', () => {
+        if (!manualToggle.checked) closeList();
+    });
+}
+
 window.addEventListener('jarvis:routing-region', () => {
     syncLocationSettingsUi(document);
 });
@@ -385,6 +531,7 @@ function showHelpModal() {
                                         </div>
                                         <div id="settings-location-manual-wrap" class="settings-location-manual-wrap" ${(localStorage.getItem('jarvis_geographic_preference') || '').trim() ? '' : 'hidden'}>
                                             <input id="settings-geographic-preference" class="settings-location-input" maxlength="80" autocomplete="off"
+                                                role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="settings-location-suggestions"
                                                 aria-label="Manual location"
                                                 placeholder="${escapeHtml(automaticRegionPlaceholder())}"
                                                 value="${escapeHtml(localStorage.getItem('jarvis_geographic_preference') || '')}"
@@ -400,6 +547,7 @@ function showHelpModal() {
                                                     else localStorage.removeItem('jarvis_geographic_preference');
                                                     syncLocationSettingsUi(document);
                                                 })}>
+                                            <div id="settings-location-suggestions" class="settings-location-suggestions" role="listbox" aria-label="Location suggestions" hidden></div>
                                         </div>
                                     </div>
                                 </div>
@@ -1132,6 +1280,7 @@ function showHelpModal() {
             try { if (typeof initModelSelector === 'function') initModelSelector(); } catch (err) { console.error('[Settings] model selector failed:', err); }
             try { if (typeof populateSettingsVoiceSelect === 'function') populateSettingsVoiceSelect(); } catch (err) { console.error('[Settings] voice list failed:', err); }
             try { syncLocationSettingsUi(modal); } catch (err) { console.error('[Settings] location ui failed:', err); }
+            try { bindLocationAutocomplete(modal); } catch (err) { console.error('[Settings] location autocomplete failed:', err); }
 
             const customInput = modal.querySelector('#custom-system-prompt-input');
             if (customInput) {

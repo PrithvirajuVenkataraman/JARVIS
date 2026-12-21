@@ -145,6 +145,79 @@ export async function request(query = '') {
         window.addChatMessage?.(host.outerHTML, false, false);
     } finally { if (active === controller) { active = null; window.hideThinkingIndicator?.(); } }
 }
+export async function searchLocationSuggestions(query, {
+    fetchFn = fetch,
+    openMeteoUrl = APP_CONFIG.externalUrls.openMeteoGeocoding,
+    nominatimUrl = APP_CONFIG.externalUrls.nominatimSearch,
+    signal,
+    limit = 6
+} = {}) {
+    const clean = String(query || '').trim().slice(0, 80);
+    if (clean.length < 2 || signal?.aborted) return [];
+    const maxItems = Math.max(1, Math.min(8, Number(limit) || 6));
+    const seen = new Set();
+    const out = [];
+    const pushItem = (label, detailParts = []) => {
+        const primary = String(label || '').trim();
+        if (!primary) return;
+        const details = [...new Set(detailParts.map(p => String(p || '').trim()).filter(p => p && p.toLowerCase() !== primary.toLowerCase()))];
+        const value = [primary, ...details].join(', ').slice(0, 80);
+        const key = value.toLowerCase();
+        if (!value || seen.has(key) || out.length >= maxItems) return;
+        seen.add(key);
+        out.push({ label: primary, detail: details.join(', '), value });
+    };
+    const fetchJsonWithTimeout = async url => {
+        const controller = new AbortController();
+        const onAbort = () => controller.abort();
+        signal?.addEventListener('abort', onAbort, { once: true });
+        const timer = setTimeout(onAbort, 3500);
+        try {
+            const res = await fetchFn(url, { signal: controller.signal });
+            return res.ok ? await res.json() : null;
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+        }
+    };
+    if (openMeteoUrl && !signal?.aborted) {
+        try {
+            const url = new URL(openMeteoUrl);
+            url.searchParams.set('name', clean);
+            url.searchParams.set('count', String(Math.min(10, maxItems + 2)));
+            url.searchParams.set('language', 'en');
+            url.searchParams.set('format', 'json');
+            const data = await fetchJsonWithTimeout(url.toString());
+            if (Array.isArray(data?.results)) {
+                for (const item of data.results) {
+                    pushItem(item?.name, [item?.admin1, item?.country]);
+                }
+            }
+        } catch { /* fall through to Nominatim */ }
+    }
+    if (!out.length && nominatimUrl && !signal?.aborted) {
+        try {
+            const url = new URL(nominatimUrl);
+            url.searchParams.set('q', clean);
+            url.searchParams.set('format', 'jsonv2');
+            url.searchParams.set('addressdetails', '1');
+            url.searchParams.set('accept-language', 'en');
+            url.searchParams.set('limit', String(maxItems));
+            const data = await fetchJsonWithTimeout(url.toString());
+            if (Array.isArray(data)) {
+                for (const item of data) {
+                    const addr = item?.address || {};
+                    const primary = item?.name || addr.city || addr.town || addr.village || addr.state || addr.country || '';
+                    pushItem(primary, [addr.state || addr.county, addr.country]);
+                }
+            }
+        } catch { /* return empty */ }
+    }
+    return out;
+}
+
 export function install() {
     window.addEventListener('pagehide', cancel);
     document.addEventListener('click', event => { if (event.target.closest?.('[data-location-retry]')) void request(); });

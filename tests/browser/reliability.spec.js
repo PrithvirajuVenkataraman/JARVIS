@@ -637,8 +637,27 @@ test('first permission grant supplies a coarse default region and explicit searc
     await expect(region).toBeHidden();
     await page.locator('#settings-location-manual-toggle').check();
     await expect(region).toBeVisible();
+    await page.route('https://geocoding-api.open-meteo.com/v1/search**', route => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+            results: [
+                { name: 'Chennai', admin1: 'Tamil Nadu', country: 'India' },
+                { name: 'Chengalpattu', admin1: 'Tamil Nadu', country: 'India' }
+            ]
+        })
+    }));
+    await region.fill('Che');
+    const suggestions = page.locator('#settings-location-suggestions .settings-location-suggestion');
+    await expect(suggestions).toHaveCount(2);
+    await suggestions.first().click();
+    await expect(region).toHaveValue('Chennai, Tamil Nadu, India');
+    await expect(page.locator('#settings-location-suggestions')).toBeHidden();
+    await expect(page.locator('#settings-location-current')).toContainText('Chennai, Tamil Nadu, India');
+    expect(await page.evaluate(() => localStorage.getItem('jarvis_geographic_preference'))).toBe('Chennai, Tamil Nadu, India');
     await page.locator('#settings-location-manual-toggle').uncheck();
     await expect(region).toBeHidden();
+    expect(await page.evaluate(() => localStorage.getItem('jarvis_geographic_preference'))).toBeNull();
     await page.locator('#settings-view-main .help-modal-ok-btn').click();
 
     const submit = text => page.evaluate(prompt => window.sendTextInput({ text: prompt, source: 'text' }), text);
