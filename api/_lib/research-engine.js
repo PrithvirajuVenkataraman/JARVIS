@@ -503,19 +503,57 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
     return true;
 }
 
-export function formatVerifiedFactsMarkdown(validation = {}) {
+function deriveArticleHeadline(question = '') {
+    let raw = String(question || '').trim()
+        .replace(/^(?:please\s+)?(?:explain|describe|tell\s+me\s+(?:all\s+)?about|give\s+me\s+(?:an?\s+)?(?:overview|summary|report|details)\s+(?:of|on|about)|what\s+happened\s+(?:in|to|during|at)|what\s+(?:is|are|was|were)|who\s+(?:is|was)|why\s+did|how\s+(?:does|did|do|is))\s+(?:the\s+|an?\s+)?/i, '')
+        .replace(/\s+(?:in\s+detail|in\s+full|thoroughly|completely|briefly|clearly|end[\s-]to[\s-]end|with\s+sources)[?.!,;\s]*$/i, '')
+        .replace(/[?.!,;:]+$/g, '')
+        .trim();
+    if (!raw || raw.length < 3) return '';
+    const minorWords = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'from', 'in', 'into', 'of', 'on', 'or', 'the', 'to', 'via', 'with']);
+    return raw.split(/\s+/).slice(0, 12).map((word, idx) => {
+        if (/^[A-Z0-9]{2,}$/.test(word) || /\d/.test(word)) return word;
+        const low = word.toLowerCase();
+        if (idx > 0 && minorWords.has(low)) return low;
+        return low.charAt(0).toUpperCase() + low.slice(1);
+    }).join(' ');
+}
+
+export function formatVerifiedFactsMarkdown(validation = {}, question = '') {
     const facts = Array.isArray(validation?.facts) ? validation.facts : [];
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
     if (!facts.length) return String(validation?.content || '').trim();
     const formatted = facts.map(f => ({ sourceId: f.sourceId, text: String(f.value || '').trim() })).filter(f => f.text);
+    const hasQuestion = Boolean(String(question || '').trim());
+    const explicitFormat = hasQuestion ? detectExplicitFormatRequest(question) : 'bullets';
+    const wantsBullets = !hasQuestion || explicitFormat === 'bullets' || explicitFormat === 'steps';
     let body = '';
     if (formatted.length <= 2) {
         body = formatted.map(f => `${f.text} [${f.sourceId}]`).join(' ');
-    } else {
+    } else if (wantsBullets) {
         const leadCount = formatted.length >= 4 ? 2 : 1;
         const leadParagraph = formatted.slice(0, leadCount).map(f => `${f.text} [${f.sourceId}]`).join(' ');
         const detailBullets = formatted.slice(leadCount).map(f => `- ${f.text} [${f.sourceId}]`).join('\n');
         body = `${leadParagraph}\n\n${detailBullets}`;
+    } else {
+        const headline = deriveArticleHeadline(question);
+        const leadCount = formatted.length >= 4 ? 2 : 1;
+        const leadParagraph = formatted.slice(0, leadCount).map(f => `${f.text} [${f.sourceId}]`).join(' ');
+        const rest = formatted.slice(leadCount);
+        const paragraphs = [];
+        for (let i = 0; i < rest.length; i += 3) {
+            paragraphs.push(rest.slice(i, i + 3).map(f => `${f.text} [${f.sourceId}]`).join(' '));
+        }
+        const sections = [headline ? `# ${headline}` : '', leadParagraph].filter(Boolean);
+        if (paragraphs.length) {
+            const firstHalf = paragraphs.slice(0, Math.min(3, paragraphs.length));
+            sections.push(`## Key Details\n\n${firstHalf.join('\n\n')}`);
+            const remaining = paragraphs.slice(3);
+            if (remaining.length) {
+                sections.push(`## Further Developments\n\n${remaining.join('\n\n')}`);
+            }
+        }
+        body = sections.join('\n\n');
     }
     if (gaps.length) {
         const details = formatPublicResearchGaps(gaps);
@@ -526,6 +564,16 @@ export function formatVerifiedFactsMarkdown(validation = {}) {
 
 export function detectExplicitBrevityRequest(query = '') {
     return /\b(?:br[ei]{1,2}fly|in\s+brief|short\s+(?:ans(?:wer)?|summary|version|reply|note)|concise(?:ly)?|tl;?\s*dr|one[\s-]sentence|one[\s-]liner|in\s+(?:one|two|three|\d+)\s+(?:words?|sentences?|lines?|paragraphs?)|just\s+the\s+(?:answer|headline|gist|summary)|quick\s+summary|keep\s+it\s+short)\b/i.test(String(query || ''));
+}
+
+export function detectExplicitFormatRequest(query = '') {
+    const q = String(query || '');
+    if (/\b(?:bullet(?:ed|[\s-]points?)?|as\s+bullets|list\s+(?:of|them|format)|numbered\s+list)\b/i.test(q)) return 'bullets';
+    if (/\b(?:as\s+a\s+table|in\s+(?:a\s+)?table|tabular|comparison\s+table|markdown\s+table)\b/i.test(q)) return 'table';
+    if (/\b(?:in\s+json|as\s+json|json\s+format|as\s+csv|csv\s+format|yaml\s+format)\b/i.test(q)) return 'structured_data';
+    if (/\b(?:step[\s-]by[\s-]step|numbered\s+steps)\b/i.test(q)) return 'steps';
+    if (/\b(?:as\s+a\s+poem|haiku|story|dialogue|script|email|letter)\b/i.test(q)) return 'creative';
+    return '';
 }
 
 export async function composeFluentGroundedResponse(question, validation, _sources = [], options = {}) {
@@ -541,13 +589,19 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
         const verifiedPayload = facts.map(f => ({ sourceId: f.sourceId, value: f.value, quote: f.quote }));
         const isNarrowAnswer = options.answerScope === 'narrow_fact';
         const wantsBrevity = detectExplicitBrevityRequest(question);
+        const explicitFormat = detectExplicitFormatRequest(question);
+        const isVoiceMode = options.voiceMode === true;
         const structureRule = wantsBrevity
             ? '1) User explicitly requested brevity: answer concisely and directly without padding.'
-            : isNarrowAnswer
-                ? '1) Direct, thoroughly detailed answer: Lead clearly with the exact answer, then present every relevant verified date, figure, quote context, background detail, and implication available in verifiedFacts in clean structured Markdown. Never stop at a terse 30–40 word blurb when verifiedFacts contain richer detail.'
-                : '1) Comprehensive, well-structured Markdown: Begin with a strong overview paragraph covering the core subject/event and most important takeaway. Follow with thorough, richly detailed thematic Markdown sections (e.g., ## Background, ## Key Events / Timeline, ## Impact & Casualties / Specifications, ## Investigation, Aftermath & Recent Developments) covering EVERY verified fact in verifiedFacts without truncating or over-summarizing.';
+            : explicitFormat
+                ? `1) User explicitly requested a specific format (${explicitFormat}): strictly follow that requested format while covering every relevant verified detail from verifiedFacts without padding or dropping key facts.`
+                : isVoiceMode
+                    ? '1) Spoken news-brief style: Lead directly with the key headline fact covering the 5 W\'s + H, then walk through all verified details in clear, natural spoken prose without Markdown headings or bullet lists.'
+                    : isNarrowAnswer
+                        ? '1) Detailed newspaper-headline reporting: Start with a crisp, informative top-level `# Headline` summarizing the exact verified answer (e.g., `# Subject: Specific Answer and Key Context`). Directly beneath it, write a clear inverted-pyramid lede paragraph covering the 5 W\'s + H (who, what, when, where, why, how) and exact verified figures, followed by concise thematic `## Subheadings` with flowing narrative paragraphs covering all relevant verified context and dates—avoid bullet walls.'
+                        : '1) Detailed newspaper-headline feature article (default inverted-pyramid journalism): Always open with a bold, informative top-level `# Headline` summarizing the core story/subject and most notable verified outcome (never omit the headline or use a generic label). Directly below the `# Headline`, write a crisp, authoritative lede paragraph answering the 5 W\'s + H (who, what, when, where, why, how) with the biggest verified takeaway and key numbers. Follow with thorough, well-paced thematic `## Subheadings` (such as background & context, chronology / how it unfolded, key figures & impact, official responses, investigation/aftermath, and latest developments) written in cohesive narrative paragraphs instead of bullet walls—use bullets sparingly only for compact itemized stats or short lists. Cover EVERY distinct verified fact in verifiedFacts in full detail.';
         const system = [
-            'You are JARVIS. Synthesize ONLY the verified facts below into cohesive, ChatGPT/Gemini-style Markdown prose using inline [sourceId] citations (e.g. "... [1]").',
+            'You are JARVIS. Synthesize ONLY the verified facts below into an authoritative, detailed newspaper-style Markdown article using inline [sourceId] citations (e.g. "... [1]").',
             UNIFIED_SAFETY_POLICY_DIRECTIVE,
             'Presentation & grounding rules (applicable to every live search query):',
             structureRule,
@@ -586,7 +640,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             return gaps.length && !options.suppressGapNote ? `${body}\n\n*Note: Live sources did not confirm ${formatPublicResearchGaps(gaps)}.*` : body;
         }
     }
-    return formatVerifiedFactsMarkdown(validation);
+    return formatVerifiedFactsMarkdown(validation, question);
 }
 
 export function researchFallback(_query, sources, gaps = []) {

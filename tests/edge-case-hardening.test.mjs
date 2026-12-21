@@ -1195,3 +1195,47 @@ test('Edge 50: researchModelProviders routes fluent_answer >=4k chars to Gemini 
     const explicitGroq = researchModelProviders({ ...keys, selectedModel: 'openai/gpt-oss-120b', promptChars: 5500, stage: 'fluent_answer' });
     assert.equal(explicitGroq[0]?.name, 'groq', 'Must still honor explicit user Groq model selection on fluent_answer');
 });
+
+test('Edge 51: composeFluentGroundedResponse defaults to newspaper-headline feature article style unless user specifies brevity or another format', async () => {
+    const { composeFluentGroundedResponse } = await import('../api/_lib/research-engine.js');
+    const validation = {
+        facts: [
+            { id: 'f1', requirementId: 'r1', sourceId: 1, value: 'The mission launched on 12 May 2025 carrying three climate sensors.', quote: 'The mission launched on 12 May 2025 carrying three climate sensors.' },
+            { id: 'f2', requirementId: 'r1', sourceId: 2, value: 'Engineers confirmed nominal orbit within 40 minutes of liftoff.', quote: 'Engineers confirmed nominal orbit within 40 minutes of liftoff.' },
+            { id: 'f3', requirementId: 'r1', sourceId: 2, value: 'Global data broadcasts are scheduled to begin in August 2025.', quote: 'Global data broadcasts are scheduled to begin in August 2025.' }
+        ],
+        gaps: []
+    };
+    const seenSystems = [];
+    const synth = async ({ system }) => {
+        seenSystems.push(system);
+        return '# Climate Mission Reaches Orbit\n\nThe mission launched on 12 May 2025 carrying three climate sensors, and engineers confirmed nominal orbit within 40 minutes of liftoff [1, 2].\n\n## Next Phase\n\nGlobal data broadcasts are scheduled to begin in August 2025 [2].';
+    };
+
+    await composeFluentGroundedResponse('Explain the 2025 climate mission', validation, [], { synthesizeText: synth });
+    assert.ok(seenSystems.length === 1);
+    assert.match(seenSystems[0], /newspaper/i, 'Default prompt must instruct newspaper-headline article style');
+    assert.match(seenSystems[0], /# Headline|single `#` headline/i, 'Default prompt must require a top-level # Headline');
+    assert.match(seenSystems[0], /5\s*W/i, 'Default prompt must instruct a 5 W\'s + H lede paragraph');
+
+    seenSystems.length = 0;
+    await composeFluentGroundedResponse('Give me the 2025 climate mission facts in bullet points only', validation, [], { synthesizeText: synth });
+    assert.ok(seenSystems.length === 1);
+    assert.doesNotMatch(seenSystems[0], /avoid bullet walls|narrative paragraphs instead of/i, 'Must honor explicit user request for bullet points');
+});
+
+test('Edge 52: formatVerifiedFactsMarkdown renders newspaper-style headline + narrative paragraphs when question is provided and user did not ask for bullets', async () => {
+    const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const facts = Array.from({ length: 8 }, (_, i) => ({
+        sourceId: (i % 3) + 1,
+        value: `Verified detail number ${i + 1} explains an important aspect of the reported event.`,
+        quote: `Verified detail number ${i + 1} explains an important aspect of the reported event.`
+    }));
+    const rendered = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'What happened in the 2019 Pulwama attack?');
+    assert.match(rendered, /^# 2019 Pulwama Attack\b/i, `Expected newspaper # Headline derived from question, got:\n${rendered.slice(0, 200)}`);
+    assert.ok(rendered.includes('## Key Details'), `Expected ## Key Details section heading, got:\n${rendered}`);
+    assert.ok(!/^-\s/m.test(rendered), `Expected cohesive narrative paragraphs instead of a raw bullet wall, got:\n${rendered}`);
+
+    const bulleted = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'List the 2019 Pulwama attack facts in bullet points');
+    assert.ok(/^-\s/m.test(bulleted), 'Must still use bullets when user explicitly asks for bullet points');
+});
