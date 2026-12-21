@@ -893,14 +893,19 @@ test('Edge 40: verifyFluentProseAgainstFacts blocks negation-flip hallucinations
     );
 });
 
-test('Edge 41: canonicalResearchUrl normalizes www. hostnames and trailing slashes to prevent duplicate page reads', async () => {
-    const { canonicalResearchUrl } = await import('../api/_lib/research-evidence.js');
-    const a = canonicalResearchUrl('https://www.thehindu.com/news/national/article71745324.ece?utm_source=google#top');
-    const b = canonicalResearchUrl('https://thehindu.com/news/national/article71745324.ece/');
-    assert.equal(a, b, `Expected www and apex URLs to match: ${a} vs ${b}`);
+test('Edge 41: researchUrlDedupKey deduplicates www. and apex URLs while canonicalResearchUrl preserves www. for fetching', async () => {
+    const { canonicalResearchUrl, researchUrlDedupKey } = await import('../api/_lib/research-evidence.js');
     assert.equal(
-        canonicalResearchUrl('https://m.wikipedia.org/wiki/2008_Mumbai_attacks'),
-        'https://wikipedia.org/wiki/2008_Mumbai_attacks'.replace('wikipedia.org', 'm.wikipedia.org'),
+        canonicalResearchUrl('https://www.example.gov/leader?utm_source=test#top'),
+        'https://www.example.gov/leader',
+        'canonicalResearchUrl must preserve www. so hosts requiring www. continue to match and fetch cleanly'
+    );
+    const a = researchUrlDedupKey('https://www.thehindu.com/news/national/article71745324.ece?utm_source=google#top');
+    const b = researchUrlDedupKey('https://thehindu.com/news/national/article71745324.ece/');
+    assert.equal(a, b, `Expected www and apex dedup keys to match: ${a} vs ${b}`);
+    assert.equal(
+        researchUrlDedupKey('https://m.wikipedia.org/wiki/2008_Mumbai_attacks'),
+        'https://m.wikipedia.org/wiki/2008_Mumbai_attacks',
         'Must preserve non-www subdomains like m.wikipedia.org distinctly from unrelated subdomains'
     );
 });

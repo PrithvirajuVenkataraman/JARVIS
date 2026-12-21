@@ -271,13 +271,23 @@ export function canonicalResearchUrl(value) {
     try {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
-        if (/^www\./i.test(url.hostname)) url.hostname = url.hostname.replace(/^www\./i, '');
         url.hash = '';
         for (const key of [...url.searchParams.keys()]) {
             if (/^(?:utm_.+|fbclid|gclid|msockid)$/i.test(key)) url.searchParams.delete(key);
         }
         return url.toString().replace(/\/$/, '');
     } catch { return ''; }
+}
+
+/** Normalized key for URL deduplication (treats www. and apex hostnames as the same page without mutating the fetched URL). */
+export function researchUrlDedupKey(value) {
+    const canonical = canonicalResearchUrl(value);
+    if (!canonical) return '';
+    try {
+        const url = new URL(canonical);
+        if (/^www\./i.test(url.hostname)) url.hostname = url.hostname.replace(/^www\./i, '');
+        return url.toString().replace(/\/$/, '');
+    } catch { return canonical; }
 }
 
 const CONVERSATIONAL_FRAMING_TERMS = new Set('mean means meaning simple simply terms brief briefly concise explain explanation understand basically passed enacted happened become became recent recently final outcome'.split(' '));

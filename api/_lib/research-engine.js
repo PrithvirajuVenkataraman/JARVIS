@@ -4,7 +4,7 @@ import { allowGenerationAttempts } from './request-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { buildCacheKey, getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
-import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps } from './research-evidence.js';
+import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, researchUrlDedupKey, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps } from './research-evidence.js';
 import { callResearchModel } from './research-model.js';
 import { hasPresupposedPastParticipant } from './llm-router.js';
 import { classifySearchIntent } from './query-rewriter.js';
@@ -753,14 +753,15 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const detected = extractIntegrationGeography(`${record.title} ${record.snippet} ${evidenceText(record).slice(0, 4000)}`);
             if (detected.countries.length && !detected.countries.includes(geography.countries[0])) return;
         }
-        if (!sourceIds.has(record.url)) sourceIds.set(record.url, nextId++);
-        record.id = sourceIds.get(record.url);
-        const old = sources.get(record.url);
-        if (!old || record.pageFetched || !old.pageFetched) sources.set(record.url, record);
+        const dedupKey = researchUrlDedupKey(record.url) || record.url;
+        if (!sourceIds.has(dedupKey)) sourceIds.set(dedupKey, nextId++);
+        record.id = sourceIds.get(dedupKey);
+        const old = sources.get(dedupKey);
+        if (!old || record.pageFetched || !old.pageFetched) sources.set(dedupKey, record);
     };
     const rankedSources = () => {
         const ranked = rankResearchEvidence(plan, [...sources.values()], RESEARCH_LIMITS.MAX_SOURCES);
-        const selected = ranked.map(source => ({ ...source, id: sourceIds.get(source.url) }));
+        const selected = ranked.map(source => ({ ...source, id: sourceIds.get(researchUrlDedupKey(source.url) || source.url) }));
         // Ensure every cited fact's source is included even if it was ranked outside MAX_SOURCES
         for (const fact of validation?.facts || []) {
             const cited = [...sources.values()].find(source => source.id === fact.sourceId);
@@ -835,7 +836,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         } catch { warnings.add('provider_unavailable'); }
     };
     const readPages = async () => {
-        const candidates = rankResearchEvidence(plan, [...sources.values()], 16).filter(source => !source.pageFetched && !fetched.has(source.url));
+        const candidates = rankResearchEvidence(plan, [...sources.values()], 16).filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url));
         const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(5, RESEARCH_LIMITS.MAX_PAGES - fetched.size));
         if (!finalCandidates.length) return;
         status('reading', 'Reading relevant source pages…', {
@@ -845,19 +846,22 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         });
         await mapLimited(finalCandidates, RESEARCH_LIMITS.MAX_CONCURRENCY, async source => {
             if (scope.signal.aborted || retrievalLeft() < 150) return;
-            fetched.add(source.url);
+            const sourceKey = researchUrlDedupKey(source.url) || source.url;
+            fetched.add(sourceKey);
             const pageBudgetMs = (process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED === 'true' && String(process.env.CRAWL4AI_URL || process.env.CRAWL4AI_ENDPOINT || '').trim()) ? Math.min(8000, retrievalLeft()) : Math.min(RESEARCH_LIMITS.PAGE_MS, retrievalLeft());
             const article = await bounded(signal => dependencies.extract(source.url, { query: plan.query, source, skipCache: options.skipCache === true, signal, timeoutMs: pageBudgetMs, onDiagnostic: diagnostic }), Math.min(pageBudgetMs + 100, retrievalLeft()), scope.signal).catch(() => null);
-            if (!article?.bodyText) { if (sources.has(source.url)) sources.set(source.url, { ...sources.get(source.url), extractionStatus: 'unavailable', accessible: false }); warnings.add('page_unavailable'); return; }
+            if (!article?.bodyText) { if (sources.has(sourceKey)) sources.set(sourceKey, { ...sources.get(sourceKey), extractionStatus: 'unavailable', accessible: false }); warnings.add('page_unavailable'); return; }
             if (scope.signal.aborted) return;
             const url = canonicalResearchUrl(article.url) || source.url;
-            sourceIds.set(url, sourceIds.get(source.url));
+            const urlKey = researchUrlDedupKey(url) || url;
+            sourceIds.set(urlKey, sourceIds.get(sourceKey));
             const enriched = normalizeEvidence({ ...source, url, originalUrl: source.originalUrl || source.url, publisher: article.publisher || source.publisher, fullArticleText: article.bodyText, extract: article.bodyText, pageFetched: true, deepCrawled: true, isScraped: true, extractionStatus: article.extractor || 'extracted', fetchedAt: article.fetchedAt || new Date().toISOString(), date: source.date || article.pubDate }, plan.query);
-            if (enriched) { sources.delete(source.url); retain(enriched); }
+            if (enriched) { sources.delete(sourceKey); retain(enriched); }
             for (const link of (article.links || []).slice(0, 20)) {
                 if (sources.size >= 24 || rounds > 1) break;
                 const linked = canonicalResearchUrl(link.url);
-                if (!linked || sources.has(linked) || new URL(linked).origin !== new URL(url).origin) continue;
+                const linkedKey = researchUrlDedupKey(linked) || linked;
+                if (!linked || sources.has(linkedKey) || new URL(linked).origin !== new URL(url).origin) continue;
                 retain({ title: link.title, url: linked, snippet: link.title, sourceType: 'linked_reference' });
             }
         });
