@@ -1520,3 +1520,53 @@ test('Edge 61: multi-turn chained follow-ups using mid-sentence demonstratives (
     const standalone = deterministicResearchPlan('What happened in this year budget?', []);
     assert.equal(standalone.ambiguous, false, 'Temporal demonstrative "this year" must not be misclassified as an unresolved follow-up');
 });
+
+test('Edge 62: sparse (<100 words) non-brevity narrow_fact follow-up triggers extractive rescue so answers never stay at 26 words', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    const body = [
+        'Ajmal Amir Kasab was sentenced to death by a special court in May 2010 for his role in the 2008 Mumbai attacks.',
+        'The Bombay High Court upheld his death sentence in February 2011 after reviewing the trial evidence and witness testimony.',
+        'The Supreme Court of India confirmed the death penalty in August 2012, dismissing his appeal against conviction.',
+        'President Pranab Mukherjee rejected Kasab\'s mercy petition in November 2012, clearing the final legal hurdle.',
+        'Kasab was executed by hanging on 21 November 2012 at 7:30 a.m. Indian Standard Time at Yerawada Central Jail in Pune.',
+        'His execution was carried out in strict secrecy under Operation X before being publicly confirmed by Indian officials.'
+    ].join(' ');
+    const res = await engine.runResearch(
+        'What happened after that verdict?',
+        {
+            productionMode: true,
+            finalOnly: true,
+            timeoutMs: 8000,
+            precomputedRoute: {
+                source: 'llm_router',
+                standaloneQuery: 'What happened after the verdict against Ajmal Amir Kasab?',
+                answerScope: 'narrow_fact',
+                freshness: 'historical'
+            }
+        },
+        {
+            search: async () => [{
+                title: 'Ajmal Kasab - Wikipedia',
+                url: 'https://en.wikipedia.org/wiki/Ajmal_Kasab',
+                snippet: body,
+                fullArticleText: body,
+                pageFetched: true
+            }],
+            extract: async url => ({ url, bodyText: body, extractor: 'html' }),
+            generate: async () => ({
+                facts: [{
+                    id: 'f1',
+                    requirementId: 'r1',
+                    value: 'Kasab was executed by hanging on 21 November 2012 at 7:30 a.m. Indian Standard Time at Yerawada Central Jail in Pune.',
+                    sourceId: 1,
+                    quote: 'Kasab was executed by hanging on 21 November 2012 at 7:30 a.m. Indian Standard Time at Yerawada Central Jail in Pune.'
+                }],
+                gaps: []
+            }),
+            synthesizeText: async () => null
+        }
+    );
+    const words = res.content.split(/\s+/).filter(Boolean).length;
+    assert.ok(words >= 100, `Expected terse narrow_fact follow-up to be enriched to >=100 words from fetched article, got ${words}:\n${res.content}`);
+    assert.ok(res.facts.length >= 4, `Expected >=4 verified facts after extractive rescue, got ${res.facts.length}`);
+});
