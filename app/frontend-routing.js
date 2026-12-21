@@ -1581,6 +1581,45 @@ export function buildRecallBundle({
     return { matched, topicQuery, sources, steps, systemBlock };
 }
 
+export function parseDataCleanupRequest(text = '') {
+    const raw = String(text || '').trim();
+    if (!raw || raw.length > 220) return null;
+    // Ignore questions asking HOW to clear data or unrelated "forget about X" idioms
+    if (/^(?:how|why|can\s+you\s+explain|what\s+happens|should\s+i|is\s+it\s+safe)\b/i.test(raw)) return null;
+    if (!/\b(?:clear|delete|remove|erase|wipe|reset|forget)\b/i.test(raw)) return null;
+    if (!/\b(?:chat(?:\s+history|s)?|conversations?|history|saved\s+memor(?:y|ies)|memor(?:y|ies)|what\s+you\s+remember|preferences?|settings?|custom\s+instructions?|instructions?|search\s+data|saved\s+data|local\s+data|device\s+data|all\s+my\s+data|everything\s+(?:saved|stored|you\s+remember))\b/i.test(raw)) {
+        return null;
+    }
+
+    const matchCategory = (source, key) => {
+        if (key === 'chats') return /\b(?:chat(?:\s+history|s)?|conversations?|history)\b/i.test(source);
+        if (key === 'memories') return /\b(?:memor(?:y|ies)|what\s+you\s+remember|facts?\s+about\s+me)\b/i.test(source);
+        if (key === 'preferences') return /\b(?:preferences?|settings?|custom\s+instructions?|instructions?|theme|voice\s+(?:settings?|prefs?))\b/i.test(source);
+        if (key === 'searchData') return /\b(?:search\s+data|search\s+index|search\s+cache)\b/i.test(source);
+        return false;
+    };
+
+    // Split optional "keep / except / don't delete / leave" clause so users can mix remove + keep
+    const keepMatch = raw.match(/\b(?:but\s+)?(?:keep|except|leave|spare|don['’]?t\s+(?:delete|remove|clear|touch)|do\s+not\s+(?:delete|remove|clear|touch))\b(.*)$/i);
+    const removePart = keepMatch ? raw.slice(0, keepMatch.index) : raw;
+    const keepPart = keepMatch ? keepMatch[1] : '';
+
+    const wantsAll = /\b(?:all\s+(?:my\s+)?(?:saved|local|device|app)?\s*data|saved\s+data|local\s+data|device\s+data|everything)\b/i.test(removePart);
+    const selection = {
+        chats: wantsAll || matchCategory(removePart, 'chats'),
+        memories: wantsAll || matchCategory(removePart, 'memories'),
+        preferences: wantsAll || matchCategory(removePart, 'preferences'),
+        searchData: wantsAll || matchCategory(removePart, 'searchData')
+    };
+    if (keepPart) {
+        for (const key of ['chats', 'memories', 'preferences', 'searchData']) {
+            if (matchCategory(keepPart, key)) selection[key] = false;
+        }
+    }
+    if (!Object.values(selection).some(Boolean)) return null;
+    return { matched: true, selection };
+}
+
 export function classifyLookupIntent(text) {
     const query = String(text || '').trim();
     if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(query)) return 'offline';

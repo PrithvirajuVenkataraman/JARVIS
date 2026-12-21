@@ -2466,6 +2466,19 @@ async function processUserQuery(text, options = {}) {
     const activeSource = String(options?.source || options?.turnSource || activeResponseRenderContext?.source || '').toLowerCase();
     const isConverseMode = activeSource === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled === true;
 
+    const cleanupRequest = typeof window.JarvisFrontendRouting?.parseDataCleanupRequest === 'function'
+        ? window.JarvisFrontendRouting.parseDataCleanupRequest(t)
+        : null;
+    if (cleanupRequest?.matched && typeof promptClearAllDataConfirmation === 'function') {
+        promptClearAllDataConfirmation(cleanupRequest.selection);
+        const reply = 'I opened the cleanup menu with those items selected. Check what you want to remove or keep, then tap confirm.';
+        addChatMessage(reply, false, true, {
+            turnId: activeResponseRenderContext?.turnId || '',
+            turnSource: activeSource || 'chat'
+        });
+        return { intent: 'data_cleanup_prompt', response: reply };
+    }
+
     if (isConverseMode && isConverseResumptionIntent(t) && lastInterruptedConverseState?.remainingText) {
         logRoutingDebug('processUserQuery -> converse_resumption', t, {
             remainingLength: lastInterruptedConverseState.remainingText.length
@@ -21978,6 +21991,7 @@ function showCustomConfirmDialog(options = {}) {
         cancelText = 'Cancel',
         isDestructive = true,
         stats = [],
+        choices = [],
         onConfirm = () => {},
         onCancel = () => {}
     } = options;
@@ -21992,7 +22006,25 @@ function showCustomConfirmDialog(options = {}) {
     modal.setAttribute('aria-describedby', 'confirm-dialog-desc');
     modal.__returnFocusEl = returnFocusEl;
 
-    const statsHtml = Array.isArray(stats) && stats.length > 0
+    const hasChoices = Array.isArray(choices) && choices.length > 0;
+    const choicesHtml = hasChoices
+        ? `<div class="custom-confirm-checklist" role="group" aria-label="Items to remove">
+            ${choices.map(c => `
+                <label class="custom-confirm-check-row" for="confirm-choice-${escapeHtml(c.id)}">
+                    <input type="checkbox" id="confirm-choice-${escapeHtml(c.id)}" data-choice-id="${escapeHtml(c.id)}" ${c.checked !== false ? 'checked' : ''} />
+                    <span class="custom-confirm-check-text">
+                        <span class="custom-confirm-check-top">
+                            <span class="custom-confirm-check-title">${escapeHtml(c.label || '')}</span>
+                            ${c.countLabel ? `<span class="custom-confirm-check-count">${escapeHtml(c.countLabel)}</span>` : ''}
+                        </span>
+                        ${c.description ? `<span class="custom-confirm-check-desc">${escapeHtml(c.description)}</span>` : ''}
+                    </span>
+                </label>
+            `).join('')}
+           </div>`
+        : '';
+
+    const statsHtml = !hasChoices && Array.isArray(stats) && stats.length > 0
         ? `<div class="custom-confirm-stats">
             ${stats.map(s => `
                 <div class="custom-confirm-stat-item">
@@ -22018,15 +22050,16 @@ function showCustomConfirmDialog(options = {}) {
                 <h3 id="confirm-dialog-title" class="custom-confirm-title">${escapeHtml(title)}</h3>
                 <p id="confirm-dialog-desc" class="custom-confirm-message">${escapeHtml(message)}</p>
                 ${statsHtml}
+                ${choicesHtml}
             </div>
             <div class="custom-confirm-actions">
                 <button type="button" class="custom-confirm-cancel-btn" id="confirm-dialog-cancel">${escapeHtml(cancelText)}</button>
                 <button type="button" class="custom-confirm-proceed-btn ${isDestructive ? 'danger' : ''}" id="confirm-dialog-confirm">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M3 6h18"></path>
                         <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path>
                     </svg>
-                    ${escapeHtml(confirmText)}
+                    <span class="custom-confirm-proceed-label">${escapeHtml(confirmText)}</span>
                 </button>
             </div>
         </div>
@@ -22034,6 +22067,30 @@ function showCustomConfirmDialog(options = {}) {
 
     const cancelBtn = modal.querySelector('#confirm-dialog-cancel');
     const confirmBtn = modal.querySelector('#confirm-dialog-confirm');
+    const confirmLabelEl = modal.querySelector('.custom-confirm-proceed-label');
+    const choiceInputs = hasChoices ? [...modal.querySelectorAll('input[data-choice-id]')] : [];
+
+    const readChoices = () => {
+        const selected = {};
+        for (const input of choiceInputs) {
+            selected[input.dataset.choiceId] = Boolean(input.checked);
+        }
+        return selected;
+    };
+    const syncChoicesState = () => {
+        if (!hasChoices) return;
+        const checkedCount = choiceInputs.filter(i => i.checked).length;
+        confirmBtn.disabled = checkedCount === 0;
+        if (confirmLabelEl) {
+            confirmLabelEl.textContent = checkedCount === choiceInputs.length
+                ? 'Remove All'
+                : (checkedCount === 0 ? 'Select items' : `Remove Selected (${checkedCount})`);
+        }
+    };
+    if (hasChoices) {
+        choiceInputs.forEach(input => input.addEventListener('change', syncChoicesState));
+        syncChoicesState();
+    }
 
     cancelBtn.addEventListener('click', () => {
         closeCustomConfirmDialog();
@@ -22041,8 +22098,10 @@ function showCustomConfirmDialog(options = {}) {
     });
 
     confirmBtn.addEventListener('click', () => {
+        if (confirmBtn.disabled) return;
+        const selected = hasChoices ? readChoices() : null;
         closeCustomConfirmDialog();
-        if (typeof onConfirm === 'function') onConfirm();
+        if (typeof onConfirm === 'function') onConfirm(selected);
     });
 
     modal.addEventListener('mousedown', (e) => {
@@ -22061,12 +22120,16 @@ function showCustomConfirmDialog(options = {}) {
             return;
         }
         if (e.key === 'Tab') {
-            if (e.shiftKey && document.activeElement === cancelBtn) {
+            const focusables = [...modal.querySelectorAll('input:not(:disabled), button:not(:disabled)')];
+            if (!focusables.length) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
                 e.preventDefault();
-                confirmBtn.focus();
-            } else if (!e.shiftKey && document.activeElement === confirmBtn) {
+                last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
                 e.preventDefault();
-                cancelBtn.focus();
+                first.focus();
             }
         }
     });
@@ -22078,53 +22141,134 @@ function showCustomConfirmDialog(options = {}) {
     });
 }
 
-function promptClearAllDataConfirmation() {
-    const memoryCount = Object.keys(memoryStore || {}).filter(key => key !== 'name').length;
+function promptClearAllDataConfirmation(initialSelection = null) {
+    const unifiedCount = window.JarvisUnifiedMemory?.unifiedMemoryStore?.getAll?.()?.length || 0;
+    const legacyMemCount = Object.keys(memoryStore || {}).filter(key => key !== 'name').length;
+    const memoryCount = Math.max(unifiedCount, legacyMemCount);
+    const sessionCount = Array.isArray(chatSessions) ? chatSessions.filter(s => s && !s.deleted).length : 0;
     const historyCount = Array.isArray(conversationHistory) ? conversationHistory.length : 0;
+    const chatsLabel = sessionCount > 0
+        ? `${sessionCount} chat${sessionCount === 1 ? '' : 's'}`
+        : `${historyCount} message${historyCount === 1 ? '' : 's'}`;
+    const preset = initialSelection && typeof initialSelection === 'object' ? initialSelection : {
+        chats: true,
+        memories: true,
+        preferences: true,
+        searchData: true
+    };
     showCustomConfirmDialog({
-        title: 'Remove all saved chats and device data?',
-        message: 'This permanently deletes your chat history, saved memories, and preferences from this browser. This cannot be undone.',
-        confirmText: 'Remove Saved Data',
+        title: 'Choose what to remove',
+        message: 'Pick what you want to delete from this browser. Unchecked items stay saved.',
+        confirmText: 'Remove Selected',
         cancelText: 'Cancel',
         isDestructive: true,
-        stats: [
-            { label: 'Chat history', count: `${historyCount} record${historyCount === 1 ? '' : 's'}` },
-            { label: 'Session memory', count: `${memoryCount} item${memoryCount === 1 ? '' : 's'}` }
+        choices: [
+            {
+                id: 'chats',
+                label: 'Saved chats',
+                description: 'Past conversations in your sidebar',
+                countLabel: chatsLabel,
+                checked: Boolean(preset.chats)
+            },
+            {
+                id: 'memories',
+                label: 'Saved memories',
+                description: 'Facts JARVIS remembers about you',
+                countLabel: `${memoryCount} item${memoryCount === 1 ? '' : 's'}`,
+                checked: Boolean(preset.memories)
+            },
+            {
+                id: 'preferences',
+                label: 'Preferences & instructions',
+                description: 'Custom instructions, voice, and display choices',
+                checked: Boolean(preset.preferences)
+            },
+            {
+                id: 'searchData',
+                label: 'Search data',
+                description: 'Saved search helper files on this device',
+                checked: Boolean(preset.searchData)
+            }
         ],
-        onConfirm: () => {
-            deleteAllLocalDataNow();
+        onConfirm: (selected) => {
+            deleteAllLocalDataNow(selected);
         }
     });
 }
 
-        async function deleteAllLocalDataNow() {
-            clarificationFiles.clear();
-            try {
- await window.JarvisRecall?.clearAll();
- await window.JarvisQuality?.load().then(module => module.reset());
+async function deleteAllLocalDataNow(selection = null) {
+    const sel = selection && typeof selection === 'object'
+        ? {
+            chats: Boolean(selection.chats),
+            memories: Boolean(selection.memories),
+            preferences: Boolean(selection.preferences),
+            searchData: Boolean(selection.searchData)
+        }
+        : { chats: true, memories: true, preferences: true, searchData: true };
+    const clearAll = sel.chats && sel.memories && sel.preferences && sel.searchData;
+    const isChatKey = k => /(?:chat_session|chat_history|conversation|history|workspace|active_session)/i.test(k);
+    const isMemoryKey = k => /(?:memor|learned_pref|self_improving)/i.test(k);
+    const isSearchKey = k => /(?:recall|search_index|enhanced_recall)/i.test(k);
 
-                const keys = [];
-                for (let i = 0; i < localStorage.length; i++) {
-                    const k = localStorage.key(i);
-                    if (k && (k.startsWith('unify_') || k.startsWith('jarvis_'))) keys.push(k);
-                }
-                keys.forEach(k => localStorage.removeItem(k));
-                conversationHistory = [];
-                conversationContext = [];
-                memoryStore = {};
-                chatSessions = [];
-                window.JarvisUnifiedMemory?.unifiedMemoryStore?.clear?.();
-                window.JarvisWorkspaceDurability?.workspaceDb?.clearAllSessions?.().catch?.(() => {});
-                window.JarvisWorkspaceDurability?.workspaceTabSync?.broadcast?.('workspace_cleared', { ts: Date.now() });
-                window.JarvisConversation?.reset?.();
-                window.JarvisState?.resetConversationState?.();
-                const chatContainer = document.getElementById('chat-container');
-                if (chatContainer) chatContainer.innerHTML = '';
-                if (typeof renderChatHistorySidebar === 'function') renderChatHistorySidebar();
-                refreshPrivacyDataSummary();
-                showTemporaryMessage('All local app data deleted.');
-            } catch (_) {
-                showTemporaryMessage('Could not delete local data.');
+    if (sel.chats) clarificationFiles.clear();
+    try {
+        if (sel.searchData) await window.JarvisRecall?.clearAll();
+        if (clearAll) await window.JarvisQuality?.load().then(module => module.reset());
+
+        const keys = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k || (!k.startsWith('unify_') && !k.startsWith('jarvis_'))) continue;
+            if (clearAll) {
+                keys.push(k);
+            } else if (sel.chats && isChatKey(k)) {
+                keys.push(k);
+            } else if (sel.memories && isMemoryKey(k)) {
+                keys.push(k);
+            } else if (sel.searchData && isSearchKey(k)) {
+                keys.push(k);
+            } else if (sel.preferences && !isChatKey(k) && !isMemoryKey(k) && !isSearchKey(k)) {
+                keys.push(k);
+            }
+        }
+        keys.forEach(k => localStorage.removeItem(k));
+
+        if (sel.chats) {
+            conversationHistory = [];
+            conversationContext = [];
+            chatSessions = [];
+            window.JarvisWorkspaceDurability?.workspaceDb?.clearAllSessions?.().catch?.(() => {});
+            window.JarvisWorkspaceDurability?.workspaceTabSync?.broadcast?.('workspace_cleared', { ts: Date.now() });
+            window.JarvisConversation?.reset?.();
+            window.JarvisState?.resetConversationState?.();
+            const chatContainer = document.getElementById('chat-container');
+            if (chatContainer) chatContainer.innerHTML = '';
+            if (typeof renderChatHistorySidebar === 'function') renderChatHistorySidebar();
+        }
+        if (sel.memories) {
+            memoryStore = {};
+            window.JarvisUnifiedMemory?.unifiedMemoryStore?.clear?.();
+        }
+        if (sel.preferences) {
+            if (typeof customSystemPrompt !== 'undefined') customSystemPrompt = '';
+            const customInput = document.getElementById('custom-system-prompt-input');
+            if (customInput) customInput.value = '';
+        }
+
+        refreshPrivacyDataSummary();
+        if (clearAll) {
+            showTemporaryMessage('All saved data deleted from this browser.');
+        } else {
+            const removed = [
+                sel.chats ? 'chats' : '',
+                sel.memories ? 'memories' : '',
+                sel.preferences ? 'preferences' : '',
+                sel.searchData ? 'search data' : ''
+            ].filter(Boolean);
+            showTemporaryMessage(removed.length ? `Removed ${removed.join(', ')}. Kept everything else.` : 'Nothing selected to remove.');
+        }
+    } catch (_) {
+        showTemporaryMessage('Could not delete selected data.');
     }
 }
 

@@ -689,3 +689,34 @@ test('Edge 33: personal recall detects phrasings, builds 3-tier grounded bundle,
     assert.ok(settingsRuntime.includes('System Status') && !settingsRuntime.includes('Diagnostics Status'), 'Settings must use "System Status" instead of "Diagnostics Status"');
     assert.ok(settingsRuntime.includes('Recent Safety Checks') && !settingsRuntime.includes('Recent Activity Log'));
 });
+
+
+test('Edge 34: in-prompt selective data cleanup parser handles remove/keep choices and compact responsive modal styles exist', async () => {
+    const fs = await import('node:fs');
+    const { parseDataCleanupRequest } = await import('../app/frontend-routing.js');
+
+    assert.deepEqual(parseDataCleanupRequest('delete my chat history')?.selection, {
+        chats: true, memories: false, preferences: false, searchData: false
+    });
+    assert.deepEqual(parseDataCleanupRequest('forget my saved memories')?.selection, {
+        chats: false, memories: true, preferences: false, searchData: false
+    });
+    assert.deepEqual(parseDataCleanupRequest('clear my chats and memories, keep my settings')?.selection, {
+        chats: true, memories: true, preferences: false, searchData: false
+    });
+    assert.deepEqual(parseDataCleanupRequest('delete all my saved data except my memories')?.selection, {
+        chats: true, memories: false, preferences: true, searchData: true
+    });
+    assert.deepEqual(parseDataCleanupRequest('clear my search data')?.selection, {
+        chats: false, memories: false, preferences: false, searchData: true
+    });
+    assert.equal(parseDataCleanupRequest('How do I delete my chat history?'), null);
+    assert.equal(parseDataCleanupRequest('Forget about that movie, tell me about Mars'), null);
+
+    const css = fs.readFileSync('app/core-ux.css', 'utf8');
+    assert.ok(css.includes('custom-confirm-checklist') && css.includes('custom-confirm-check-row'));
+    assert.ok(css.includes('body #custom-confirm-modal .custom-confirm-cancel-btn'));
+    assert.ok(css.includes('body #help-modal .settings-danger-btn { min-height:34px;'));
+    const settingsRuntime = fs.readFileSync('app/features/settings-runtime.js', 'utf8');
+    assert.ok(settingsRuntime.includes('<span>Remove Data</span>'));
+});

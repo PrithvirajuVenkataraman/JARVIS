@@ -8,7 +8,9 @@ body #help-modal .help-modal-enhanced { color:var(--core-text); }
 body #help-modal .settings-group-card { background:var(--core-surface); border-color:var(--core-border); }
 body #help-modal .settings-icon-badge { width:34px; height:34px; flex:0 0 34px; margin-top:0; color:#d4d4d8; background:var(--core-raised); border-color:var(--core-border); box-shadow:none; }
 body #help-modal .help-modal-back-btn, body #help-modal .settings-action-btn, body #help-modal .settings-chip-btn, body #help-modal .settings-preset-chip, body #help-modal .settings-ghost-btn { background:var(--core-raised); border:1px solid var(--core-border); color:var(--core-text); box-shadow:none; }
-body #help-modal :is(.help-modal-back-btn,.help-modal-ok-btn,.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn,.settings-danger-btn) { min-height:44px; min-width:44px; }
+body #help-modal :is(.help-modal-back-btn,.help-modal-ok-btn,.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn) { min-height:44px; min-width:44px; }
+body #help-modal .settings-danger-btn { min-height:36px; min-width:auto; }
+@media (max-width:640px) { body #help-modal .settings-danger-btn { min-height:40px; } }
 .recall-toggle-hit { display:grid; place-items:center; min-width:44px; min-height:44px; cursor:pointer; }
 body #help-modal .settings-row-status.configured { color:#e4e4e7; background:#292d33; border-color:#41454d; }
 body #help-modal .settings-switch-input:checked + .settings-switch-slider { background:#d4d4d8; border-color:#d4d4d8; }
@@ -451,8 +453,38 @@ body:not(.dark) .assistant-message-text {
 body #help-modal .settings-row-title { margin:0; font-size:14.5px; line-height:1.4; font-weight:600; letter-spacing:normal; word-break:normal; overflow-wrap:break-word; color:var(--core-text); }
 body #help-modal .settings-modal-heading { font-size:clamp(14.5px, 4vw, 18px); line-height:1.35; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center; max-width:100%; }
 body #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn) { min-height:var(--core-hit-area); border-radius:var(--core-radius); font-size:13px; font-weight:500; line-height:1.35; padding:8px 12px; background:var(--core-raised); border:1px solid var(--core-border); color:var(--core-text); white-space:nowrap; }
-body #help-modal .settings-danger-btn { min-height:var(--core-hit-area); border-radius:var(--core-radius); font-size:13px; font-weight:500; line-height:1.35; padding:8px 14px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.35); color:#f87171; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; box-shadow:none; }
+body #help-modal .settings-danger-btn { min-height:34px; border-radius:9px; font-size:12.5px; font-weight:500; line-height:1.2; padding:6px 11px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.32); color:#f87171; display:inline-flex; align-items:center; justify-content:center; gap:5px; white-space:nowrap; box-shadow:none; }
+body #help-modal .settings-danger-btn svg { width:13px; height:13px; flex:none; }
 body #help-modal .settings-danger-btn:hover { background:rgba(239,68,68,0.18); border-color:rgba(239,68,68,0.5); color:#fca5a5; }
+body #custom-confirm-modal .custom-confirm-card { gap:14px; }
+body #custom-confirm-modal .custom-confirm-checklist { display:flex; flex-direction:column; gap:8px; margin-top:12px; width:100%; }
+body #custom-confirm-modal .custom-confirm-check-row { display:flex; align-items:flex-start; gap:10px; padding:9px 11px; border-radius:10px; border:1px solid rgba(255,255,255,0.1); background:rgba(255,255,255,0.04); cursor:pointer; text-align:left; transition:border-color 140ms ease, background 140ms ease; }
+body #custom-confirm-modal .custom-confirm-check-row:hover { border-color:rgba(255,255,255,0.2); background:rgba(255,255,255,0.07); }
+body #custom-confirm-modal .custom-confirm-check-row input[type="checkbox"] { width:17px; height:17px; margin:2px 0 0; accent-color:#ef4444; flex:none; cursor:pointer; }
+body #custom-confirm-modal .custom-confirm-check-text { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 auto; }
+body #custom-confirm-modal .custom-confirm-check-top { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+body #custom-confirm-modal .custom-confirm-check-title { font-size:13.5px; font-weight:600; color:#f4f4f5; }
+body #custom-confirm-modal .custom-confirm-check-count { font-size:11.5px; color:#a1a1aa; white-space:nowrap; }
+body #custom-confirm-modal .custom-confirm-check-desc { font-size:12px; color:#a1a1aa; line-height:1.35; }
+body #custom-confirm-modal .custom-confirm-actions { display:flex; align-items:center; justify-content:flex-end; gap:10px; margin-top:6px; width:100%; }
+body #custom-confirm-modal .custom-confirm-cancel-btn,
+body #custom-confirm-modal .custom-confirm-proceed-btn { min-height:38px; padding:8px 16px; border-radius:10px; font-size:13px; font-weight:600; line-height:1.2; display:inline-flex; align-items:center; justify-content:center; gap:6px; cursor:pointer; white-space:nowrap; }
+body #custom-confirm-modal .custom-confirm-cancel-btn { background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.16); color:#e4e4e7; }
+body #custom-confirm-modal .custom-confirm-cancel-btn:hover { background:rgba(255,255,255,0.14); color:#ffffff; }
+body #custom-confirm-modal .custom-confirm-proceed-btn.danger { background:#dc2626; border:1px solid rgba(239,68,68,0.65); color:#ffffff; box-shadow:0 4px 12px rgba(220,38,38,0.28); }
+body #custom-confirm-modal .custom-confirm-proceed-btn.danger:hover:not(:disabled) { background:#ef4444; }
+body #custom-confirm-modal .custom-confirm-proceed-btn:disabled { opacity:0.45; cursor:not-allowed; box-shadow:none; }
+body:not(.dark) #custom-confirm-modal .custom-confirm-check-row { background:#f8fafc; border-color:rgba(15,23,42,0.12); }
+body:not(.dark) #custom-confirm-modal .custom-confirm-check-title { color:#0f172a; }
+body:not(.dark) #custom-confirm-modal .custom-confirm-check-count,
+body:not(.dark) #custom-confirm-modal .custom-confirm-check-desc { color:#475569; }
+body:not(.dark) #custom-confirm-modal .custom-confirm-cancel-btn { background:#f1f5f9; border-color:rgba(15,23,42,0.16); color:#0f172a; }
+@media (max-width:480px) {
+    body #help-modal .settings-danger-btn { min-height:38px; padding:7px 12px; font-size:12.5px; }
+    body #custom-confirm-modal .custom-confirm-actions { flex-direction:column-reverse; align-items:stretch; }
+    body #custom-confirm-modal .custom-confirm-cancel-btn,
+    body #custom-confirm-modal .custom-confirm-proceed-btn { width:100%; min-height:42px; }
+}
 body #help-modal :is(.help-modal-back-btn,.settings-subview-back-btn) { min-width:var(--core-hit-area); min-height:var(--core-hit-area); padding:8px; border:0; border-radius:var(--core-radius); background:transparent; box-shadow:none; color:var(--core-text); }
 body #help-modal .help-modal-ok-btn { min-height:var(--core-hit-area); border-radius:var(--core-radius); background:#f5f5f5; color:#111; font-size:13px; font-weight:600; box-shadow:none; padding:10px 18px; }
 body #help-modal .settings-action-danger { color:#efb1b1; border-color:#593333; background:transparent; }
