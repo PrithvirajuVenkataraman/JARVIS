@@ -720,3 +720,175 @@ test('Edge 34: in-prompt selective data cleanup parser handles remove/keep choic
     const settingsRuntime = fs.readFileSync('app/features/settings-runtime.js', 'utf8');
     assert.ok(settingsRuntime.includes('<span>Remove Data</span>'));
 });
+
+test('Edge 35: live web search never shrinks output budget from router hints and enforces detailed synthesis unless brevity is requested', async () => {
+    const fs = await import('node:fs');
+    const { composeFluentGroundedResponse, verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
+    const modelSrc = fs.readFileSync('api/_lib/research-model.js', 'utf8');
+    const engineSrc = fs.readFileSync('api/_lib/research-engine.js', 'utf8');
+
+    // 1. research-model.js must NOT let an incoming small router targetOutputTokens shrink JSON extraction below requested tokens
+    assert.match(
+        modelSrc,
+        /Math\.max\(floorTarget,\s*requestedTarget\)/,
+        'research-model.js must preserve the full extraction token floor instead of letting router hints shrink it'
+    );
+
+    // 2. composeFluentGroundedResponse must ask for detailed multi-section prose (not a 1-2 sentence cap) unless user asked for brevity
+    const capturedPrompts = [];
+    const facts = [
+        { sourceId: 1, value: 'The project launched in 2024 as an open-source initiative for distributed telemetry.', quote: 'The project launched in 2024 as an open-source initiative for distributed telemetry.' },
+        { sourceId: 1, value: 'Version 2.0 added streaming compression and reduced memory usage by 38%.', quote: 'Version 2.0 added streaming compression and reduced memory usage by 38%.' },
+        { sourceId: 2, value: 'Over 12,000 organizations adopted the toolkit across cloud and edge deployments in 2025.', quote: 'Over 12,000 organizations adopted the toolkit across cloud and edge deployments in 2025.' },
+        { sourceId: 2, value: 'A 2026 security audit resolved three privilege-escalation issues and introduced signed releases.', quote: 'A 2026 security audit resolved three privilege-escalation issues and introduced signed releases.' }
+    ];
+    await composeFluentGroundedResponse(
+        'What is the latest update on the telemetry toolkit?',
+        { facts, gaps: [] },
+        [],
+        {
+            answerScope: 'narrow_fact',
+            synthesizeText: async ({ system }) => {
+                capturedPrompts.push(system);
+                return 'The telemetry toolkit launched in 2024 as an open-source project and expanded with Version 2.0, which added streaming compression and reduced memory usage by 38% [1]. By 2025, over 12,000 organizations adopted it across cloud and edge deployments, and a 2026 security audit resolved three privilege-escalation issues while introducing signed releases [2].';
+            }
+        }
+    );
+    assert.equal(capturedPrompts.length, 1);
+    assert.ok(!/1[–-]2 sentences/i.test(capturedPrompts[0]), 'Non-brevity live search prompt must not cap answers at 1-2 sentences');
+    assert.match(capturedPrompts[0], /detailed|comprehensive|thorough/i);
+
+    // 3. verifyFluentProseAgainstFacts must reject a lazy ~30-word ultra-short rewrite when rich multi-fact evidence exists (unless brevity requested)
+    const tiny30WordDraft = 'The toolkit launched in 2024 [1]. Version 2.0 cut memory by 38% [1]. Over 12,000 groups use it [2].';
+    assert.equal(
+        verifyFluentProseAgainstFacts(tiny30WordDraft, facts, 'Tell me about the telemetry toolkit', { answerScope: 'narrow_fact' }),
+        false,
+        'Lazy ~18-word narrow_fact prose must be rejected when rich multi-fact evidence is available'
+    );
+    assert.equal(
+        verifyFluentProseAgainstFacts(tiny30WordDraft, facts, 'Brief summary of the telemetry toolkit', { answerScope: 'narrow_fact', wantsBrevity: true }),
+        true,
+        'Explicit brevity request must still accept concise verified prose'
+    );
+
+    // 4. research-engine.js shallowOverview must NOT skip enrichment solely because requirements include non-explanation types
+    assert.ok(
+        !engineSrc.includes('const isExplanatoryOverview = requirements.length > 0 && requirements.every(r => r.type === \'explanation\');\r\n            const initialDone = generations === 0 && options.answer !== false ? await generate(false) : false;\r\n            const shallowOverview = !focusedLookup && isProductionRetrieval\r\n                && round === 0\r\n                && isExplanatoryOverview'),
+        'shallowOverview must also deepen sparse non-explanation live searches (not only explanation-only queries)'
+    );
+});
+
+test('Edge 36: verifyFluentProseAgainstFacts parses comma-formatted numbers accurately (blocks partial-comma hallucinations and avoids false rejections)', async () => {
+    const { verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
+    const facts = [
+        { sourceId: 1, value: 'The observatory recorded 12,500 transit events across 2500 sky fields.', quote: 'The observatory recorded 12,500 transit events across 2500 sky fields.' }
+    ];
+    // Hallucination: "12" and "500" must NOT pass just because "12,500" contains a comma
+    assert.equal(
+        verifyFluentProseAgainstFacts('The observatory recorded 12 transit events in total [1].', facts, 'How many transit events?'),
+        false,
+        'Must reject partial token "12" extracted from comma-formatted "12,500"'
+    );
+    assert.equal(
+        verifyFluentProseAgainstFacts('The observatory recorded 500 transit events in total [1].', facts, 'How many transit events?'),
+        false,
+        'Must reject partial token "500" extracted from comma-formatted "12,500"'
+    );
+    // Formatting equivalence: "2,500" <-> "2500" and "12500" <-> "12,500" MUST pass
+    assert.equal(
+        verifyFluentProseAgainstFacts('The observatory recorded 12500 transit events across 2,500 sky fields [1].', facts, 'How many transit events?'),
+        true,
+        'Must accept comma-equivalent numbers so detailed answers are never falsely discarded'
+    );
+});
+
+test('Edge 37: verifyFluentProseAgainstFacts handles Indian-grouped numbers (1,25,000) without splitting or accepting partial hallucinations', async () => {
+    const { verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
+    const facts = [
+        { sourceId: 1, value: 'The state disbursed 1,25,000 grants totaling 12,34,567 units.', quote: 'The state disbursed 1,25,000 grants totaling 12,34,567 units.' }
+    ];
+    assert.equal(
+        verifyFluentProseAgainstFacts('The state disbursed 125000 grants totaling 1,234,567 units [1].', facts, 'How many grants were disbursed?'),
+        true,
+        'Must accept equivalent Indian and international digit groupings'
+    );
+    assert.equal(
+        verifyFluentProseAgainstFacts('The state disbursed 25 grants in total [1].', facts, 'How many grants were disbursed?'),
+        false,
+        'Must reject partial token "25" split from "1,25,000"'
+    );
+    assert.equal(
+        verifyFluentProseAgainstFacts('The state disbursed 34 grants in total [1].', facts, 'How many grants were disbursed?'),
+        false,
+        'Must reject partial token "34" split from "12,34,567"'
+    );
+});
+
+test('Edge 38: validateResearchAnswer does not drop distinct people whose names share a substring (e.g. Raj vs Rajesh Kumar)', async () => {
+    const { validateResearchAnswer, buildResearchRequirements, normalizeEvidence } = await import('../api/_lib/research-evidence.js');
+    const sources = [
+        {
+            ...normalizeEvidence({
+                url: 'https://example.org/team',
+                title: 'Committee Members',
+                fullArticleText: 'The committee members named in the report are Raj and Rajesh Kumar, along with Ann and Ananya Rao.',
+                pageFetched: true
+            }, 'Name the people on the committee'),
+            id: 1
+        }
+    ];
+    const reqs = buildResearchRequirements('Name the people on the committee');
+    const rId = reqs[0].id;
+    const result = validateResearchAnswer({
+        facts: [
+            { id: 'f1', requirementId: rId, sourceId: 1, value: 'Raj', quote: 'The committee members named in the report are Raj and Rajesh Kumar, along with Ann and Ananya Rao.' },
+            { id: 'f2', requirementId: rId, sourceId: 1, value: 'Rajesh Kumar', quote: 'The committee members named in the report are Raj and Rajesh Kumar, along with Ann and Ananya Rao.' },
+            { id: 'f3', requirementId: rId, sourceId: 1, value: 'Ann', quote: 'The committee members named in the report are Raj and Rajesh Kumar, along with Ann and Ananya Rao.' },
+            { id: 'f4', requirementId: rId, sourceId: 1, value: 'Ananya Rao', quote: 'The committee members named in the report are Raj and Rajesh Kumar, along with Ann and Ananya Rao.' }
+        ],
+        gaps: []
+    }, reqs, sources);
+    const names = result.facts.map(f => f.value);
+    assert.ok(names.includes('Raj') && names.includes('Rajesh Kumar'), `Expected both Raj and Rajesh Kumar, got ${JSON.stringify(names)}`);
+    assert.ok(names.includes('Ann') && names.includes('Ananya Rao'), `Expected both Ann and Ananya Rao, got ${JSON.stringify(names)}`);
+});
+
+test('Edge 39: selectResearchExcerpt trims at a clean sentence or word boundary instead of chopping numbers/words mid-token', async () => {
+    const { selectResearchExcerpt } = await import('../api/_lib/research-evidence.js');
+    const para1 = 'The initiative began with a broad regional coalition in 2021 to coordinate satellite calibration and public weather data sharing across coastal stations. '.repeat(2).trim();
+    const para2 = 'By late 2025 the program expanded its network significantly and committed funding of 14500000 dollars to deploy upgraded ocean buoys across the basin.';
+    const para3 = 'Engineers confirmed that real-time telemetry latency dropped from 42 seconds to under 9 seconds following the firmware rollout across all active stations.';
+    const article = [para1, para2, para3].join('\n\n');
+    const excerpt = selectResearchExcerpt(article, 'satellite funding ocean buoys', 360);
+    assert.ok(excerpt.length <= 360, `Expected <= 360 chars, got ${excerpt.length}`);
+    assert.ok(!/\b145000\b|\b145\b/.test(excerpt), `Excerpt must not chop number mid-token: ${excerpt}`);
+    const lastWord = excerpt.match(/(\S+)$/)?.[1] || '';
+    if (lastWord && !/[.!?]$/.test(lastWord)) {
+        assert.ok(article.includes(`${lastWord} `) || article.endsWith(lastWord), `Excerpt chopped word "${lastWord}" in half`);
+    }
+});
+
+test('Edge 40: verifyFluentProseAgainstFacts blocks negation-flip hallucinations on concise verified facts', async () => {
+    const { verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
+    const negFacts = [
+        { sourceId: 1, value: 'The agency has not confirmed a launch date for the mission.', quote: 'The agency has not confirmed a launch date for the mission.' }
+    ];
+    // Hallucination: dropped "not" -> opposite meaning!
+    assert.equal(
+        verifyFluentProseAgainstFacts('The agency confirmed a launch date for the mission [1].', negFacts, 'Did the agency confirm a launch date?'),
+        false,
+        'Must reject fluent prose that drops the negation from a verified negative fact'
+    );
+    // Preserved negation -> MUST pass!
+    assert.equal(
+        verifyFluentProseAgainstFacts('The agency has not confirmed a launch date for the mission yet [1].', negFacts, 'Did the agency confirm a launch date?'),
+        true,
+        'Must accept fluent prose that preserves the negation'
+    );
+    // Contraction / synonym negation ("hasn't" / "no") -> MUST pass!
+    assert.equal(
+        verifyFluentProseAgainstFacts('No launch date has been confirmed by the agency [1].', negFacts, 'Did the agency confirm a launch date?'),
+        true,
+        'Must accept equivalent negation phrasing ("No ... confirmed")'
+    );
+});

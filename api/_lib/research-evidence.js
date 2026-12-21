@@ -868,7 +868,15 @@ export function validateResearchAnswer(data, requirements, sources) {
         const value = requirement?.type === 'date' && quote ? recoverDateSpan(rawValue, quote, requirement) : rawValue;
         if (!requirement || !source || !quote || !valueFitsRequirement(value, quote, requirement, source)) { rejectedFacts.push({ id: input?.id || `f${index + 1}`, reason: !requirement ? 'unknown_requirement' : !source ? 'unknown_source' : !quote ? 'unsupported_quote' : 'unsupported_value' }); continue; }
         if (requirement.type === 'attribution' && facts.some(f => normalizedText(f.quote) === normalizedText(quote))) continue;
-        if (facts.some(f => f.requirementId === requirement.id && (normalizedText(f.value) === normalizedText(value) || (requirement.type === 'names' && (normalizedText(f.value).includes(normalizedText(value)) || normalizedText(value).includes(normalizedText(f.value))))))) continue;
+        const normVal = normalizedText(value);
+        const isDuplicateName = requirement.type === 'names' && facts.some(f => {
+            if (f.requirementId !== requirement.id) return false;
+            const normExisting = normalizedText(f.value);
+            if (normExisting === normVal) return true;
+            const [shorter, longer] = normExisting.length <= normVal.length ? [normExisting, normVal] : [normVal, normExisting];
+            return shorter.length >= 2 && new RegExp(`(?:^|[\\s,.])${regexLiteral(shorter)}(?:$|[\\s,.])`, 'u').test(longer);
+        });
+        if (facts.some(f => f.requirementId === requirement.id && normalizedText(f.value) === normVal) || isDuplicateName) continue;
         facts.push({ id: cleanText(input.id) || `f${index + 1}`, requirementId: requirement.id, value, sourceId: source.id, sourceUrl: source.url, quote });
     }
     const correction = countContradiction(data?.premise, requested, available);
@@ -1071,7 +1079,16 @@ export function selectResearchExcerpt(text, query, limit = 1600) {
             if (paragraphs[index] && !selected.has(index) && length < limit) { selected.add(index); length += paragraphs[index].length; }
         }
     }
-    return [...selected].sort((a, b) => a - b).map(i => paragraphs[i]).join('\n\n').slice(0, limit);
+    const joined = [...selected].sort((a, b) => a - b).map(i => paragraphs[i]).join('\n\n');
+    if (joined.length <= limit) return joined;
+    const head = joined.slice(0, limit);
+    const sentenceMatches = [...head.matchAll(/[.!?](?=\s|$)/g)];
+    const lastSentence = sentenceMatches.at(-1);
+    if (lastSentence && lastSentence.index >= Math.floor(limit * 0.55)) {
+        return head.slice(0, lastSentence.index + 1).trimEnd();
+    }
+    const lastSpace = head.lastIndexOf(' ');
+    return (lastSpace > Math.floor(limit * 0.4) ? head.slice(0, lastSpace) : head).trimEnd();
 }
 
 export function formatResearchEvidence(sources, query = '') {

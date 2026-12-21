@@ -387,8 +387,11 @@ const PROSE_NUMBER_WORDS = Object.freeze({
     hundred: '100', thousand: '1000', million: '1000000', billion: '1000000000'
 });
 
+const NUMBER_TOKEN_RE = /(?<![\d.,])\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?\b|(?<![\d.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|(?<![\d.,])\d+(?:\.\d+)?\b/g;
+
 function buildAllowedNumberTokens(corpus = '') {
-    const allowed = new Set((String(corpus).match(/\b\d+(?:\.\d+)?\b/g) || []));
+    const rawMatches = String(corpus).match(NUMBER_TOKEN_RE) || [];
+    const allowed = new Set(rawMatches.map(token => token.replace(/,/g, '')));
     const lower = String(corpus).toLowerCase();
     for (const [word, digit] of Object.entries(PROSE_NUMBER_WORDS)) {
         if (new RegExp(`\\b${word}\\b`, 'i').test(lower)) {
@@ -400,6 +403,8 @@ function buildAllowedNumberTokens(corpus = '') {
     }
     return allowed;
 }
+
+const NEGATION_POLARITY_RE = /\b(?:no|not|never|none|neither|nor|cannot|denied|denies|rejected|rejects|without|unable\s+to|failed\s+to|ruled\s+out|unconfirmed|unlikely|refused)\b|n['’]t\b/i;
 
 export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', options = {}) {
     const text = clean(prose);
@@ -420,22 +425,30 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
     const withoutCitationsAndLists = String(prose || '')
         .replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, ' ')
         .replace(/^\s*\d+\.\s+/gm, ' ');
-    const proseNumbers = withoutCitationsAndLists.match(/\b\d+(?:\.\d+)?\b/g) || [];
+    const proseNumbers = (withoutCitationsAndLists.match(NUMBER_TOKEN_RE) || []).map(token => token.replace(/,/g, ''));
     const allowedNumericValues = [...allowedNumbers].map(n => Number(n)).filter(Number.isFinite);
     for (const num of proseNumbers) {
         const numericVal = Number(num);
         const matchesEquivalentNum = Number.isFinite(numericVal) && allowedNumericValues.some(v => v === numericVal);
-        if (!allowedNumbers.has(num) && !allowedCorpus.includes(num) && !matchesEquivalentNum) return false;
+        if (!allowedNumbers.has(num) && !matchesEquivalentNum) return false;
     }
     const isNarrow = options.answerScope === 'narrow_fact';
+    const wantsBrevity = options.wantsBrevity === true;
     const factChars = (facts || []).reduce((sum, f) => sum + String(f?.value || '').length, 0);
-    if (!isNarrow && facts.length >= 4) {
-        if (text.length < Math.min(Math.floor(factChars * 0.45), 420)) return false;
+    if (!wantsBrevity && facts.length >= 4) {
+        const minLen = Math.min(Math.floor(factChars * 0.45), 420);
+        if (text.length < minLen) return false;
         const factYears = [...new Set(((facts || []).map(f => String(f?.value || '')).join(' ').match(/\b(?:19\d{2}|20\d{2})\b/g) || []))];
         const missingYears = factYears.filter(yr => !text.includes(yr));
         if (missingYears.length > 0 && missingYears.length >= factYears.length) return false;
+    } else if (!wantsBrevity && !isNarrow && facts.length >= 3 && text.length < Math.min(Math.floor(factChars * 0.45), 320)) {
+        return false;
     } else if (facts.length >= 2 && text.length < Math.min(60, Math.floor(factChars * 0.25))) {
         return false;
+    }
+    // Guard against polarity-flip hallucinations when concise verified facts are all explicitly negated.
+    if (facts.length > 0 && facts.length <= 2 && facts.every(f => NEGATION_POLARITY_RE.test(String(f?.value || '')))) {
+        if (!NEGATION_POLARITY_RE.test(text)) return false;
     }
     return true;
 }
@@ -481,7 +494,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
         const structureRule = wantsBrevity
             ? '1) User explicitly requested brevity: answer concisely and directly without padding.'
             : isNarrowAnswer
-                ? '1) Direct thorough answer: Lead immediately with the exact answer in 1–2 sentences, then add every relevant verified date, figure, context, and detail from verifiedFacts. Do NOT pad with unasked biography sections.'
+                ? '1) Direct, thoroughly detailed answer: Lead clearly with the exact answer, then present every relevant verified date, figure, quote context, background detail, and implication available in verifiedFacts in clean structured Markdown. Never stop at a terse 30–40 word blurb when verifiedFacts contain richer detail.'
                 : '1) Comprehensive, well-structured Markdown: Begin with a strong overview paragraph covering the core subject/event and most important takeaway. Follow with thorough, richly detailed thematic Markdown sections (e.g., ## Background, ## Key Events / Timeline, ## Impact & Casualties / Specifications, ## Investigation, Aftermath & Recent Developments) covering EVERY verified fact in verifiedFacts without truncating or over-summarizing.';
         const system = [
             'You are JARVIS. Synthesize ONLY the verified facts below into cohesive, ChatGPT/Gemini-style Markdown prose using inline [sourceId] citations (e.g. "... [1]").',
@@ -503,10 +516,10 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 json: false,
                 budget: presentationLedger,
                 stage: 'fluent_answer',
-                complexity: facts.length <= 3 ? 'instant' : 'standard',
-                preferSpeed: wantsBrevity || facts.length <= 3,
+                complexity: wantsBrevity ? 'instant' : 'standard',
+                preferSpeed: wantsBrevity,
                 timeoutMs: Math.min(16000, Math.max(1500, (options.timeLeftMs ?? 16000) - 200)),
-                maxOutputTokens: wantsBrevity ? 1500 : 12288,
+                maxOutputTokens: wantsBrevity ? 1500 : 16384,
                 maxAttempts: 2,
                 customGroqKey: options.customGroqKey,
                 customGeminiKey: options.customGeminiKey,
@@ -518,7 +531,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             options.ledger.attempts.push(...presentationLedger.attempts);
             options.ledger.calls += presentationLedger.calls;
         }
-        if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope })) {
+        if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity })) {
             const body = modelText.trim();
             return gaps.length && !options.suppressGapNote ? `${body}\n\n*Note: Live sources did not confirm ${formatPublicResearchGaps(gaps)}.*` : body;
         }
@@ -960,12 +973,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 await readPages();
             }
             emit('sources', { sources: rankedSources(), coverage: validation.coverage });
-            const isExplanatoryOverview = requirements.length > 0 && requirements.every(r => r.type === 'explanation');
+            const wantsBrevity = detectExplicitBrevityRequest(plan.query);
             const initialDone = generations === 0 && options.answer !== false ? await generate(false) : false;
-            const shallowOverview = !focusedLookup && isProductionRetrieval
+            const shallowOverview = !focusedLookup && !wantsBrevity && isProductionRetrieval
                 && round === 0
-                && isExplanatoryOverview
-                && ((validation?.facts?.length || 0) < 6 || String(validation?.content || '').length < 450)
+                && ((validation?.facts?.length || 0) < 5 || String(validation?.content || '').length < 450)
                 && retrievalLeft() > 1200
                 && sources.size > 0;
             if (initialDone && !shallowOverview) break;
@@ -1023,7 +1035,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     budget: ledger,
                     stage: 'labeled_fallback',
                     timeoutMs: Math.min(6000, Math.max(1500, timeLeft() - 200)),
-                    maxOutputTokens: 1200,
+                    maxOutputTokens: 8192,
                     maxAttempts: 1,
                     customGroqKey: options.customGroqKey,
                     customGeminiKey: options.customGeminiKey,
