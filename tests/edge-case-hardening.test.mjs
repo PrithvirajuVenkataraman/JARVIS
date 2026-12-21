@@ -1600,3 +1600,87 @@ test('Edge 62: sparse (<100 words) non-brevity narrow_fact follow-up triggers ex
     const zeroWords = zeroFactRes.content.split(/\s+/).filter(Boolean).length;
     assert.ok(zeroWords >= 100, `Expected 0-fact narrow_fact explanation follow-up to be rescued to >=100 words, got ${zeroWords}:\n${zeroFactRes.content}`);
 });
+
+test('Edge 63: labeled_fallback uses dedicated ledger when extraction exhausts maxModelCalls and quota_exhausted cools down the model', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    const { callResearchModel, researchModelProviders, clearResearchModelHealth } = await import('../api/_lib/research-model.js');
+
+    // Part A: quota_exhausted immediately cools down the exhausted model so the next stage skips it
+    clearResearchModelHealth();
+    const origFetch = globalThis.fetch;
+    let firstModelHit = 0;
+    globalThis.fetch = async url => {
+        const href = String(url);
+        if (href.includes('gemini-3.6-flash')) {
+            firstModelHit++;
+            return new Response('quota', {
+                status: 429,
+                headers: { 'x-jarvis-local-rejection': 'true', 'x-jarvis-error-category': 'quota_exhausted' }
+            });
+        }
+        return Response.json({
+            choices: [{ message: { content: JSON.stringify({ facts: [], gaps: [] }) }, finish_reason: 'stop' }]
+        });
+    };
+    try {
+        const ledger = { calls: 0, maxCalls: 4, attempts: [] };
+        await callResearchModel({
+            system: 'Extract facts JSON.',
+            prompt: 'x'.repeat(12000),
+            json: true,
+            budget: ledger,
+            stage: 'initial_answer',
+            maxAttempts: 2,
+            timeoutMs: 8000,
+            customGeminiKey: 'AIza_quota_test',
+            customGroqKey: 'gsk_backup_test'
+        });
+        assert.equal(firstModelHit, 1);
+        const nextProviders = researchModelProviders({
+            customGeminiKey: 'AIza_quota_test',
+            customGroqKey: 'gsk_backup_test',
+            stage: 'final_answer',
+            promptChars: 12000
+        });
+        assert.notEqual(nextProviders.find(p => p.name === 'gemini')?.model, 'gemini-3.6-flash', 'quota_exhausted model must cool down immediately');
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+
+    // Part B: labeled_fallback still fires via dedicated fallbackLedger when extraction hit maxModelCalls
+    let fallbackCalled = false;
+    let extractionCalls = 0;
+    const origFetchB = globalThis.fetch;
+    globalThis.fetch = async (url, init = {}) => {
+        const body = String(init?.body || '');
+        if (body.includes('Live sources did not establish the requested facts')) {
+            fallbackCalled = true;
+            return Response.json({
+                choices: [{ message: { content: '# 2008 Mumbai Attacks: Coordinated Assault and Aftermath\n\nTen gunmen carried out coordinated assaults across Mumbai in November 2008.' }, finish_reason: 'stop' }]
+            });
+        }
+        extractionCalls++;
+        return new Response('temporary_failure', { status: 500 });
+    };
+    try {
+        const res = await engine.runResearch(
+            'Explain the 2008 Mumbai attacks in detail',
+            { productionMode: true, finalOnly: true, maxModelCalls: 2, timeoutMs: 8000, customGroqKey: 'gsk_fb_test', customGeminiKey: '' },
+            {
+                search: async () => [{
+                    title: 'Mumbai note',
+                    url: 'https://example.org/mumbai',
+                    snippet: 'Brief historical summary note describing the 2008 Mumbai attacks coordinated assault across landmarks in November 2008.',
+                    fullArticleText: 'Brief historical summary note describing the 2008 Mumbai attacks coordinated assault across landmarks in November 2008.',
+                    pageFetched: true
+                }],
+                extract: async () => ({ url: 'https://example.org/mumbai', bodyText: 'Brief historical summary note describing the 2008 Mumbai attacks coordinated assault across landmarks in November 2008.', extractor: 'html' })
+            }
+        );
+        assert.ok(extractionCalls >= 1, `Expected extraction to exhaust ledger, got ${extractionCalls}`);
+        assert.equal(fallbackCalled, true, 'labeled_fallback must run via dedicated fallbackLedger even when main extraction ledger is exhausted (maxModelCalls reached)');
+        assert.ok(res.content.includes('2008 Mumbai Attacks'), `Expected fallback article content, got: ${res.content}`);
+    } finally {
+        globalThis.fetch = origFetchB;
+    }
+});

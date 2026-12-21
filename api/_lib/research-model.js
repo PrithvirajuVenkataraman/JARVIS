@@ -192,6 +192,8 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     else networkAttempts++;
                     if (attempt.outcome === 'authentication_failed') {
                         recordCooldown(providerHealthKey(provider), 900000);
+                    } else if (attempt.outcome === 'quota_exhausted') {
+                        recordCooldown(modelHealthKey(provider), 60000);
                     } else if (attempt.outcome === 'token_quota_exhausted' || attempt.outcome === 'request_too_large') {
                         recordCooldown(modelHealthKey(provider), 20000);
                     } else if (response.status === 429 && response.headers?.get('x-jarvis-local-rejection') !== 'true') {

@@ -1330,6 +1330,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             // (non-fresh, non-fact-check) follow-up or topic, append clearly labeled established LLM context
             // without inventing citations, URLs, or current claims.
             const contentWords = String(content || '').split(/\s+/).filter(Boolean).length;
+            const hasHardFallbackBlocker = Boolean(ledger.attempts.some(a => a.outcome === 'no_available_credentials'))
+                || (Boolean(ledger.attempts.length) && ledger.attempts.every(a => ['rate_limited', 'quota_exhausted', 'no_available_credentials'].includes(a.outcome)));
             const allowHybridSupplement = options.answer !== false
                 && !wantsBrevityFinal
                 && !focusedLookup
@@ -1340,8 +1342,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 && canUseResearchKnowledgeFallback(plan, options)
                 && !scope.signal.aborted
                 && timeLeft() > 2200
-                && (Boolean(dependencies.synthesizeText) || (ledger.calls < ledger.maxCalls && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')));
+                && (Boolean(dependencies.synthesizeText) || !hasHardFallbackBlocker);
             if (allowHybridSupplement) {
+                const hybridLedger = { calls: 0, maxCalls: 2, attempts: [] };
                 const supplementSystem = `Live web search verified the cited facts shown above, but only limited details were available. Using established general knowledge, add rich, thorough analytical background, historical context, timeline, or implications that directly answer the user's question and follow-up. Write in cohesive newspaper-style prose paragraphs (no repeating the headline, no duplicating the already-cited sentences, NO [N] citation brackets, NO URLs, and NO invented current or post-cutoff claims). Express uncertainty where appropriate.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`;
                 const supplementPrompt = JSON.stringify({
                     question: plan.query,
@@ -1354,17 +1357,21 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                         system: supplementSystem,
                         prompt: supplementPrompt,
                         json: false,
-                        budget: ledger,
+                        budget: hybridLedger,
                         stage: 'hybrid_supplement',
                         timeoutMs: Math.min(8500, Math.max(2000, timeLeft() - 200)),
                         maxOutputTokens: 4096,
-                        maxAttempts: 1,
+                        maxAttempts: 2,
                         customGroqKey: options.customGroqKey,
                         customGeminiKey: options.customGeminiKey,
                         selectedModel: options.selectedModel,
                         signal: scope.signal
                     })
                 ).catch(() => null);
+                if (hybridLedger.attempts.length) {
+                    ledger.attempts.push(...hybridLedger.attempts);
+                    ledger.calls += hybridLedger.calls;
+                }
                 if (typeof supplementText === 'string' && usefulKnowledgeReply(supplementText, plan.query)) {
                     const sanitizedSupplement = supplementText.trim().replace(/\s*\[\d+(?:\s*,\s*\d+)*\]/g, '');
                     content = `${content.trim()}\n\n## Additional Background & Analysis (General Knowledge)\n\n${sanitizedSupplement}`;
@@ -1372,8 +1379,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 }
             }
         } else if ((isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && validation.facts.length === 0
-            && canUseResearchKnowledgeFallback(plan, options) && ledger.calls < ledger.maxCalls && timeLeft() > 2000 && !scope.signal.aborted
-            && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
+            && canUseResearchKnowledgeFallback(plan, options) && timeLeft() > 2000 && !scope.signal.aborted
+            && !ledger.attempts.some(a => a.outcome === 'no_available_credentials')
+            && !(ledger.attempts.length > 0 && ledger.attempts.every(a => ['rate_limited', 'quota_exhausted', 'no_available_credentials'].includes(a.outcome)))) {
+            const fallbackLedger = { calls: 0, maxCalls: 2, attempts: [] };
             const work = classifyWorkAttribution(plan.query, context);
             const fallbackFormat = detectExplicitFormatRequest(plan.query);
             const fallbackHistory = selectFollowUpHistoryWindow(context, { maxTurns: 10, maxCharsPerTurn: 600 });
@@ -1394,7 +1403,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 : callResearchModel({
                     system, prompt,
                     json: Boolean(work),
-                    budget: ledger,
+                    budget: fallbackLedger,
                     stage: 'labeled_fallback',
                     timeoutMs: Math.min(10000, Math.max(2000, timeLeft() - 200)),
                     maxOutputTokens: 8192,
@@ -1405,6 +1414,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     signal: scope.signal
                 })
             ).catch(() => null);
+            if (fallbackLedger.attempts.length) {
+                ledger.attempts.push(...fallbackLedger.attempts);
+                ledger.calls += fallbackLedger.calls;
+            }
             const labeledFallbackText = work ? (fallbackDraft && typeof fallbackDraft === 'object' ? renderWorkAttribution(fallbackDraft, work).response : null) : fallbackDraft;
             if (usefulKnowledgeReply(labeledFallbackText, plan.query)) {
                 content = `**General knowledge (live verification unavailable)**\n\n${labeledFallbackText.trim()}`;
