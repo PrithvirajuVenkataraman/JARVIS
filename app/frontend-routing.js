@@ -1436,6 +1436,151 @@ export function isExplicitLatestOrFreshnessRequest(text = '') {
     return EXPLICIT_LATEST_FRESHNESS_RE.test(sanitized);
 }
 
+const PERSONAL_RECALL_RE = /\b(?:do\s+you\s+(?:remember|remmeber|remeber|remembr)\s+(?:me\s+|us\s+|what\s+i\s+|when\s+i\s+|if\s+i\s+|that\s+i\s+)?(?:say(?:ing)?|said|mention(?:ed|ing)?|tell(?:ing)?\s+you|told\s+you|ask(?:ed|ing)?|talk(?:ed|ing)?|shar(?:e|ed|ing)|wrot(?:e|ing))|(?:remember|remmeber|remeber|remembr)\s+(?:when|what)\s+(?:i|we)\s+(?:said|mentioned|told|asked|talked|discussed|wrote)|did\s+(?:i|we)\s+(?:ever\s+)?(?:say|mention|tell\s+you|talk\s+about|discuss|ask\s+about)|what\s+did\s+(?:i|we)\s+(?:just\s+|earlier\s+|previously\s+)?(?:say|mention|tell\s+you|talk\s+about|discuss|ask)|earlier\s+i\s+(?:said|mentioned|told\s+you)|can\s+you\s+recall\s+what\s+(?:i|we)|remind\s+me\s+what\s+(?:i|we)\s+(?:said|mentioned|told\s+you|talked\s+about|discussed))\b/iu;
+
+export function isPersonalRecallQuery(text = '') {
+    const raw = String(text || '').trim();
+    if (!raw) return false;
+    return PERSONAL_RECALL_RE.test(raw);
+}
+
+export function extractRecallTopicQuery(text = '') {
+    const cleaned = String(text || '')
+        .replace(/^(?:hey\s+jarvis[,!\s]*)?(?:please\s+)?(?:can\s+you\s+)?(?:do\s+you\s+(?:remember|remmeber|remeber|remembr)\s+(?:me\s+|us\s+)?(?:say(?:ing)?|mention(?:ing)?|tell(?:ing)?\s+you|ask(?:ing)?|talk(?:ing)?\s+about)|do\s+you\s+(?:remember|remmeber|remeber|remembr)\s+what\s+(?:i|we)\s+(?:said|mentioned|told\s+you|asked|talked\s+about|discussed)|(?:remember|remmeber|remeber|remembr)\s+(?:when|what)\s+(?:i|we)\s+(?:said|mentioned|told\s+you|asked|talked\s+about|discussed)|did\s+(?:i|we)\s+(?:ever\s+)?(?:say|mention|tell\s+you|talk\s+about|discuss|ask\s+about)|what\s+did\s+(?:i|we)\s+(?:just\s+|earlier\s+|previously\s+)?(?:say|mention|tell\s+you|talk\s+about|discuss|ask)|can\s+you\s+recall\s+what\s+(?:i|we)\s+(?:said|mentioned|told\s+you)|remind\s+me\s+what\s+(?:i|we)\s+(?:said|mentioned|told\s+you|talked\s+about|discussed)|earlier\s+i\s+(?:said|mentioned|told\s+you))\s*/iu, '')
+        .replace(/^(?:something\s+(?:like\s+that|about|like)|anything\s+about|about|that|regarding)\s*/iu, '')
+        .replace(/\b(?:before|earlier|previously|last\s+time|like\s+that|that\s+way|the\s+other\s+day)\b[?!.,\s]*$/iu, '')
+        .replace(/[?!.,;:"'“”‘’]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const stopOnly = /^(?:it|that|this|those|these|them|something|anything|stuff|things|again|before|earlier|yes|no)$/i;
+    return stopOnly.test(cleaned) ? '' : cleaned;
+}
+
+function recallTokens(text = '') {
+    const stop = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'from', 'about', 'into', 'like', 'some', 'something', 'what', 'when', 'where', 'have', 'just', 'your', 'mine', 'you', 'said', 'told', 'before', 'earlier']);
+    return [...new Set(String(text || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(t => t.length >= 2 && !stop.has(t)))];
+}
+
+function formatShortDate(value) {
+    if (!value) return '';
+    const ms = new Date(value).getTime();
+    if (!Number.isFinite(ms)) return '';
+    try { return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); }
+    catch { return ''; }
+}
+
+function scoreExcerptMatch(text, tokens) {
+    const lower = String(text || '').toLowerCase();
+    if (!lower) return 0;
+    if (!tokens.length) return 1;
+    let hits = 0;
+    for (const t of tokens) if (lower.includes(t)) hits += 1;
+    return hits;
+}
+
+export function buildRecallBundle({
+    query = '',
+    currentTurns = [],
+    savedMemories = [],
+    pastConversations = [],
+    activeSessionId = '',
+    personalizationActive = true,
+    searchConversationsFn = null
+} = {}) {
+    const rawQuery = String(query || '').trim();
+    const topicQuery = extractRecallTopicQuery(rawQuery);
+    const tokens = recallTokens(topicQuery);
+    const isGeneric = !topicQuery || tokens.length === 0;
+    const sources = [];
+    const steps = ['Recalling what you said...'];
+
+    // Tier 1: Prior user turns in the current chat (always allowed, even when Personalization is off)
+    const userTurns = (Array.isArray(currentTurns) ? currentTurns : [])
+        .filter(t => t && t.role === 'user' && String(t.text || t.content || '').trim() && String(t.text || t.content || '').trim() !== rawQuery);
+    if (userTurns.length > 0) {
+        const scoredCurrent = userTurns
+            .map((t, idx) => ({ t, idx, text: String(t.text || t.content || '').trim(), score: scoreExcerptMatch(t.text || t.content || '', tokens) }))
+            .filter(entry => isGeneric ? true : entry.score > 0)
+            .sort((a, b) => (b.score - a.score) || (b.idx - a.idx))
+            .slice(0, 2);
+        for (const item of scoredCurrent) {
+            sources.push({
+                sourceType: 'current_chat',
+                title: 'This chat',
+                dateLabel: 'Earlier in this chat',
+                excerpt: item.text.slice(0, 320)
+            });
+        }
+    }
+
+    // Tier 2 & 3: Saved memories + other saved chats (only when Personalized Experience is on)
+    if (personalizationActive) {
+        steps.push('Checking saved memories and past chats...');
+        const memList = Array.isArray(savedMemories) ? savedMemories : [];
+        const matchedMems = memList
+            .filter(m => m && m.enabled !== false && String(m.text || '').trim())
+            .map(m => ({ text: String(m.text || '').trim(), score: scoreExcerptMatch(m.text, tokens), updatedAt: m.updatedAt || '' }))
+            .filter(m => isGeneric ? true : m.score > 0)
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 3);
+        for (const m of matchedMems) {
+            sources.push({
+                sourceType: 'saved_memory',
+                title: 'Saved memory',
+                dateLabel: formatShortDate(m.updatedAt) || 'Saved note',
+                excerpt: m.text.slice(0, 240)
+            });
+        }
+
+        const otherChats = (Array.isArray(pastConversations) ? pastConversations : [])
+            .filter(s => s && !s.deleted && String(s.id || '') !== String(activeSessionId || ''));
+        if (otherChats.length > 0 && !isGeneric && typeof searchConversationsFn === 'function') {
+            const hits = searchConversationsFn(otherChats, topicQuery) || [];
+            for (const hit of hits.slice(0, 2)) {
+                const session = hit?.session;
+                if (!session) continue;
+                const bestText = String(hit?.bestMessage?.text || hit?.bestMessage?.content || '').trim();
+                const fallbackText = (Array.isArray(session.messages) ? session.messages : [])
+                    .filter(m => m?.role === 'user' || m?.sender === 'user')
+                    .map(m => String(m?.text || m?.content || '').trim())
+                    .find(t => scoreExcerptMatch(t, tokens) > 0) || '';
+                const excerpt = (bestText || fallbackText).replace(/\s+/g, ' ').trim().slice(0, 320);
+                if (!excerpt) continue;
+                sources.push({
+                    sourceType: 'past_chat',
+                    title: String(session.title || 'Earlier chat').trim(),
+                    dateLabel: formatShortDate(session.updatedAt) || 'Past chat',
+                    excerpt
+                });
+            }
+        }
+    } else {
+        steps.push('Checking this chat only (personal memory is off)');
+    }
+
+    const matched = sources.length > 0;
+    steps.push(matched
+        ? `Found ${sources.length} matching note${sources.length === 1 ? '' : 's'}`
+        : 'No matching past message found');
+
+    const excerptLines = sources.map((src, i) => `${i + 1}. [${src.title}${src.dateLabel ? ` · ${src.dateLabel}` : ''}]: "${src.excerpt}"`).join('\n');
+    const systemBlock = matched
+        ? [
+            '[Personal Recall Results — Verified From User History]',
+            excerptLines,
+            'Recall instruction: Briefly summarize what the user actually said before (1–2 clear sentences, mentioning the chat/date if from an earlier chat), then naturally continue helping from there. Never invent or embellish details beyond the excerpts above.'
+        ].join('\n')
+        : [
+            '[Personal Recall Results — No Match Found]',
+            personalizationActive
+                ? 'Checked the current chat, saved memories, and past chats, and found no matching message.'
+                : 'Checked the current chat (personal memory is turned off), and found no matching message.',
+            'Recall instruction: Honestly tell the user you do not have a record of them saying that, then offer to pick up from what they mean now. Never invent a past message.'
+        ].join('\n');
+
+    return { matched, topicQuery, sources, steps, systemBlock };
+}
+
 export function classifyLookupIntent(text) {
     const query = String(text || '').trim();
     if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(query)) return 'offline';

@@ -620,3 +620,72 @@ test('Edge 32: Offline Photo Reader is removed and Smart Chat Search / mobile im
     assert.equal(desktopLimits.memory, 512n * 1024n * 1024n);
     assert.equal(desktopLimits.width, 40000n);
 });
+
+
+test('Edge 33: personal recall detects phrasings, builds 3-tier grounded bundle, respects privacy toggle, and Settings stay plain-English', async () => {
+    const fs = await import('node:fs');
+    const { isPersonalRecallQuery, extractRecallTopicQuery, buildRecallBundle } = await import('../app/frontend-routing.js');
+    const { hybridSearchConversations } = await import('../app/conversation-search.js');
+
+    for (const q of [
+        'Do you remember me saying something like that?',
+        'Do you remember what I told you about my Chennai trip?',
+        'Did I mention Python before?',
+        'What did we talk about earlier?',
+        'Earlier I mentioned my laptop battery issue',
+        'Can you recall what I said about exams?',
+        'Remind me what I told you about my dog',
+        'Do you remmeber me saying that?'
+    ]) {
+        assert.equal(isPersonalRecallQuery(q), true, `Expected recall intent for: ${q}`);
+    }
+    for (const q of ['Remember the Alamo', 'How do I remember formulas faster?', 'Tips to remember vocabulary']) {
+        assert.equal(isPersonalRecallQuery(q), false, `False positive recall intent for: ${q}`);
+    }
+
+    assert.equal(extractRecallTopicQuery('Do you remember me saying something about my Chennai trip?'), 'my Chennai trip');
+    assert.equal(extractRecallTopicQuery('Do you remember me saying something like that?'), '');
+
+    // Full 3-tier recall with personalization ON
+    const bundle = buildRecallBundle({
+        query: 'Do you remember me saying something about Chennai trip?',
+        currentTurns: [{ role: 'user', text: 'I am planning a Chennai trip next weekend' }],
+        savedMemories: [{ text: 'Prefers window seats for Chennai flights', enabled: true, updatedAt: '2026-12-01T00:00:00Z' }],
+        pastConversations: [{
+            id: 'old_chat_1',
+            title: 'South India travel',
+            updatedAt: '2026-11-20T00:00:00Z',
+            messages: [{ role: 'user', text: 'For the Chennai trip I want good filter coffee spots.' }]
+        }],
+        activeSessionId: 'current_chat',
+        personalizationActive: true,
+        searchConversationsFn: hybridSearchConversations
+    });
+    assert.equal(bundle.matched, true);
+    assert.ok(bundle.steps[0].includes('Recalling what you said'));
+    assert.ok(bundle.sources.some(s => s.sourceType === 'current_chat'));
+    assert.ok(bundle.sources.some(s => s.sourceType === 'saved_memory'));
+    assert.ok(bundle.sources.some(s => s.sourceType === 'past_chat'));
+    assert.match(bundle.systemBlock, /Briefly summarize what the user actually said/);
+
+    // Privacy: personalization OFF checks current chat only and skips saved memories & past chats
+    const privateBundle = buildRecallBundle({
+        query: 'Do you remember me saying something about Chennai trip?',
+        currentTurns: [],
+        savedMemories: [{ text: 'Prefers window seats for Chennai flights', enabled: true }],
+        pastConversations: [{ id: 'old_chat_1', title: 'South India travel', messages: [{ role: 'user', text: 'Chennai trip coffee' }] }],
+        activeSessionId: 'current_chat',
+        personalizationActive: false,
+        searchConversationsFn: hybridSearchConversations
+    });
+    assert.equal(privateBundle.matched, false);
+    assert.equal(privateBundle.sources.length, 0);
+    assert.match(privateBundle.systemBlock, /do not have a record/);
+
+    // Plain-English Settings verification
+    const settingsCtrl = fs.readFileSync('app/settings-controller.js', 'utf8');
+    const settingsRuntime = fs.readFileSync('app/features/settings-runtime.js', 'utf8');
+    assert.ok(!/semantic boost/i.test(settingsCtrl), 'Settings controller must avoid "semantic boost" jargon');
+    assert.ok(settingsRuntime.includes('System Status') && !settingsRuntime.includes('Diagnostics Status'), 'Settings must use "System Status" instead of "Diagnostics Status"');
+    assert.ok(settingsRuntime.includes('Recent Safety Checks') && !settingsRuntime.includes('Recent Activity Log'));
+});

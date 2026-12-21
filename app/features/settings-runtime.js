@@ -111,7 +111,7 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">Personal API Keys</h3>
-                                            <p class="settings-row-desc">Add your own free Groq or Gemini keys for higher daily limits</p>
+                                            <p class="settings-row-desc">Pick your own free Groq or Gemini keys if you want higher daily limits</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -577,7 +577,7 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">Block Passwords &amp; Keys</h3>
-                                            <p class="settings-row-desc">Stops accidental sharing of API keys, tokens, and database passwords</p>
+                                            <p class="settings-row-desc">Stops accidental sharing of passwords, sign-in codes, and private keys</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
@@ -615,7 +615,7 @@ function showHelpModal() {
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
                                         </div>
                                         <div class="settings-row-text">
-                                            <h3 class="settings-row-title">Diagnostics Status</h3>
+                                            <h3 class="settings-row-title">System Status</h3>
                                             <p class="settings-row-desc" id="compliance-telemetry-status">
                                                 <span class="compliance-status-dot neutral"></span> Checking status...
                                             </p>
@@ -626,7 +626,7 @@ function showHelpModal() {
                                 <div class="p-3">
                                     <div class="compliance-diagnostics-header flex items-center justify-between gap-3 mb-2">
                                         <div>
-                                            <div class="text-xs font-semibold text-neutral-200">Recent Activity Log</div>
+                                            <div class="text-xs font-semibold text-neutral-200">Recent Safety Checks</div>
                                             <div class="text-[11px] text-neutral-400">Up to 100 recent safety checks kept on this device</div>
                                         </div>
                                         <div class="flex items-center gap-2">
