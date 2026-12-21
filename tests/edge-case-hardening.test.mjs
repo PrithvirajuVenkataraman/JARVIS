@@ -1670,11 +1670,11 @@ test('Edge 63: labeled_fallback uses dedicated ledger when extraction exhausts m
                 search: async () => [{
                     title: 'Mumbai note',
                     url: 'https://example.org/mumbai',
-                    snippet: 'Brief historical summary note describing the 2008 Mumbai attacks coordinated assault across landmarks in November 2008.',
-                    fullArticleText: 'Brief historical summary note describing the 2008 Mumbai attacks coordinated assault across landmarks in November 2008.',
+                    snippet: '2008 Mumbai attacks coordinated assault summary fragment without ending punctuation for testing extraction ledger exhaustion',
+                    fullArticleText: '2008 Mumbai attacks coordinated assault summary fragment without ending punctuation for testing extraction ledger exhaustion',
                     pageFetched: true
                 }],
-                extract: async () => ({ url: 'https://example.org/mumbai', bodyText: 'Brief historical summary note describing the 2008 Mumbai attacks coordinated assault across landmarks in November 2008.', extractor: 'html' })
+                extract: async () => ({ url: 'https://example.org/mumbai', bodyText: '2008 Mumbai attacks coordinated assault summary fragment without ending punctuation for testing extraction ledger exhaustion', extractor: 'html' })
             }
         );
         assert.ok(extractionCalls >= 1, `Expected extraction to exhaust ledger, got ${extractionCalls}`);
@@ -1683,4 +1683,44 @@ test('Edge 63: labeled_fallback uses dedicated ledger when extraction exhausts m
     } finally {
         globalThis.fetch = origFetchB;
     }
+});
+
+test('Edge 64: extractVerifiedPassagesFallback falls back to complete non-boilerplate snippets when all page reads fail (page_unavailable)', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    const sources = [
+        {
+            id: 1,
+            url: 'https://www.thehindu.com/news/kasab-execution',
+            title: 'Kasab execution report',
+            snippet: 'Ajmal Amir Kasab was executed by hanging on 21 November 2012 at Yerawada Central Jail in Pune after his mercy petition was rejected.',
+            pageFetched: false
+        },
+        {
+            id: 2,
+            url: 'https://www.britannica.com/event/Mumbai-terrorist-attacks-of-2008',
+            title: 'Mumbai terrorist attacks of 2008',
+            snippet: 'The Supreme Court of India confirmed the death penalty for Ajmal Amir Kasab in August 2012 following appeals over the 2008 Mumbai attacks.',
+            pageFetched: false
+        },
+        {
+            id: 3,
+            url: 'https://example.org/truncated',
+            title: 'Kasab report',
+            snippet: 'Kasab was sentenced after a long trial in Mumbai involving multiple witnesses...',
+            pageFetched: false
+        },
+        {
+            id: 4,
+            url: 'https://example.org/title-echo',
+            title: 'Ajmal Amir Kasab mercy petition rejected in India',
+            snippet: 'Ajmal Amir Kasab mercy petition rejected in India',
+            pageFetched: false
+        }
+    ];
+    const reqs = [{ id: 'r1', type: 'explanation', query: 'What happened after the verdict against Ajmal Amir Kasab?' }];
+    const rescued = engine.extractVerifiedPassagesFallback('What happened after the verdict against Ajmal Amir Kasab?', sources, reqs);
+    assert.ok(rescued.length >= 2, `Expected >=2 clean complete snippet passages when page reads failed, got ${rescued.length}`);
+    assert.ok(!rescued.some(f => f.sourceId === 3), 'Must skip truncated ellipsis snippets');
+    assert.ok(!rescued.some(f => f.sourceId === 4), 'Must skip bare title-echo snippets');
+    assert.ok(rescued.every(f => f.snippetFallback === true), 'Rescued snippets must carry honest snippetFallback provenance');
 });

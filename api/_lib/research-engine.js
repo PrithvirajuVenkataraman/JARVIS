@@ -791,68 +791,84 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
     const req = Array.isArray(requirements) && requirements.length ? requirements[0] : { id: 'r1', type: 'explanation', query };
     const queryTerms = researchTerms(query);
     const seenSets = (Array.isArray(existingFacts) ? existingFacts : []).map(f => sentenceTokenSet(f?.value || ''));
-    const perSourceBuckets = [];
+    const buildBuckets = (useSnippets = false) => {
+        const buckets = [];
+        for (const source of Array.isArray(sources) ? sources : []) {
+            const rawText = useSnippets
+                ? String(source?.snippet || source?.description || '').trim()
+                : String(source?.fullArticleText || source?.extract || '').trim();
+            if (!source?.id || !rawText) continue;
+            if (!useSnippets && rawText.length < 250) continue;
+            if (useSnippets) {
+                if (rawText.length < 90 || /(\.\.\.|…)\s*$/.test(rawText)) continue;
+                const normTitle = String(source?.title || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+                const normText = rawText.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+                if (normTitle && normText === normTitle) continue;
+            }
+            const url = String(source?.url || '');
+            const refBonus = /wikipedia\.org\/wiki\//i.test(url) && !WIKI_NAMESPACE_RE.test(url) ? 0.9
+                : BRITANNICA_CANONICAL_RE.test(url) ? 0.8
+                : /\.gov(?:\.|$)|\.edu(?:\.|$)/i.test(url) ? 0.65
+                : 0.35;
 
-    for (const source of Array.isArray(sources) ? sources : []) {
-        const text = String(source?.fullArticleText || source?.extract || '').trim();
-        if (!source?.id || !text || text.length < 250) continue;
-        const url = String(source?.url || '');
-        const refBonus = /wikipedia\.org\/wiki\//i.test(url) && !WIKI_NAMESPACE_RE.test(url) ? 0.9
-            : BRITANNICA_CANONICAL_RE.test(url) ? 0.8
-            : /\.gov(?:\.|$)|\.edu(?:\.|$)/i.test(url) ? 0.65
-            : 0.35;
+            const rawSentences = rawText.split(/(?<=[.!?])\s+(?=[A-Z"'(\[])|\n+/)
+                .map(s => s.replace(/\s+/g, ' ').trim())
+                .filter(s => s.length >= 50 && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
 
-        const rawSentences = text.split(/(?<=[.!?])\s+(?=[A-Z"'(\[])|\n+/)
-            .map(s => s.replace(/\s+/g, ' ').trim())
-            .filter(s => s.length >= 50 && s.length <= 380 && /[.!?]$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
-
-        const scored = [];
-        const localSeen = new Set();
-        rawSentences.forEach((sentence, idx) => {
-            const norm = sentence.toLowerCase();
-            if (localSeen.has(norm)) return;
-            localSeen.add(norm);
-            const sTokens = sentenceTokenSet(sentence);
-            if (sTokens.size < 5) return;
-            const overlap = queryTerms.length ? queryTerms.filter(t => sTokens.has(t)).length / queryTerms.length : 0;
-            const leadBonus = idx < 5 ? 0.45 : (idx < 12 ? 0.2 : 0);
-            const numBonus = /\b(?:1[89]\d{2}|20\d{2})\b/.test(sentence) ? 0.25 : (/\d/.test(sentence) ? 0.12 : 0);
-            const score = overlap * 1.6 + leadBonus + refBonus + numBonus;
-            scored.push({ sentence, score, idx, tokens: sTokens, source });
-        });
-        scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
-        if (scored.length) perSourceBuckets.push(scored.slice(0, 8));
-    }
-
-    perSourceBuckets.sort((a, b) => (b[0]?.score || 0) - (a[0]?.score || 0));
-    const picked = [];
-    const maxPerSource = 5;
-    const sourceCounts = new Map();
-
-    // Round-robin across top sources so multi-source diversity is preserved.
-    for (let pass = 0; pass < maxPerSource && picked.length < maxPassages; pass++) {
-        for (const bucket of perSourceBuckets) {
-            if (picked.length >= maxPassages) break;
-            const candidate = bucket.find(item => {
-                const count = sourceCounts.get(item.source.id) || 0;
-                if (count >= maxPerSource || picked.some(p => p.quote === item.sentence)) return false;
-                return !seenSets.some(set => tokenJaccard(set, item.tokens) >= 0.72);
+            const scored = [];
+            const localSeen = new Set();
+            rawSentences.forEach((sentence, idx) => {
+                const norm = sentence.toLowerCase();
+                if (localSeen.has(norm)) return;
+                localSeen.add(norm);
+                const sTokens = sentenceTokenSet(sentence);
+                if (sTokens.size < 5) return;
+                const overlap = queryTerms.length ? queryTerms.filter(t => sTokens.has(t)).length / queryTerms.length : 0;
+                if (useSnippets && queryTerms.length && overlap < 0.2) return;
+                const leadBonus = idx < 5 ? 0.45 : (idx < 12 ? 0.2 : 0);
+                const numBonus = /\b(?:1[89]\d{2}|20\d{2})\b/.test(sentence) ? 0.25 : (/\d/.test(sentence) ? 0.12 : 0);
+                const score = overlap * 1.6 + leadBonus + refBonus + numBonus;
+                scored.push({ sentence, score, idx, tokens: sTokens, source, snippetFallback: useSnippets });
             });
-            if (!candidate) continue;
-            seenSets.push(candidate.tokens);
-            sourceCounts.set(candidate.source.id, (sourceCounts.get(candidate.source.id) || 0) + 1);
-            picked.push({
-                id: `ext${picked.length + 1}`,
-                requirementId: req.id,
-                value: candidate.sentence,
-                sourceId: candidate.source.id,
-                sourceUrl: candidate.source.url,
-                quote: candidate.sentence,
-                extractiveFallback: true
-            });
+            scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+            if (scored.length) buckets.push(scored.slice(0, 8));
         }
-    }
-    return picked;
+        return buckets.sort((a, b) => (b[0]?.score || 0) - (a[0]?.score || 0));
+    };
+
+    const collect = (buckets, isSnippetPass) => {
+        const picked = [];
+        const maxPerSource = isSnippetPass ? 2 : 5;
+        const sourceCounts = new Map();
+        for (let pass = 0; pass < maxPerSource && picked.length < maxPassages; pass++) {
+            for (const bucket of buckets) {
+                if (picked.length >= maxPassages) break;
+                const candidate = bucket.find(item => {
+                    const count = sourceCounts.get(item.source.id) || 0;
+                    if (count >= maxPerSource || picked.some(p => p.quote === item.sentence)) return false;
+                    return !seenSets.some(set => tokenJaccard(set, item.tokens) >= 0.72);
+                });
+                if (!candidate) continue;
+                seenSets.push(candidate.tokens);
+                sourceCounts.set(candidate.source.id, (sourceCounts.get(candidate.source.id) || 0) + 1);
+                picked.push({
+                    id: `ext${picked.length + 1}`,
+                    requirementId: req.id,
+                    value: candidate.sentence,
+                    sourceId: candidate.source.id,
+                    sourceUrl: candidate.source.url,
+                    quote: candidate.sentence,
+                    extractiveFallback: true,
+                    ...(isSnippetPass ? { snippetFallback: true } : {})
+                });
+            }
+        }
+        return picked;
+    };
+
+    const articlePicked = collect(buildBuckets(false), false);
+    if (articlePicked.length > 0) return articlePicked;
+    return collect(buildBuckets(true), true);
 }
 
 export async function runResearch(query, options = {}, dependencies = {}) {
@@ -1288,7 +1304,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !plan.officeholder
             && !plan.narrowDate
             && isBroadExplanation;
-        if (allowExtractiveRescue && validation.facts.length < 4 && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 250)) {
+        if (allowExtractiveRescue && validation.facts.length < 4 && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 250 || String(s?.snippet || s?.description || '').length >= 90)) {
             const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, 12);
             if (rescued.length > 0) {
                 const mergedFacts = [...validation.facts, ...rescued];
