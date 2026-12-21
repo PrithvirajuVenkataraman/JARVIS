@@ -134,7 +134,7 @@ function resolveMonthToken(token = '') {
     return bestIdx > 0 ? bestIdx : null;
 }
 
-const RELATIVE_LIVE_RE = /\b(?:today|tonight|tomorrow|tmrw|yesterday|right\s+now|currently|presently|as\s+of\s+now|so\s+far|(?:this|next)\s+(?:week|wk|month|mnth|quarter|qrtr|year|yr)|last\s+(?:week|wk|month|mnth|quarter|qrtr|night)|(?:past|last)\s+\d+\s+(?:days?|weeks?|months?|years?)|latest|newest|most\s+recent|recent|recently|upcoming|breaking|live\s+score|live\s+update|ongoing|these\s+days|nowadays|at\s+present)\b/i;
+const RELATIVE_LIVE_RE = /\b(?:today|tonight|tomorrow|tmrw|yesterday|right\s+now|currently|presently|as\s+of\s+(?:now|today)|so\s+far|(?:this|next)\s+(?:week|wk|month|mnth|quarter|qrtr|year|yr)|last\s+(?:week|wk|month|mnth|quarter|qrtr|night)|(?:past|last)\s+\d+\s+(?:days?|weeks?|months?|years?)|latest|newest|most\s+recent|recent|recently|lately|up[-\s]?to[-\s]?date|any\s+(?:new\s+)?updates?|fresh\s+(?:news|updates?|info|details?|reports?)|just\s+(?:happened|released|announced|out|dropped|launched)|happening\s+(?:now|right\s+now)|what(?:'?s|\s+is)\s+new|upcoming|breaking|live\s+score|live\s+update|ongoing|these\s+days|nowadays|at\s+present)\b/i;
 const FUZZY_RELATIVE_TARGETS = Object.freeze(['today', 'tonight', 'tomorrow', 'yesterday', 'currently', 'recently', 'latest', 'upcoming', 'presently']);
 const FUZZY_RELATIVE_SAFE_SKIP = new Set(['later', 'least', 'latter', 'water', 'lates', 'tones', 'today', 'recite', 'center', 'parent', 'resent', 'recent', 'newest', 'latest', 'current', 'currents', 'currency', 'currencies', 'concurrent', 'present', 'presents', 'presence', 'decent', 'accent', 'ascent', 'percent', 'descent', 'consent']);
 

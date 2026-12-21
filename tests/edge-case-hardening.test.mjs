@@ -531,3 +531,59 @@ test('Case 30: assessSourceRelevance blocks different-city same-year collisions 
     });
     assert.equal(acronymHit.relevant, true);
 });
+
+
+test('Edge 31: explicit "Latest" and equivalents automatically trigger web search across all routing layers while respecting webMode=off and idioms', async () => {
+    const { isExplicitLatestOrFreshnessRequest, classifyLookupIntent, resolveConverseWebMode, classifyLiveVsNormal } = await import('../app/frontend-routing.js');
+    const { minimalDeterministicFallbackRoute, validateRoutingDecision } = await import('../api/_lib/llm-router.js');
+
+    const positiveQueries = [
+        'Latest',
+        'latest?',
+        "What's the latest?",
+        'Give me the latest updates',
+        'newest',
+        'up to date',
+        'any updates?',
+        "what's new?",
+        'just announced',
+        'fresh news',
+        'latst',
+        'lastest'
+    ];
+    for (const q of positiveQueries) {
+        assert.equal(isExplicitLatestOrFreshnessRequest(q), true, `isExplicitLatest failed for: ${q}`);
+        assert.equal(classifyLookupIntent(q), 'fresh', `classifyLookupIntent failed for: ${q}`);
+        assert.equal(classifyLiveVsNormal(q, { webMode: 'auto' }).route, 'live_required', `classifyLiveVsNormal failed for: ${q}`);
+        const fb = minimalDeterministicFallbackRoute(q, { webMode: 'auto' });
+        assert.equal(fb.strategy, 'live_web', `fallback strategy failed for: ${q}`);
+        assert.equal(fb.retrievalRequired, true, `fallback retrievalRequired failed for: ${q}`);
+    }
+
+    // LLM router returning clarify or creative must still force live_web on explicit "Latest"
+    const normalizedClarify = validateRoutingDecision(
+        { intent: 'clarify_latest', strategy: 'clarify', retrievalRequired: false, answerScope: 'overview', clarification: 'Latest what?', searchQueries: [] },
+        'Latest',
+        { webMode: 'auto', activeModel: 'openai/gpt-oss-120b' }
+    );
+    assert.equal(normalizedClarify.decision.strategy, 'live_web');
+    assert.equal(normalizedClarify.decision.retrievalRequired, true);
+    assert.ok(normalizedClarify.decision.searchQueries.length > 0);
+
+    const normalizedCreative = validateRoutingDecision(
+        { intent: 'latest_query', strategy: 'direct_chat', retrievalRequired: false, answerScope: 'creative', searchQueries: [] },
+        "What's the latest?",
+        { webMode: 'auto', activeModel: 'openai/gpt-oss-120b' }
+    );
+    assert.ok(['live_web', 'hybrid_live_llm'].includes(normalizedCreative.decision.strategy));
+    assert.equal(normalizedCreative.decision.retrievalRequired, true);
+
+    // Idioms, quoted titles, and explicit webMode='off' / "without the web" MUST stay off web search
+    assert.equal(isExplicitLatestOrFreshnessRequest('Explain latest common ancestor in biology'), false);
+    assert.equal(isExplicitLatestOrFreshnessRequest('Do not search the web. Give me the latest.'), false);
+    assert.equal(isExplicitLatestOrFreshnessRequest('Find the film called "Latest News"'), false);
+    assert.equal(resolveConverseWebMode('Latest', 'auto'), 'off');
+    assert.equal(resolveConverseWebMode('Latest', 'force'), 'force');
+    assert.equal(resolveConverseWebMode('Latest', 'off'), 'off');
+    assert.equal(minimalDeterministicFallbackRoute('Latest', { webMode: 'off' }).retrievalRequired, false);
+});

@@ -5,6 +5,7 @@ import { normalizeGeminiGenerationConfig } from './model-failure.js';
 import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { hasHistoricalOfficeholderScope, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { getModelKnowledgeCutoff, evaluateKnowledgeCutoff, isValidYearMonth } from '../../app/model-capabilities.js';
+import { isExplicitLatestOrFreshnessRequest } from '../../app/frontend-routing.js';
 
 export const REGISTERED_TOOLS = Object.freeze([
     'web_search',
@@ -338,9 +339,10 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const cutoffCheck = (msgCutoffCheck.detectedYearMonth || hasHistoricalOfficeholderScope(message))
         ? msgCutoffCheck
         : evaluateKnowledgeCutoff(standaloneQuery || message, effectiveCutoff, { now: options.now });
-    const isTransformOrCreative = ['creative'].includes(answerScope) && !cutoffCheck.postCutoff
+    const explicitLatest = !isWebOff && isExplicitLatestOrFreshnessRequest(message);
+    const isTransformOrCreative = ['creative'].includes(answerScope) && !cutoffCheck.postCutoff && !explicitLatest
         || /\b(?:write\s+(?:a\s+)?(?:poem|story|joke|essay|email|function|script|code)|translate\s+this|summarize\s+this|rephrase\s+this)\b/i.test(message);
-    const forcePostCutoffWeb = cutoffCheck.postCutoff && !isWebOff && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy) && !isTransformOrCreative && answerScope !== 'creative';
+    const forcePostCutoffWeb = (cutoffCheck.postCutoff || explicitLatest) && !isWebOff && !hasImages && (explicitLatest ? finalStrategy !== 'document_rag' : !['document_rag', 'clarify'].includes(finalStrategy)) && !isTransformOrCreative && (explicitLatest || answerScope !== 'creative');
 
     if (isWebOff) {
         retrievalRequired = false;
@@ -354,7 +356,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
             finalStrategy = 'direct_chat';
         }
     } else if ((isWebForced || historicalAttribution || forcePostCutoffWeb || (freshness === 'current' && !hasHistoricalOfficeholderScope(message)
-        && parseCurrentOfficeholderQuery(standaloneQuery)?.jurisdiction)) && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)) {
+        && parseCurrentOfficeholderQuery(standaloneQuery)?.jurisdiction)) && !hasImages && (explicitLatest ? finalStrategy !== 'document_rag' : !['document_rag', 'clarify'].includes(finalStrategy))) {
         retrievalRequired = true;
         if (finalStrategy === 'direct_chat' || finalStrategy === 'fast_simple' || finalStrategy === 'clarify') {
             finalStrategy = intents.length > 1 || ['analytical', 'creative', 'reasoning', 'how_to'].includes(answerScope)
@@ -447,6 +449,7 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         ? options.modelKnowledgeCutoff.trim()
         : getModelKnowledgeCutoff(options.activeModel || options.selectedModel || '');
     const cutoffCheck = (!isWebOff && raw) ? evaluateKnowledgeCutoff(raw, effectiveCutoff, { now: options.now }) : { postCutoff: false };
+    const explicitLatest = !isWebOff && raw ? isExplicitLatestOrFreshnessRequest(raw) : false;
 
     if (hasImages) {
         strategy = 'vision_qa';
@@ -456,7 +459,7 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         strategy = 'document_rag';
         documentScope = 'pinpoint';
         requiredTools.push('document_qa');
-    } else if ((isWebForced || cutoffCheck.postCutoff) && !isWebOff) {
+    } else if ((isWebForced || cutoffCheck.postCutoff || explicitLatest) && !isWebOff) {
         strategy = 'live_web';
         retrievalRequired = true;
         postCutoffTriggered = Boolean(cutoffCheck.postCutoff);
@@ -477,7 +480,7 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         modelKnowledgeCutoff: effectiveCutoff,
         postCutoffTriggered,
         needsWebReason,
-        freshness: (isWebForced || postCutoffTriggered) ? 'recent' : 'none',
+        freshness: (isWebForced || postCutoffTriggered || explicitLatest) ? 'recent' : 'none',
         temporalWindow: 'none',
         verticalHint: 'general',
         slots: { location: '', assetOrTicker: '', league: '', make: '', model: '' },

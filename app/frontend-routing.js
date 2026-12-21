@@ -1075,9 +1075,11 @@ export function classifyLiveVsNormal(text, context = {}) {
     const isCurrentLeadership = isLeadershipCandidate && !isExplicitHistoricalLeadership;
 
     // Un-neutralized Freshness Cues
+    const isExplicitLatest = isExplicitLatestOrFreshnessRequest(raw);
     const hasUnneutralizedFreshness = (
-        (!isPhysicalCurrent && /\b(?:current|currently|presently)\b/i.test(raw))
-        || (!isCommonAncestor && /\b(?:latest|newest|recent|recently)\b/i.test(raw))
+        isExplicitLatest
+        || (!isPhysicalCurrent && /\b(?:current|currently|presently)\b/i.test(raw))
+        || (!isCommonAncestor && /\b(?:latest|newest|recent|recently|lately|up[-\s]?to[-\s]?date)\b/i.test(raw))
         || /\b(?:today|tonight|now|right\s+now|as\s+of\s+(?:today|now)|this\s+week|this\s+month|this\s+year)\b/i.test(raw)
         || (!isProgrammingNew && /\b(?:what'?s\s+new|new\s+features?)\b/i.test(raw))
     );
@@ -1097,6 +1099,10 @@ export function classifyLiveVsNormal(text, context = {}) {
     if (hasPostCutoffSignal) {
         score = Math.max(score, 0.72);
         matchedReasons.push(`post_cutoff:${cutoffEval.reason}`);
+    }
+    if (isExplicitLatest && !isCommonAncestor) {
+        score = Math.max(score, 0.72);
+        matchedReasons.push('explicit_latest_request');
     }
     if (hasUnneutralizedFreshness) { score += 0.25; matchedReasons.push('freshness_cue'); }
 
@@ -1414,6 +1420,22 @@ export function isRegionalToolLookup(text) {
     return statistic.test(query) && /\b(?:current|latest|today|now|rates?|figures?|statistics|data|value|growth|[12]\d{3}|official|lookup|compare|show|find)\b|தற்போதைய|சமீபத்திய/iu.test(query);
 }
 
+const EXPLICIT_LATEST_FRESHNESS_RE = /\b(?:latest|latst|laetst|lastest|latset|newest|most\s+recent|up[-\s]?to[-\s]?date|breaking\s+news|recent\s+(?:news|updates?|developments?|events?)|latest\s+(?:news|updates?|developments?|release|version|info)|any\s+(?:new\s+)?updates?|fresh\s+(?:news|updates?|info|reports?)|lately|just\s+(?:happened|released|announced|out|dropped|launched)|what(?:'?s|\s+is)\s+(?:new|the\s+latest|happening\s+(?:now|right\s+now)))\b/iu;
+
+export function isExplicitLatestOrFreshnessRequest(text = '') {
+    const raw = String(text || '').trim();
+    if (!raw) return false;
+    if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(raw)) return false;
+    // Strip quoted titles/phrases so e.g. `Find the film called "Latest News"` stays neutral
+    const unquoted = raw.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
+    // Neutralize scientific/programming idioms
+    const sanitized = unquoted
+        .replace(/\b(?:most\s+recent|latest|last)\s+common\s+ancestor\b/gi, '')
+        .replace(/\b(?:alternating|direct|electric|electrical|ocean|water|eddy|convection|thermal|ac|dc)\s+currents?\b/gi, '')
+        .replace(/\b(?:new|last)\s+(?:keyword|operator|instance|object|array|class|index|element|node|line|row|page|step|word)\b/gi, '');
+    return EXPLICIT_LATEST_FRESHNESS_RE.test(sanitized);
+}
+
 export function classifyLookupIntent(text) {
     const query = String(text || '').trim();
     if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(query)) return 'offline';
@@ -1440,8 +1462,9 @@ export function classifyLookupIntent(text) {
     const topic = instruction.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
     if (parseCurrentOfficeholderQuery(topic)) return 'fresh';
     if (isOfficeholderIntentCandidate(topic) && hasHistoricalOfficeholderScope(topic)) return 'factual';
+    if (isExplicitLatestOrFreshnessRequest(topic)) return 'fresh';
     if (isRegionalToolLookup(topic) && (infoRequest || /^(?:current|latest|official|cpi|iip|gsdp|gdp|inflation|population)\b/iu.test(topic))) return 'fresh';
-    const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|news|scores?|flights?|open now|ceo|president|prime minister|chief minister|version|release|update|funding|funding rounds?|funds raised|valuation|investors?|ipo|controvers(?:y|ies)|scandals?|personal life|personal works)\b/iu;
+    const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|news|scores?|flights?|open now|ceo|president|prime minister|chief minister|version|release|updates?|funding|funding rounds?|funds raised|valuation|investors?|ipo|controvers(?:y|ies)|scandals?|personal life|personal works)\b/iu;
     const timeQualifier = /\b(?:now|current|currently|today(?:['’]s)?|tomorrow|latest|this (?:week|morning|evening)|live|in office)\b/iu;
     const localRequest = /^(?:(?:best|nearest)\s+)?(?:restaurants?|hotels?|museums?|places|attractions?|pharmacies|hospitals?)\b.{0,70}\b(?:near|nearby|open now)|^directions to\b/iu;
     const currentShorthand = /^(?:(?:today(?:['’]s)?|breaking|live|latest|current)\s+)?(?:weather|forecast|sunrise|sunset|news|headlines?|exchange rates?|flight status|stock prices?|share prices?|(?:prime|chief) minister)\b/iu;
