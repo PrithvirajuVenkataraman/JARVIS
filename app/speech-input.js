@@ -2,6 +2,7 @@ import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js
 import { createDictationController, createDictationDraft } from './dictation-session.js';
 import { createDictationWaveform } from './dictation-waveform.js';
 import { createConverseController } from './converse-controller.js';
+import { createConverseTtsPlayer } from './converse-tts-player.js';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -753,6 +754,7 @@ export function createSpeechInputController(options = {}) {
         start(settings = {}) {
             if (settings.converse || converseActive) {
                 if (isMicBlockedSync()) return Promise.resolve(false);
+                void globalThis.JarvisConverseTts?.unlock?.();
                 dictation.stop({ cancelled: true });
                 const activeConverse = getConverseController();
                 converseActive = true;
@@ -796,6 +798,7 @@ export function createSpeechInputController(options = {}) {
         resumeFromGesture: () => converseActive ? (converse?.resumeFromGesture?.() ?? Promise.resolve(false)) : Promise.resolve(false),
         getConverseAudioSession: () => converse?.getAudioSession?.() || null,
         setConverseVadConfig: partial => converse?.setVadConfig?.(partial) || null,
+        setTtsReference: info => converseActive ? (converse?.setTtsReference?.(info) ?? false) : false,
         _callbacks: { onInterim: options.onInterim || (() => {}), onFinal: options.onFinal || (() => {}), onState: options.onState || (() => {}), onError: options.onError || (() => {}) }
     };
     return controller;
@@ -902,13 +905,29 @@ export function installSpeechInputUI(options = {}) {
 
     let orbLevelSmoothed = 0;
     let orbNoiseFloor = 0.003;
+    let orbOutputDriving = false;
     function resetConverseOrbLevel() {
         orbLevelSmoothed = 0;
+        orbOutputDriving = false;
         const orb = typeof document !== 'undefined' ? document.getElementById('converse-live-orb') : null;
         if (orb?.style?.setProperty) orb.style.setProperty('--orb-level', '0');
         if (orb?.dataset) orb.dataset.speaking = 'false';
     }
+    function updateConverseOrbOutputLevel(info = {}) {
+        const orb = typeof document !== 'undefined' ? document.getElementById('converse-live-orb') : null;
+        if (!orb) return;
+        if (!info?.speaking) {
+            orbOutputDriving = false;
+            if (!controller?.getState?.()?.converseEnabled) resetConverseOrbLevel();
+            return;
+        }
+        orbOutputDriving = true;
+        const level = Math.max(0, Math.min(1, Number(info.level) || 0));
+        orb.style?.setProperty?.('--orb-level', level.toFixed(3));
+        if (orb.dataset) orb.dataset.speaking = level > 0.08 ? 'true' : 'false';
+    }
     function updateConverseOrbLevel(info = {}) {
+        if (orbOutputDriving) return;
         const orb = typeof document !== 'undefined' ? document.getElementById('converse-live-orb') : null;
         if (!orb) return;
         const state = controller?.getState?.();
@@ -1087,6 +1106,13 @@ export function installSpeechInputUI(options = {}) {
             options.onError?.(message);
         }
     });
+
+    if (!globalThis.JarvisConverseTts) {
+        globalThis.JarvisConverseTts = createConverseTtsPlayer({
+            onOutputLevel: updateConverseOrbOutputLevel,
+            onTtsReference: info => controller.setTtsReference?.(info)
+        });
+    }
 
     let lastHandledEvent = null;
     globalThis.toggleVoiceToText = async (event) => {

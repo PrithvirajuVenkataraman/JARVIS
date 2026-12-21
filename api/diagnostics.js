@@ -59,6 +59,12 @@ export function buildDiagnosticsStatus() {
         vision: {
             configured: hasEnv('GEMINI_API_KEY') || hasEnv('GOOGLE_API_KEY') || hasEnv('GROQ_API_KEY') || hasEnv('GROQ_KEY')
         },
+        tts: {
+            enabled: !['0', 'false', 'no', 'off'].includes(String(process.env.JARVIS_NEURAL_TTS || '').trim().toLowerCase()),
+            configured: groqConfigured || geminiConfigured,
+            groqConfigured,
+            geminiConfigured
+        },
         retrieval: {
             researchPipeline: 'evidence-driven-v2',
             answerPolicy: 'passage-supported-v3',

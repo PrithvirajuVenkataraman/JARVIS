@@ -1,0 +1,474 @@
+/**
+ * Web Audio Streaming Neural TTS Player for JARVIS Converse Mode.
+ * - Gapless prefetch queue for /api/tts WAV audio
+ * - Real-time AI-voice output waveform RMS via AnalyserNode
+ * - Instant AEC reference telemetry ({ active, rms }) to converse-vad-worklet.js
+ * - Smooth gain ducking/restore for tentative barge-in (zero click/pop)
+ * - Automatic circuit breaker & seamless fallback to browser SpeechSynthesis
+ */
+
+const DUCK_GAIN = 0.12;
+const DUCK_RAMP_S = 0.035;
+const RESTORE_RAMP_S = 0.09;
+const STOP_FADE_S = 0.018;
+const REF_INTERVAL_MS = 40;
+const AUTH_COOLDOWN_MS = 5 * 60 * 1000;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 12000;
+
+function parseRetryAfterMs(headerValue, fallbackMs = DEFAULT_RATE_LIMIT_COOLDOWN_MS) {
+    const raw = String(headerValue ?? '').trim();
+    if (!raw) return fallbackMs;
+    const seconds = Number(raw);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+        return Math.min(60000, Math.max(5000, Math.round(seconds * 1000)));
+    }
+    const dateMs = Date.parse(raw);
+    if (Number.isFinite(dateMs)) {
+        return Math.min(60000, Math.max(5000, dateMs - Date.now()));
+    }
+    return fallbackMs;
+}
+
+function readNeuralTtsPreference() {
+    try {
+        const raw = globalThis.localStorage?.getItem('jarvis_voice_prefs_v1');
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && parsed.neuralTts === false) return false;
+    } catch { /* default enabled */ }
+    return true;
+}
+
+export function createConverseTtsPlayer(options = {}) {
+    const fetchImpl = options.fetch || (typeof fetch === 'function' ? (...args) => fetch(...args) : null);
+    const getAudioContextCtor = () => options.AudioContext || globalThis.AudioContext || globalThis.webkitAudioContext || null;
+    const onOutputLevel = options.onOutputLevel || (() => {});
+    const onTtsReference = options.onTtsReference || (() => {});
+    const onStateChange = options.onStateChange || (() => {});
+    const endpoint = options.endpoint || '/api/tts';
+    const maxPrefetch = Math.max(1, Math.min(3, Number(options.prefetchCount ?? 2)));
+    const fetchTimeoutMs = Math.max(2000, Number(options.fetchTimeoutMs ?? 12000));
+
+    let audioContext = null;
+    let gainNode = null;
+    let analyserNode = null;
+    let timeDomainSamples = null;
+    let activeSource = null;
+    let rafId = null;
+    let refTimer = null;
+    let isPlayingFlag = false;
+    let isDuckedFlag = false;
+    let lastOutputRms = 0;
+    let smoothedLevel = 0;
+    let peakGain = 0.08;
+    let lastEndedAt = 0;
+    let cooldownUntil = 0;
+    let consecutiveErrors = 0;
+    let runSeq = 0;
+    let draining = false;
+    let lastProvider = '';
+    const queue = [];
+    const prefetchCache = new Map();
+    const MAX_PREFETCH_CACHE = 2;
+    const PREFETCH_TTL_MS = 30000;
+
+    function prefetchKey(text, language = 'en-US') {
+        return `${String(language || 'en-US').trim().toLowerCase()}:${String(text || '').trim()}`;
+    }
+
+    function takePrefetched(text, language) {
+        const key = prefetchKey(text, language);
+        const entry = prefetchCache.get(key);
+        if (!entry) return null;
+        prefetchCache.delete(key);
+        if (Date.now() - entry.at > PREFETCH_TTL_MS) {
+            try { entry.abortController?.abort('expired'); } catch { /* ignored */ }
+            return null;
+        }
+        return entry;
+    }
+
+    function ensureAudioGraph() {
+        const Ctor = getAudioContextCtor();
+        if (!Ctor) return null;
+        if (!audioContext || audioContext.state === 'closed') {
+            audioContext = new Ctor();
+            gainNode = audioContext.createGain();
+            gainNode.gain.value = 1;
+            analyserNode = typeof audioContext.createAnalyser === 'function' ? audioContext.createAnalyser() : null;
+            if (analyserNode) {
+                analyserNode.fftSize = 512;
+                timeDomainSamples = new Float32Array(analyserNode.fftSize);
+                gainNode.connect(analyserNode);
+                analyserNode.connect(audioContext.destination);
+            } else {
+                gainNode.connect(audioContext.destination);
+            }
+        }
+        return audioContext;
+    }
+
+    async function unlock() {
+        const ctx = ensureAudioGraph();
+        if (!ctx) return false;
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+            try { await ctx.resume(); } catch { return false; }
+        }
+        return ctx.state === 'running';
+    }
+
+    function computeCurrentRms() {
+        if (!analyserNode || !timeDomainSamples || !isPlayingFlag) return 0;
+        try {
+            if (typeof analyserNode.getFloatTimeDomainData === 'function') {
+                analyserNode.getFloatTimeDomainData(timeDomainSamples);
+            } else if (typeof analyserNode.getByteTimeDomainData === 'function') {
+                const byteBuf = new Uint8Array(analyserNode.fftSize);
+                analyserNode.getByteTimeDomainData(byteBuf);
+                for (let i = 0; i < byteBuf.length; i++) timeDomainSamples[i] = (byteBuf[i] - 128) / 128;
+            } else {
+                return 0;
+            }
+            let sumSq = 0;
+            for (let i = 0; i < timeDomainSamples.length; i++) {
+                const s = timeDomainSamples[i];
+                sumSq += s * s;
+            }
+            return Math.sqrt(sumSq / timeDomainSamples.length);
+        } catch {
+            return 0;
+        }
+    }
+
+    function startMeters() {
+        stopMeters(false);
+        const tickRef = () => {
+            if (!isPlayingFlag) return;
+            const rms = computeCurrentRms();
+            lastOutputRms = rms;
+            onTtsReference({ active: true, rms, ducked: isDuckedFlag });
+        };
+        tickRef();
+        if (typeof setInterval === 'function') {
+            refTimer = setInterval(tickRef, REF_INTERVAL_MS);
+        }
+        const raf = globalThis.requestAnimationFrame;
+        if (typeof raf === 'function') {
+            const draw = () => {
+                if (!isPlayingFlag) return;
+                const rms = computeCurrentRms();
+                lastOutputRms = rms;
+                if (rms > peakGain) peakGain += (Math.min(0.35, rms) - peakGain) * 0.25;
+                else peakGain += (0.08 - peakGain) * 0.015;
+                peakGain = Math.max(0.08, Math.min(0.35, peakGain));
+                const target = Math.min(1, Math.sqrt(Math.max(0, rms - 0.002) / peakGain));
+                smoothedLevel += (target - smoothedLevel) * (target > smoothedLevel ? 0.5 : 0.2);
+                if (smoothedLevel < 0.015) smoothedLevel = 0;
+                onOutputLevel({ level: smoothedLevel, rms, speaking: true, ducked: isDuckedFlag });
+                rafId = raf(draw);
+            };
+            rafId = raf(draw);
+        }
+    }
+
+    function stopMeters(resetRef = true) {
+        if (rafId !== null) {
+            globalThis.cancelAnimationFrame?.(rafId);
+            rafId = null;
+        }
+        if (refTimer !== null) {
+            clearInterval(refTimer);
+            refTimer = null;
+        }
+        lastOutputRms = 0;
+        smoothedLevel = 0;
+        if (resetRef) {
+            onTtsReference({ active: false, rms: 0, ducked: false });
+            onOutputLevel({ level: 0, rms: 0, speaking: false, ducked: false });
+        }
+    }
+
+    function isAvailable() {
+        if (options.enabled === false) return false;
+        if (options.respectPreference !== false && !readNeuralTtsPreference()) return false;
+        if (!fetchImpl || !getAudioContextCtor()) return false;
+        return Date.now() >= cooldownUntil;
+    }
+
+    function startPrefetch(item) {
+        if (item.fetchPromise || item.cancelled) return;
+        const cached = takePrefetched(item.text, item.language);
+        if (cached) {
+            item.abortController = cached.abortController;
+            item.fetchPromise = cached.fetchPromise;
+            return;
+        }
+        const controller = new AbortController();
+        item.abortController = controller;
+        const timer = setTimeout(() => controller.abort('timeout'), fetchTimeoutMs);
+        item.fetchPromise = (async () => {
+            try {
+                const res = await fetchImpl(endpoint, {
+                    method: 'POST',
+                    signal: controller.signal,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        text: item.text,
+                        language: item.language || 'en-US',
+                        ...(item.voice ? { voice: item.voice } : {})
+                    })
+                });
+                if (!res.ok) {
+                    const data = await res.json().catch(() => ({}));
+                    const code = data?.error?.code || 'tts_unavailable';
+                    if (res.status === 429) {
+                        cooldownUntil = Date.now() + parseRetryAfterMs(res.headers?.get?.('retry-after'));
+                    } else if ([401, 403].includes(res.status) || code === 'api_key_missing' || code === 'tts_disabled') {
+                        cooldownUntil = Date.now() + AUTH_COOLDOWN_MS;
+                    } else {
+                        consecutiveErrors += 1;
+                        if (consecutiveErrors >= 2) cooldownUntil = Date.now() + 30000;
+                    }
+                    return { ok: false, status: res.status, code, fallbackToBrowser: data?.fallbackToBrowser !== false };
+                }
+                const arrayBuffer = await res.arrayBuffer();
+                if (!arrayBuffer || arrayBuffer.byteLength <= 44) {
+                    return { ok: false, status: 502, code: 'empty_audio', fallbackToBrowser: true };
+                }
+                consecutiveErrors = 0;
+                const provider = String(res.headers?.get?.('x-jarvis-tts-provider') || 'neural');
+                lastProvider = provider;
+                return { ok: true, arrayBuffer, provider };
+            } catch (err) {
+                if (item.cancelled || controller.signal.aborted && controller.signal.reason !== 'timeout') {
+                    return { aborted: true };
+                }
+                consecutiveErrors += 1;
+                if (consecutiveErrors >= 2) cooldownUntil = Date.now() + 30000;
+                return { ok: false, status: controller.signal.reason === 'timeout' ? 504 : 0, code: err?.name || 'network_error', fallbackToBrowser: true };
+            } finally {
+                clearTimeout(timer);
+            }
+        })();
+    }
+
+    function schedulePrefetches() {
+        for (let i = 0; i < Math.min(maxPrefetch, queue.length); i++) {
+            startPrefetch(queue[i]);
+        }
+    }
+
+    function setGainSmooth(targetValue, rampSeconds) {
+        if (!gainNode || !audioContext) return;
+        const now = Number(audioContext.currentTime) || 0;
+        const param = gainNode.gain;
+        try {
+            if (typeof param.cancelScheduledValues === 'function') param.cancelScheduledValues(now);
+            if (typeof param.setValueAtTime === 'function') param.setValueAtTime(param.value, now);
+            if (typeof param.linearRampToValueAtTime === 'function') {
+                param.linearRampToValueAtTime(targetValue, now + rampSeconds);
+            } else {
+                param.value = targetValue;
+            }
+        } catch {
+            param.value = targetValue;
+        }
+    }
+
+    function softDuck() {
+        if (!isPlayingFlag || isDuckedFlag) return false;
+        isDuckedFlag = true;
+        setGainSmooth(DUCK_GAIN, DUCK_RAMP_S);
+        onTtsReference({ active: true, rms: lastOutputRms * DUCK_GAIN, ducked: true });
+        return true;
+    }
+
+    function restoreDuck() {
+        if (!isDuckedFlag) return false;
+        isDuckedFlag = false;
+        setGainSmooth(1, RESTORE_RAMP_S);
+        onTtsReference({ active: isPlayingFlag, rms: lastOutputRms, ducked: false });
+        return true;
+    }
+
+    function stopActiveSource(fade = true) {
+        const src = activeSource;
+        activeSource = null;
+        if (!src) return;
+        src.onended = null;
+        if (fade) setGainSmooth(0, STOP_FADE_S);
+        try { src.stop(fade && audioContext ? (audioContext.currentTime || 0) + STOP_FADE_S + 0.004 : 0); } catch { /* already stopped */ }
+        try { src.disconnect(); } catch { /* ignored */ }
+    }
+
+    function prefetch(text, language = 'en-US', voice = '') {
+        const cleaned = String(text || '').trim();
+        if (!cleaned || !isAvailable()) return false;
+        const key = prefetchKey(cleaned, language);
+        if (prefetchCache.has(key)) return true;
+        while (prefetchCache.size >= MAX_PREFETCH_CACHE) {
+            const oldestKey = prefetchCache.keys().next().value;
+            const oldest = prefetchCache.get(oldestKey);
+            prefetchCache.delete(oldestKey);
+            try { oldest?.abortController?.abort('evicted'); } catch { /* ignored */ }
+        }
+        const tempItem = { text: cleaned, language, voice, cancelled: false, fetchPromise: null, abortController: null };
+        startPrefetch(tempItem);
+        prefetchCache.set(key, { at: Date.now(), abortController: tempItem.abortController, fetchPromise: tempItem.fetchPromise });
+        return true;
+    }
+
+    function stop(reason = 'stopped') {
+        runSeq += 1;
+        draining = false;
+        isPlayingFlag = false;
+        isDuckedFlag = false;
+        while (queue.length) {
+            const item = queue.shift();
+            item.cancelled = true;
+            try { item.abortController?.abort(reason); } catch { /* ignored */ }
+        }
+        if (reason !== 'replace') {
+            for (const entry of prefetchCache.values()) {
+                try { entry.abortController?.abort(reason); } catch { /* ignored */ }
+            }
+            prefetchCache.clear();
+        }
+        stopActiveSource(true);
+        stopMeters(true);
+        onStateChange({ playing: false, ducked: false, reason });
+    }
+
+    async function playDecodedItem(item, currentRun) {
+        const ctx = ensureAudioGraph();
+        if (!ctx) return { ok: false, code: 'audio_context_unavailable', fallbackToBrowser: true };
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+            try { await ctx.resume(); } catch { /* continue to check */ }
+        }
+        if (ctx.state !== 'running') {
+            return { ok: false, code: 'audio_context_suspended', fallbackToBrowser: true };
+        }
+        startPrefetch(item);
+        const fetched = await item.fetchPromise;
+        if (item.cancelled || currentRun !== runSeq) return { aborted: true };
+        if (!fetched?.ok) return fetched || { ok: false, fallbackToBrowser: true };
+
+        let decoded;
+        try {
+            // Slice to copy buffer because decodeAudioData may detach the ArrayBuffer
+            decoded = await ctx.decodeAudioData(fetched.arrayBuffer.slice(0));
+        } catch {
+            return { ok: false, code: 'decode_failed', fallbackToBrowser: true };
+        }
+        if (item.cancelled || currentRun !== runSeq) return { aborted: true };
+
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        if (gainNode) {
+            setGainSmooth(isDuckedFlag ? DUCK_GAIN : 1, 0.008);
+            src.connect(gainNode);
+        } else {
+            src.connect(ctx.destination);
+        }
+        activeSource = src;
+        isPlayingFlag = true;
+        startMeters();
+        onStateChange({ playing: true, ducked: isDuckedFlag, provider: fetched.provider });
+        item.onStart?.({ provider: fetched.provider, duration: decoded?.duration || 0 });
+
+        await new Promise(resolve => {
+            src.onended = () => resolve();
+            try {
+                src.start(0);
+            } catch {
+                resolve();
+            }
+        });
+        if (activeSource === src) {
+            activeSource = null;
+            try { src.disconnect(); } catch { /* ignored */ }
+        }
+        if (item.cancelled || currentRun !== runSeq) return { aborted: true };
+        lastEndedAt = Date.now();
+        return { ok: true, provider: fetched.provider };
+    }
+
+    async function drainQueue(currentRun) {
+        if (draining) return;
+        draining = true;
+        try {
+            while (queue.length && currentRun === runSeq) {
+                schedulePrefetches();
+                const item = queue.shift();
+                if (item.cancelled) continue;
+                const result = await playDecodedItem(item, currentRun);
+                if (result?.aborted || currentRun !== runSeq) return;
+                if (result?.ok) {
+                    item.onEnd?.({ provider: result.provider });
+                } else {
+                    isPlayingFlag = false;
+                    isDuckedFlag = false;
+                    stopMeters(true);
+                    item.onError?.(result);
+                    return;
+                }
+            }
+            if (currentRun === runSeq) {
+                isPlayingFlag = false;
+                isDuckedFlag = false;
+                stopMeters(true);
+                onStateChange({ playing: false, ducked: false, reason: 'queue_empty' });
+            }
+        } finally {
+            if (currentRun === runSeq) draining = false;
+        }
+    }
+
+    function enqueue(text, opts = {}) {
+        const cleaned = String(text || '').trim();
+        if (!cleaned || !isAvailable()) return false;
+        const item = {
+            text: cleaned,
+            language: opts.language || 'en-US',
+            voice: opts.voice || '',
+            onStart: opts.onStart,
+            onEnd: opts.onEnd,
+            onError: opts.onError,
+            cancelled: false,
+            fetchPromise: null,
+            abortController: null
+        };
+        queue.push(item);
+        schedulePrefetches();
+        if (!draining) void drainQueue(runSeq);
+        return true;
+    }
+
+    function speak(text, opts = {}) {
+        if (!isAvailable()) return false;
+        stop('replace');
+        return enqueue(text, opts);
+    }
+
+    return {
+        unlock,
+        isAvailable,
+        enqueue,
+        prefetch,
+        speak,
+        softDuck,
+        restoreDuck,
+        stop,
+        isPlaying: () => isPlayingFlag,
+        isDucked: () => isDuckedFlag,
+        getOutputEnergy: () => ({ rms: lastOutputRms, level: smoothedLevel, playing: isPlayingFlag, lastEndedAt }),
+        getState: () => ({
+            playing: isPlayingFlag,
+            ducked: isDuckedFlag,
+            queued: queue.length,
+            provider: lastProvider,
+            cooldownUntil,
+            available: isAvailable()
+        }),
+        resetCircuitBreaker: () => { cooldownUntil = 0; consecutiveErrors = 0; }
+    };
+}

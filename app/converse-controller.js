@@ -863,6 +863,10 @@ export function createConverseController(options = {}) {
         return audioSession.updateVadConfig?.(partial) || null;
     }
 
+    function setTtsReference(info = {}) {
+        return audioSession.setTtsReference?.(info) || false;
+    }
+
     return {
         getState,
         isSupported,
@@ -876,6 +880,7 @@ export function createConverseController(options = {}) {
         cancel: () => stop({ disableConverse: true, cancelled: true, reason: 'cancelled' }),
         setLanguage,
         setVadConfig,
+        setTtsReference,
         prepareSubmit: () => Promise.resolve(true),
         getAudioSession: () => audioSession
     };

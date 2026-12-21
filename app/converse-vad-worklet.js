@@ -69,6 +69,8 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
 
         // Software gating & lifecycle
         this.gateOpen = opts.gateOpen === true;
+        this.ttsRefActive = false;
+        this.ttsRefRms = 0;
         this.echoSuppressRemaining = 0;
         this.disposed = false;
         this.telemetryFrameCounter = 0;
@@ -127,6 +129,11 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 } else {
                     this.resetUtteranceState(true);
                 }
+            } else if (msg.type === 'tts-reference') {
+                this.ttsRefActive = msg.active === true;
+                this.ttsRefRms = this.ttsRefActive && Number.isFinite(msg.rms)
+                    ? Math.max(0, Math.min(1, Number(msg.rms)))
+                    : 0;
             } else if (msg.type === 'reset-noise') {
                 this.noiseFloorRms = 0.003;
                 this.noiseWarmupFrames = 0;
@@ -297,9 +304,19 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             return;
         }
 
-        const thresholdScale = this.interruptible ? 2.1 : (this.bargeIn ? 1.65 : 1);
-        const onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025) * thresholdScale;
-        const continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015) * thresholdScale;
+        let onsetThreshold;
+        let continueThreshold;
+        if (this.interruptible && this.ttsRefActive) {
+            const baseOnset = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025);
+            const baseContinue = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015);
+            const refOffset = Math.min(0.14, this.ttsRefRms * 0.45);
+            onsetThreshold = Math.max(baseOnset * 1.25, baseOnset + refOffset);
+            continueThreshold = Math.max(baseContinue * 1.25, baseContinue + refOffset * 0.75);
+        } else {
+            const thresholdScale = this.interruptible ? 2.1 : (this.bargeIn ? 1.65 : 1);
+            onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025) * thresholdScale;
+            continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015) * thresholdScale;
+        }
         const requiredOnsetFrames = (this.interruptible || this.bargeIn) ? this.interruptSpeechFrames : this.minOnsetFrames;
         // Reject ultra-high static clicks/hiss bursts or flat DC (<3 or >150 ZC per 20ms @ 16kHz -> <75Hz or >3750Hz pure hiss)
         const plausibleSpeechZcr = zeroCrossings >= 2 && zeroCrossings <= 155;

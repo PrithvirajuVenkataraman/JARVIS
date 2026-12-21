@@ -9,6 +9,7 @@ import ingestAttachmentHandler from '../ingest-attachment.js';
 import rankTextsHandler from './rank-texts.js';
 import verifyHandler from './verify.js';
 import sttHandler from '../stt.js';
+import ttsHandler from '../tts.js';
 import feedbackHandler from './feedback-handler.js';
 import faviconHandler from './favicon.js';
 
@@ -26,6 +27,7 @@ const ROUTES = new Map([
     ['/api/rank-texts', rankTextsHandler],
     ['/api/verify', verifyHandler],
     ['/api/stt', sttHandler],
+    ['/api/tts', ttsHandler],
     ['/api/feedback', feedbackHandler],
     ['/api/favicon', faviconHandler],
     ['/api/favicons', faviconHandler],

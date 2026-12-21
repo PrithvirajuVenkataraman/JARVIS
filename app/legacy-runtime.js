@@ -7529,6 +7529,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return Boolean(streamingConverseSpeech?.active) ||
                 Boolean(activeConverseSpeechRun) ||
                 Boolean(activeConverseSpeechUtterance) ||
+                Boolean(globalThis.JarvisConverseTts?.isPlaying?.()) ||
                 (activeConverseUtterances && activeConverseUtterances.size > 0);
         }
 
@@ -7540,6 +7541,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         globalThis.getActiveSpokenText = getActiveSpokenText;
 
         function softPauseConverseSpeech() {
+            if (globalThis.JarvisConverseTts?.isPlaying?.()) {
+                globalThis.__jarvisSoftPausedForBargeIn = true;
+                return Boolean(globalThis.JarvisConverseTts.softDuck?.());
+            }
             if (!isConverseSpeechActive() || globalThis.__jarvisSoftPausedForBargeIn) return false;
             try {
                 if (typeof window !== 'undefined' && window.speechSynthesis && window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
@@ -7554,6 +7559,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         function resumeSoftPausedConverseSpeech() {
+            if (globalThis.JarvisConverseTts?.isDucked?.()) {
+                globalThis.__jarvisSoftPausedForBargeIn = false;
+                return Boolean(globalThis.JarvisConverseTts.restoreDuck?.());
+            }
             if (!globalThis.__jarvisSoftPausedForBargeIn) return false;
             globalThis.__jarvisSoftPausedForBargeIn = false;
             try {
@@ -7576,6 +7585,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function stopConverseSpeech(reason = 'interrupted') {
             globalThis.__jarvisSoftPausedForBargeIn = false;
+            try { globalThis.JarvisConverseTts?.stop?.(reason); } catch (_) {}
             if (streamingConverseSpeech?.active || activeConverseSpeechRun || isConverseSpeechActive()) {
                 const remainingSegments = [...(streamingConverseSpeech?.queue || [])];
                 if (streamingConverseSpeech?.rawBuffer?.trim()) {
@@ -11850,6 +11860,46 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!nextSegment) {
                 processStreamingSpeechQueue();
                 return;
+            }
+
+            const neuralPlayer = globalThis.JarvisConverseTts;
+            if (neuralPlayer && neuralPlayer.isAvailable?.() && !streamingConverseSpeech.__disableNeuralForTurn) {
+                const neuralQueue = streamingConverseSpeech;
+                const neuralLang = window.JarvisSpeechInput?.getState?.()?.language || 'en-US';
+                streamingConverseSpeech.isPlaying = true;
+                window.JarvisSpeechInput?.pauseForSpeech?.();
+                window.JarvisInteractionState?.transition?.('SPEAKING');
+                window.JarvisInteractionState?.touch?.();
+                setConverseUiState('speaking', 'neural_tts');
+                const started = neuralPlayer.enqueue(nextSegment, {
+                    language: neuralLang,
+                    onStart() {
+                        if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
+                        neuralQueue.telemetry?.mark?.('firstTtsAudio');
+                        window.JarvisInteractionState?.touch?.();
+                    },
+                    onEnd() {
+                        if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
+                        window.JarvisInteractionState?.touch?.();
+                        neuralQueue.spokenSegments.push(nextSegment);
+                        neuralQueue.isPlaying = false;
+                        processStreamingSpeechQueue();
+                    },
+                    onError() {
+                        if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
+                        neuralQueue.__disableNeuralForTurn = true;
+                        neuralQueue.queue.unshift(nextSegment);
+                        neuralQueue.isPlaying = false;
+                        processStreamingSpeechQueue();
+                    }
+                });
+                if (started) {
+                    const lookahead = streamingConverseSpeech.queue[0];
+                    if (lookahead) neuralPlayer.prefetch?.(lookahead, neuralLang);
+                    return;
+                }
+                streamingConverseSpeech.__disableNeuralForTurn = true;
+                streamingConverseSpeech.isPlaying = false;
             }
 
             if (!('speechSynthesis' in window) || !('SpeechSynthesisUtterance' in window)) {

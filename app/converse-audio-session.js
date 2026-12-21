@@ -731,6 +731,20 @@ export function createConverseAudioSession(options = {}) {
         };
     }
 
+    function setTtsReference(info = {}) {
+        if (pipelineMode === 'worklet' && workletNode) {
+            try {
+                workletNode.port.postMessage({
+                    type: 'tts-reference',
+                    active: Boolean(info.active),
+                    rms: Number.isFinite(info.rms) ? Math.max(0, Math.min(1, Number(info.rms))) : 0
+                });
+                return true;
+            } catch { /* ignored */ }
+        }
+        return false;
+    }
+
     function updateVadConfig(partial = {}) {
         if (!partial || typeof partial !== 'object') return vadConfig;
         if (Number.isFinite(partial.endOfSpeechSilenceMs)) {
@@ -754,6 +768,7 @@ export function createConverseAudioSession(options = {}) {
     return {
         activateFromGesture,
         setGate,
+        setTtsReference,
         flushSpeech,
         updateVadConfig,
         verifyAndRepairHealth,
