@@ -1160,3 +1160,18 @@ test('Edge 48: verifyFluentProseAgainstFacts rejects ungrounded percentage conve
         'Must accept equivalent "3.4 percent" <-> "3.4%"'
     );
 });
+
+test('Edge 49: researchModelProviders routes large (>=10k char) research payloads to Gemini first to avoid Groq 8k TPM exhaustion', async () => {
+    const { researchModelProviders, clearResearchModelHealth } = await import('../api/_lib/research-model.js');
+    clearResearchModelHealth();
+    const keys = { customGroqKey: 'gsk_test_key', customGeminiKey: 'AIza_test_key' };
+
+    const large = researchModelProviders({ ...keys, selectedModel: 'auto', promptChars: 14500, stage: 'initial_answer' });
+    assert.equal(large[0]?.name, 'gemini', `Expected Gemini first for 14.5k char payload to avoid Groq 8k TPM exhaustion, got ${large[0]?.name}`);
+
+    const explicitGroq = researchModelProviders({ ...keys, selectedModel: 'openai/gpt-oss-120b', promptChars: 14500, stage: 'initial_answer' });
+    assert.equal(explicitGroq[0]?.name, 'groq', 'Must still honor explicit user Groq model selection');
+
+    const small = researchModelProviders({ ...keys, selectedModel: 'auto', promptChars: 800, stage: 'plan' });
+    assert.equal(small[0]?.name, 'groq', 'Small prompts keep Groq first by default');
+});

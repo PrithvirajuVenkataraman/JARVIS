@@ -69,9 +69,13 @@ export function researchModelProviders(options = {}) {
         const activeGemini = geminiModels.find(model => !isCoolingDown(modelHealthKey({ name: 'gemini', key: gemini, model })) && !isExcluded('gemini', model, gemini));
         if (activeGemini) providers.push({ name: 'gemini', key: gemini, model: activeGemini });
     }
-    // Prefer Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b) by default for synthesis;
-    // reverse to Gemini only when explicitly selected by the user.
-    if (isGoogleChatModel(selected)) providers.reverse();
+    // Prefer Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b) by default for compact calls;
+    // prefer Gemini when explicitly selected OR when large multi-source research payloads (>=10k chars)
+    // would blow Groq's free-tier 8k TPM cap and starve final_answer / fluent_answer.
+    const promptChars = Number(options?.promptChars) || 0;
+    const explicitGroqModel = allowedGroq.includes(selected);
+    const preferGeminiForLargeContext = promptChars >= 10000 && !explicitGroqModel;
+    if (isGoogleChatModel(selected) || preferGeminiForLargeContext) providers.reverse();
     return providers;
 }
 
@@ -119,7 +123,8 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
     const allowance = Math.min(maxAttempts, Math.max(0, ledger.maxCalls - ledger.calls - reserveAttempts));
     if (!allowance || signal?.aborted) return null;
     const deadline = Date.now() + Math.max(1, timeoutMs);
-    const initialProviders = researchModelProviders({ ...options, stage });
+    const promptChars = String(system || '').length + String(prompt || '').length;
+    const initialProviders = researchModelProviders({ ...options, stage, promptChars });
     if (!initialProviders.length) {
         ledger.attempts.push({ stage, outcome: 'no_available_credentials', durationMs: 0 });
         return null;
@@ -133,7 +138,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         const available = deadline - Date.now();
         if (available <= 0) break;
         const avoidSet = new Set(Array.isArray(options.avoidModels) ? options.avoidModels : []);
-        const rawCandidates = researchModelProviders({ ...options, stage, excludeModels: tried }).filter(p => !tried.has(`${p.name}:${p.model}:${p.key}`));
+        const rawCandidates = researchModelProviders({ ...options, stage, promptChars, excludeModels: tried }).filter(p => !tried.has(`${p.name}:${p.model}:${p.key}`));
         const preferredPool = avoidSet.size ? rawCandidates.filter(p => !avoidSet.has(`${p.name}:${p.model}`)) : rawCandidates;
         const candidates = preferredPool.length ? preferredPool : rawCandidates;
         if (!candidates.length) break;
@@ -183,6 +188,8 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     else networkAttempts++;
                     if (attempt.outcome === 'authentication_failed') {
                         recordCooldown(providerHealthKey(provider), 900000);
+                    } else if (attempt.outcome === 'token_quota_exhausted') {
+                        recordCooldown(modelHealthKey(provider), 20000);
                     } else if (response.status === 429 && response.headers?.get('x-jarvis-local-rejection') !== 'true') {
                         recordCooldown(modelHealthKey(provider), retryDelay(response));
                     } else if (response.status === 404 || response.status === 410) {
