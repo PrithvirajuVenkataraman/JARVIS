@@ -1287,7 +1287,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !plan.historicalAttribution
             && !plan.officeholder
             && !plan.narrowDate
-            && (validation.facts.length === 0 ? plan.answerScope !== 'narrow_fact' : isBroadExplanation);
+            && isBroadExplanation;
         if (allowExtractiveRescue && validation.facts.length < 4 && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 250)) {
             const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, 12);
             if (rescued.length > 0) {

@@ -1569,4 +1569,34 @@ test('Edge 62: sparse (<100 words) non-brevity narrow_fact follow-up triggers ex
     const words = res.content.split(/\s+/).filter(Boolean).length;
     assert.ok(words >= 100, `Expected terse narrow_fact follow-up to be enriched to >=100 words from fetched article, got ${words}:\n${res.content}`);
     assert.ok(res.facts.length >= 4, `Expected >=4 verified facts after extractive rescue, got ${res.facts.length}`);
+
+    // Also rescue when generate() returns 0 facts on an explanation query mistakenly tagged narrow_fact
+    const zeroFactRes = await engine.runResearch(
+        'What happened after that verdict?',
+        {
+            productionMode: true,
+            finalOnly: true,
+            timeoutMs: 8000,
+            precomputedRoute: {
+                source: 'llm_router',
+                standaloneQuery: 'What happened after the verdict against Ajmal Amir Kasab?',
+                answerScope: 'narrow_fact',
+                freshness: 'historical'
+            }
+        },
+        {
+            search: async () => [{
+                title: 'Ajmal Kasab - Wikipedia',
+                url: 'https://en.wikipedia.org/wiki/Ajmal_Kasab',
+                snippet: body,
+                fullArticleText: body,
+                pageFetched: true
+            }],
+            extract: async url => ({ url, bodyText: body, extractor: 'html' }),
+            generate: async () => null,
+            synthesizeText: async () => null
+        }
+    );
+    const zeroWords = zeroFactRes.content.split(/\s+/).filter(Boolean).length;
+    assert.ok(zeroWords >= 100, `Expected 0-fact narrow_fact explanation follow-up to be rescued to >=100 words, got ${zeroWords}:\n${zeroFactRes.content}`);
 });
