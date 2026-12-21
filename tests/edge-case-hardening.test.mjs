@@ -1460,3 +1460,63 @@ test('Edge 59: hybrid LLM + web search passes follow-up conversationHistory and 
     assert.match(res.content, /Additional Background.*General Knowledge/i, `Expected clearly labeled hybrid LLM supplement when live facts are sparse on historical follow-up, got:\n${res.content}`);
     assert.ok(res.content.includes('coastal radar chains'), 'Expected hybrid LLM analytical background to be included');
 });
+
+test('Edge 60: selectFollowUpHistoryWindow anchors root topic turn across N follow-ups (12+ turns) without losing Turn 1', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    assert.equal(typeof engine.selectFollowUpHistoryWindow, 'function', 'Expected selectFollowUpHistoryWindow to be exported');
+
+    const turns = [];
+    turns.push({ role: 'user', text: 'Explain the 2008 Mumbai attacks in detail' });
+    turns.push({ role: 'assistant', text: 'The 2008 Mumbai attacks were coordinated assaults by Lashkar-e-Taiba in November 2008.' });
+    for (let i = 2; i <= 12; i++) {
+        turns.push({ role: 'user', text: `Follow-up question ${i}: how did aspect ${i} evolve?` });
+        turns.push({ role: 'assistant', text: `Detailed follow-up answer ${i} explaining maritime and security aspect ${i}.` });
+    }
+    const windowed = engine.selectFollowUpHistoryWindow(turns, { maxTurns: 8, maxCharsPerTurn: 600 });
+    assert.equal(windowed.length, 8, `Expected bounded window of 8 turns, got ${windowed.length}`);
+    assert.ok(windowed[0].text.includes('2008 Mumbai attacks'), `Root topic Turn 1 must remain anchored on Turn 13, got: ${windowed[0].text}`);
+    assert.ok(windowed[1].text.includes('Lashkar-e-Taiba'), 'Root topic assistant reply must remain anchored');
+    assert.ok(windowed.at(-1).text.includes('answer 12'), 'Most recent assistant reply must remain at tail');
+    assert.ok(windowed.at(-2).text.includes('question 12'), 'Most recent user turn must remain at tail');
+
+    // Short conversations must remain intact without duplication
+    const shortTurns = turns.slice(0, 4);
+    const shortWindow = engine.selectFollowUpHistoryWindow(shortTurns, { maxTurns: 8, maxCharsPerTurn: 600 });
+    assert.equal(shortWindow.length, 4, 'Short conversations must not duplicate or truncate turns');
+});
+
+test('Edge 61: multi-turn chained follow-ups using mid-sentence demonstratives ("that scheme", "those stations") stay anchored to the root topic', async () => {
+    const { deterministicResearchPlan } = await import('../api/_lib/research-engine.js');
+    const context = [
+        { role: 'user', content: 'Explain the 2008 Mumbai attacks in detail' },
+        { role: 'assistant', content: 'The 2008 Mumbai attacks were coordinated assaults across Mumbai in November 2008 carried out by Lashkar-e-Taiba.' },
+        { role: 'user', content: 'How did it change coastal security in India?' },
+        { role: 'assistant', content: 'India introduced a three-tier maritime security architecture and launched the Coastal Security Scheme.' },
+        { role: 'user', content: 'Were radar stations added under that scheme?' },
+        { role: 'assistant', content: 'Yes, coastal radar stations were approved in February 2009 to monitor maritime approaches.' }
+    ];
+
+    const turn4 = deterministicResearchPlan('How much did those stations cost?', context);
+    assert.ok(
+        /Mumbai|Coastal Security Scheme/i.test(turn4.query),
+        `Expected Turn 4 to inject the resolved root topic ("Mumbai" / "Coastal Security Scheme"), got: ${turn4.query}`
+    );
+    assert.equal(turn4.ambiguous, false, 'Chained follow-up with rich context must never fall back to ambiguous clarification');
+
+    const turn5 = deterministicResearchPlan('What happened after that verdict?', [
+        ...context,
+        { role: 'user', content: 'How much did those stations cost?' },
+        { role: 'assistant', content: 'Multiple phases funded coastal radar chains and marine police stations.' },
+        { role: 'user', content: 'Who was caught alive?' },
+        { role: 'assistant', content: 'Ajmal Amir Kasab was captured alive and sentenced to death in 2010.' }
+    ]);
+    assert.ok(
+        /Mumbai|Kasab/i.test(turn5.query),
+        `Expected Turn 6 follow-up ("What happened after that verdict?") to inject Mumbai/Kasab context, got: ${turn5.query}`
+    );
+    assert.equal(turn5.ambiguous, false, 'Turn 6 chained follow-up must never trigger false clarification');
+
+    // Standalone temporal demonstrative with NO prior context must NOT be flagged ambiguous as a follow-up!
+    const standalone = deterministicResearchPlan('What happened in this year budget?', []);
+    assert.equal(standalone.ambiguous, false, 'Temporal demonstrative "this year" must not be misclassified as an unresolved follow-up');
+});

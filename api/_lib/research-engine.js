@@ -27,6 +27,8 @@ const clean = text => String(text || '').replace(/[\u0000-\u001f]/g, ' ').replac
 const unique = values => [...new Set(values.map(clean).filter(Boolean))];
 const REFERENCE_START = /^(?:(?:and\s+)?(?:what|how)\s+about\s+)?(?:it|that|this|they|them|these|those|he|she|his|her|its|their)\b/i;
 const TEMPORAL_DEMONSTRATIVE = /^this\s+(?:year|month|week|morning|afternoon|evening|quarter|season|decade|century)\b/i;
+const MID_SENTENCE_DEMONSTRATIVE_RE = /\b(?:that|this|those|these)\s+(?!(?:year|month|week|day|morning|afternoon|evening|night|quarter|season|decade|century|weekend|today|tomorrow|yesterday|time|moment|point|way|kind|type|sort|country|world|planet|life)\b)[\p{L}]{3,}/iu;
+const MID_SENTENCE_PRONOUN_RE = /\b(?:did|does|do|was|were|is|are|has|have|had|will|would|could|should|can)\s+(?:it|they|he|she)\b|\b(?:to|for|from|with|about|against|by|after|before|into|under|over)\s+(?:it|them|him|her)\b|\b(?:his|her|their|its)\s+[\p{L}]{3,}/iu;
 const hasResearchReference = q => (REFERENCE_START.test(q) && !TEMPORAL_DEMONSTRATIVE.test(q)) || /\b(?:this|that|it|them|these|those)[?.!]*$/i.test(q) || /\b(?:of|among|with|to|versus|vs\.?|compare|comparing)\s+(?:it|that|this|them|these|those)\b/i.test(q);
 const FOLLOWUP_OPENER = /^(?:tell me more|more\s+(?:details?|info(?:rmation)?|about|on\b)|elaborate|go deeper|expand\s+on|continue|what else|anything else|same\s+(?:question|thing|query|for\b)|no[,!\s]+(?:i\s+meant|i\s+mean|not\b)|i\s+mean(?:t)?\b|actually[,!\s]+(?:i\s+meant|i\s+mean|about\b|for\b)|not\s+[A-Z][\w\s.'-]{1,30},\s*|and\s+(?:when|who|where|why|how|what|any|for|about)|any\s+(?:other|more|upcoming|future|recent|latest|news|updates?|controvers(?:y|ies)))\b/i;
 const FOLLOWUP_ATTR_QUERY = /^(?:when|who|where|why|how|what|which|is|are|was|were|did|do|does|will|can|could|has|have|any|same)\b.*\b(?:upcoming|future|next|latest|recent|update|updates|status|plan|plans|planned|schedule|scheduled|launch|launched|release|released|cost|price|worth|net\s+worth|funding|funds|raised|investors?|valuation|revenue|ipo|acquired|acquisition|personal|life|family|wife|husband|spouse|partner|children|education|controvers(?:y|ies)|scandal|lawsuit|criticism|works|projects|books|albums|movies?|films?|award|awards|won|win|crew|cast|director|directed|box\s+office|collection|gross|budget|rating|reviews?|ott|streaming|trailer|founder|ceo|delayed|delay|reason|cause|sequel|season|episode|roster|lineup|same)\b/i;
@@ -59,9 +61,31 @@ export function resolveCareerFollowup(query, context = []) {
     return { name, question: boundary, office };
 }
 
+export function selectFollowUpHistoryWindow(context = [], options = {}) {
+    const maxTurns = Math.max(2, Number(options.maxTurns) || 10);
+    const maxCharsPerTurn = Math.max(100, Number(options.maxCharsPerTurn) || 600);
+    const normalized = (Array.isArray(context) ? context : []).map(t => ({
+        role: t?.role === 'assistant' || t?.ai ? 'assistant' : 'user',
+        text: clean(t?.content || t?.text || t?.user || t?.ai).slice(0, maxCharsPerTurn)
+    })).filter(t => t.text);
+    if (normalized.length <= maxTurns) return normalized;
+
+    // Anchor the earliest substantive root-topic user turn (plus its assistant reply)
+    // so N chained follow-ups (Turn 5, 10, 50+) never lose the original subject.
+    const rootUserIdx = normalized.findIndex(t => t.role === 'user' && !isFollowUpQuery(t.text));
+    const anchorStart = rootUserIdx >= 0 ? rootUserIdx : 0;
+    const anchorIndices = [anchorStart];
+    if (normalized[anchorStart + 1]?.role === 'assistant') anchorIndices.push(anchorStart + 1);
+    const anchorSet = new Set(anchorIndices);
+    const tailCount = Math.max(0, maxTurns - anchorIndices.length);
+    const tail = normalized.slice(Math.max(0, normalized.length - tailCount))
+        .filter((_, idx) => !anchorSet.has(normalized.length - tailCount + idx));
+    return [...anchorIndices.map(i => normalized[i]), ...tail].slice(0, maxTurns);
+}
+
 function isFollowUpQuery(q = '') {
     if (!q) return false;
-    if (hasResearchReference(q) || FOLLOWUP_OPENER.test(q) || /^(?:and\b|also\b|what about\b|how about\b)/i.test(q)) return true;
+    if (hasResearchReference(q) || MID_SENTENCE_DEMONSTRATIVE_RE.test(q) || MID_SENTENCE_PRONOUN_RE.test(q) || FOLLOWUP_OPENER.test(q) || /^(?:and\b|also\b|what about\b|how about\b)/i.test(q)) return true;
     if (!protectedEntities(q).length && q.split(/\s+/).length <= 14 && FOLLOWUP_ATTR_QUERY.test(q)) return true;
     return false;
 }
@@ -228,11 +252,11 @@ export function deterministicResearchPlan(query, context = [], officeLocation = 
     const rootTopicIndex = rootTopicTurn ? userTurns.lastIndexOf(rootTopicTurn) : -1;
     const activeTurn = (recentSwitchIndex > rootTopicIndex && latestEntitySwitchTurn) ? latestEntitySwitchTurn : (rootTopicTurn || userTurns.at(-1) || '');
     const anchor = targetTurn || activeTurn || userTurns.at(-1) || '';
-    const NON_PERSON_ENTITY_WORDS = /\b(?:Television|Institute|University|College|School|Academy|Ministry|Department|Organization|Corporation|Company|Foundation|Association|Commission|Committee|Council|Parliament|Government|Court|Award|Awards|Filmfare|Oscar|Grammy|National|Series|Drama|Critics|OTT|Cinema|Festival|Studios|Pictures|Network|Channel|Press|News|Times|Post|Herald|India|Indian|America|American|British|English|Tamil|Hindi|Telugu|Malayalam|Kannada|Good|Bad|Ugly|Still|Unverified|Live|Sources|Note)\b/i;
+    const NON_PERSON_ENTITY_WORDS = /\b(?:January|February|March|April|May|June|July|August|September|October|November|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Television|Institute|University|College|School|Academy|Ministry|Department|Organization|Corporation|Company|Foundation|Association|Commission|Committee|Council|Parliament|Government|Court|Award|Awards|Filmfare|Oscar|Grammy|National|Series|Drama|Critics|OTT|Cinema|Festival|Studios|Pictures|Network|Channel|Press|News|Times|Post|Herald|India|Indian|America|American|British|English|Tamil|Hindi|Telugu|Malayalam|Kannada|Good|Bad|Ugly|Still|Unverified|Live|Sources|Note)\b/i;
     const extractProperEntities = (src = '') => unique(
         (String(src || '').replace(/(?:\.(?=\s|$)|[!?;:,]+)/g, ' | ').match(/\b[A-Z][a-zA-Z0-9.'’-]+(?:\s+[A-Z][a-zA-Z0-9.'’-]+){0,3}\b/g) || [])
             .map(name => name.replace(/^(?:He|She|They|It|His|Her|Their|The|This|That|These|Those|Who|What|When|Where|Why|How|Which|Here|There|Tell|Explain|Same|Compare|Any|Are|Is|Was|Were|Did|Does|Do|Can|Could|Would|Should|No|Yes|In|At|On|For|From|With|By|To|Of|Film|Award|Awards|Best|Series|Drama|Institute|University|College|School|India|Indian)\s+/gi, '').replace(/\.+$/g, '').trim())
-            .filter(name => name.length >= 2 && !/^(?:The|This|That|These|Those|Who|What|When|Where|Why|How|Which|Here|There|Tell|Explain|Same|Compare|Any|Are|Is|Was|Were|Did|Does|Do|Can|Could|Would|Should|He|Him|His|She|Her|They|Them|Their|It|Its|No|Yes|Television|Institute|Film|Award|Awards|Best|Drama|Series|Critics|OTT|University|College|School|India|Indian|Actor|Actress|Movie|Movies|Director|Starring|Released|Recent|Latest|Most|Current|Status|Still|Unverified|Note|Live|Sources|Good|Bad|Ugly)$/i.test(name))
+            .filter(name => name.length >= 2 && !/^(?:January|February|March|April|May|June|July|August|September|October|November|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|The|This|That|These|Those|Who|What|When|Where|Why|How|Which|Here|There|Tell|Explain|Same|Compare|Any|Are|Is|Was|Were|Did|Does|Do|Can|Could|Would|Should|He|Him|His|She|Her|They|Them|Their|It|Its|No|Yes|Television|Institute|Film|Award|Awards|Best|Drama|Series|Critics|OTT|University|College|School|India|Indian|Actor|Actress|Movie|Movies|Director|Starring|Released|Recent|Latest|Most|Current|Status|Still|Unverified|Note|Live|Sources|Good|Bad|Ugly)$/i.test(name))
     );
     const lastAssistant = assistantTurns.at(-1) || '';
     const switchedUserEntities = recentSwitchIndex > rootTopicIndex && latestEntitySwitchTurn
@@ -603,7 +627,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                     : isNarrowAnswer
                         ? '1) Detailed newspaper-headline reporting: Start with a crisp, informative top-level `# Headline` summarizing the exact verified answer (e.g., `# Subject: Specific Answer and Key Context`). Directly beneath it, write a clear inverted-pyramid lede paragraph covering the 5 W\'s + H (who, what, when, where, why, how) and exact verified figures, followed by concise thematic `## Subheadings` with flowing narrative paragraphs covering all relevant verified context and dates—avoid bullet walls.'
                         : '1) Detailed newspaper-headline feature article (default inverted-pyramid journalism): Always open with a bold, informative top-level `# Headline` summarizing the core story/subject and most notable verified outcome (never omit the headline or use a generic label). Directly below the `# Headline`, write a crisp, authoritative lede paragraph answering the 5 W\'s + H (who, what, when, where, why, how) with the biggest verified takeaway and key numbers. Follow with thorough, well-paced thematic `## Subheadings` (such as background & context, chronology / how it unfolded, key figures & impact, official responses, investigation/aftermath, and latest developments) written in cohesive narrative paragraphs instead of bullet walls—use bullets sparingly only for compact itemized stats or short lists. Cover EVERY distinct verified fact in verifiedFacts in full detail.';
-        const history = Array.isArray(options.conversationHistory) ? options.conversationHistory.slice(-6).filter(t => t && t.text) : [];
+        const history = Array.isArray(options.conversationHistory) ? options.conversationHistory.slice(-10).filter(t => t && t.text) : [];
         const system = [
             'You are JARVIS. Synthesize ONLY the verified facts below into an authoritative, detailed newspaper-style Markdown article using inline [sourceId] citations (e.g. "... [1]").',
             UNIFIED_SAFETY_POLICY_DIRECTIVE,
@@ -1029,10 +1053,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         status('synthesizing', final ? 'Preparing the supported answer…' : 'Checking the requested facts against the sources…');
         let asOf = new Date().toISOString();
         try { asOf = new Intl.DateTimeFormat('en-CA', { dateStyle: 'full', timeStyle: 'short', timeZone: options.timeZone || 'UTC' }).format(new Date()); } catch { /* Fall back to UTC. */ }
-        const conversationHistory = context.slice(-8).map(t => ({
-            role: t.role === 'assistant' || t.ai ? 'assistant' : 'user',
-            text: clean(t.content || t.text || t.user || t.ai).slice(0, 800)
-        })).filter(t => t.text);
+        const conversationHistory = selectFollowUpHistoryWindow(context, { maxTurns: 10, maxCharsPerTurn: 700 });
         const prompt = JSON.stringify({
             asOf,
             question: plan.query,
@@ -1292,10 +1313,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 const req = requirements.find(r => r.id === g.requirementId);
                 return req && (req.countIsClaim || req.type === 'date' || req.type === 'value' || req.type === 'names' || req.type === 'comparison' || req.type === 'attribution' || req.type === 'qualification' || req.officeholder || req.careerPerson);
             });
-            const fluentHistory = context.slice(-6).map(t => ({
-                role: t.role === 'assistant' || t.ai ? 'assistant' : 'user',
-                text: clean(t.content || t.text || t.user || t.ai).slice(0, 600)
-            })).filter(t => t.text);
+            const fluentHistory = selectFollowUpHistoryWindow(context, { maxTurns: 10, maxCharsPerTurn: 600 });
             const fluent = await composeFluentGroundedResponse(plan.query, validation, finalSources, {
                 ledger,
                 answerScope: plan.answerScope,
@@ -1359,10 +1377,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
             const work = classifyWorkAttribution(plan.query, context);
             const fallbackFormat = detectExplicitFormatRequest(plan.query);
-            const fallbackHistory = context.slice(-6).map(t => ({
-                role: t.role === 'assistant' || t.ai ? 'assistant' : 'user',
-                text: clean(t.content || t.text || t.user || t.ai).slice(0, 600)
-            })).filter(t => t.text);
+            const fallbackHistory = selectFollowUpHistoryWindow(context, { maxTurns: 10, maxCharsPerTurn: 600 });
             const fallbackStyleDirective = wantsBrevityFinal
                 ? 'User explicitly requested brevity: answer concisely and directly without padding.'
                 : fallbackFormat
