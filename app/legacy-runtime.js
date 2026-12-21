@@ -29018,6 +29018,12 @@ function initSidebarDragging() {
         hasDirectionLock = false;
 
         if (isOpen) {
+            // Do not hijack taps on sidebar buttons/inputs as swipe-to-close drags
+            if (touch.target?.closest?.('button, a, input, select, textarea, [role="menuitem"]')) {
+                isTracking = false;
+                dragMode = null;
+                return;
+            }
             // If touch started on panel or handle, allow swipe left to close
             if (panel.contains(touch.target) || (handle && handle.contains(touch.target))) {
                 dragMode = 'close';

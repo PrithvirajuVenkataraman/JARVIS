@@ -16,7 +16,7 @@ function showHelpModal() {
             currentSettingsView = 'main';
             const modal = document.createElement('div');
             modal.id = 'help-modal';
-            modal.className = 'fixed inset-0 bg-black/75 backdrop-blur-md z-[100] flex items-center justify-center p-3 sm:p-4 md:p-6';
+            modal.className = 'fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-3 sm:p-4 md:p-6';
             modal.style.zIndex = '100';
             modal.tabIndex = -1;
             modal.setAttribute('role', 'dialog');
@@ -1018,11 +1018,11 @@ function showHelpModal() {
             `;
 
             (document.querySelector('#app-root') || document.querySelector('.page-shell'))?.setAttribute('aria-hidden', 'true');
-            document.body.appendChild(modal); 
-            window.JarvisSettings?.mount(modal);
-            if (typeof refreshPrivacyDataSummary === 'function') refreshPrivacyDataSummary();
-            if (typeof initModelSelector === 'function') initModelSelector();
-            if (typeof populateSettingsVoiceSelect === 'function') populateSettingsVoiceSelect();
+            document.body.appendChild(modal);
+            try { window.JarvisSettings?.mount(modal); } catch (err) { console.error('[Settings] mount failed:', err); }
+            try { if (typeof refreshPrivacyDataSummary === 'function') refreshPrivacyDataSummary(); } catch (err) { console.error('[Settings] privacy summary failed:', err); }
+            try { if (typeof initModelSelector === 'function') initModelSelector(); } catch (err) { console.error('[Settings] model selector failed:', err); }
+            try { if (typeof populateSettingsVoiceSelect === 'function') populateSettingsVoiceSelect(); } catch (err) { console.error('[Settings] voice list failed:', err); }
 
             const customInput = modal.querySelector('#custom-system-prompt-input');
             if (customInput) {
@@ -1034,6 +1034,7 @@ function showHelpModal() {
             }
 
             const initialFocusTarget = modal.querySelector('.help-modal-ok-btn') || modal;
-            initialFocusTarget.focus();
+            initialFocusTarget.focus({ preventScroll: true });
             modal.addEventListener('keydown', trapModalFocus);
         }
+        window.showHelpModal = showHelpModal;
