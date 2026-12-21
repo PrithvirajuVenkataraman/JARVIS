@@ -1180,3 +1180,18 @@ test('Edge 49: researchModelProviders routes large (>=10k char) research payload
     const small = researchModelProviders({ ...keys, selectedModel: 'auto', promptChars: 800, stage: 'plan' });
     assert.equal(small[0]?.name, 'groq', 'Small prompts keep Groq first by default');
 });
+
+test('Edge 50: researchModelProviders routes fluent_answer >=4k chars to Gemini first to prevent Groq request_too_large waste', async () => {
+    const { researchModelProviders, clearResearchModelHealth } = await import('../api/_lib/research-model.js');
+    clearResearchModelHealth();
+    const keys = { customGroqKey: 'gsk_test_key', customGeminiKey: 'AIza_test_key' };
+
+    const fluentLarge = researchModelProviders({ ...keys, selectedModel: 'auto', promptChars: 5500, stage: 'fluent_answer' });
+    assert.equal(fluentLarge[0]?.name, 'gemini', `Expected Gemini first for 5.5k char fluent_answer, got ${fluentLarge[0]?.name}`);
+
+    const fluentSmall = researchModelProviders({ ...keys, selectedModel: 'auto', promptChars: 1200, stage: 'fluent_answer' });
+    assert.equal(fluentSmall[0]?.name, 'groq', 'Compact fluent_answer stays Groq-first by default');
+
+    const explicitGroq = researchModelProviders({ ...keys, selectedModel: 'openai/gpt-oss-120b', promptChars: 5500, stage: 'fluent_answer' });
+    assert.equal(explicitGroq[0]?.name, 'groq', 'Must still honor explicit user Groq model selection on fluent_answer');
+});

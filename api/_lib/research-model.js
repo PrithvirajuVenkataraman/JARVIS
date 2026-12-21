@@ -74,7 +74,8 @@ export function researchModelProviders(options = {}) {
     // would blow Groq's free-tier 8k TPM cap and starve final_answer / fluent_answer.
     const promptChars = Number(options?.promptChars) || 0;
     const explicitGroqModel = allowedGroq.includes(selected);
-    const preferGeminiForLargeContext = promptChars >= 10000 && !explicitGroqModel;
+    const largeThreshold = options?.stage === 'fluent_answer' ? 4000 : 10000;
+    const preferGeminiForLargeContext = promptChars >= largeThreshold && !explicitGroqModel;
     if (isGoogleChatModel(selected) || preferGeminiForLargeContext) providers.reverse();
     return providers;
 }
@@ -188,7 +189,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     else networkAttempts++;
                     if (attempt.outcome === 'authentication_failed') {
                         recordCooldown(providerHealthKey(provider), 900000);
-                    } else if (attempt.outcome === 'token_quota_exhausted') {
+                    } else if (attempt.outcome === 'token_quota_exhausted' || attempt.outcome === 'request_too_large') {
                         recordCooldown(modelHealthKey(provider), 20000);
                     } else if (response.status === 429 && response.headers?.get('x-jarvis-local-rejection') !== 'true') {
                         recordCooldown(modelHealthKey(provider), retryDelay(response));
