@@ -2,7 +2,6 @@ import { RAW_IMAGE_EXTENSIONS } from './image-decoder-core.js';
 import { decodeImageFile, cancelImageDecoding } from './image-decoder.js';
 import { formatBytes, detectImageMime, imageNameForMime } from './file-format.js';
 import { postJson as postApiJson } from './api-client.js';
-import { analyzeImageLocallyWithOnnx, isLocalVisionFallbackEnabled } from './local-vision-engine.js';
 import { payloadSizeError } from './request-payload.js';
 import * as BM25Module from './bm25.js?v=2.0.5';
 import {
@@ -178,7 +177,6 @@ export function clearActiveSessionImages() {
 let pdfLoaderPromise = null;
 let jsZipLoaderPromise = null;
 let sheetJsLoaderPromise = null;
-let tesseractLoaderPromise = null;
 
 export function getPendingAttachments() {
     return pendingAttachments.slice();
@@ -752,7 +750,6 @@ export async function ingestAttachmentWithFallback(attachment, query = '') {
     const serverAlreadyInspectedPdfCleanly = isPdfFile(file) && serverPdfStage && !serverPdfStage.error && serverPdfStage.pageCount > 0;
 
     // 3. Local parser fallback (zero /api/vision loops, zero online Tesseract)
-    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
     let partialLocalText = '';
     if (!serverAlreadyInspectedPdfCleanly && rawSize <= 20 * 1024 * 1024) {
         const localText = await extractLocally(attachment, query, { allowPdfVisionFallback: false }).catch(error => {
@@ -792,18 +789,6 @@ export async function ingestAttachmentWithFallback(attachment, query = '') {
                 provider: 'client_visual',
                 attempts
             };
-        }
-    }
-
-    // Offline / local OCR & ONNX vision fallback when no server access is available
-    if (isOffline && isImageAttachment(attachment) && attachment?.file && typeof window !== 'undefined') {
-        const tess = await extractTextViaTesseract(attachment.file, pct => setAttachmentStatus(attachment, 'parsing', { progress: pct })).catch(() => ({ ok: false }));
-        if (tess?.ok) return { ...tess, attempts };
-        if (isLocalVisionFallbackEnabled() && typeof Worker !== 'undefined') {
-            const onnx = await analyzeImageLocallyWithOnnx(attachment.file, { prompt: `Describe ${attachment.name || 'this image'}` }).catch(() => ({ ok: false }));
-            if (onnx?.ok && onnx?.response) {
-                return { ok: true, text: clipText(onnx.response), method: 'onnx_browser_vision', provider: 'onnx_browser', attempts };
-            }
         }
     }
 
@@ -2107,88 +2092,6 @@ function notifyAttachmentProgress(attachment, message) {
     }
 }
 
-async function loadTesseractJs() {
-    if (!tesseractLoaderPromise) {
-        tesseractLoaderPromise = (async () => {
-            if (typeof globalThis !== 'undefined' && globalThis.Tesseract) {
-                return globalThis.Tesseract;
-            }
-            if (typeof document === 'undefined') {
-                throw new Error('DOM unavailable for Tesseract.js loading');
-            }
-            return new Promise((resolve, reject) => {
-                const script = document.createElement('script');
-                const timer = setTimeout(() => {
-                    script.remove();
-                    reject(new Error('Timed out loading Tesseract.js'));
-                }, 10000);
-                script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
-                script.async = true;
-                script.onload = () => {
-                    clearTimeout(timer);
-                    if (globalThis.Tesseract) resolve(globalThis.Tesseract);
-                    else reject(new Error('Tesseract global not available after script load'));
-                };
-                script.onerror = () => {
-                    clearTimeout(timer);
-                    script.remove();
-                    reject(new Error('Failed to load Tesseract.js from CDN'));
-                };
-                document.head.appendChild(script);
-            });
-        })().catch(err => {
-            tesseractLoaderPromise = null;
-            throw err;
-        });
-    }
-    return tesseractLoaderPromise;
-}
-
-async function createTesseractOcrWorker(onProgress) {
-    const Tesseract = await loadTesseractJs();
-    return await Tesseract.createWorker('eng', 1, {
-        workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js',
-        corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5',
-        langPath: 'https://tessdata.projectnaptha.com/4.0.0',
-        workerBlobURL: true,
-        logger: m => {
-            if (typeof onProgress === 'function' && m.status === 'recognizing text' && typeof m.progress === 'number') {
-                onProgress(Math.round(m.progress * 100));
-            }
-        }
-    });
-}
-
-async function extractTextViaTesseract(imageSource, onProgress, options = {}) {
-    try {
-        const pooledWorker = options?.workerPromise ? await options.workerPromise : null;
-        const worker = pooledWorker || await createTesseractOcrWorker(onProgress);
-        const ownsWorker = !pooledWorker;
-        let ret;
-        try {
-            ret = await worker.recognize(imageSource);
-        } finally {
-            if (ownsWorker) {
-                await worker.terminate().catch(() => {});
-            }
-        }
-        const text = String(ret?.data?.text || '').trim();
-        return {
-            ok: Boolean(text && (hasUsefulExtractedText(text) || text.length >= 10)),
-            text: clipText(text),
-            method: 'tesseract_client_ocr',
-            provider: 'tesseract'
-        };
-    } catch (err) {
-        const msg = String(err?.message || err);
-        const loadFailed = /cdn|load tesseract|dom unavailable|timed out/i.test(msg);
-        console.warn('Tesseract client OCR fallback failed:', msg);
-        return { ok: false, text: '', method: 'tesseract_client_ocr', error: msg, loadFailed };
-    }
-}
-if (typeof globalThis !== 'undefined') {
-    globalThis.JarvisLocalVisionOcr = { extractText: extractTextViaTesseract };
-}
 function decodeXmlEntities(value) {
     return String(value || '')
         .replace(/&lt;/g, '<')

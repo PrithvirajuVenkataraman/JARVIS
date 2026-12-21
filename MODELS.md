@@ -55,9 +55,6 @@ For a custom model, set the known context and completion limits in `JARVIS_TOKEN
 | Model / Engine | Runtime | Purpose | Storage / Behavior |
 | :--- | :--- | :--- | :--- |
 | **`Xenova/all-MiniLM-L6-v2`** (`q8`) | Browser Web Worker (`app/recall-worker.js`) | **On-Device Semantic Memory**: Private semantic search over prior turns & attachments | Opt-in (~23 MB hashed download) |
-| **`Xenova/vit-gpt2-image-captioning`** (`q8`) | Browser Web Worker (`app/vision-worker.js`) | **On-Device Vision Captioning Fallback**: Scene description when cloud vision quotas exhaust | On-demand via Settings (`#local-vision-enabled`) |
-| **`Xenova/vit-base-patch16-224`** (`q8`) | Browser Web Worker (`app/vision-worker.js`) | **On-Device Image Classification**: Top-5 visual object classes when cloud vision fails | On-demand & cached locally in CacheStorage |
-| **`tesseract.js@5`** (`eng` traineddata) | Browser Web Worker (`app/attachments.js`) | **On-Device OCR Fallback**: Extracts text from images & scanned PDFs without server keys | Loaded dynamically when cloud OCR fails |
 
 ---
 

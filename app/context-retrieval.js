@@ -6,7 +6,10 @@ let sequence = 0, state = 'off', epoch = 0;
 const workers = new Map();
 const pending = new Map();
 export function isEnabled() { try { return localStorage.getItem(ENABLED) === 'true'; } catch { return false; } }
-export function getStatus() { return state; }
+export function getStatus() {
+    if (state === 'off' && isEnabled()) return 'loading';
+    return state;
+}
 function publish(value) { state = value; globalThis.dispatchEvent?.(new CustomEvent('jarvis:recall-status', { detail: { state } })); }
 function dispose(role) {
     for (const [key, worker] of workers) if (!role || key === role) { worker.terminate(); workers.delete(key); }
@@ -28,7 +31,14 @@ export function callWorker(operation, payload = {}, timeout = 10000) {
     }
     return new Promise((resolve, reject) => {
         const id = ++sequence;
-        const timer = setTimeout(() => { pending.delete(id); reject(new Error('Context deadline exceeded')); }, timeout);
+        const timer = setTimeout(() => {
+            pending.delete(id);
+            reject(new Error('Context deadline exceeded'));
+            if (operation === 'initialize' || (role === 'semantic' && ![...pending.values()].some(r => r.role === role))) {
+                dispose(role);
+                if (role === 'semantic' && state !== 'off') publish('unavailable');
+            }
+        }, timeout);
         pending.set(id, { resolve, reject, timer, operation, role }); worker.postMessage({ id, operation, payload });
     });
 }
@@ -40,8 +50,11 @@ export async function setEnabled(value) {
 }
 export async function clearDerived() {
     await setEnabled(false);
-    await cacheOperation('vectors', 'clear').catch(() => {});
-    await globalThis.caches?.delete(MODEL_CACHE).catch(() => {});
+    await Promise.allSettled([
+        cacheOperation('vectors', 'clear'),
+        cacheOperation('sources', 'clear'),
+        globalThis.caches?.delete(MODEL_CACHE)
+    ]);
 }
 export async function selectDocumentFile(file, id, query) {
     const sessionId = globalThis.getActiveChatSession?.()?.id || 'current';
@@ -141,7 +154,10 @@ export async function clearAll() {
     publish('off');
 }
 export function install() {
-    globalThis.addEventListener?.('pagehide', () => { cancel(); dispose(); });
+    globalThis.addEventListener?.('pagehide', event => {
+        cancel();
+        if (!event?.persisted) dispose();
+    });
     if (isEnabled()) setTimeout(() => void setEnabled(true), 1000);
     globalThis.document?.addEventListener('visibilitychange', () => { if (state === 'ready') void callWorker('pause', { hidden: document.hidden }, 1000).catch(() => {}); });
 }

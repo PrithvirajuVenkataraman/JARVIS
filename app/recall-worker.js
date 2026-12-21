@@ -2,11 +2,33 @@ import { chunkText, rankChunks, selectDocumentText } from './text-chunks.js';
 import { hasCredentials } from './text-safety.js';
 import { cacheOperation, saveSource } from './recall-cache.js';
 import { MODEL_ID, MODEL_REVISION, verifiedModelFetch } from './recall-model.js';
-import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.jsep.wasm?url';
-import wasmModuleUrl from 'onnxruntime-web/ort-wasm-simd-threaded.jsep.mjs?url';
+import wasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
+import wasmModuleUrl from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 
 let extractor, loading;
 const vectors = new Map();
+const digestCache = new Map();
+async function hashText(text) {
+    if (digestCache.has(text)) return digestCache.get(text);
+    let hex;
+    if (globalThis.crypto?.subtle?.digest) {
+        const bytes = new TextEncoder().encode(text);
+        hex = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), x => x.toString(16).padStart(2, '0')).join('');
+    } else {
+        // Fallback hash when crypto.subtle is unavailable (e.g., non-HTTPS local LAN dev)
+        let h1 = 0x811c9dc5;
+        let h2 = 0x9e3779b1;
+        for (let i = 0; i < text.length; i++) {
+            const c = text.charCodeAt(i);
+            h1 = Math.imul(h1 ^ c, 0x01000193);
+            h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+        }
+        hex = `fnv_${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+    }
+    digestCache.set(text, hex);
+    if (digestCache.size > 4096) digestCache.delete(digestCache.keys().next().value);
+    return hex;
+}
 const status = state => self.postMessage({ status: state });
 const mostlyEnglish = text => {
     const letters = String(text).match(/\p{L}/gu) || [];
@@ -29,8 +51,7 @@ async function initialize() {
 function checkCredentials(text) { return !hasCredentials(text); }
 async function embed(text) {
     if (!extractor) return null;
-    const bytes = new TextEncoder().encode(text);
-    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), x => x.toString(16).padStart(2, '0')).join('');
+    const hash = await hashText(text);
     const id = MODEL_REVISION + ':' + hash;
     if (vectors.has(id)) return vectors.get(id);
     let vector;
@@ -79,7 +100,7 @@ async function rankWithSemantic(records, queryText) {
     let inlineComputed = 0;
     for (const record of prioritized) {
         if (!mostlyEnglish(record.text)) continue;
-        const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(record.text))), x => x.toString(16).padStart(2, '0')).join('');
+        const hash = await hashText(record.text);
         const id = MODEL_REVISION + ':' + hash;
         let vector = await loadCachedVector(id);
         if (!vector && inlineComputed < 8) {

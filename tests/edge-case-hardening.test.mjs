@@ -587,3 +587,36 @@ test('Edge 31: explicit "Latest" and equivalents automatically trigger web searc
     assert.equal(resolveConverseWebMode('Latest', 'off'), 'off');
     assert.equal(minimalDeterministicFallbackRoute('Latest', { webMode: 'off' }).retrievalRequired, false);
 });
+
+
+test('Edge 32: Offline Photo Reader is removed and Smart Chat Search / mobile image decoder hardening pass', async () => {
+    const fs = await import('node:fs');
+    assert.equal(fs.existsSync('app/local-vision-engine.js'), false);
+    assert.equal(fs.existsSync('app/vision-worker.js'), false);
+    const { highlightTokensInText, hybridSearchConversations } = await import('../app/conversation-search.js');
+    // Word-boundary highlighting must NOT match "in" inside "find" or "main"
+    const highlighted = highlightTokensInText('find main topic in Chennai', ['in']);
+    assert.equal(highlighted, 'find main topic <mark class="chat-search-snippet-mark">in</mark> Chennai');
+
+    // Exact cached vector recall finds matching chat even among 25+ chats
+    const sessions = Array.from({ length: 25 }, (_, i) => ({
+        id: `chat_${i}`,
+        title: i === 19 ? 'Quantum entanglement notes' : `Random chat topic ${i}`,
+        updatedAt: new Date(Date.now() - i * 60000).toISOString(),
+        pinned: false,
+        messages: [{ id: `m_${i}`, text: i === 19 ? 'Bell inequality experiment details' : `Unrelated content alpha ${i}` }]
+    }));
+    const hits = hybridSearchConversations(sessions, 'Bell inequality');
+    assert.equal(hits[0]?.session?.id, 'chat_19');
+
+    // Mobile decoder limits stay safe for low-RAM phones
+    const { configureDecoderLimits } = await import('../app/image-decoder-core.js');
+    const mobileLimits = {};
+    const desktopLimits = {};
+    configureDecoderLimits({ ResourceLimits: mobileLimits }, { mobile: true });
+    configureDecoderLimits({ ResourceLimits: desktopLimits }, { mobile: false });
+    assert.equal(mobileLimits.memory, 128n * 1024n * 1024n);
+    assert.equal(mobileLimits.width, 20000n);
+    assert.equal(desktopLimits.memory, 512n * 1024n * 1024n);
+    assert.equal(desktopLimits.width, 40000n);
+});

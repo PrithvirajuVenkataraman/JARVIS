@@ -1038,7 +1038,7 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     assert.ok(indexHtml.includes("else if (viewName === 'faq')") && indexHtml.includes("document.getElementById('settings-view-faq')"), 'Settings view switcher must handle faq view navigation');
     assert.ok(indexHtml.includes('Export Markdown</button>') && indexHtml.includes('function exportUnifiedMemoriesMarkdown('), 'Saved Memories modal must export readable Markdown cleanly');
     assert.ok(coreUxCss.includes('body .memory-manager-toolbar button'), 'Saved Memories toolbar buttons must have unlayered dark pill styling');
-    assert.ok(settingsCtrl.includes('Offline Photo Reader') && settingsCtrl.includes('id="local-vision-enabled"'), 'Settings controller must expose Offline Photo Reader toggle');
+    assert.ok(!settingsCtrl.includes('Offline Photo Reader') && !settingsCtrl.includes('id="local-vision-enabled"'), 'Offline Photo Reader must be removed cleanly from Settings controller');
     const faqDoc = fs.readFileSync(path.resolve('docs/faq.md'), 'utf8');
     assert.ok(faqDoc.includes('# FAQ Section in Settings') && faqDoc.includes('IndexedDB') && faqDoc.includes('Personalized Experience') && !/CacheStorage|localStorage|AES-256-GCM|JSON-RPC|LibRaw|WASM|ONNX|PyTorch|OpenCV/i.test(faqDoc), 'docs/faq.md must mirror layman-friendly Settings FAQ wording including IndexedDB & Personalized Experience');
 

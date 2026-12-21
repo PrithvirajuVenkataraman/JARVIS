@@ -5422,31 +5422,6 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                     if (window.JarvisApi.isPayloadTooLarge(visionFallbackError)) return payloadFailure();
                     console.warn('[askGeminiAI] Cascade to /api/vision fallback also failed:', visionFallbackError?.message || visionFallbackError);
                 }
-                if (window.JarvisLocalVision?.isLocalVisionFallbackEnabled?.() && window.JarvisLocalVision?.analyzeImageLocallyWithOnnx) {
-                    try {
-                        const rawImagesOnnx = Array.isArray(requestPayload?.images) && requestPayload.images.length > 0 ? requestPayload.images : (Array.isArray(requestOptions?.grounding?.images) ? requestOptions.grounding.images : []);
-                        const primaryImgOnnx = rawImagesOnnx.find(img => img && (img.base64 || img.data || img.url || img.file));
-                        if (primaryImgOnnx) {
-                            const rawPromptOnnx = String(normalizedUserMessage || userMessage || '').trim();
-                            const onnxRes = await window.JarvisLocalVision.analyzeImageLocallyWithOnnx(primaryImgOnnx, {
-                                prompt: rawPromptOnnx,
-                                extractOcrFn: window.JarvisLocalVisionOcr?.extractText
-                            });
-                            if (onnxRes?.ok && onnxRes?.response) {
-                                if (targetMessageId) {
-                                    if (targetRow) { targetRow.__fallbackActive = true; targetRow.__fallbackCompleted = true; }
-                                    updateStreamingAssistantMessage(targetMessageId, onnxRes.response, {
-                                        userMessage: normalizedUserMessage,
-                                        streaming: false,
-                                        modelUsed: onnxRes.modelUsed || 'Browser ONNX Vision',
-                                        provider: 'onnx_browser'
-                                    });
-                                }
-                                return { success: true, response: onnxRes.response, text: onnxRes.response, assistantMessageId: targetMessageId, intent: 'local_onnx_vision_fallback', provider: 'onnx_browser' };
-                            }
-                        }
-                    } catch (_) {}
-                }
             }
 
             const isTimeout = error?.name === 'AbortError' || /timeout/i.test(String(error?.message || ''));
@@ -28368,7 +28343,7 @@ function getChatSessionSearchSnippet(session, query) {
     const end = Math.min(text.length, index + q.length + 56);
     const prefix = start > 0 ? '...' : '';
     const suffix = end < text.length ? '...' : '';
-    return `${prefix}${text.slice(start, end)}${suffix}`;
+    return escapeHtml(`${prefix}${text.slice(start, end)}${suffix}`);
 }
 
 function highlightInPageSearchTerms(element, query) {

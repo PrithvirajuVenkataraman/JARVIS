@@ -12,24 +12,31 @@ export const IMAGE_FORMATS = Object.freeze({
 export const RAW_IMAGE_EXTENSIONS = /\.(dng|raw|cr[23]|nef|nrw|arw|srf|sr2|raf|rw2|orf|pef|rwl|srw|kdc|dcr|mrw|x3f)$/i;
 export function imageFormatForName(name) { return IMAGE_FORMATS[String(name).split('.').pop().toLowerCase()] || ''; }
 
-export function configureDecoderLimits({ ResourceLimits: limits }) {
-    limits.memory = 512n * 1024n * 1024n;
-    limits.maxMemoryRequest = 256n * 1024n * 1024n;
+export function configureDecoderLimits({ ResourceLimits: limits }, options = {}) {
+    const mobile = Boolean(options.mobile);
+    limits.memory = BigInt(mobile ? 128 : 512) * 1024n * 1024n;
+    limits.maxMemoryRequest = BigInt(mobile ? 64 : 256) * 1024n * 1024n;
     limits.disk = 0n;
     // Internal conversion buffers need several slots; frameCount still restricts input to one frame.
-    limits.width = 40000n; limits.height = 40000n; limits.listLength = 16n;
+    limits.width = BigInt(mobile ? 20000 : 40000);
+    limits.height = BigInt(mobile ? 20000 : 40000);
+    limits.listLength = 16n;
     limits.maxProfileSize = 16n * 1024n * 1024n;
     limits.time = 35n;
 }
 
-export function convertImage(magick, bytes, format, maxDimension = 1600) {
+export function convertImage(magick, bytes, format, maxDimension = 1600, options = {}) {
     const { ImageMagick, MagickReadSettings, MagickImageInfo, MagickGeometry, MagickFormat, MagickColors, AlphaAction } = magick;
     if (!Object.values(IMAGE_FORMATS).includes(format)) throw new Error('This image format is not supported.');
+    const mobile = Boolean(options.mobile);
+    const maxPixels = mobile ? 24000000 : 64000000;
+    const maxPixelsLabel = mobile ? '24 megapixel' : '64 megapixel';
+    const maxSide = mobile ? 20000 : 40000;
     const settings = new MagickReadSettings({ format, frameCount: 1, frameIndex: 0 });
     settings.setDefine('dng:half-size', true);
     const info = MagickImageInfo.create(bytes, settings);
-    if (!info.width || !info.height || info.width > 40000 || info.height > 40000 || info.width * info.height > 64000000) {
-        throw new Error('This image exceeds the 64 megapixel decoding limit.');
+    if (!info.width || !info.height || info.width > maxSide || info.height > maxSide || info.width * info.height > maxPixels) {
+        throw new Error(`This image exceeds the ${maxPixelsLabel} decoding limit.`);
     }
     return ImageMagick.read(bytes, settings, image => {
         image.autoOrient();

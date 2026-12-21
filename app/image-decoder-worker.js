@@ -5,8 +5,9 @@ import { convertImage, configureDecoderLimits } from './image-decoder-core.js';
 self.onmessage = async ({ data }) => {
     try {
         await magick.initializeImageMagick(new URL(wasmUrl, import.meta.url));
-        configureDecoderLimits(magick);
-        const bytes = convertImage(magick, new Uint8Array(data.bytes), data.format, data.maxDimension);
+        const opts = { mobile: Boolean(data.mobile) };
+        configureDecoderLimits(magick, opts);
+        const bytes = convertImage(magick, new Uint8Array(data.bytes), data.format, data.maxDimension, opts);
         self.postMessage({ bytes: bytes.buffer }, [bytes.buffer]);
     } catch (error) {
         self.postMessage({ error: /limit|memory|cache resources/i.test(error.message)

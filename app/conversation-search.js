@@ -4,7 +4,37 @@
  * with highlighted snippet extraction and in-text navigation helpers for conversation history.
  */
 
-import { PartitionedIVFIndex } from './storage.js';
+import { PartitionedIVFIndex, textToEmbeddingVector, vectorCosineSimilarity } from './storage.js';
+
+const SESSION_VECTOR_CACHE = new Map();
+const MAX_SESSION_VECTOR_CACHE = 500;
+
+function getSessionCacheKey(session) {
+    const msgs = Array.isArray(session?.messages) ? session.messages : [];
+    const totalLen = msgs.reduce((sum, m) => sum + String(m?.text || m?.content || '').length, 0);
+    return `${session?.id || ''}|${session?.updatedAt || ''}|${msgs.length}|${totalLen}|${String(session?.title || '').length}`;
+}
+
+function getCachedSessionVector(session) {
+    const id = String(session?.id || '');
+    const key = getSessionCacheKey(session);
+    const cached = SESSION_VECTOR_CACHE.get(id);
+    if (cached && cached.key === key) {
+        SESSION_VECTOR_CACHE.delete(id);
+        SESSION_VECTOR_CACHE.set(id, cached);
+        return cached.vector;
+    }
+    const title = String(session?.title || '');
+    const msgs = (Array.isArray(session?.messages) ? session.messages : []).map(m => m?.text || m?.content || '').join(' ');
+    const vector = textToEmbeddingVector(`${title} ${msgs}`, 512);
+    if (id) {
+        SESSION_VECTOR_CACHE.set(id, { key, vector });
+        if (SESSION_VECTOR_CACHE.size > MAX_SESSION_VECTOR_CACHE) {
+            SESSION_VECTOR_CACHE.delete(SESSION_VECTOR_CACHE.keys().next().value);
+        }
+    }
+    return vector;
+}
 
 /**
  * Escapes HTML characters for safe rendering in HTML contexts.
@@ -112,7 +142,7 @@ export function highlightTokensInText(text = '', tokens = []) {
     const regexPattern = sortedTokens.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
     if (!regexPattern) return escapeHtml(text);
 
-    const regex = new RegExp(`(${regexPattern})`, 'gi');
+    const regex = new RegExp(`(?<![\\p{L}\\p{N}])(${regexPattern})(?![\\p{L}\\p{N}])`, 'giu');
     const parts = text.split(regex);
 
     let html = '';
@@ -247,23 +277,34 @@ export function hybridSearchConversations(conversations = [], query = '', _optio
     const tokens = tokenizeQuery(q);
     const phrase = q.toLowerCase();
 
-    // 1. Vector index search (if 1 or more sessions)
+    // 1. Vector similarity search (exact cached vectors for <=500 chats guarantees 100% recall & zero keystroke jank)
     const vectorScores = new Map();
     if (list.length >= 1) {
         try {
-            const index = new PartitionedIVFIndex({
-                numClusters: Math.min(8, Math.max(2, Math.floor(list.length / 3))),
-                nProbe: 2
-            });
-            for (const session of list) {
-                const title = String(session.title || '');
-                const msgs = (session.messages || []).map(m => m?.text || m?.content || '').join(' ');
-                index.add(session, `${title} ${msgs}`);
-            }
-            const vectorHits = index.search(q, list.length, 0.1);
-            for (const hit of vectorHits) {
-                if (hit?.item?.id) {
-                    vectorScores.set(hit.item.id, Number(hit.score) || 0);
+            if (list.length <= 500) {
+                const queryVec = textToEmbeddingVector(q, 512);
+                for (const session of list) {
+                    const id = session.id;
+                    if (id === undefined || id === null || id === '') continue;
+                    const sim = vectorCosineSimilarity(queryVec, getCachedSessionVector(session));
+                    if (sim >= 0.1) vectorScores.set(id, sim);
+                }
+            } else {
+                const numClusters = Math.min(16, Math.max(4, Math.floor(list.length / 40)));
+                const index = new PartitionedIVFIndex({
+                    numClusters,
+                    nProbe: Math.max(4, Math.ceil(numClusters / 2))
+                });
+                for (const session of list) {
+                    const title = String(session.title || '');
+                    const msgs = (session.messages || []).map(m => m?.text || m?.content || '').join(' ');
+                    index.add(session, `${title} ${msgs}`);
+                }
+                const vectorHits = index.search(q, list.length, 0.1);
+                for (const hit of vectorHits) {
+                    if (hit?.item?.id !== undefined && hit?.item?.id !== null && hit?.item?.id !== '') {
+                        vectorScores.set(hit.item.id, Number(hit.score) || 0);
+                    }
                 }
             }
         } catch (_) {}
