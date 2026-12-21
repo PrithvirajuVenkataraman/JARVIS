@@ -892,3 +892,209 @@ test('Edge 40: verifyFluentProseAgainstFacts blocks negation-flip hallucinations
         'Must accept equivalent negation phrasing ("No ... confirmed")'
     );
 });
+
+test('Edge 41: canonicalResearchUrl normalizes www. hostnames and trailing slashes to prevent duplicate page reads', async () => {
+    const { canonicalResearchUrl } = await import('../api/_lib/research-evidence.js');
+    const a = canonicalResearchUrl('https://www.thehindu.com/news/national/article71745324.ece?utm_source=google#top');
+    const b = canonicalResearchUrl('https://thehindu.com/news/national/article71745324.ece/');
+    assert.equal(a, b, `Expected www and apex URLs to match: ${a} vs ${b}`);
+    assert.equal(
+        canonicalResearchUrl('https://m.wikipedia.org/wiki/2008_Mumbai_attacks'),
+        'https://wikipedia.org/wiki/2008_Mumbai_attacks'.replace('wikipedia.org', 'm.wikipedia.org'),
+        'Must preserve non-www subdomains like m.wikipedia.org distinctly from unrelated subdomains'
+    );
+});
+
+test('Edge 42: formatResearchEvidence redistributes unused excerpt budget from short stubs to rich articles', async () => {
+    const { formatResearchEvidence, normalizeEvidence } = await import('../api/_lib/research-evidence.js');
+    const longParagraphs = Array.from({ length: 40 }, (_, i) =>
+        `Paragraph ${i + 1}: Investigators documented coordinated operations, communication logs, witness statements, timelines, forensic findings, and judicial proceedings across multiple distinct sites during phase ${i + 1}.`
+    );
+    const longArticle = longParagraphs.join('\n\n');
+    assert.ok(longArticle.length > 6000, `Expected longArticle > 6000 chars, got ${longArticle.length}`);
+
+    const sources = [
+        normalizeEvidence({
+            id: 1,
+            title: 'Comprehensive Historical Report',
+            url: 'https://en.wikipedia.org/wiki/Historical_event_report',
+            snippet: 'Detailed overview of the event.',
+            fullArticleText: longArticle,
+            pageFetched: true
+        }, 'Explain the historical event in detail'),
+        ...Array.from({ length: 7 }, (_, i) => normalizeEvidence({
+            id: i + 2,
+            title: `Stub source ${i + 1}`,
+            url: `https://example${i + 1}.org/stub`,
+            snippet: `Brief ${i + 1} summary mentioning the historical event in one short line.`,
+            pageFetched: false
+        }, 'Explain the historical event in detail'))
+    ];
+
+    const formatted = formatResearchEvidence(sources, 'Explain the historical event in detail');
+    const firstBlock = formatted.split('\n\n[2]')[0];
+    assert.ok(
+        firstBlock.length >= 5000,
+        `Expected rich article to receive redistributed budget >= 5000 chars when 7 other sources are short stubs, got ${firstBlock.length}`
+    );
+    assert.ok(
+        formatted.length <= 18500,
+        `Expected total formatted evidence to remain bounded within TPM budget, got ${formatted.length}`
+    );
+});
+
+test('Edge 43: selectReadPageCandidates prioritizes canonical Wikipedia/Britannica main articles over Timeline_of_/study-guide pages', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    assert.equal(typeof engine.selectReadPageCandidates, 'function', 'Expected selectReadPageCandidates to be exported');
+
+    const candidates = [
+        { url: 'https://fiveable.me/study-guides/event-overview', title: '2008 Mumbai attacks study guide', relevance: 0.78 },
+        { url: 'https://en.wikipedia.org/wiki/Timeline_of_the_2008_Mumbai_attacks', title: 'Timeline of the 2008 Mumbai attacks', relevance: 0.76 },
+        { url: 'https://www.rusi.org/explore-our-research/publications/event-brief', title: 'Brief on 2008 Mumbai attacks', relevance: 0.72 },
+        { url: 'https://www.congress.gov/crs-report/R40123', title: 'Congressional Report on Mumbai', relevance: 0.70 },
+        { url: 'https://example.org/blog/summary', title: 'Blog summary of attacks', relevance: 0.68 },
+        { url: 'https://www.britannica.com/event/Mumbai-terrorist-attacks-of-2008', title: 'Mumbai terrorist attacks of 2008 | Britannica', relevance: 0.62 },
+        { url: 'https://en.wikipedia.org/wiki/2008_Mumbai_attacks', title: '2008 Mumbai attacks - Wikipedia', relevance: 0.60 }
+    ];
+
+    const picked = engine.selectReadPageCandidates(candidates, 'Explain the 2008 Mumbai attacks in detail', 5);
+    const urls = picked.map(c => c.url);
+    assert.equal(picked.length, 5, `Expected 5 candidates, got ${picked.length}`);
+    assert.ok(urls.includes('https://en.wikipedia.org/wiki/2008_Mumbai_attacks'), `Expected canonical Wikipedia main article to be picked, got: ${urls.join(', ')}`);
+    assert.ok(urls.includes('https://www.britannica.com/event/Mumbai-terrorist-attacks-of-2008'), `Expected canonical Britannica article to be picked, got: ${urls.join(', ')}`);
+    const wikiIdx = urls.indexOf('https://en.wikipedia.org/wiki/2008_Mumbai_attacks');
+    const timelineIdx = urls.indexOf('https://en.wikipedia.org/wiki/Timeline_of_the_2008_Mumbai_attacks');
+    assert.ok(
+        wikiIdx !== -1 && (timelineIdx === -1 || wikiIdx < timelineIdx),
+        'Canonical main Wikipedia article must rank ahead of Timeline_of_ sub-article when query does not ask for a timeline'
+    );
+
+    // Conversely, if the user EXPLICITLY asks for a timeline, the Timeline_of_ sub-article must remain eligible and preferred!
+    const timelinePicked = engine.selectReadPageCandidates(candidates, 'Give me a timeline of the 2008 Mumbai attacks', 5);
+    assert.ok(
+        timelinePicked.some(c => c.url.includes('Timeline_of_the_2008_Mumbai_attacks')),
+        'Must keep Timeline_of_ sub-article when user explicitly asks for a timeline'
+    );
+});
+
+test('Edge 44: runWebResearch enables productionMode + fluentSynthesis so live web search never bypasses structured Markdown synthesis or deepening', async () => {
+    const fs = await import('node:fs');
+    const searchSrc = fs.readFileSync(new URL('../api/search.js', import.meta.url), 'utf8');
+    const fnStart = searchSrc.indexOf('export async function runWebResearch');
+    assert.ok(fnStart !== -1, 'Expected runWebResearch in api/search.js');
+    const fnSnippet = searchSrc.slice(fnStart, fnStart + 420);
+    assert.ok(
+        /productionMode\s*:\s*true/.test(fnSnippet) && /fluentSynthesis\s*:\s*true/.test(fnSnippet),
+        `runWebResearch must pass productionMode: true and fluentSynthesis: true so injected search/extract deps do not disable fluent synthesis and shallow-overview deepening. Got:\n${fnSnippet}`
+    );
+
+    const engine = await import('../api/_lib/research-engine.js');
+    let synthCalled = false;
+    const body = 'The 2008 Mumbai attacks were a series of coordinated terrorist attacks in November 2008 carried out by Lashkar-e-Taiba. Ten attackers arrived by sea on 26 November 2008 and targeted the Taj Mahal Palace Hotel, Oberoi Trident, Chhatrapati Shivaji Terminus, and Nariman House. In total, 166 people were killed and more than 300 were wounded during the 60-hour siege. National Security Guard commandos ended the siege on 29 November 2008.';
+    const res = await engine.runResearch(
+        'Explain the 2008 Mumbai attacks in detail',
+        { productionMode: true, finalOnly: true, timeoutMs: 8000 },
+        {
+            search: async () => [{
+                title: '2008 Mumbai attacks - Wikipedia',
+                url: 'https://en.wikipedia.org/wiki/2008_Mumbai_attacks',
+                snippet: body,
+                fullArticleText: body,
+                pageFetched: true
+            }],
+            extract: async () => ({ url: 'https://en.wikipedia.org/wiki/2008_Mumbai_attacks', bodyText: body, extractor: 'html' }),
+            generate: async () => ({
+                facts: [
+                    { id: 'f1', requirementId: 'r1', value: 'The 2008 Mumbai attacks were a series of coordinated terrorist attacks in November 2008 carried out by Lashkar-e-Taiba.', sourceId: 1, quote: 'The 2008 Mumbai attacks were a series of coordinated terrorist attacks in November 2008 carried out by Lashkar-e-Taiba.' },
+                    { id: 'f2', requirementId: 'r1', value: 'Ten attackers arrived by sea on 26 November 2008 and targeted the Taj Mahal Palace Hotel, Oberoi Trident, Chhatrapati Shivaji Terminus, and Nariman House.', sourceId: 1, quote: 'Ten attackers arrived by sea on 26 November 2008 and targeted the Taj Mahal Palace Hotel, Oberoi Trident, Chhatrapati Shivaji Terminus, and Nariman House.' },
+                    { id: 'f3', requirementId: 'r1', value: 'In total, 166 people were killed and more than 300 were wounded during the 60-hour siege.', sourceId: 1, quote: 'In total, 166 people were killed and more than 300 were wounded during the 60-hour siege.' }
+                ],
+                gaps: []
+            }),
+            synthesizeText: async () => {
+                synthCalled = true;
+                return 'The 2008 Mumbai attacks were coordinated terrorist attacks carried out in November 2008 by Lashkar-e-Taiba [1].\n\n## Key Events\n- Ten attackers arrived by sea on 26 November 2008 and targeted the Taj Mahal Palace Hotel, Oberoi Trident, Chhatrapati Shivaji Terminus, and Nariman House [1].\n\n## Casualties\n- In total, 166 people were killed and more than 300 were wounded during the 60-hour siege [1].';
+            }
+        }
+    );
+    assert.equal(synthCalled, true, 'productionMode: true must invoke fluent Markdown synthesis even when search/extract/generate deps are injected');
+    assert.ok(res.content.includes('## Key Events'), `Expected structured Markdown heading in result, got:\n${res.content}`);
+});
+
+test('Edge 45: buildResearchRequirements does not force "current status latest news" on purely historical events without recency cues', async () => {
+    const { buildResearchRequirements } = await import('../api/_lib/research-evidence.js');
+    const histReqs = buildResearchRequirements(
+        'Explain the 2008 Mumbai attacks in detail',
+        [],
+        {
+            answerScope: 'overview',
+            entities: [{ name: '2008 Mumbai attacks', type: 'event' }],
+            llmRouted: true
+        }
+    );
+    assert.ok(histReqs.length >= 2, `Expected >= 2 requirements for detailed historical overview, got ${histReqs.length}`);
+    const combinedDesc = histReqs.map(r => `${r.description} ${r.searchQuery || ''}`).join(' ');
+    assert.ok(
+        !/current status latest news updates/i.test(combinedDesc),
+        `Historical event without recency cues must not search for "current status latest news updates":\n${combinedDesc}`
+    );
+    assert.ok(
+        /timeline|aftermath|impact|investigation|causes/i.test(combinedDesc),
+        `Historical event requirements should ask for timeline/causes/impact/aftermath:\n${combinedDesc}`
+    );
+
+    // When user explicitly asks for latest updates on the same historical event, current/latest MUST be preserved!
+    const latestReqs = buildResearchRequirements(
+        'What are the latest updates on the 2008 Mumbai attacks trial?',
+        [],
+        {
+            answerScope: 'overview',
+            entities: [{ name: '2008 Mumbai attacks', type: 'event' }],
+            llmRouted: true
+        }
+    );
+    const latestDesc = latestReqs.map(r => `${r.description} ${r.searchQuery || ''}`).join(' ');
+    assert.ok(
+        /current|latest|recent/i.test(latestDesc),
+        `Historical event WITH explicit recency cue must still ask for current/latest updates:\n${latestDesc}`
+    );
+});
+
+test('Edge 46: generate() instructs extraction of 10-25 distinct facts on detailed non-brevity queries and skips cap when user asks for brevity', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    const body = 'The 2008 Mumbai attacks occurred in November 2008 across Mumbai, India. Ten attackers arrived by sea on 26 November 2008. Multiple major landmarks were targeted across the city. Security forces conducted a 60-hour response operation. Official tallies recorded 166 killed and more than 300 wounded. Investigations later traced communications and logistics networks.';
+    const seenSystems = [];
+    const mockDeps = {
+        search: async () => [{
+            title: 'Detailed Event Report',
+            url: 'https://en.wikipedia.org/wiki/Detailed_Event_Report',
+            snippet: body,
+            fullArticleText: body,
+            pageFetched: true
+        }],
+        extract: async () => ({ url: 'https://en.wikipedia.org/wiki/Detailed_Event_Report', bodyText: body, extractor: 'html' }),
+        generate: async ({ system }) => {
+            seenSystems.push(system);
+            return {
+                facts: [{ id: 'f1', requirementId: 'r1', value: 'Official tallies recorded 166 killed and more than 300 wounded.', sourceId: 1, quote: 'Official tallies recorded 166 killed and more than 300 wounded.' }],
+                gaps: []
+            };
+        },
+        synthesizeText: async () => 'Official tallies recorded 166 killed and more than 300 wounded [1].'
+    };
+
+    await engine.runResearch('Explain the 2008 Mumbai attacks in detail', { productionMode: true, finalOnly: true, timeoutMs: 8000 }, mockDeps);
+    assert.ok(seenSystems.length >= 1, 'Expected generate() to be called for detailed query');
+    assert.ok(
+        /\b10\s+(?:to|–|-)\s+25\b/.test(seenSystems[0]),
+        `Expected detailed non-brevity extraction prompt to target 10-25 distinct facts, got:\n${seenSystems[0].slice(-400)}`
+    );
+
+    seenSystems.length = 0;
+    await engine.runResearch('Explain the 2008 Mumbai attacks briefly in one sentence', { productionMode: true, finalOnly: true, timeoutMs: 8000 }, mockDeps);
+    assert.ok(seenSystems.length >= 1, 'Expected generate() to be called for brevity query');
+    assert.ok(
+        !/\b10\s+(?:to|–|-)\s+25\b/.test(seenSystems[0]),
+        'Must NOT inject 10-25 fact extraction directive when user explicitly requests brevity'
+    );
+});

@@ -271,6 +271,7 @@ export function canonicalResearchUrl(value) {
     try {
         const url = new URL(value);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
+        if (/^www\./i.test(url.hostname)) url.hostname = url.hostname.replace(/^www\./i, '');
         url.hash = '';
         for (const key of [...url.searchParams.keys()]) {
             if (/^(?:utm_.+|fbclid|gclid|msockid)$/i.test(key)) url.searchParams.delete(key);
@@ -559,16 +560,25 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
         const entityLabel = matchingGeneralEntity.name;
         const entityType = matchingGeneralEntity.type || 'subject';
         const entityTerms = researchTerms(entityLabel).slice(0, 5).join(' ') || q;
-        const statusGuidance = entityType === 'company' || entityType === 'organization'
-            ? `Current corporate, funding, and market status of ${entityLabel}: whether it has raised funding (total funds raised, funding rounds, lead investors, and valuation if reported) or is bootstrapped, whether it is private or publicly traded, whether it has gone public recently (IPO date, exchange, and how much was raised or valuation if reported), any acquisition or shutdown, and latest news, ongoing developments, or reported controversies`
-            : `Current real-world status and lifecycle state of ${entityLabel}: whether it is active, available, released, upcoming, ongoing, discontinued, or changed, major recent figures/milestones (such as valuation, pricing, version, or outcome), and latest verified news or updates`;
+        const currentYear = new Date().getUTCFullYear();
+        const yearMatches = [...`${q} ${entityLabel}`.matchAll(/\b(1[0-9]{3}|20[0-9]{2})\b/g)].map(m => Number(m[1]));
+        const hasOnlyPastYear = yearMatches.length > 0 && Math.max(...yearMatches) < currentYear - 1;
+        const hasRecencyCue = /\b(?:current(?:ly)?|latest|recent(?:ly)?|today|nowadays|present[\s-]day|still|ongoing|updates?|status|as\s+of|anniversary|trial|verdict|extradition|new\s+developments?|this\s+(?:week|month|year))\b/i.test(focusQ);
+        const isPurelyHistoricalEvent = (entityType === 'event' || hasOnlyPastYear) && (hasOnlyPastYear || /\b(?:ancient|medieval|century|world\s+war|cold\s+war|civil\s+war|historical|history\s+of|massacre|assassination|revolution|treaty|battle|siege|partition|earthquake|disaster)\b/i.test(`${q} ${entityLabel}`)) && !hasRecencyCue && entityType !== 'company' && entityType !== 'organization';
+        const statusGuidance = isPurelyHistoricalEvent
+            ? `Detailed timeline, causes, key figures or participants, major targets or milestones, impact, casualties or outcomes, and investigation, legal consequences, or historical aftermath of ${entityLabel}`
+            : entityType === 'company' || entityType === 'organization'
+                ? `Current corporate, funding, and market status of ${entityLabel}: whether it has raised funding (total funds raised, funding rounds, lead investors, and valuation if reported) or is bootstrapped, whether it is private or publicly traded, whether it has gone public recently (IPO date, exchange, and how much was raised or valuation if reported), any acquisition or shutdown, and latest news, ongoing developments, or reported controversies`
+                : `Current real-world status and lifecycle state of ${entityLabel}: whether it is active, available, released, upcoming, ongoing, discontinued, or changed, major recent figures/milestones (such as valuation, pricing, version, or outcome), and latest verified news or updates`;
         add('explanation', `Core identity and overview introducing ${entityLabel} (${entityType}), what it is, its background or purpose, and direct details addressing: ${q}`, {
             searchQuery: q
         });
         add('explanation', statusGuidance, {
-            searchQuery: (entityType === 'company' || entityType === 'organization')
-                ? `${entityTerms} current status latest news updates funding raised valuation IPO`
-                : `${entityTerms} current status latest news updates`
+            searchQuery: isPurelyHistoricalEvent
+                ? `${entityTerms} timeline causes impact aftermath investigation`
+                : (entityType === 'company' || entityType === 'organization')
+                    ? `${entityTerms} current status latest news updates funding raised valuation IPO`
+                    : `${entityTerms} current status latest news updates`
         });
         const specificDate = /\bwhen\b|\b(?:what|which)\s+(?:is\s+the\s+)?(?:date|year)|\b(?:release|birth|publication|election|founding|launch|start|end|ipo|next|upcoming)?\s*dates?\b/i.test(focusQ);
         const specificValue = /\bhow (?:many|much|old|long|far|fast|large|big|tall|deep|wide)\b|\b(?:price|cost|population|rate|score|temperature|gdp|net\s*worth|valuation|revenue|market\s*cap|funding|raised|invest(?:ed|ment)|series\s+[a-f]\d*|ipo)\b/i.test(focusQ);
@@ -1092,11 +1102,25 @@ export function selectResearchExcerpt(text, query, limit = 1600) {
 }
 
 export function formatResearchEvidence(sources, query = '') {
-    // Balance generous multi-source depth with free-tier TPM limits (e.g. Groq 8k TPM) so extraction is never locally rejected.
-    const perSource = Math.min(3600, Math.floor(16000 / Math.max(1, sources.length)));
+    // Balance generous multi-source depth with free-tier TPM limits (e.g. Groq 8k TPM) using water-filling
+    // so short stubs only consume their actual text length and unused budget flows to rich fetched articles.
+    const TOTAL_BUDGET = 16000;
+    const MAX_PER_SOURCE = 9000;
+    const texts = sources.map(s => evidenceText(s));
+    const limits = new Array(sources.length).fill(0);
+    const order = sources.map((_, i) => i).sort((a, b) => texts[a].length - texts[b].length);
+    let remainingBudget = TOTAL_BUDGET;
+    let remainingCount = sources.length;
+    for (const idx of order) {
+        const fairShare = remainingCount > 0 ? Math.floor(remainingBudget / remainingCount) : 0;
+        const alloc = Math.min(texts[idx].length, Math.min(MAX_PER_SOURCE, fairShare));
+        limits[idx] = Math.max(0, alloc);
+        remainingBudget -= alloc;
+        remainingCount -= 1;
+    }
     const comparedEntities = comparisonParts(query).entities;
     return sources.map((s, i) => {
-        const excerpt = selectResearchExcerpt(evidenceText(s), query || s.query || s.title, perSource);
+        const excerpt = selectResearchExcerpt(texts[i], query || s.query || s.title, Math.max(200, limits[i]));
         let subjectTag = '';
         if (comparedEntities.length >= 2) {
             const hay = normalizedText(`${s.title || ''} ${excerpt}`);

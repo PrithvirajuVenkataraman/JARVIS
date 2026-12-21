@@ -542,7 +542,7 @@ export async function searchResearchSources(query, options = {}) {
 }
 
 export async function runWebResearch(query, options = {}) {
-    return runResearch(query, { maxModelCalls: 4, ...options }, {
+    return runResearch(query, { maxModelCalls: 4, productionMode: true, fluentSynthesis: true, ...options }, {
         search: (candidate, config) => cachedResearchSearch(candidate, { ...config, retrievalOnly: true }, searchResearchSources),
         integrations: retrieveIntegrationEvidence,
         extract: crawlArticleBody
