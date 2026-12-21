@@ -1,12 +1,51 @@
-function automaticRegionPlaceholder() {
+function automaticRegionLabel() {
     const region = window.JarvisLocation?.getRoutingRegion?.();
-    const label = [region?.state, region?.country].filter(Boolean).join(', ');
+    return [region?.state, region?.country].filter(Boolean).join(', ');
+}
+
+function automaticRegionPlaceholder() {
+    const label = automaticRegionLabel();
     return label ? `Automatic (${label})` : 'Automatic';
 }
 
-window.addEventListener('jarvis:routing-region', () => {
-    const input = document.getElementById('settings-geographic-preference');
+function isLocationSettingEnabled() {
+    try {
+        return window.JarvisPermissions?.getPermissionChoices?.()?.geolocation !== false;
+    } catch {
+        return true;
+    }
+}
+
+function syncLocationSettingsUi(root = document, { detecting = false } = {}) {
+    const toggle = root.getElementById ? root.getElementById('settings-location-toggle') : document.getElementById('settings-location-toggle');
+    const details = root.getElementById ? root.getElementById('settings-location-details') : document.getElementById('settings-location-details');
+    const status = root.getElementById ? root.getElementById('settings-location-current') : document.getElementById('settings-location-current');
+    const manualToggle = root.getElementById ? root.getElementById('settings-location-manual-toggle') : document.getElementById('settings-location-manual-toggle');
+    const manualWrap = root.getElementById ? root.getElementById('settings-location-manual-wrap') : document.getElementById('settings-location-manual-wrap');
+    const input = root.getElementById ? root.getElementById('settings-geographic-preference') : document.getElementById('settings-geographic-preference');
     if (input) input.placeholder = automaticRegionPlaceholder();
+    const enabled = isLocationSettingEnabled();
+    const manualValue = String(localStorage.getItem('jarvis_geographic_preference') || '').trim();
+    const detected = automaticRegionLabel();
+    if (toggle) {
+        toggle.checked = enabled;
+        toggle.setAttribute('aria-checked', String(enabled));
+    }
+    if (details) details.hidden = !enabled;
+    const showManual = Boolean(manualToggle?.checked || manualValue);
+    if (manualToggle && manualValue) manualToggle.checked = true;
+    if (manualWrap) manualWrap.hidden = !enabled || !showManual;
+    if (status) {
+        if (!enabled) status.textContent = 'Location is off.';
+        else if (manualValue) status.textContent = `Current location: ${manualValue}`;
+        else if (detected) status.textContent = `Current location: ${detected}`;
+        else if (detecting) status.textContent = 'Detecting your location…';
+        else status.textContent = 'Not detected yet. Allow Location in your browser or enter manually.';
+    }
+}
+
+window.addEventListener('jarvis:routing-region', () => {
+    syncLocationSettingsUi(document);
 });
 
 function showHelpModal() {
@@ -283,15 +322,86 @@ function showHelpModal() {
                                     </div>
                                 </div>
 
-                                <div class="settings-row settings-geography-row">
-                                    <div class="settings-row-text">
-                                        <label for="settings-geographic-preference" class="settings-row-title">Preferred region</label>
-                                        <p class="settings-row-desc" id="settings-geographic-preference-help">Enter a country or region, or leave this blank to use your device region when Location is allowed.</p>
+                                <div class="settings-row settings-location-block" id="settings-row-location">
+                                    <div class="settings-row-main">
+                                        <div class="settings-row-left">
+                                            <div class="settings-icon-badge settings-icon-cyan" aria-hidden="true">
+                                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+                                                    <circle cx="12" cy="10" r="3"/>
+                                                </svg>
+                                            </div>
+                                            <div class="settings-row-text">
+                                                <label id="settings-location-label" for="settings-location-toggle" class="settings-row-title cursor-pointer">Location</label>
+                                                <p class="settings-row-desc">Turn on to get personalized experience based on your location.</p>
+                                            </div>
+                                        </div>
+                                        <div class="settings-row-right">
+                                            <label class="settings-switch">
+                                                <input
+                                                    type="checkbox"
+                                                    id="settings-location-toggle"
+                                                    class="settings-switch-input"
+                                                    role="switch"
+                                                    aria-labelledby="settings-location-label"
+                                                    aria-checked="${isLocationSettingEnabled() ? 'true' : 'false'}"
+                                                    ${isLocationSettingEnabled() ? 'checked' : ''}
+                                                    ${window.JarvisTrustedUI.bindUiEvent("keydown", function(event) { if(event.key==='Enter'){event.preventDefault();this.click();} })}
+                                                    ${window.JarvisTrustedUI.bindUiEvent("change", function() {
+                                                        const on = Boolean(this.checked);
+                                                        window.JarvisPermissions?.setPermissionChoice?.('geolocation', on);
+                                                        syncLocationSettingsUi(document, { detecting: on && !automaticRegionLabel() });
+                                                        if (on && !automaticRegionLabel()) {
+                                                            Promise.resolve(window.JarvisLocation?.detectRoutingRegion?.()).finally(() => syncLocationSettingsUi(document));
+                                                        }
+                                                    })}>
+                                                <span class="settings-switch-slider" aria-hidden="true"></span>
+                                            </label>
+                                        </div>
                                     </div>
-                                    <input id="settings-geographic-preference" class="settings-select" maxlength="80" autocomplete="off"
-                                        placeholder="${escapeHtml(automaticRegionPlaceholder())}" aria-describedby="settings-geographic-preference-help"
-                                        value="${escapeHtml(localStorage.getItem('jarvis_geographic_preference') || '')}"
-                                        ${window.JarvisTrustedUI.bindUiEvent('change', function() { localStorage.setItem('jarvis_geographic_preference', this.value.trim().slice(0, 80)); })}>
+                                    <div id="settings-location-details" class="settings-location-details" ${isLocationSettingEnabled() ? '' : 'hidden'}>
+                                        <div class="settings-location-status-line">
+                                            <span id="settings-location-current" class="settings-row-desc settings-row-meta" role="status"></span>
+                                            <label class="settings-location-manual-check">
+                                                <input
+                                                    type="checkbox"
+                                                    id="settings-location-manual-toggle"
+                                                    ${(localStorage.getItem('jarvis_geographic_preference') || '').trim() ? 'checked' : ''}
+                                                    ${window.JarvisTrustedUI.bindUiEvent("change", function() {
+                                                        const wrap = document.getElementById('settings-location-manual-wrap');
+                                                        const inp = document.getElementById('settings-geographic-preference');
+                                                        if (this.checked) {
+                                                            if (wrap) wrap.hidden = false;
+                                                            inp?.focus?.({ preventScroll: true });
+                                                        } else {
+                                                            localStorage.removeItem('jarvis_geographic_preference');
+                                                            if (inp) inp.value = '';
+                                                            if (wrap) wrap.hidden = true;
+                                                            syncLocationSettingsUi(document);
+                                                        }
+                                                    })}>
+                                                <span>Enter manually</span>
+                                            </label>
+                                        </div>
+                                        <div id="settings-location-manual-wrap" class="settings-location-manual-wrap" ${(localStorage.getItem('jarvis_geographic_preference') || '').trim() ? '' : 'hidden'}>
+                                            <input id="settings-geographic-preference" class="settings-location-input" maxlength="80" autocomplete="off"
+                                                aria-label="Manual location"
+                                                placeholder="${escapeHtml(automaticRegionPlaceholder())}"
+                                                value="${escapeHtml(localStorage.getItem('jarvis_geographic_preference') || '')}"
+                                                ${window.JarvisTrustedUI.bindUiEvent('input', function() {
+                                                    const val = this.value.trim().slice(0, 80);
+                                                    if (val) localStorage.setItem('jarvis_geographic_preference', val);
+                                                    else localStorage.removeItem('jarvis_geographic_preference');
+                                                    syncLocationSettingsUi(document);
+                                                })}
+                                                ${window.JarvisTrustedUI.bindUiEvent('change', function() {
+                                                    const val = this.value.trim().slice(0, 80);
+                                                    if (val) localStorage.setItem('jarvis_geographic_preference', val);
+                                                    else localStorage.removeItem('jarvis_geographic_preference');
+                                                    syncLocationSettingsUi(document);
+                                                })}>
+                                        </div>
+                                    </div>
                                 </div>
                                 <!-- Saved Memories Row -->
                                 <div class="settings-row">
@@ -377,7 +487,6 @@ function showHelpModal() {
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
-                                        <span id="compliance-policy-status-pill" class="settings-row-status configured">Protection On</span>
                                         <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                             <path d="M9 18l6-6-6-6"/>
                                         </svg>
@@ -400,7 +509,6 @@ function showHelpModal() {
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
-                                        <span id="workspace-durability-status-pill" class="settings-row-status configured">Saved on device</span>
                                         <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                             <path d="M9 18l6-6-6-6"/>
                                         </svg>
@@ -1023,6 +1131,7 @@ function showHelpModal() {
             try { if (typeof refreshPrivacyDataSummary === 'function') refreshPrivacyDataSummary(); } catch (err) { console.error('[Settings] privacy summary failed:', err); }
             try { if (typeof initModelSelector === 'function') initModelSelector(); } catch (err) { console.error('[Settings] model selector failed:', err); }
             try { if (typeof populateSettingsVoiceSelect === 'function') populateSettingsVoiceSelect(); } catch (err) { console.error('[Settings] voice list failed:', err); }
+            try { syncLocationSettingsUi(modal); } catch (err) { console.error('[Settings] location ui failed:', err); }
 
             const customInput = modal.querySelector('#custom-system-prompt-input');
             if (customInput) {

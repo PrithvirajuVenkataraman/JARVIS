@@ -360,9 +360,9 @@ test('re-opening after enabling permissions prompts again if browser reset them 
     await revisit.locator('#chat-sidebar-toggle').click();
     await revisit.getByRole('button', { name: 'Settings' }).click();
     await expect(revisit.locator('#help-modal')).toBeVisible();
-    await expect(revisit.locator('#workspace-durability-status-pill')).toHaveText('Saved on device');
+    await expect(revisit.locator('#workspace-durability-status-pill')).toHaveCount(0);
     await expect(revisit.locator('#byok-status-badge')).toHaveText('Built-in');
-    await expect(revisit.locator('#compliance-policy-status-pill')).toHaveText('Protection On');
+    await expect(revisit.locator('#compliance-policy-status-pill')).toHaveCount(0);
     await expect(revisit.locator('#settings-row-response-quality')).toHaveCount(0);
     await expect(revisit.locator('#settings-theme-select')).toHaveCount(0);
 
@@ -629,9 +629,16 @@ test('first permission grant supplies a coarse default region and explicit searc
     expect(reverseLookups.map(url => [url.searchParams.get('zoom'), url.searchParams.get('lat'), url.searchParams.get('lon')])).toEqual([['5', '13.08', '80.27']]);
 
     await page.evaluate(() => window.showHelpModal());
+    await expect(page.locator('#settings-location-toggle')).toBeChecked();
+    await expect(page.locator('#settings-location-current')).toContainText('Tamil Nadu, India');
     const region = page.locator('#settings-geographic-preference');
     await expect(region).toHaveAttribute('placeholder', 'Automatic (Tamil Nadu, India)');
     await expect(region).toHaveValue('');
+    await expect(region).toBeHidden();
+    await page.locator('#settings-location-manual-toggle').check();
+    await expect(region).toBeVisible();
+    await page.locator('#settings-location-manual-toggle').uncheck();
+    await expect(region).toBeHidden();
     await page.locator('#settings-view-main .help-modal-ok-btn').click();
 
     const submit = text => page.evaluate(prompt => window.sendTextInput({ text: prompt, source: 'text' }), text);
