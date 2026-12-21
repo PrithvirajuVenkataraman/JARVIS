@@ -36,7 +36,7 @@ export function researchModelProviders(options = {}) {
     const allowedGroq = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
     const allowedGemini = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-pro'];
 
-    const isAnswerStage = ['initial_answer', 'final_answer', 'fluent_answer'].includes(options?.stage);
+    const isAnswerStage = ['initial_answer', 'final_answer', 'fluent_answer', 'hybrid_supplement'].includes(options?.stage);
     const isFastResearch = options?.stage === 'plan'
         || options?.preferSpeed === true
         || (options?.complexity === 'instant' && (!isAnswerStage || options?.narrowExtraction === true));

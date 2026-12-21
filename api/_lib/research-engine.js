@@ -505,7 +505,7 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
 
 function deriveArticleHeadline(question = '') {
     let raw = String(question || '').trim()
-        .replace(/^(?:please\s+)?(?:explain|describe|tell\s+me\s+(?:all\s+)?about|give\s+me\s+(?:an?\s+)?(?:overview|summary|report|details)\s+(?:of|on|about)|what\s+happened\s+(?:in|to|during|at)|what\s+(?:is|are|was|were)|who\s+(?:is|was)|why\s+did|how\s+(?:does|did|do|is))\s+(?:the\s+|an?\s+)?/i, '')
+        .replace(/^(?:please\s+)?(?:explain(?:ing)?|describ(?:e|ing)|summariz(?:e|ing)|analyz(?:e|ing)|examin(?:e|ing)|explor(?:e|ing)|outlin(?:e|ing)|tell\s+me\s+(?:all\s+)?about|give\s+me\s+(?:an?\s+)?(?:overview|summary|report|details)\s+(?:of|on|about)|what\s+happened\s+(?:in|to|during|at)|what\s+(?:is|are|was|were)|who\s+(?:is|was)|why\s+did|how\s+(?:does|did|do|is))\s+(?:the\s+|an?\s+)?/i, '')
         .replace(/\s+(?:in\s+detail|in\s+full|thoroughly|completely|briefly|clearly|end[\s-]to[\s-]end|with\s+sources)[?.!,;\s]*$/i, '')
         .replace(/[?.!,;:]+$/g, '')
         .trim();
@@ -603,6 +603,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                     : isNarrowAnswer
                         ? '1) Detailed newspaper-headline reporting: Start with a crisp, informative top-level `# Headline` summarizing the exact verified answer (e.g., `# Subject: Specific Answer and Key Context`). Directly beneath it, write a clear inverted-pyramid lede paragraph covering the 5 W\'s + H (who, what, when, where, why, how) and exact verified figures, followed by concise thematic `## Subheadings` with flowing narrative paragraphs covering all relevant verified context and dates—avoid bullet walls.'
                         : '1) Detailed newspaper-headline feature article (default inverted-pyramid journalism): Always open with a bold, informative top-level `# Headline` summarizing the core story/subject and most notable verified outcome (never omit the headline or use a generic label). Directly below the `# Headline`, write a crisp, authoritative lede paragraph answering the 5 W\'s + H (who, what, when, where, why, how) with the biggest verified takeaway and key numbers. Follow with thorough, well-paced thematic `## Subheadings` (such as background & context, chronology / how it unfolded, key figures & impact, official responses, investigation/aftermath, and latest developments) written in cohesive narrative paragraphs instead of bullet walls—use bullets sparingly only for compact itemized stats or short lists. Cover EVERY distinct verified fact in verifiedFacts in full detail.';
+        const history = Array.isArray(options.conversationHistory) ? options.conversationHistory.slice(-6).filter(t => t && t.text) : [];
         const system = [
             'You are JARVIS. Synthesize ONLY the verified facts below into an authoritative, detailed newspaper-style Markdown article using inline [sourceId] citations (e.g. "... [1]").',
             UNIFIED_SAFETY_POLICY_DIRECTIVE,
@@ -610,11 +611,11 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             structureRule,
             '2) Consistent tense: Maintain uniform grammatical tense throughout (for example, if verifiedFacts state someone died, refer to their roles and life in consistent past tense rather than switching back to "is a..." after reporting their death).',
             '3) Grouped citations: Place inline [sourceId] citations cleanly at the end of sentences or grouped clauses; do not repeat the same [sourceId] redundantly inside one sentence.',
-            '4) Completeness & zero-hallucination: Every claim, name, number, percentage, date, and entity MUST come exclusively from verifiedFacts; never introduce any [N] outside verifiedFacts.',
+            '4) Completeness & zero-hallucination: Every claim, name, number, percentage, date, and entity MUST come exclusively from verifiedFacts; never introduce any [N] outside verifiedFacts. Use conversationHistory only to maintain continuity on follow-up questions; never treat it as factual evidence.',
             '5) Present only the supported facts. The application will append any uncertainty note separately. Do not repeat the user question or describe research instructions.',
             'Output clean Markdown directly (never wrap in JSON).'
         ].join('\n');
-        const prompt = JSON.stringify({ question, verifiedFacts: verifiedPayload });
+        const prompt = JSON.stringify({ question, ...(history.length ? { conversationHistory: history } : {}), verifiedFacts: verifiedPayload });
         const modelText = await (synthesizeFn
             ? synthesizeFn({ system, prompt })
             : callResearchModel({
@@ -1291,9 +1292,14 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 const req = requirements.find(r => r.id === g.requirementId);
                 return req && (req.countIsClaim || req.type === 'date' || req.type === 'value' || req.type === 'names' || req.type === 'comparison' || req.type === 'attribution' || req.type === 'qualification' || req.officeholder || req.careerPerson);
             });
+            const fluentHistory = context.slice(-6).map(t => ({
+                role: t.role === 'assistant' || t.ai ? 'assistant' : 'user',
+                text: clean(t.content || t.text || t.user || t.ai).slice(0, 600)
+            })).filter(t => t.text);
             const fluent = await composeFluentGroundedResponse(plan.query, validation, finalSources, {
                 ledger,
                 answerScope: plan.answerScope,
+                conversationHistory: fluentHistory,
                 suppressGapNote: !hasUnmetExplicitGap && requirements.length > 1,
                 timeLeftMs: timeLeft(),
                 customGroqKey: options.customGroqKey,
@@ -1303,13 +1309,72 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 synthesizeText: dependencies.synthesizeText
             }).catch(() => null);
             if (fluent) content = fluent;
+            // Hybrid LLM + Web Search: when live search verifies only sparse facts on a historical/conceptual
+            // (non-fresh, non-fact-check) follow-up or topic, append clearly labeled established LLM context
+            // without inventing citations, URLs, or current claims.
+            const contentWords = String(content || '').split(/\s+/).filter(Boolean).length;
+            const allowHybridSupplement = options.answer !== false
+                && !wantsBrevityFinal
+                && !focusedLookup
+                && plan.answerScope !== 'narrow_fact'
+                && validation.facts.length > 0
+                && validation.facts.length < 5
+                && contentWords < 180
+                && canUseResearchKnowledgeFallback(plan, options)
+                && !scope.signal.aborted
+                && timeLeft() > 2200
+                && (Boolean(dependencies.synthesizeText) || (ledger.calls < ledger.maxCalls && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')));
+            if (allowHybridSupplement) {
+                const supplementSystem = `Live web search verified the cited facts shown above, but only limited details were available. Using established general knowledge, add rich, thorough analytical background, historical context, timeline, or implications that directly answer the user's question and follow-up. Write in cohesive newspaper-style prose paragraphs (no repeating the headline, no duplicating the already-cited sentences, NO [N] citation brackets, NO URLs, and NO invented current or post-cutoff claims). Express uncertainty where appropriate.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`;
+                const supplementPrompt = JSON.stringify({
+                    question: plan.query,
+                    ...(fluentHistory.length ? { conversationHistory: fluentHistory } : {}),
+                    alreadyCitedFacts: validation.facts.map(f => f.value)
+                });
+                const supplementText = await (dependencies.synthesizeText
+                    ? dependencies.synthesizeText({ system: supplementSystem, prompt: supplementPrompt, json: false })
+                    : callResearchModel({
+                        system: supplementSystem,
+                        prompt: supplementPrompt,
+                        json: false,
+                        budget: ledger,
+                        stage: 'hybrid_supplement',
+                        timeoutMs: Math.min(8500, Math.max(2000, timeLeft() - 200)),
+                        maxOutputTokens: 4096,
+                        maxAttempts: 1,
+                        customGroqKey: options.customGroqKey,
+                        customGeminiKey: options.customGeminiKey,
+                        selectedModel: options.selectedModel,
+                        signal: scope.signal
+                    })
+                ).catch(() => null);
+                if (typeof supplementText === 'string' && usefulKnowledgeReply(supplementText, plan.query)) {
+                    const sanitizedSupplement = supplementText.trim().replace(/\s*\[\d+(?:\s*,\s*\d+)*\]/g, '');
+                    content = `${content.trim()}\n\n## Additional Background & Analysis (General Knowledge)\n\n${sanitizedSupplement}`;
+                    warnings.add('hybrid_knowledge_supplement');
+                }
+            }
         } else if ((isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && validation.facts.length === 0
             && canUseResearchKnowledgeFallback(plan, options) && ledger.calls < ledger.maxCalls && timeLeft() > 2000 && !scope.signal.aborted
             && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
             const work = classifyWorkAttribution(plan.query, context);
+            const fallbackFormat = detectExplicitFormatRequest(plan.query);
+            const fallbackHistory = context.slice(-6).map(t => ({
+                role: t.role === 'assistant' || t.ai ? 'assistant' : 'user',
+                text: clean(t.content || t.text || t.user || t.ai).slice(0, 600)
+            })).filter(t => t.text);
+            const fallbackStyleDirective = wantsBrevityFinal
+                ? 'User explicitly requested brevity: answer concisely and directly without padding.'
+                : fallbackFormat
+                    ? `User explicitly requested a specific format (${fallbackFormat}): strictly follow that format thoroughly.`
+                    : 'Format as a thorough, detailed newspaper-headline feature article (minimum 250+ words when confident): open with a punchy top-level `# Headline`, follow immediately with an inverted-pyramid lede paragraph covering the 5 W\'s + H (who, what, when, where, why, how), and organize rich narrative paragraphs under thematic `## Subheadings` (background & causes, timeline / how it unfolded, key figures & numbers, impact & aftermath). Avoid brief 50-60 word summaries or raw bullet walls.';
             const system = work ? `${WORK_ATTRIBUTION_PROMPT}\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`
-                : `Live sources did not establish the requested facts. Answer the question directly using established general knowledge if you are confident. Preserve the subject, requested date or period, and language. Express uncertainty about any missing details. Avoid inventing current facts, titles, attributions, citations or URLs. Do not repeat the question or output research instructions.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`;
-            const prompt = JSON.stringify({ question: plan.query, ...(work ? { previous: work.previous } : {}) });
+                : `Live sources did not establish the requested facts. Answer the question thoroughly using established general knowledge if you are confident. Preserve the subject, requested date or period, and language. Use conversationHistory only to resolve references and keep continuity on follow-up questions. ${fallbackStyleDirective} Express uncertainty about any missing or uncertain details. Avoid inventing current facts, post-cutoff news, titles, attributions, citations or URLs. Do not repeat the question or output research instructions.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`;
+            const prompt = JSON.stringify({
+                question: plan.query,
+                ...(fallbackHistory.length ? { conversationHistory: fallbackHistory } : {}),
+                ...(work ? { previous: work.previous } : {})
+            });
             const fallbackDraft = await (dependencies.synthesizeText
                 ? dependencies.synthesizeText({ system, prompt, json: Boolean(work) })
                 : callResearchModel({
@@ -1317,9 +1382,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     json: Boolean(work),
                     budget: ledger,
                     stage: 'labeled_fallback',
-                    timeoutMs: Math.min(6000, Math.max(1500, timeLeft() - 200)),
+                    timeoutMs: Math.min(10000, Math.max(2000, timeLeft() - 200)),
                     maxOutputTokens: 8192,
-                    maxAttempts: 1,
+                    maxAttempts: 2,
                     customGroqKey: options.customGroqKey,
                     customGeminiKey: options.customGeminiKey,
                     selectedModel: options.selectedModel,

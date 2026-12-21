@@ -1359,3 +1359,104 @@ test('Edge 56: formatVerifiedFactsMarkdown includes # Headline even when only 1-
     const brief = formatVerifiedFactsMarkdown({ facts: twoFacts, gaps: [] }, 'Explain the 2019 Pulwama attack briefly');
     assert.doesNotMatch(brief, /^# /m, 'Must omit headline when user explicitly requests brevity');
 });
+
+test('Edge 57: formatVerifiedFactsMarkdown produces clean headline for "Explaining how X works" without gerund prefix or word mangling', async () => {
+    const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const facts = [{
+        sourceId: 1,
+        value: 'CRISPR uses a guide RNA and Cas9 enzyme to make targeted edits in DNA sequences.',
+        quote: 'CRISPR uses a guide RNA and Cas9 enzyme to make targeted edits in DNA sequences.'
+    }];
+    const h1 = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'Explaining how CRISPR gene editing works in detail');
+    assert.match(h1, /^# How CRISPR Gene Editing Works\b/, `Expected clean "# How CRISPR Gene Editing Works", got:\n${h1}`);
+
+    const h2 = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'Describing the 2008 Mumbai attacks in full');
+    assert.match(h2, /^# 2008 Mumbai Attacks\b/, `Expected clean "# 2008 Mumbai Attacks", got:\n${h2}`);
+});
+
+test('Edge 58: labeled_fallback uses detailed newspaper-headline article format and honors explicit brevity/format overrides', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    const seenSystems = [];
+    const seenPrompts = [];
+    await engine.runResearch(
+        'Explain the 2008 Mumbai attacks in detail',
+        { productionMode: true, finalOnly: true, timeoutMs: 8000, context: [{ role: 'user', content: 'Tell me about the 2008 Mumbai attacks' }] },
+        {
+            search: async () => [],
+            extract: async () => null,
+            generate: async () => null,
+            synthesizeText: async ({ system, prompt }) => {
+                seenSystems.push(system);
+                seenPrompts.push(prompt);
+                return '# 2008 Mumbai Attacks: Coordinated Assault and Aftermath\n\nTen gunmen carried out coordinated attacks across Mumbai in November 2008.\n\n## Background\n\nInvestigations later traced the operation to Lashkar-e-Taiba.';
+            }
+        }
+    );
+    assert.ok(seenSystems.length === 1, `Expected labeled_fallback synthesizeText call, got ${seenSystems.length}`);
+    assert.match(seenSystems[0], /newspaper/i, 'labeled_fallback must default to newspaper-headline article style');
+    assert.match(seenSystems[0], /# Headline/i, 'labeled_fallback must request a top-level # Headline');
+    assert.match(seenSystems[0], /5\s*W/i, 'labeled_fallback must request a 5 W\'s + H lede paragraph');
+    assert.ok(seenPrompts[0].includes('conversationHistory'), 'labeled_fallback must pass conversationHistory for follow-up continuity');
+
+    seenSystems.length = 0;
+    await engine.runResearch(
+        'Explain the 2008 Mumbai attacks briefly in one sentence',
+        { productionMode: true, finalOnly: true, timeoutMs: 8000 },
+        {
+            search: async () => [],
+            extract: async () => null,
+            generate: async () => null,
+            synthesizeText: async ({ system }) => {
+                seenSystems.push(system);
+                return 'Ten gunmen carried out coordinated terrorist attacks in Mumbai in November 2008.';
+            }
+        }
+    );
+    assert.ok(seenSystems.length === 1);
+    assert.match(seenSystems[0], /explicitly requested brevity/i, 'labeled_fallback must honor explicit brevity request');
+});
+
+test('Edge 59: hybrid LLM + web search passes follow-up conversationHistory and appends clearly labeled general-knowledge background when live facts are sparse on historical follow-ups', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    const seen = [];
+    const context = [
+        { role: 'user', content: 'Explain the 2008 Mumbai attacks in detail' },
+        { role: 'assistant', content: 'The 2008 Mumbai attacks were coordinated assaults across Mumbai in November 2008 carried out by Lashkar-e-Taiba.' }
+    ];
+    const body = 'Following the 2008 Mumbai attacks, India strengthened coastal security coordination across maritime agencies.';
+    const res = await engine.runResearch(
+        'How did the 2008 Mumbai attacks change coastal security in India?',
+        { productionMode: true, finalOnly: true, timeoutMs: 10000, context, precomputedRoute: { freshness: 'historical', standaloneQuery: 'How did the 2008 Mumbai attacks change coastal security in India?' } },
+        {
+            search: async () => [{
+                title: 'Coastal security reform after 2008 Mumbai attacks',
+                url: 'https://www.thehindu.com/coastal-security-reform',
+                snippet: body,
+                fullArticleText: body,
+                pageFetched: true
+            }],
+            extract: async url => ({ url, bodyText: body, extractor: 'html' }),
+            generate: async () => ({
+                facts: [{
+                    id: 'f1',
+                    requirementId: 'r1',
+                    value: body,
+                    sourceId: 1,
+                    quote: body
+                }],
+                gaps: []
+            }),
+            synthesizeText: async ({ system, prompt }) => {
+                seen.push({ system, prompt });
+                if (prompt.includes('verifiedFacts')) {
+                    return `# Coastal Security Overhaul After the 2008 Mumbai Attacks\n\n${body} [1]`;
+                }
+                return 'India expanded coastal radar chains, created regional National Security Guard hubs, and clarified maritime command jurisdiction between the Navy, Coast Guard, and marine police.';
+            }
+        }
+    );
+    assert.ok(seen.some(c => c.prompt.includes('verifiedFacts') && c.prompt.includes('conversationHistory')), 'fluent_answer must receive sanitized conversationHistory for follow-up continuity');
+    assert.ok(res.content.includes('[1]'), 'Verified live source fact and citation must remain intact');
+    assert.match(res.content, /Additional Background.*General Knowledge/i, `Expected clearly labeled hybrid LLM supplement when live facts are sparse on historical follow-up, got:\n${res.content}`);
+    assert.ok(res.content.includes('coastal radar chains'), 'Expected hybrid LLM analytical background to be included');
+});
