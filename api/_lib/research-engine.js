@@ -404,6 +404,41 @@ function buildAllowedNumberTokens(corpus = '') {
     return allowed;
 }
 
+const SCALE_WORD_FACTORS = Object.freeze({
+    thousand: 1e3,
+    lakh: 1e5, lakhs: 1e5,
+    million: 1e6, millions: 1e6,
+    crore: 1e7, crores: 1e7,
+    billion: 1e9, billions: 1e9,
+    trillion: 1e12, trillions: 1e12
+});
+const COMPACT_SCALE_FACTORS = Object.freeze({ K: 1e3, M: 1e6, B: 1e9, T: 1e12, k: 1e3, mn: 1e6, bn: 1e9, cr: 1e7 });
+const SCALED_NUMBER_RE = /(?<![\d.,])(\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s+(thousand|lakhs?|millions?|crores?|billions?|trillions?)\b|([KMBT]|mn|bn|cr)\b)/gi;
+
+function extractScaledMagnitudes(text = '') {
+    const results = [];
+    for (const m of String(text || '').matchAll(SCALED_NUMBER_RE)) {
+        const base = Number(m[1].replace(/,/g, ''));
+        if (!Number.isFinite(base)) continue;
+        const word = m[2] ? m[2].toLowerCase() : '';
+        const compact = m[3] || '';
+        const factor = word ? SCALE_WORD_FACTORS[word] : (COMPACT_SCALE_FACTORS[compact] || (compact === 'm' && /[$€£₹]/.test(String(text || '').slice(Math.max(0, m.index - 2), m.index)) ? 1e6 : 0));
+        if (factor) results.push(base * factor);
+    }
+    return results;
+}
+
+const PERCENT_NUMBER_RE = /(?<![\d.,])(\d+(?:\.\d+)?)\s*(?:%|per\s*cent\b|percent(?:age)?\b)/gi;
+
+function extractPercentNumbers(text = '') {
+    const out = new Set();
+    for (const m of String(text || '').matchAll(PERCENT_NUMBER_RE)) {
+        const val = Number(m[1]);
+        if (Number.isFinite(val)) out.add(val);
+    }
+    return out;
+}
+
 const NEGATION_POLARITY_RE = /\b(?:no|not|never|none|neither|nor|cannot|denied|denies|rejected|rejects|without|unable\s+to|failed\s+to|ruled\s+out|unconfirmed|unlikely|refused)\b|n['’]t\b/i;
 
 export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', options = {}) {
@@ -431,6 +466,21 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
         const numericVal = Number(num);
         const matchesEquivalentNum = Number.isFinite(numericVal) && allowedNumericValues.some(v => v === numericVal);
         if (!allowedNumbers.has(num) && !matchesEquivalentNum) return false;
+    }
+    const proseScaled = extractScaledMagnitudes(withoutCitationsAndLists);
+    if (proseScaled.length > 0) {
+        const allowedScaled = [...extractScaledMagnitudes(allowedCorpus), ...allowedNumericValues];
+        for (const mag of proseScaled) {
+            const tol = Math.max(1e-6, Math.abs(mag) * 1e-4);
+            if (!allowedScaled.some(v => Math.abs(v - mag) <= tol)) return false;
+        }
+    }
+    const prosePercents = extractPercentNumbers(withoutCitationsAndLists);
+    if (prosePercents.size > 0) {
+        const allowedPercents = extractPercentNumbers(allowedCorpus);
+        for (const pct of prosePercents) {
+            if (!allowedPercents.has(pct)) return false;
+        }
     }
     const isNarrow = options.answerScope === 'narrow_fact';
     const wantsBrevity = options.wantsBrevity === true;
@@ -880,7 +930,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     try {
         status('searching', 'Searching for the specific facts you asked for…');
         const isProductionRetrieval = options.productionMode === true || (!dependencies.search && !dependencies.generate && !dependencies.synthesize && !dependencies.extract);
-        const allowRealPlanner = isProductionRetrieval && !dependencies.generate && !dependencies.synthesize;
+        const allowRealPlanner = !dependencies.search && !dependencies.generate && !dependencies.synthesize && !dependencies.extract;
         const enrichment = new AbortController();
         const enrichmentSignal = AbortSignal.any([scope.signal, enrichment.signal]);
         let earlyVisualQuery = '';
@@ -1038,7 +1088,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const shallowOverview = !focusedLookup && !wantsBrevity && isProductionRetrieval
                 && round === 0
                 && ((validation?.facts?.length || 0) < 8 || String(validation?.content || '').length < 900)
-                && retrievalLeft() > 1200
+                && retrievalLeft() > 5000
                 && sources.size > 0;
             if (initialDone && !shallowOverview) break;
             if (validation.answerStatus === 'complete' && !shallowOverview) break;

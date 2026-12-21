@@ -1098,3 +1098,65 @@ test('Edge 46: generate() instructs extraction of 10-25 distinct facts on detail
         'Must NOT inject 10-25 fact extraction directive when user explicitly requests brevity'
     );
 });
+
+test('Edge 47: verifyFluentProseAgainstFacts rejects scale-unit hallucinations (e.g. million -> billion, lakh -> crore)', async () => {
+    const { verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
+    const facts = [{
+        id: 'f1',
+        requirementId: 'r1',
+        sourceId: 1,
+        value: 'The startup raised $2.5 million in funding in 2025.',
+        quote: 'The startup raised $2.5 million in funding in 2025.'
+    }];
+    assert.equal(
+        verifyFluentProseAgainstFacts('The startup raised $2.5 billion in funding in 2025 [1].', facts, 'How much funding did the startup raise?'),
+        false,
+        'Must reject fluent prose that inflates million to billion'
+    );
+    assert.equal(
+        verifyFluentProseAgainstFacts('The startup raised $2.5 million in funding in 2025 [1].', facts, 'How much funding did the startup raise?'),
+        true,
+        'Must accept fluent prose preserving exact $2.5 million scale'
+    );
+    // Also test Indian scale units (lakh -> crore)
+    const indianFacts = [{
+        id: 'f2',
+        requirementId: 'r1',
+        sourceId: 2,
+        value: 'The budget allocation was 45 lakh rupees.',
+        quote: 'The budget allocation was 45 lakh rupees.'
+    }];
+    assert.equal(
+        verifyFluentProseAgainstFacts('The budget allocation was 45 crore rupees [2].', indianFacts, 'What was the budget allocation?'),
+        false,
+        'Must reject fluent prose that inflates lakh to crore'
+    );
+});
+
+test('Edge 48: verifyFluentProseAgainstFacts rejects ungrounded percentage conversions (e.g. "5 million" -> "5%")', async () => {
+    const { verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
+    const facts = [{
+        id: 'f1',
+        requirementId: 'r1',
+        sourceId: 1,
+        value: 'The product reached 15 million active users across 12 countries in 2025.',
+        quote: 'The product reached 15 million active users across 12 countries in 2025.'
+    }];
+    assert.equal(
+        verifyFluentProseAgainstFacts('Usage grew by 15% across 12 countries in 2025 [1].', facts, 'How many users did the product reach?'),
+        false,
+        'Must reject prose converting bare count 15 into 15%'
+    );
+    const pctFacts = [{
+        id: 'f2',
+        requirementId: 'r1',
+        sourceId: 1,
+        value: 'Inflation cooled to 3.4 percent in 2025.',
+        quote: 'Inflation cooled to 3.4 percent in 2025.'
+    }];
+    assert.equal(
+        verifyFluentProseAgainstFacts('Inflation cooled to 3.4% in 2025 [1].', pctFacts, 'What was inflation in 2025?'),
+        true,
+        'Must accept equivalent "3.4 percent" <-> "3.4%"'
+    );
+});
