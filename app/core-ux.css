@@ -218,13 +218,22 @@ body #input-bar-inner.is-dictating > :is(.composer-leading,.composer-entry,.comp
 @media(prefers-reduced-motion:reduce) { .has-web-search .composer-web-outline { animation:none; background:var(--web-search-accent); } }
 
 /* Consistent settings rows; technical details remain inside the relevant view. */
-body #help-modal .help-modal-enhanced { max-height:calc(100dvh - 24px); overflow:hidden; width:min(720px, calc(100vw - 24px)); background:var(--core-canvas); border:1px solid var(--core-border); border-radius:16px; box-shadow:0 24px 80px #0008; }
-body #help-modal .settings-view-panel.active { display:flex; flex-direction:column; min-height:0; max-height:calc(100dvh - 24px); }
+body #help-modal .help-modal-enhanced { display:flex; flex-direction:column; max-height:calc(100dvh - 24px); overflow:hidden; width:min(720px, calc(100vw - 24px)); background:var(--core-canvas); border:1px solid var(--core-border); border-radius:16px; box-shadow:0 24px 80px #0008; }
+body #help-modal .settings-view-panel.active { display:flex; flex-direction:column; flex:1 1 auto; min-height:0; height:auto; max-height:100%; overflow:hidden; }
 body #help-modal .help-modal-header { flex:none; display:grid; grid-template-columns:88px minmax(0,1fr) 88px; align-items:center; gap:8px; padding:16px 20px; background:var(--core-canvas); }
 body #help-modal .help-modal-title-block { width:100%; min-width:0; }
 body #help-modal .help-modal-header > :first-child { justify-self:start; }
 body #help-modal .help-modal-header > :last-child { justify-self:end; }
-body #help-modal .help-modal-body { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:20px; gap:12px; }
+body #help-modal .help-modal-body { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; scroll-padding-block:16px; padding:20px 18px calc(24px + env(safe-area-inset-bottom, 0px)) 20px; gap:12px; scrollbar-width:thin; scrollbar-color:rgba(148,163,184,.45) transparent; }
+@supports selector(::-webkit-scrollbar) {
+    body #help-modal .help-modal-body { scrollbar-width:auto; scrollbar-color:auto; }
+    body #help-modal .help-modal-body::-webkit-scrollbar { width:10px; }
+    body #help-modal .help-modal-body::-webkit-scrollbar-button { display:none; width:0; height:0; }
+    body #help-modal .help-modal-body::-webkit-scrollbar-track { background:transparent; margin-block:8px; }
+    body #help-modal .help-modal-body::-webkit-scrollbar-thumb { background:rgba(148,163,184,.38); border:3px solid transparent; border-radius:9999px; background-clip:content-box; }
+    body #help-modal .help-modal-body::-webkit-scrollbar-thumb:hover { background:rgba(212,212,216,.6); border:2px solid transparent; background-clip:content-box; }
+    body #help-modal .help-modal-body::-webkit-scrollbar-corner { background:transparent; }
+}
 body #help-modal .settings-group-card { padding:4px 14px; border-radius:12px; margin:0; }
 body #help-modal .settings-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; padding:16px 0; gap:12px; }
 body #help-modal .settings-row-left { min-width:0; gap:12px; }
@@ -852,7 +861,7 @@ body #memory-manager-btn-clear:hover {
     line-height: 1.4;
 }
 .settings-geography-row { flex-wrap: wrap; gap: .75rem; }
-.settings-geography-row input { width: min(15rem, 100%); min-height: 44px; }
+.settings-geography-row input { width: min(15rem, 100%); min-height: 44px; background-image: none; padding: 10px 14px; text-align: start; text-align-last: auto; }
 .music-workbench-controls { display: flex; flex-wrap: wrap; gap: .5rem; padding: .75rem; }
 .music-workbench-controls button { min-height: 44px; }
 .music-workbench-controls input { display: block; max-width: 100%; margin-top: .5rem; }
