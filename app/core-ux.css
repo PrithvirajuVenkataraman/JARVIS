@@ -425,9 +425,10 @@ body .assistant-message-text, body .chat-bubble-user p { font-size:var(--chat-me
     color:inherit;
 }
 .assistant-message-text .assistant-md-heading:first-child { margin-block-start:0; }
-.assistant-message-text :is(h1,h2).assistant-md-heading { font-size:1.375em; }
-.assistant-message-text h3.assistant-md-heading { font-size:1.19em; }
-.assistant-message-text h4.assistant-md-heading { font-size:1.07em; }
+.assistant-message-text :is(h1,h2).assistant-md-heading { font-size:clamp(1.28rem, 1.18rem + 0.45vw, 1.48rem); font-weight:700; line-height:1.25; letter-spacing:-.022em; text-wrap:balance; padding-block-end:.32em; margin-block-end:.65rem; border-block-end:1px solid rgba(255,255,255,0.12); }
+body:not(.dark) .assistant-message-text :is(h1,h2).assistant-md-heading { border-block-end-color:rgba(15,23,42,0.12); }
+.assistant-message-text h3.assistant-md-heading { font-size:1.125em; font-weight:650; line-height:1.32; letter-spacing:-.014em; text-wrap:balance; }
+.assistant-message-text h4.assistant-md-heading { font-size:1.04em; font-weight:620; }
 .assistant-message-text :is(h5,h6).assistant-md-heading { letter-spacing:normal; }
 .assistant-message-text .assistant-md-p { line-height:inherit; }
 .assistant-message-text :where(.assistant-md-p,.assistant-md-heading,.assistant-md-list,.assistant-md-olist,.assistant-md-blockquote,.assistant-md-table) strong { font-weight:625; }
