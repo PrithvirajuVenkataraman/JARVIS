@@ -3,9 +3,13 @@ import { cacheOperation } from './recall-cache.js';
 import { MODEL_CACHE } from './recall-model.js';
 const ENABLED = 'jarvis_enhanced_recall_v1';
 let sequence = 0, state = 'off', epoch = 0;
+let sessionPreference, startupTimer, lifecycle = 0;
 const workers = new Map();
 const pending = new Map();
-export function isEnabled() { try { return localStorage.getItem(ENABLED) === 'true'; } catch { return false; } }
+export function isEnabled() {
+    if (sessionPreference !== undefined) return sessionPreference;
+    try { return localStorage.getItem(ENABLED) === 'true'; } catch { return false; }
+}
 export function getStatus() {
     if (state === 'off' && isEnabled()) return 'loading';
     return state;
@@ -15,50 +19,103 @@ function dispose(role) {
     for (const [key, worker] of workers) if (!role || key === role) { worker.terminate(); workers.delete(key); }
     for (const [id, request] of pending) if (!role || request.role === role) { clearTimeout(request.timer); request.reject(new Error('Context worker stopped')); pending.delete(id); }
 }
-export function callWorker(operation, payload = {}, timeout = 10000) {
-    const role = ['initialize', 'pause'].includes(operation) || (operation === 'search' && state === 'ready') ? 'semantic' : 'text';
+export async function callWorker(operation, payload = {}, timeout = 10000, onProgress) {
+    const role = ['initialize', 'pause', 'history'].includes(operation) || (operation === 'search' && state === 'ready') ? 'semantic' : 'text';
     let worker = workers.get(role);
     if (!worker) {
         worker = new Worker(new URL('./recall-worker.js', import.meta.url), { type: 'module' });
         workers.set(role, worker);
         worker.onmessage = ({ data }) => {
+            if (workers.get(role) !== worker) return;
             if (data.status) { publish(data.status); return; }
             const request = pending.get(data.id); if (!request) return;
+            if (data.progress) { request.onProgress?.(data.progress); return; }
             pending.delete(data.id); clearTimeout(request.timer);
             data.error ? request.reject(Object.assign(new Error(data.error), { code: data.code })) : request.resolve(data.result);
         };
-        worker.onerror = () => { dispose(role); if (role === 'semantic') publish('unavailable'); };
+        worker.onerror = () => {
+            if (workers.get(role) !== worker) return;
+            dispose(role);
+            if (role === 'semantic') publish('unavailable');
+        };
     }
     return new Promise((resolve, reject) => {
         const id = ++sequence;
         const timer = setTimeout(() => {
             pending.delete(id);
             reject(new Error('Context deadline exceeded'));
-            if (operation === 'initialize' || (role === 'semantic' && ![...pending.values()].some(r => r.role === role))) {
+            if (operation === 'history') worker.postMessage({ operation: 'cancelHistory', id });
+            // A slow lookup should fall back to words for this request only.
+            if (operation === 'initialize') {
                 dispose(role);
                 if (role === 'semantic' && state !== 'off') publish('unavailable');
             }
         }, timeout);
-        pending.set(id, { resolve, reject, timer, operation, role }); worker.postMessage({ id, operation, payload });
+        pending.set(id, { resolve, reject, timer, operation, role, onProgress });
+        try { worker.postMessage({ id, operation, payload }); }
+        catch (error) { pending.delete(id); clearTimeout(timer); reject(error); }
     });
 }
-export async function setEnabled(value) {
-    try { localStorage.setItem(ENABLED, value ? 'true' : 'false'); } catch { /* This visit only. */ }
+export async function setEnabled(value, persist = true) {
+    clearTimeout(startupTimer);
+    const revision = ++lifecycle;
+    sessionPreference = undefined;
+    if (persist) {
+        try { localStorage.setItem(ENABLED, value ? 'true' : 'false'); }
+        catch { sessionPreference = Boolean(value); }
+    }
     if (!value) { dispose('semantic'); publish('off'); return; }
+    if (!globalThis.crypto?.subtle || typeof Worker === 'undefined' || typeof WebAssembly === 'undefined') {
+        publish('unavailable'); return;
+    }
     publish('loading');
-    try { await callWorker('initialize', {}, 120000); } catch { publish('unavailable'); }
+    try { await callWorker('initialize', {}, 120000); }
+    catch { if (revision === lifecycle) publish('unavailable'); }
 }
 export async function clearDerived() {
+    cancel();
+    dispose();
     await setEnabled(false);
-    await Promise.allSettled([
+    const removed = await Promise.allSettled([
         cacheOperation('vectors', 'clear'),
         cacheOperation('sources', 'clear'),
-        globalThis.caches?.delete(MODEL_CACHE)
+        Promise.resolve().then(() => globalThis.caches?.delete(MODEL_CACHE))
     ]);
+    return removed.every(result => result.status === 'fulfilled');
 }
 export async function selectDocumentFile(file, id, query) {
     const sessionId = globalThis.getActiveChatSession?.()?.id || 'current';
     return callWorker('document', { file, id, name: file.name, sessionId, query }, 30000);
+}
+export function cancelHistorySearch() {
+    for (const [id, request] of pending) if (request.operation === 'history') {
+        clearTimeout(request.timer);
+        pending.delete(id);
+        request.resolve([]);
+        workers.get('semantic')?.postMessage({ operation: 'cancelHistory', id });
+    }
+}
+
+// Only the visible sessions are eligible. Never feed sidebar matches back
+// into a different conversation's answer context.
+export async function searchHistory(sessions, query, onProgress) {
+    if (!isEnabled() || state !== 'ready' || !query.trim()) return [];
+    const records = [];
+    for (const session of sessions) {
+        const messages = session.messages || [];
+        for (let i = messages.length - 1; i >= 0 && records.length < 4096; i--) {
+            const message = messages[i];
+            if (message.aborted || message.error || message.control) continue;
+            const text = String(message.text || message.content || '').replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').trim();
+            if (!text) continue;
+            for (const chunk of chunkText(text, 900)) {
+                records.push({ sessionId: session.id, messageId: message.id, text: chunk.text.slice(0, 900) });
+                if (records.length >= 4096) break;
+            }
+        }
+        if (records.length >= 4096) break;
+    }
+    return callWorker('history', { records, sessionIds: sessions.map(s => s.id), query }, 60000, onProgress);
 }
 export function exchangeRecords(turns) {
     const records = [];
@@ -148,16 +205,21 @@ export async function deleteSession(sessionId) {
     await Promise.all(rows.map(row => cacheOperation('sources', 'delete', row.id)));
 }
 export async function clearAll() {
-    cancel(); dispose();
-    await cacheOperation('sources', 'clear'); await cacheOperation('vectors', 'clear');
-    await globalThis.caches?.delete(MODEL_CACHE);
-    publish('off');
+    if (!await clearDerived()) throw new Error('Could not clear all local search data.');
 }
 export function install() {
     globalThis.addEventListener?.('pagehide', event => {
         cancel();
-        if (!event?.persisted) dispose();
+        if (!event?.persisted) { clearTimeout(startupTimer); lifecycle++; dispose(); }
     });
-    if (isEnabled()) setTimeout(() => void setEnabled(true), 1000);
-    globalThis.document?.addEventListener('visibilitychange', () => { if (state === 'ready') void callWorker('pause', { hidden: document.hidden }, 1000).catch(() => {}); });
+    if (isEnabled()) startupTimer = setTimeout(() => { if (isEnabled()) void setEnabled(true, false); }, 1000);
+    globalThis.addEventListener?.('storage', event => {
+        if (event.key === ENABLED || event.key === null) void setEnabled(event.newValue === 'true', false);
+    });
+    globalThis.addEventListener?.('online', () => {
+        if (isEnabled() && state === 'unavailable') void setEnabled(true, false);
+    });
+    globalThis.document?.addEventListener('visibilitychange', () => {
+        if (state === 'ready') void callWorker('pause', { hidden: document.hidden }, 1000).catch(() => {});
+    });
 }

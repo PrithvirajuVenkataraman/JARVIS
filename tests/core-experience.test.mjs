@@ -119,7 +119,47 @@ test('document cache uses session keys; clearing vectors preserves original sour
     } finally { globalThis.indexedDB = original; }
 });
 
+test('disabling during startup wins and a slow lookup does not disable smart search', async () => {
+    const original = globalThis.Worker;
+    let worker;
+    globalThis.Worker = class {
+        constructor() { worker = this; }
+        postMessage(request) { this.request = request; }
+        terminate() { this.stopped = true; }
+    };
+    const recall = await import('../app/context-retrieval.js?lifecycle');
+    try {
+        const setup = recall.setEnabled(true);
+        const first = worker;
+        await recall.setEnabled(false);
+        await setup;
+        first.onmessage({ data: { status: 'ready' } });
+        assert.equal(first.stopped, true);
+        assert.equal(recall.getStatus(), 'off');
+        const retry = recall.setEnabled(true);
+        worker.onmessage({ data: { status: 'ready' } });
+        worker.onmessage({ data: { id: worker.request.id, result: true } });
+        await retry;
+        await assert.rejects(recall.callWorker('search', {}, 5), /deadline/);
+        assert.equal(recall.getStatus(), 'ready');
+        assert.ok(!worker.stopped);
+        await recall.setEnabled(false);
+        globalThis.Worker = undefined;
+        await recall.setEnabled(true);
+        assert.equal(recall.getStatus(), 'unavailable');
+    } finally {
+        await recall.setEnabled(false);
+        if (original === undefined) delete globalThis.Worker;
+        else globalThis.Worker = original;
+    }
+});
+
 test('model asset fetch refuses arbitrary URLs and corrupted model bytes', async () => {
+    const pinned = 'https://huggingface.co/' + MODEL_ID + '/resolve/' + MODEL_REVISION + '/config.json';
+    await assert.rejects(verifiedModelFetch(pinned, {}, {
+        cache: { open: async () => { throw new Error('Storage blocked'); } },
+        fetchFn: async () => new Response('corrupted')
+    }), /verification failed/);
     let calls = 0;
     await assert.rejects(verifiedModelFetch('https://attacker.test/model.onnx', {}, { fetchFn: () => calls++ }), /Unexpected model source/);
     assert.equal(calls, 0);

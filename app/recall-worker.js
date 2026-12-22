@@ -7,6 +7,7 @@ import wasmModuleUrl from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 
 let extractor, loading;
 const vectors = new Map();
+let inference = Promise.resolve();
 const digestCache = new Map();
 async function hashText(text) {
     if (digestCache.has(text)) return digestCache.get(text);
@@ -57,7 +58,10 @@ async function embed(text) {
     let vector;
     try { vector = (await cacheOperation('vectors', 'get', id))?.vector; } catch { /* Memory fallback. */ }
     if (!vector) {
-        vector = Float32Array.from((await extractor(text, { pooling: 'mean', normalize: true, truncation: true, max_length: 256 })).data);
+        // A single WASM session is shared by sidebar lookups and chat context.
+        const task = inference.then(() => extractor(text, { pooling: 'mean', normalize: true, truncation: true, max_length: 256 }));
+        inference = task.then(() => {}, () => {});
+        vector = Float32Array.from((await task).data);
         try { await cacheOperation('vectors', 'put', { id, vector }); } catch { /* Optional cache. */ }
     }
     vectors.set(id, vector);
@@ -73,8 +77,11 @@ async function indexRecords(records) {
         if (!mostlyEnglish(record.text)) continue;
         await embed(record.text); await new Promise(resolve => setTimeout(resolve, 0));
     }
-    const saved = await cacheOperation('vectors', 'getAll').catch(() => []) || [];
-    for (const row of saved.slice(0, Math.max(0, saved.length - 4096))) await cacheOperation('vectors', 'delete', row.id).catch(() => {});
+    await trimVectors();
+}
+async function trimVectors() {
+    const saved = await cacheOperation('vectors', 'getAllKeys').catch(() => []) || [];
+    for (const key of saved.slice(0, Math.max(0, saved.length - 4096))) await cacheOperation('vectors', 'delete', key).catch(() => {});
 }
 
 async function loadCachedVector(id) {
@@ -117,11 +124,61 @@ async function rankWithSemantic(records, queryText) {
     return records.map(record => ({ ...record, score: scores.get(record.id) || 0 })).sort((a, b) => b.score - a.score);
 }
 
+let currentHistory;
+async function searchHistory(id, { records, sessionIds, query }) {
+    currentHistory = id;
+    const active = () => currentHistory === id && !paused;
+    const visible = new Set(sessionIds);
+    const hits = new Map();
+    const terms = query.toLowerCase().trim();
+    const queryVector = mostlyEnglish(query) ? await embed(query) : null;
+    let lastUpdate = 0;
+    const snapshot = () => [...hits.values()].sort((a, b) => b.score - a.score);
+    async function consider(record) {
+        const text = record.text.trim();
+        if (!text || !visible.has(record.sessionId) || !checkCredentials(text)) return;
+        const exact = text.toLowerCase().indexOf(terms);
+        let score = exact >= 0 || record.name?.toLowerCase().includes(terms) ? 1 : 0;
+        if (!score && queryVector && mostlyEnglish(text)) {
+            const vector = await embed(text);
+            score = queryVector.reduce((sum, value, i) => sum + value * vector[i], 0);
+        }
+        if (!active() || score < 0.36 || score <= (hits.get(record.sessionId)?.score || 0)) return;
+        const start = Math.max(0, exact - 60);
+        hits.set(record.sessionId, { sessionId: record.sessionId, messageId: record.messageId, score,
+            snippet: (record.name ? record.name + ' · ' : '') + text.slice(start, start + 160) });
+        if (Date.now() - lastUpdate > 300) {
+            self.postMessage({ id, progress: snapshot() });
+            lastUpdate = Date.now();
+        }
+    }
+    // Read individual files instead of cloning the entire document cache into RAM.
+    const keys = await cacheOperation('sources', 'getAllKeys').catch(() => []) || [];
+    let remaining = 4096;
+    for (let i = 0; active() && remaining > 0 && (i < records.length || i < keys.length); i++) {
+        if (records[i]) { await consider(records[i]); remaining--; }
+        if (keys[i] && active()) {
+            const source = await cacheOperation('sources', 'get', keys[i]).catch(() => null);
+            if (!source || !visible.has(source.sessionId)) continue;
+            const excerpts = selectDocumentText(source.text, query, 12000);
+            for (const chunk of chunkText(excerpts.text, 900)) {
+                if (!active() || remaining-- <= 0) break;
+                await consider({ sessionId: source.sessionId, name: source.name, text: chunk.text.slice(0, 900) });
+            }
+        }
+        if (i % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    void trimVectors();
+    return snapshot();
+}
+
 self.onmessage = async ({ data }) => {
     const { id, operation, payload } = data;
     try {
         let result;
+        if (operation === 'cancelHistory') { if (currentHistory === id) currentHistory = null; return; }
         if (operation === 'initialize') result = await initialize();
+        else if (operation === 'history') result = await searchHistory(id, payload);
         else if (operation === 'pause') { paused = Boolean(payload.hidden); if (paused) indexing++; result = true; }
         else if (operation === 'check') result = checkCredentials(payload.text);
         else if (operation === 'document') {

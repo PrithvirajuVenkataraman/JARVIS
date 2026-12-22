@@ -28707,14 +28707,54 @@ function handleInlineRenameKeydown(event, sessionId) {
     }
 }
 
-function renderChatSidebarList(onlySessionId = '') {
+let sidebarSearchTimer, sidebarSearchVersion = 0;
+function stopSidebarSearch() {
+    clearTimeout(sidebarSearchTimer);
+    sidebarSearchVersion++;
+    window.JarvisRecall?.cancelHistorySearch?.();
+}
+window.addEventListener('jarvis:recall-status', () => {
+    if (document.getElementById('chat-sidebar-search-input')?.value) renderChatSidebarList();
+});
+
+function renderChatSidebarList(onlySessionId = '', enhancedHits = null) {
     const list = document.getElementById('chat-sidebar-list');
     if (!list) return;
     const query = String(document.getElementById('chat-sidebar-search-input')?.value || '').trim();
 
     let searchHits = [];
-    if (query && window.JarvisConversationSearch?.hybridSearchConversations) {
-        searchHits = window.JarvisConversationSearch.hybridSearchConversations(getVisibleChatSessions(), query);
+    if (!enhancedHits) stopSidebarSearch();
+    if (enhancedHits) {
+        searchHits = enhancedHits;
+    } else if (query && window.JarvisConversationSearch?.hybridSearchConversations) {
+        const visible = getVisibleChatSessions();
+        searchHits = window.JarvisConversationSearch.hybridSearchConversations(visible, query);
+        if (window.JarvisRecall?.getStatus?.() === 'ready' && !activeInlineRenamingSessionId) {
+            const version = sidebarSearchVersion;
+            const update = matches => {
+                if (!matches.length || version !== sidebarSearchVersion || activeInlineRenamingSessionId ||
+                    document.getElementById('chat-sidebar-search-input')?.value.trim() !== query) return;
+                const byId = new Map(visible.map(session => [session.id, session]));
+                const merged = new Map(searchHits.map(hit => [hit.session.id, hit]));
+                for (const match of matches) {
+                    const session = byId.get(match.sessionId);
+                    if (!session || session.deleted) continue;
+                    const existing = merged.get(session.id);
+                    const score = match.score * 2.5;
+                    if (existing && existing.score >= score) continue;
+                    merged.set(session.id, { session, score, snippetHtml: escapeHtml(match.snippet),
+                        bestMessage: match.messageId ? { id: match.messageId } : null });
+                }
+                if (!list.contains(document.activeElement)) {
+                    renderChatSidebarList('', [...merged.values()].sort((a, b) => b.score - a.score));
+                }
+            };
+            sidebarSearchTimer = setTimeout(() => {
+                void window.JarvisRecall.searchHistory(visible, query, update).then(update).catch(() => {
+                    // The immediate word matches remain usable on constrained devices.
+                });
+            }, 250);
+        }
     } else if (query) {
         const qLower = query.toLowerCase();
         searchHits = getVisibleChatSessions()
@@ -28880,6 +28920,7 @@ function toggleChatSidebar() {
 }
 
 function closeChatSidebar() {
+    stopSidebarSearch();
     const panel = document.getElementById('chat-sidebar-panel');
     const restoreFocus = panel?.contains(document.activeElement);
     if (restoreFocus && typeof document.activeElement.blur === 'function') {

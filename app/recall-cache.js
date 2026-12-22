@@ -20,6 +20,7 @@ export async function openRecallCache(factory = globalThis.indexedDB) {
     }
     const promise = new Promise((resolve, reject) => {
         const request = factory.open(DATABASE, 1);
+        let blocked = false;
         request.onupgradeneeded = () => {
             for (const name of ['sources', 'vectors']) {
                 if (!request.result.objectStoreNames.contains(name)) {
@@ -27,33 +28,35 @@ export async function openRecallCache(factory = globalThis.indexedDB) {
                 }
             }
         };
-        request.onblocked = () => reject(new Error('Storage upgrade blocked by another open tab'));
+        request.onblocked = () => {
+            blocked = true;
+            reject(new Error('Storage upgrade blocked by another open tab'));
+        };
         request.onerror = () => reject(request.error);
         request.onsuccess = () => {
             const db = request.result;
-            db.onclose = () => { if (cachedDbPromise === promise) cachedDbPromise = null; };
+            if (blocked) { db.close(); return; }
+            db.onclose = () => { if (cachedDbPromise === shared) cachedDbPromise = null; };
             db.onversionchange = () => {
-                if (cachedDbPromise === promise) cachedDbPromise = null;
+                if (cachedDbPromise === shared) cachedDbPromise = null;
                 try { db.close(); } catch { /* ignore */ }
             };
             resolve(db);
         };
     });
-    if (factory === globalThis.indexedDB) {
-        cachedDbPromise = promise.catch(err => {
-            if (cachedDbPromise === promise) cachedDbPromise = null;
-            throw err;
-        });
-        return cachedDbPromise;
-    }
-    return promise;
+    const shared = promise.catch(err => {
+        if (cachedDbPromise === shared) cachedDbPromise = null;
+        throw err;
+    });
+    if (factory === globalThis.indexedDB) cachedDbPromise = shared;
+    return shared;
 }
 
 export async function cacheOperation(store, operation, value) {
     const db = await openRecallCache(); if (!db) return null;
     try {
         return await new Promise((resolve, reject) => {
-            const tx = db.transaction(store, operation === 'get' || operation === 'getAll' ? 'readonly' : 'readwrite');
+            const tx = db.transaction(store, operation.startsWith('get') ? 'readonly' : 'readwrite');
             const request = tx.objectStore(store)[operation](value); let result;
             request.onsuccess = () => { result = request.result; };
             tx.oncomplete = () => resolve(result);
@@ -69,7 +72,7 @@ export async function cacheOperation(store, operation, value) {
 export async function saveSource(source) {
     const budget = getSourceCacheBudgetBytes();
     if (source.text.length * 2 > budget) throw new Error('Source exceeds the local cache budget');
-    await cacheOperation('sources', 'put', source);
+    if (await cacheOperation('sources', 'put', source) == null) throw new Error('Document storage unavailable');
     const rows = await cacheOperation('sources', 'getAll') || [];
     let bytes = rows.reduce((sum, row) => sum + row.text.length * 2, 0);
     for (const row of rows.sort((a, b) => a.updatedAt - b.updatedAt)) {
