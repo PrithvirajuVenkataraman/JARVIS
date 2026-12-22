@@ -114,6 +114,70 @@ test('a native speech pause keeps the clip open and retains words across a recog
     } finally { controller.stop({ cancelled: true }); }
 });
 
+test('dictation recovers from missing native end events without accepting stale callbacks', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const finals = [];
+    const controller = createSpeechInputController({
+        Recognition, onFinal: (text, event) => { if (event.settled) finals.push(text); }
+    });
+    try {
+        await controller.start();
+        for (const [error, text] of [['aborted', 'First thought.'], ['no-speech', 'Second thought.']]) {
+            const previous = Recognition.instances.at(-1);
+            const lateEnd = previous.onend;
+            previous.onresult({ resultIndex: 0, results: [[{ transcript: text }]] });
+            previous.onerror({ error });
+            t.mock.timers.tick(1000);
+            t.mock.timers.tick(500);
+            const next = Recognition.instances.at(-1);
+            assert.notEqual(next, previous);
+            lateEnd();
+            assert.equal(typeof next.onresult, 'function');
+        }
+        controller.stop();
+        assert.deepEqual(finals, ['First thought. Second thought.']);
+    } finally { controller.stop({ cancelled: true }); }
+});
+
+test('an empty native result during Stop cannot erase the last interim words', async () => {
+    class FlushRecognition extends Recognition {
+        stop() { this.onresult({ resultIndex: 0, results: [] }); this.onend(); }
+    }
+    const finals = [];
+    const controller = createSpeechInputController({
+        Recognition: FlushRecognition, onFinal: (text, event) => { if (event.settled) finals.push(text); }
+    });
+    await controller.start();
+    Recognition.instances.at(-1).onresult({ resultIndex: 0, results: [[{ transcript: 'Keep this phrase' }]] });
+    controller.stop();
+    assert.deepEqual(finals, ['Keep this phrase']);
+});
+
+test('empty or stalled recorder completion cancels pending Send and allows another clip', { timeout: 2000 }, async () => recorderEnvironment(async env => {
+    const errors = [], finals = [];
+    const controller = createSpeechInputController({
+        Recognition: null, transcriptionTimeoutMs: 100,
+        onError: message => errors.push(message),
+        onFinal: text => { if (text) finals.push(text); }
+    });
+    try {
+        for (const empty of [true, false]) {
+            await controller.start();
+            const recorder = env.recordings.at(-1);
+            recorder.stop = function () { this.state = 'inactive'; if (empty) this.onstop(); };
+            assert.equal(await controller.prepareSubmit(), false);
+            assert.equal(controller.getState().pendingCount, 0);
+            assert.equal(env.tracks.at(-1).track.readyState, 'ended');
+        }
+        assert.match(errors[0], /no speech/i);
+        assert.match(errors[1], /timed out/i);
+        assert.equal(env.requests.length, 0);
+        await controller.start();
+        assert.equal(await controller.prepareSubmit(), true);
+        assert.deepEqual(finals, ['Recognized words.']);
+    } finally { controller.stop({ cancelled: true }); }
+}));
+
 test('permission denial is terminal and does not open a second microphone capture', async () => recorderEnvironment(async env => {
     const errors = [], controller = createSpeechInputController({ Recognition, onError: error => errors.push(error) });
     try {

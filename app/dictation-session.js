@@ -62,6 +62,8 @@ export function createDictationController(options) {
     }
     function detach(s, abort = false) {
         clearTimeout(s.nativeStartTimer);
+        clearTimeout(s.nativeEndTimer);
+        s.nativeEndTimer = null;
         const rec = s.recognition;
         s.recognition = null;
         if (!rec) return;
@@ -114,6 +116,15 @@ export function createDictationController(options) {
             : error.code === 'unsupported' ? 'Voice input is unavailable in this browser.'
             : 'Voice transcription is temporarily unavailable. Please try again or type your message.';
     }
+    function watchRecorderCompletion(s) {
+        if (s.finishTimer) return;
+        // Cover the recorder's final chunk and FileReader as well as the upload.
+        s.finishTimer = setTimeout(() => {
+            if (!live(s) || !s.stopped) return;
+            s.recorder.cancel();
+            fail(s, recorderError({ code: 'transcription_timeout' }));
+        }, Math.max(1, Number(options.transcriptionTimeoutMs) || 20000));
+    }
     async function startRecorder(s) {
         if (!live(s) || s.stopped) return false;
         detach(s, true);
@@ -128,6 +139,7 @@ export function createDictationController(options) {
                 if (state.recording) s.phase = 'listening';
                 if (state.processing) {
                     s.stopped = true;
+                    watchRecorderCompletion(s);
                     if (active === s) active = null;
                     s.phase = 'transcribing';
                 }
@@ -158,18 +170,26 @@ export function createDictationController(options) {
         try {
             const rec = new Recognition();
             s.recognition = rec;
+            s.nativeStartedAt = 0;
+            const current = () => live(s) && s.recognition === rec;
             rec.lang = s.language; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
             rec.onstart = () => {
+                if (!current()) return;
                 clearTimeout(s.nativeStartTimer);
                 if (live(s) && !s.stopped) { s.phase = 'listening'; s.nativeStartedAt = Date.now(); emitState(); }
             };
             rec.onresult = event => {
-                if (!live(s)) return;
+                if (!current()) return;
                 clearTimeout(s.nativeStartTimer);
+                clearTimeout(s.nativeEndTimer);
+                s.nativeEndTimer = null;
                 if (!s.stopped && s.phase === 'starting') rec.onstart();
+                // Some engines flush an empty snapshot before ending. It
+                // carries no replacement for the user's visible interim text.
+                if (!event.results?.length) return;
                 clearTimeout(s.inactivityTimer);
                 // Results are indexed snapshots. Revisions replace an interim result; they are not appended as new speech.
-                for (let i = event.resultIndex; i < event.results.length; i++) {
+                for (let i = event.resultIndex ?? 0; i < event.results.length; i++) {
                     const result = event.results[i];
                     s.results[i] = { text: String(result[0]?.transcript || ''), final: Boolean(result.isFinal) };
                 }
@@ -179,14 +199,15 @@ export function createDictationController(options) {
                     const piece = String(entry?.text || '').trim();
                     if (piece) combinedNative = mergeTranscript(combinedNative, piece);
                 }
+                if (!combinedNative) return;
                 s.nativeText = combinedNative;
                 publish(s);
                 if (s.results.some(r => r?.final)) publish(s, true);
             };
-            rec.onend = () => {
-                if (!live(s)) return;
+            const endNative = (abort = false) => {
+                if (!current()) return;
                 if (s.stopped) { settle(s); return; }
-                detach(s);
+                detach(s, abort);
                 const shortFailure = !s.nativeText && (!s.nativeStartedAt || (Date.now() - s.nativeStartedAt) < 900);
                 if (s.nativeText) {
                     s.earlierText = mergeTranscript(s.earlierText, s.nativeText);
@@ -194,18 +215,29 @@ export function createDictationController(options) {
                     s.results = [];
                     s.nativeRestarts = 0;
                 }
-                if (shortFailure && ++s.nativeRestarts > 2 && globalThis.MediaRecorder && acquireMicrophone) {
-                    void startRecorder(s);
+                if (shortFailure && ++s.nativeRestarts > 2) {
+                    if (globalThis.MediaRecorder && acquireMicrophone) void startRecorder(s);
+                    else fail(s, 'Browser voice recognition stopped. Please try again.');
                 } else {
                     if (!shortFailure) s.nativeRestarts = 0;
+                    s.phase = 'starting';
+                    emitState();
                     const delay = Math.min(1600, 200 * 2 ** Math.min(3, Math.max(0, s.nativeRestarts - 1)));
                     s.restartTimer = setTimeout(() => startNative(s), delay);
                 }
             };
+            rec.onend = () => endNative();
             rec.onerror = event => {
-                if (!live(s)) return;
+                if (!current()) return;
+                if (event.error === 'no-speech' || event.error === 'aborted') {
+                    // Allow the usual final result/end pair. If neither arrives,
+                    // retire this recognizer before starting its replacement.
+                    if (!s.stopped && !s.nativeEndTimer) {
+                        s.nativeEndTimer = setTimeout(() => endNative(true), 500);
+                    }
+                    return;
+                }
                 if (s.stopped) { settle(s); return; }
-                if (event.error === 'no-speech' || event.error === 'aborted') return;
                 if (event.error === 'not-allowed' || event.error === 'audio-capture') {
                     detach(s, true);
                     fail(s, event.error === 'not-allowed'
@@ -301,6 +333,7 @@ export function createDictationController(options) {
         if (!s) return;
         active = null; s.stopped = true;
         clearTimeout(s.nativeStartTimer);
+        clearTimeout(s.nativeEndTimer);
         clearTimeout(s.inactivityTimer); clearTimeout(s.restartTimer);
         if (s.recognition) {
             const timeout = settings.immediate ? 0 : Math.max(0, Number(settings.postStopCleanupMs ?? cleanupMs));
@@ -309,7 +342,10 @@ export function createDictationController(options) {
             try { s.recognition.stop(); } catch { settle(s); }
         } else if (s.recorder) {
             if (s.phase === 'starting') { s.recorder.cancel(); settle(s); }
-            else s.recorder.stop({ keepStream: false });
+            else {
+                watchRecorderCompletion(s);
+                s.recorder.stop({ keepStream: false });
+            }
         } else settle(s);
         emitState();
     }

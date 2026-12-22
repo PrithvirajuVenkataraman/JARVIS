@@ -270,6 +270,34 @@ test('native dictation preserves the typed prefix and final words after Stop wit
     expect(await page.evaluate(() => window.__recognitions.at(-1).lang)).toBe('en-US');
 });
 
+test('voice typing recovers after a missing end, keeps the draft and accepts the next recording', async ({ page }) => {
+    const input = page.locator('#text-input');
+    const mic = page.locator('#voice-to-text-btn');
+    await input.fill('Draft:');
+    await mic.click();
+    await page.evaluate(() => {
+        const rec = window.__recognitions.at(-1);
+        rec.emit('first phrase', false);
+        rec.onerror({ error: 'aborted' });
+    });
+    await expect.poll(() => page.evaluate(() => window.__recognitions.length)).toBe(2);
+    await page.evaluate(() => window.__recognitions.at(-1).emit('second phrase', false));
+    await finish(page);
+    await page.evaluate(() => {
+        const rec = window.__recognitions.at(-1);
+        rec.onresult({ resultIndex: 0, results: [] });
+        rec.onend();
+    });
+    await expect(input).toHaveValue(/^Draft: First phrase second phrase$/iu);
+    await mic.click();
+    await page.evaluate(() => window.__recognitions.at(-1).emit('another clip'));
+    await finish(page);
+    await page.evaluate(() => window.__recognitions.at(-1).onend());
+    await expect(input).toHaveValue(/^Draft: First phrase second phrase another clip$/iu);
+    await expect(mic).toHaveAttribute('aria-busy', 'false');
+    await expect(page.locator('.chat-row')).toHaveCount(0);
+});
+
 test('manual edits cancel a pending native final result', async ({ page }) => {
     const input = page.locator('#text-input'), mic = page.locator('#voice-to-text-btn');
     await mic.click(); await page.evaluate(() => window.__recognitions.at(-1).emit('temporary words', false));

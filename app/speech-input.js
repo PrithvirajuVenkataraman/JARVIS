@@ -484,7 +484,7 @@ export function createWhisperRecorder(options = {}) {
             if (hasLiveTracks) {
                 mediaStream.getAudioTracks().forEach(t => { t.enabled = true; });
             } else {
-                if (mediaStream && !existingStream) releaseStreamTracks();
+                if (mediaStream) releaseStreamTracks();
                 const acquired = await acquireMicrophone();
                 if (id !== captureId) { acquired.getTracks().forEach(track => track.stop()); mediaStream = null; return false; }
                 mediaStream = acquired;
@@ -542,7 +542,8 @@ export function createWhisperRecorder(options = {}) {
                 }
                 if (audioChunks.length === 0) {
                     onState({ recording: false, processing: false });
-                    options.onIdleRollover?.();
+                    if (options.onIdleRollover) options.onIdleRollover();
+                    else onError({ code: 'transcription_empty' });
                     return;
                 }
 
@@ -562,6 +563,7 @@ export function createWhisperRecorder(options = {}) {
                             const base64Audio = reader.result?.split(',')[1];
                             if (!base64Audio) {
                                 onState({ recording: false, processing: false });
+                                onError({ code: 'transcription_empty' });
                                 return;
                             }
                             const sttTimeoutMs = Math.max(1, Number(options.transcriptionTimeoutMs) || 20000);
@@ -584,7 +586,7 @@ export function createWhisperRecorder(options = {}) {
                             });
                             if (id !== captureId || requestController.signal.aborted) return;
                             onState({ recording: false, processing: false });
-                            if (res.ok && data?.success && data.text) {
+                            if (res.ok && data?.success && typeof data.text === 'string' && data.text.trim()) {
                                 onTranscribed(data.text);
                             } else if (res.status === 413 || data?.error?.code === 'request_too_large') {
                                 onError({ code: 'audio_too_large', error: data?.error });
