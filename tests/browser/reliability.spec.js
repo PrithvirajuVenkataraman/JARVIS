@@ -295,6 +295,11 @@ test('custom instructions apply on Done and dirty dismissal preserves the commit
     expect((await request).postDataJSON().preferences.customSystemPrompt).toBe('Answer in Tamil using concise steps.');
 });
 
+test.describe('live search request preferences', () => {
+// A worker installed on the first navigation can bypass Playwright's
+// route after reload. Worker upgrades and offline reloads are tested separately.
+test.use({ serviceWorkers: 'block' });
+
 test('saved custom instructions reach live search after reload and clearing applies immediately', async ({ page }) => {
     await page.evaluate(() => window.showHelpModal());
     await page.locator('#settings-row-custom-instructions').click();
@@ -323,6 +328,7 @@ test('saved custom instructions reach live search after reload and clearing appl
     await page.locator('#text-input').press('Enter');
     await expect.poll(() => requests.length).toBe(2);
     expect(requests.at(-1).preferences.customSystemPrompt).toBe('');
+});
 });
 
 test('one permission action reports partial results and stops temporary media tracks', async ({ page }, info) => {

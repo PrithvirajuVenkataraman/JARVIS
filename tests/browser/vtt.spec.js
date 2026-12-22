@@ -797,6 +797,8 @@ test('live web search renders animated circular source logos continuously and ho
 
     // Stage 2: Once sources + first text token arrive, logos-only strip stays active during ~1s (T-1s) hold
     await expect(page.locator('.assistant-message-text').first()).toContainText('Live search answer begins');
+    await expect(page.locator('.research-status-pulse')).toHaveCount(0);
+    await expect(page.locator('.research-status-header').first()).toContainText('3 Sources Consulted');
     await expect(page.locator('.research-source-logos-strip.is-animating').first()).toBeVisible();
     await expect(page.locator('.research-source-card')).toHaveCount(0);
 

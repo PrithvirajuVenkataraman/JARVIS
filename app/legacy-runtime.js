@@ -4368,11 +4368,8 @@ async function streamChatCompletion(payload, options = {}) {
             if (sourcesList.length > 0) {
                 options.sources = sourcesList;
                 const id = ensureStreamMessage();
-                if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
-                if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(id);
-                if (typeof renderResearchSourcesBar === 'function') {
-                    renderResearchSourcesBar(id, sourcesList, false, { logosOnly: !firstDeltaLogged });
-                }
+                if (firstDeltaLogged) showConsultedSources(id, sourcesList);
+                else renderResearchSourcesBar(id, sourcesList, false, { logosOnly: true });
             }
             return;
         }
@@ -4431,10 +4428,6 @@ async function streamChatCompletion(payload, options = {}) {
                 });
             }
             const id = ensureStreamMessage();
-            if (Array.isArray(options?.sources) && options.sources.length > 0 && typeof renderResearchSourcesBar === 'function') {
-                if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
-                renderResearchSourcesBar(id, options.sources, false, { logosOnly: false });
-            }
             const pendingEntity = pendingEntityPayload;
             updateStreamingAssistantMessage(id, accumulated, {
                 userMessage,
@@ -10897,9 +10890,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             row.dataset.responseState = isStreaming ? (textToRender?.trim() ? 'generating' : 'thinking') : 'complete';
             renderAssistantTextIntoElement(textElement, textToRender, { streaming: isStreaming, meta, messageId });
             if (row.dataset.responseState !== 'thinking') {
-                cancelResearchSourcesExpand(messageId);
                 const sources = Array.isArray(meta.sources) ? meta.sources : (existingThoughtMeta.sources || []);
-                renderResearchSourcesBar(messageId, sources, false, { logosOnly: false });
+                if (isStreaming && sources.length) showConsultedSources(messageId, sources);
+                else {
+                    cancelResearchSourcesExpand(messageId);
+                    renderResearchSourcesBar(messageId, sources, false, { logosOnly: false });
+                }
             }
 
             try {
@@ -12786,24 +12782,34 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function cancelResearchSourcesExpand(messageId) {
             const key = String(messageId || '').trim();
             if (!key) return;
-            const timer = activeSourceExpandTimers.get(key);
-            if (timer) {
-                clearTimeout(timer);
+            const pending = activeSourceExpandTimers.get(key);
+            if (pending) {
+                clearTimeout(pending.timer);
                 activeSourceExpandTimers.delete(key);
             }
         }
 
-        function scheduleResearchSourcesExpand(messageId, sources = [], delayMs = 1000, guardFn = null) {
+        // End the reading indicator on the first token. Keep the logo strip
+        // briefly, without restarting its timer when more source data arrives.
+        function showConsultedSources(messageId, sources) {
             const key = String(messageId || '').trim();
-            if (!key || !Array.isArray(sources) || sources.length === 0) return;
-            if (expandedResearchSourceIds.has(key) || activeSourceExpandTimers.has(key)) return;
-            const timer = setTimeout(() => {
+            if (expandedResearchSourceIds.has(key)) {
+                renderResearchSourcesBar(key, sources);
+                return;
+            }
+            renderResearchSourcesBar(key, sources, false, { consultedLogos: true });
+            const pending = activeSourceExpandTimers.get(key);
+            if (pending) {
+                pending.sources = sources;
+                return;
+            }
+            const hold = { sources };
+            hold.timer = setTimeout(() => {
                 activeSourceExpandTimers.delete(key);
-                if (typeof guardFn === 'function' && !guardFn()) return;
                 expandedResearchSourceIds.add(key);
-                renderResearchSourcesBar(key, sources, false, { logosOnly: false });
-            }, Math.max(0, Number(delayMs) || 1000));
-            activeSourceExpandTimers.set(key, timer);
+                renderResearchSourcesBar(key, hold.sources);
+            }, 1000);
+            activeSourceExpandTimers.set(key, hold);
         }
 
         const SEARCH_PLACEHOLDER_ORB_SVGS = [
@@ -12874,7 +12880,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
             }
 
-            const logosOnly = isReading && Boolean(renderOptions?.logosOnly || isSearching);
+            const consultedLogos = renderOptions.consultedLogos && row.dataset.responseState !== 'complete';
+            const logosOnly = consultedLogos || (isReading && Boolean(renderOptions?.logosOnly || isSearching));
             const hasSources = Array.isArray(sources) && sources.length > 0;
 
             if (logosOnly && !hasSources) {
@@ -12900,18 +12907,21 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const maxLogoOrbs = 8;
                 const visibleSources = sources.slice(0, maxLogoOrbs);
                 const overflowLogoCount = Math.max(0, sources.length - maxLogoOrbs);
-                const headerLabel = `Reading ${sources.length} source${sources.length === 1 ? '' : 's'}...`;
+                const headerLabel = consultedLogos
+                    ? `${sources.length} Source${sources.length === 1 ? '' : 's'} Consulted`
+                    : `Reading ${sources.length} source${sources.length === 1 ? '' : 's'}...`;
                 const signature = 'logos:' + visibleSources.map((s) => String(s?.domain || s?.url || '').trim().toLowerCase()).join('|') + ':' + overflowLogoCount;
                 bar.classList.add('is-logos-only');
                 if (bar.dataset.renderSignature === signature) {
                     const labelEl = bar.querySelector('.research-status-header span:last-child');
                     if (labelEl) labelEl.textContent = headerLabel;
+                    if (consultedLogos) bar.querySelector('.research-status-pulse')?.remove();
                     return;
                 }
                 bar.dataset.renderSignature = signature;
                 bar.innerHTML = `
                     <div class="research-status-header">
-                        <span class="research-status-pulse"></span>
+                        ${consultedLogos ? '' : '<span class="research-status-pulse"></span>'}
                         <span>${headerLabel}</span>
                     </div>
                     <div class="research-source-logos-strip is-animating" role="list" aria-label="Consulted source logos">
@@ -14526,8 +14536,11 @@ Answer the user directly and conversationally based on the quoted context.`;
                         const effectiveWebForced = !completionCheck?.completed && isWebForced;
                         const reference = window.JarvisConversation?.resolveReference?.(queryForRoute);
                         if (await handlePendingChatClarification(queryForRoute, submission)) return;
-                        if (!hasFocusedPersonResearchTarget(queryForRoute, activeHistoryTurns)
-                            && !effectiveWebForced && !hasExplicitSearchCue && ['ambiguous', 'missing'].includes(reference?.status)) {
+                        // A persistent Web toggle cannot resolve an ambiguous pronoun.
+                        // An explicit search or freshness request can supply its own topic.
+                        const requestedLookup = hasExplicitSearchCue || window.JarvisFrontendRouting?.requiresTurnSearch?.(queryForRoute, getTurnWebMode());
+                        if (!hasFocusedPersonResearchTarget(queryForRoute, activeHistoryTurns) && !requestedLookup
+                            && (reference?.status === 'ambiguous' || (!effectiveWebForced && reference?.status === 'missing'))) {
                             await processCommand(queryForRoute);
                             sendTrace.routeEndedAt = performance.now();
                             return;
