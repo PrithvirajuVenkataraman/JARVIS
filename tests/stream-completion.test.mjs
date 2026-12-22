@@ -29,6 +29,9 @@ test('explanations select model knowledge or hybrid synthesis while current fact
     for (const question of ['Latest telescope research findings', 'Who is the current CEO of Harbor Robotics?', 'Explain calibration using sources only']) {
         assert.equal(classify(question, { isWebForced: true }), 'pure_factual_research', question);
     }
+    assert.equal(classify('Latest weather forecast and explain how it affects travel', { isWebForced: true }), 'hybrid_live_and_llm');
+    assert.equal(classify('Combine web results with your own knowledge', { isWebForced: true }), 'hybrid_live_and_llm');
+    assert.equal(classify('Explain the latest research using only the retrieved web sources', { isWebForced: true }), 'pure_factual_research');
 });
 
 test('research provider completion ignores late text and never awaits stalled stream cleanup', async () => {

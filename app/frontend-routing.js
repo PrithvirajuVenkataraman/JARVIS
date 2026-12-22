@@ -1430,13 +1430,14 @@ export function isExplicitLatestOrFreshnessRequest(text = '') {
     if (!raw) return false;
     if (webOptOut.test(raw)) return false;
     // Strip quoted titles/phrases so e.g. `Find the film called "Latest News"` stays neutral
-    const unquoted = raw.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
+    const unquoted = raw.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ').replace(/’/gu, "'");
     // Neutralize scientific/programming idioms
     const sanitized = unquoted
         .replace(/\b(?:most\s+recent|latest|last)\s+common\s+ancestor\b/gi, '')
         .replace(/\b(?:alternating|direct|electric|electrical|ocean|water|eddy|convection|thermal|ac|dc)\s+currents?\b/gi, '')
         .replace(/\b(?:new|last)\s+(?:keyword|operator|instance|object|array|class|index|element|node|line|row|page|step|word)\b/gi, '');
-    return EXPLICIT_LATEST_FRESHNESS_RE.test(sanitized);
+    return EXPLICIT_LATEST_FRESHNESS_RE.test(sanitized)
+        || /^(?:(?:show|give|tell|find|get|read)(?: me)?\s+)?(?:the\s+)?(?:news|headlines|updates)(?:[.!?]*$|\s+(?:on|about|for|from|in|today)\b)/iu.test(lookupInstruction(sanitized));
 }
 
 const PERSONAL_RECALL_RE = /\b(?:do\s+you\s+(?:remember|remmeber|remeber|remembr)\s+(?:me\s+|us\s+|what\s+i\s+|when\s+i\s+|if\s+i\s+|that\s+i\s+)?(?:say(?:ing)?|said|mention(?:ed|ing)?|tell(?:ing)?\s+you|told\s+you|ask(?:ed|ing)?|talk(?:ed|ing)?|shar(?:e|ed|ing)|wrot(?:e|ing))|(?:remember|remmeber|remeber|remembr)\s+(?:when|what)\s+(?:i|we)\s+(?:said|mentioned|told|asked|talked|discussed|wrote)|did\s+(?:i|we)\s+(?:ever\s+)?(?:say|mention|tell\s+you|talk\s+about|discuss|ask\s+about)|what\s+did\s+(?:i|we)\s+(?:just\s+|earlier\s+|previously\s+)?(?:say|mention|tell\s+you|talk\s+about|discuss|ask)|earlier\s+i\s+(?:said|mentioned|told\s+you)|can\s+you\s+recall\s+what\s+(?:i|we)|remind\s+me\s+what\s+(?:i|we)\s+(?:said|mentioned|told\s+you|talked\s+about|discussed))\b/iu;
@@ -1655,6 +1656,7 @@ export function classifyLookupIntent(text) {
     if (/^(?:what do you (?:think|feel)|how do you feel)\b/iu.test(instruction)) return 'conversation';
 
     const topic = instruction.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
+    if (/\b(?:my|our|your)\s+(?:latest|most recent|newest)\b/iu.test(topic)) return 'conversation';
     if (parseCurrentOfficeholderQuery(topic)) return 'fresh';
     if (isOfficeholderIntentCandidate(topic) && hasHistoricalOfficeholderScope(topic)) return 'factual';
     if (isExplicitLatestOrFreshnessRequest(topic)) return 'fresh';

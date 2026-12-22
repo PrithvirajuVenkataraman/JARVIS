@@ -56,6 +56,24 @@ test('Converse limits automatic Web search to grounded lookups and honors an exp
     expect(searchTurns).toHaveLength(firstSearchCount);
     await speak('Jarvis, surf the web for lunar eclipses');
     expect(searchTurns.at(-1)?.query).toBe('lunar eclipses');
+    for (const submit of [type, speak]) {
+        const count = searchTurns.length;
+        await submit('Latest telescope research findings');
+        expect(searchTurns).toHaveLength(count + 1);
+        expect(searchTurns.at(-1)?.query).toBe('Latest telescope research findings');
+        await submit('Um, please trigger the web search for orbital mirrors');
+        expect(searchTurns.at(-1)?.query).toBe('orbital mirrors');
+        expect(searchTurns).toHaveLength(count + 2);
+        await submit('Check online and explain the latest telescope designs');
+        expect(modelTurns.at(-1)).toMatchObject({
+            webMode: 'force', hybridLiveGrounded: true,
+            routingMessage: 'explain the latest telescope designs',
+            preferences: { webMode: 'force', isWebForced: true }
+        });
+        await submit('No web search, explain the latest telescope designs');
+        expect(modelTurns.at(-1)?.webMode).toBe('off');
+        expect(searchTurns).toHaveLength(count + 2);
+    }
     expect(await page.evaluate(() => window.getWebSearchMode())).toBe('auto');
 });
 

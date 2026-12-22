@@ -8,7 +8,7 @@ import { cleanSpeechFillers, evaluateTurnCompleteness } from '../app/speech-inpu
 import { CONVERSE_VAD_DEFAULTS, createMediaRecorderFallback } from '../app/converse-audio-pipeline.js';
 import { createInteractionStateMachine } from '../app/interaction-state.js';
 import { normalizeReplyText } from '../app/reply-style.js';
-import { classifyLookupIntent, decideFrontendRoute, resolveConverseWebMode } from '../app/frontend-routing.js';
+import { classifyLookupIntent, decideFrontendRoute, parseWebSearchDirective, requiresTurnSearch, resolveConverseWebMode } from '../app/frontend-routing.js';
 import { createAnswerFilter, publicAnswer } from '../api/_lib/answer-visibility.js';
 import chatHandler, { __test as chatApi } from '../api/chat-groq.js';
 import { runResearch } from '../api/_lib/research-engine.js';
@@ -247,7 +247,7 @@ test('research removes em dashes after validation and before streaming while ret
     assert.equal(events.filter(([event]) => event === 'token').map(([, data]) => data.token).join(''), result.content);
 });
 
-test('Converse requires a deliberate search request to leave model-only mode', () => {
+test('Converse allows deliberate search commands without treating casual mentions as commands', () => {
     for (const prompt of ['Prithviraju Venkataraman', 'What happened today?', 'What does search the web mean?', 'Web search is slow today.', 'Compare AWS and Azure documentation']) {
         assert.equal(resolveConverseWebMode(prompt, 'auto'), 'off', prompt);
     }
@@ -256,6 +256,33 @@ test('Converse requires a deliberate search request to leave model-only mode', (
     }
     assert.equal(resolveConverseWebMode('Find eclipse dates', 'force'), 'force');
     assert.equal(resolveConverseWebMode('Explain eclipses without using the web.', 'force'), 'off');
+});
+
+test('text and voice recognize one-turn searches, freshness and explicit opt-outs', () => {
+    for (const [prompt, subject] of [
+        ['Um, can you please trigger the web search for orbital mirrors?', 'orbital mirrors?'],
+        ['Could you check online for lunar eclipses, please?', 'lunar eclipses'],
+        ['Orbital mirrors, please search the web.', 'Orbital mirrors'],
+        ['Please look it up on the internet', ''],
+        ['Web search: lunar eclipses', 'lunar eclipses'],
+        ['/search lunar eclipses', 'lunar eclipses']
+    ]) {
+        assert.equal(parseWebSearchDirective(prompt)?.query, subject, prompt);
+        assert.equal(requiresTurnSearch(prompt, 'auto'), true, prompt);
+        assert.equal(resolveConverseWebMode(prompt, 'auto'), 'force', prompt);
+    }
+    for (const q of ['Latest telescope research', 'Any updates on the launch?', 'News about orbital mirrors', 'What’s new in astronomy?', 'Latest?']) {
+        assert.equal(requiresTurnSearch(q, 'auto'), true, q);
+        assert.equal(resolveConverseWebMode(q, 'auto'), 'force', q);
+        assert.equal(resolveConverseWebMode(q, 'off'), 'off', q);
+    }
+    for (const q of ['No web search, what is the latest?', 'Do not check online for the latest', 'Latest news without browsing the web']) {
+        assert.equal(resolveConverseWebMode(q, 'force'), 'off', q);
+    }
+    for (const q of ['Explain the latest common ancestor', 'Translate "search the web"', 'What was my latest message?', 'I finished my latest project.']) {
+        assert.equal(requiresTurnSearch(q, 'auto'), false, q);
+        assert.equal(resolveConverseWebMode(q, 'auto'), 'off', q);
+    }
 });
 
 test('search intent distinguishes mentions, identity, and concrete information requests', () => {
@@ -351,7 +378,7 @@ test('Converse echo guardrails and company funding / controversy live routing wo
     ]) {
         const route = decideFrontendRoute(q, { webMode: 'auto' });
         assert.equal(route.requiresSources, true, `Expected live sources for: ${q}`);
-        assert.equal(resolveConverseWebMode(q, 'auto'), 'off', `Converse auto stays off unless asked explicitly: ${q}`);
+        assert.equal(resolveConverseWebMode(q, 'auto'), q.includes('latest') ? 'force' : 'off', q);
     }
     assert.equal(classifyLookupIntent('What are the latest controversies involving Elon Musk?'), 'fresh');
     assert.equal(classifyLookupIntent('What is the current valuation of SpaceX?'), 'fresh');

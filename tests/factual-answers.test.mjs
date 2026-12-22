@@ -1294,6 +1294,55 @@ test('3-bucket semantic auto-router avoids unnecessary web triggers while separa
     ), true);
 });
 
+test('Auto sends both retrieved passages and model background to one final generation in Converse SSE and text JSON', async t => {
+    const saved = { ...process.env };
+    Object.assign(process.env, { GROQ_API_KEY: 'fixture-routing', JARVIS_PUBLIC_FACT_SEARCH: 'true', LIVE_RETRIEVAL_ENABLED: 'true' });
+    t.after(() => {
+        for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+        Object.assign(process.env, saved);
+        chatApi.resetModelAvailabilityCache();
+    });
+    const routingMessage = 'explain the latest telescope designs';
+    const evidence = 'The latest telescope designs use a silver-coated segmented mirror to observe faint objects. This experimental design corrects distortions using a sensor array.';
+    const background = 'Larger apertures collect more light.';
+    const finalPrompts = [];
+    t.mock.method(globalThis, 'fetch', async (input, init) => {
+        const url = new URL(input);
+        if (url.hostname === 'api.groq.com') {
+            const body = JSON.parse(init.body);
+            const prompt = JSON.stringify(body.messages);
+            const isDraft = prompt.includes('background knowledge brief');
+            if (!isDraft) finalPrompts.push(prompt);
+            const content = isDraft ? background : 'A segmented mirror collects light.';
+            if (!body.stream) return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+            const delta = JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] });
+            return new Response(`data: ${delta}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+        }
+        const headers = { 'content-type': 'text/html' };
+        const page = 'https://en.wikipedia.org/wiki/Telescope_design';
+        if (url.hostname.endsWith('duckduckgo.com')) return new Response(`<a class="result-link" href="${page}">Latest telescope designs</a><td class="result-snippet">${evidence}</td>`, { headers });
+        if (url.href === page) return new Response(`<html><head><title>Latest telescope designs</title></head><body><article><p>${evidence}</p></article></body></html>`, { headers });
+        return Response.json({}, { status: 404 });
+    });
+    for (const stream of [true, false]) {
+        resetTokenBudgetState();
+        finalPrompts.length = 0;
+        const req = Object.assign(new EventEmitter(), {
+            method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.117' },
+            body: { message: `Check online and ${routingMessage}`, routingMessage, stream, voiceMode: stream, webMode: 'auto',
+                useLlmRouter: false, hybridLiveGrounded: true, intent: 'hybrid_grounded', preferences: { selectedModel: 'openai/gpt-oss-120b' } }
+        });
+        const res = response();
+        await handler(req, res);
+        assert.equal(res.statusCode, 200);
+        assert.equal(res.writableEnded, true);
+        assert.equal(finalPrompts.length, 1);
+        assert.match(finalPrompts[0], /silver-coated segmented mirror/);
+        assert.ok(finalPrompts[0].includes(background));
+        assert.match(finalPrompts[0], /LIVE WEB EVIDENCE strictly wins/);
+    }
+});
+
 test('prepareParallelHybridContext executes LLM background draft and live web concurrently with Live-Overrides-LLM merge', async () => {
     const { __test: chatTest } = await import('../api/chat-groq.js');
 
@@ -1302,9 +1351,10 @@ test('prepareParallelHybridContext executes LLM background draft and live web co
     let bothOverlapped = false;
 
     const merged = await chatTest.prepareParallelHybridContext({
-        effectiveMessage: 'Warren Buffett',
+        effectiveMessage: 'Please search the web and explain Warren Buffett',
         routingMessage: 'Warren Buffett',
-        liveSearchFn: async () => {
+        liveSearchFn: async query => {
+            assert.equal(query, 'Warren Buffett');
             liveStarted = true;
             if (draftStarted) bothOverlapped = true;
             await new Promise(resolve => setTimeout(resolve, 25));
@@ -1760,6 +1810,17 @@ test('Think mode (forceReasoning) prevents frontend fast_simple downgrade and se
     }
 });
 
+
+test('empty retrieval and a stalled draft still reach synthesis with a verification warning', async () => {
+    const { __test: chatTest } = await import('../api/chat-groq.js');
+    const merged = await chatTest.prepareParallelHybridContext({
+        effectiveMessage: 'Explain recent advances in optics',
+        liveSearchFn: async () => ({ sources: [], ragText: '' }),
+        draftModelFn: () => new Promise(() => {})
+    });
+    assert.deepEqual(merged.sources, []);
+    assert.match(merged.ragText, /0 verified external sources/);
+});
 
 test('prepareParallelHybridContext bounds stalled background drafts after live sources arrive', async () => {
     const { __test: chatTest } = await import('../api/chat-groq.js');

@@ -2017,6 +2017,7 @@ async function handler(req, res) {
                 '- Explain references, characters, and cultural context clearly with rich background, roles, and significance.',
                 '- Default to a comprehensive, well-structured response detailing key context (title, creators, background) unless the user explicitly requests brevity.',
                 '- Strict entity and soundtrack attribution: When asked which work an entity is from, or which creator authored or scored it, verify the exact association. Never guess or attribute an entity to the wrong source, work, or creator. If the exact association cannot be verified with certainty, state clearly that the entity is known but the specific attribution requires verification, rather than naming an incorrect source.',
+                '- Song lyrics & music credits: Never fabricate song lyrics. When asked for lyrics, link to a verified lyrics page as [View Full Lyrics](url) only if its URL was retrieved for this track.',
                 '- Identify the song and version before giving credits. Only name a lyricist if a retrieved passage explicitly credits the lyrics for this track. Do not infer the lyricist from a singer, composer, album or a different track. Omit unsupported roles and ask for the film or album if ambiguous.',
                 '- Do not invent exact quotes, episode details, scenes, or obscure character facts.',
                 '- Say uncertainty clearly when unsure.'
@@ -5219,29 +5220,13 @@ async function handler(req, res) {
             }).catch(() => '')
             : Promise.resolve('');
 
-        const draftSafe = Promise.resolve(draftPromise).catch(() => '');
-        const liveRagRaw = await Promise.resolve(livePromise).catch(() => null);
-        let draftResolved = '';
-        if (liveRagRaw && Array.isArray(liveRagRaw.sources) && liveRagRaw.sources.length > 0) {
-            let graceTimer;
-            const graceWait = new Promise(resolve => {
-                graceTimer = setTimeout(() => resolve('__grace_timeout__'), 350);
-                graceTimer.unref?.();
-            });
-            const raced = await Promise.race([draftSafe, graceWait]);
-            clearTimeout(graceTimer);
-            draftResolved = raced === '__grace_timeout__' ? '' : raced;
-        } else {
-            draftResolved = await draftSafe;
-        }
-        const liveSettled = { status: liveRagRaw ? 'fulfilled' : 'rejected', value: liveRagRaw };
-        const draftSettled = { status: 'fulfilled', value: draftResolved };
-        const liveRag = liveSettled.status === 'fulfilled' && liveSettled.value && typeof liveSettled.value === 'object'
-            ? liveSettled.value
-            : { ragText: '', sources: [] };
-        const llmDraft = draftSettled.status === 'fulfilled' && typeof draftSettled.value === 'string'
-            ? draftSettled.value
-            : '';
+        const liveRag = (await livePromise.catch(() => null)) || { ragText: '', sources: [] };
+        // The final model can supply background itself. Even an empty search
+        // must reach synthesis if the optional parallel draft stalls.
+        let graceTimer;
+        const graceWait = new Promise(resolve => { graceTimer = setTimeout(resolve, 350, ''); });
+        const llmDraft = await Promise.race([draftPromise, graceWait]);
+        clearTimeout(graceTimer);
 
         return {
             sources: Array.isArray(liveRag.sources) ? liveRag.sources : [],

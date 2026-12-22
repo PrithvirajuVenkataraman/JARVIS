@@ -582,7 +582,7 @@ test('Edge 31: explicit "Latest" and equivalents automatically trigger web searc
     assert.equal(isExplicitLatestOrFreshnessRequest('Explain latest common ancestor in biology'), false);
     assert.equal(isExplicitLatestOrFreshnessRequest('Do not search the web. Give me the latest.'), false);
     assert.equal(isExplicitLatestOrFreshnessRequest('Find the film called "Latest News"'), false);
-    assert.equal(resolveConverseWebMode('Latest', 'auto'), 'off');
+    assert.equal(resolveConverseWebMode('Latest', 'auto'), 'force');
     assert.equal(resolveConverseWebMode('Latest', 'force'), 'force');
     assert.equal(resolveConverseWebMode('Latest', 'off'), 'off');
     assert.equal(minimalDeterministicFallbackRoute('Latest', { webMode: 'off' }).retrievalRequired, false);
