@@ -134,6 +134,7 @@ test('converse-tts-player prefetches, emits live output waveform & AEC reference
     const ttsRefs = [];
     const gainHistory = [];
     let lastSource = null;
+    let failStart = false;
 
     class MockAudioContext {
         constructor() { this.state = 'running'; this.currentTime = 0; this.destination = {}; }
@@ -162,7 +163,10 @@ test('converse-tts-player prefetches, emits live output waveform & AEC reference
                 buffer: null,
                 onended: null,
                 connect() {}, disconnect() {},
-                start() { lastSource = src; },
+                start() {
+                    if (failStart) throw new Error('audio device unavailable');
+                    lastSource = src;
+                },
                 stop() { if (this.onended) this.onended(); }
             };
             return src;
@@ -225,6 +229,19 @@ test('converse-tts-player prefetches, emits live output waveform & AEC reference
         player.stop('interrupted');
         assert.equal(player.isPlaying(), false);
         assert.equal(ttsRefs.at(-1).active, false);
+
+        // A source can fail to start on a later turn even after decoding.
+        failStart = true;
+        const callbacks = [];
+        player.enqueue('Another reply.', {
+            onStart: () => callbacks.push('started'),
+            onEnd: () => callbacks.push('ended'),
+            onError: result => callbacks.push(result)
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(callbacks, [{ ok: false, code: 'audio_start_failed', fallbackToBrowser: true }]);
+        assert.equal(player.isPlaying(), false);
+        failStart = false;
 
         // 429 opens circuit breaker so caller falls back to browser SpeechSynthesis
         respondMode = '429';

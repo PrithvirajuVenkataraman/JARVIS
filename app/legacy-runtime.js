@@ -4447,6 +4447,9 @@ async function streamChatCompletion(payload, options = {}) {
             return;
         }
         if (event.event === 'reset') {
+            if (isConverseStream && streamingConverseSpeech.active && streamingConverseSpeech.turnId === activeTurnId) {
+                startStreamingConverseSpeech(activeTurnId);
+            }
             accumulated = '';
             pendingEntityPayload = null;
             accumulatedThought = '';
@@ -4483,7 +4486,7 @@ async function streamChatCompletion(payload, options = {}) {
             const id = ensureStreamMessage();
 
             if (isConverseStream) {
-                finishStreamingConverseSpeech(doneResponse || accumulated || '', activeTurnId);
+                finishStreamingConverseSpeech(doneResponse || accumulated || '', activeTurnId, accumulated);
             }
             hideThinkingIndicator(true);
             const finalSources = Array.isArray(donePayload.sources)
@@ -11820,14 +11823,27 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             processStreamingSpeechQueue();
         }
 
-        function finishStreamingConverseSpeech(finalFullText, turnId) {
+        function finishStreamingConverseSpeech(finalFullText, turnId, streamedText = '') {
             if (turnId && getConversationTurn(turnId)?.interrupted) return;
+            const speech = streamingConverseSpeech;
+            if (turnId && speech?.turnId === turnId && (speech.completed || !speech.active)) return;
             if (!streamingConverseSpeech || !streamingConverseSpeech.active) {
                 const turn = getConversationTurn(turnId);
                 speakConverseReply(finalFullText, turn);
                 return;
             }
             if (turnId && streamingConverseSpeech.turnId && turnId !== streamingConverseSpeech.turnId) return;
+            // Verified replies can arrive only in done, or replace a provisional
+            // fragment. Use the final answer until speech has actually been queued.
+            const answer = String(finalFullText || '');
+            if (!speech.enqueuedSegments.length && answer.trim()) {
+                speech.rawBuffer = '';
+                speech.tagBuffer = '';
+                speech.inThinking = false;
+                feedStreamingConverseDelta(answer, turnId);
+            } else if (streamedText && answer.startsWith(streamedText) && answer.length > streamedText.length) {
+                feedStreamingConverseDelta(answer.slice(streamedText.length), turnId);
+            }
             if (!streamingConverseSpeech.inThinking && streamingConverseSpeech.tagBuffer) {
                 streamingConverseSpeech.rawBuffer += streamingConverseSpeech.tagBuffer;
                 streamingConverseSpeech.tagBuffer = '';
@@ -13541,7 +13557,7 @@ function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLaz
             if (input) window.JarvisSessionRecovery?.saveComposerDraft?.(input.value);
             if (input && input.value.trim().length > 2) {
                 triggerPredictiveSocketPrewarm();
-            }
+            } else clearTimeout(_prewarmDebounceTimer);
             window.JarvisSlashCommands?.sync();
             const inputBar = document.getElementById('input-bar-inner');
             if (inputBar && input) {
@@ -13790,6 +13806,9 @@ function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLaz
         }
 
 async function sendTextInput(submission = {}) {
+            // Sending opens the connection itself. A delayed prewarm can race
+            // navigation after a fast reply and issue a redundant diagnostics HEAD.
+            clearTimeout(_prewarmDebounceTimer);
             if (Number(window.__jarvisAttachmentPreparations || 0) > 0) {
                 showTemporaryMessage('Preparing attachments. Please wait a moment before sending.');
                 return;

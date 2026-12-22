@@ -294,6 +294,21 @@ test('Converse Mode sustains 10 hands-free turns with single AudioContext/MediaS
     test.setTimeout(90000);
     await setupBrowserConverseFixture(page);
 
+    // Some providers return the verified answer only in the completion event.
+    // Check the actual utterance for each turn, including consecutive final-only responses.
+    const replies = [];
+    await page.route('**/api/chat-groq', route => {
+        if (!route.request().postDataJSON()?.stream) return route.fulfill({ json: { success: true, response: 'Conversation' } });
+        const response = `Reply number ${replies.length + 1} is ready.`;
+        replies.push(response);
+        const event = (name, data) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+        let delta = replies.length % 3 === 1 ? event('delta', { text: response }) : '';
+        if (replies.length === 5) delta = event('delta', { text: 'Draft' }) + event('correction', { text: response });
+        if (replies.length === 6) delta = event('delta', { text: 'Draft' }) + event('reset', {});
+        if (replies.length === 8) delta = event('delta', { text: response.slice(0, 5) });
+        return route.fulfill({ contentType: 'text/event-stream', body: delta + event('done', { response, success: true, completionStatus: 'complete' }) });
+    });
+
     const sttRequests = [];
     await page.route('**/api/stt', async route => {
         const body = route.request().postDataJSON();
@@ -362,6 +377,8 @@ test('Converse Mode sustains 10 hands-free turns with single AudioContext/MediaS
         const chatReq = await reqPromise;
         expect(chatReq.postDataJSON().voiceMode).toBe(true);
         await expect(page.locator('#request-status')).toHaveText('Response finished.');
+        expect(replies).toHaveLength(turn + 1);
+        await expect.poll(() => page.evaluate(() => window.__spokenLog.filter(text => /\p{L}/u.test(text)))).toEqual(replies);
         await expect.poll(() => page.evaluate(() => {
             const s = window.JarvisSpeechInput?.getState?.();
             return Boolean(s?.converseEnabled && s?.listening && !s?.processing);

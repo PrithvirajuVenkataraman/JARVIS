@@ -390,20 +390,23 @@ export function createConverseTtsPlayer(options = {}) {
         } else {
             src.connect(ctx.destination);
         }
+        // A rejected start must reach the browser speech fallback. Reporting
+        // it as a completed segment silently drops this part of the reply.
+        const ended = new Promise(resolve => { src.onended = resolve; });
+        try {
+            src.start(0);
+        } catch {
+            src.onended = null;
+            try { src.disconnect(); } catch { /* already disconnected */ }
+            return { ok: false, code: 'audio_start_failed', fallbackToBrowser: true };
+        }
         activeSource = src;
         isPlayingFlag = true;
         startMeters();
         onStateChange({ playing: true, ducked: isDuckedFlag, provider: fetched.provider });
         item.onStart?.({ provider: fetched.provider, duration: decoded?.duration || 0 });
 
-        await new Promise(resolve => {
-            src.onended = () => resolve();
-            try {
-                src.start(0);
-            } catch {
-                resolve();
-            }
-        });
+        await ended;
         if (activeSource === src) {
             activeSource = null;
             try { src.disconnect(); } catch { /* ignored */ }
