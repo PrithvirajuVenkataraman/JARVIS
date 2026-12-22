@@ -45,6 +45,7 @@ import { verifyWikidataTypeAlignment } from './_lib/media-verifier.js';
 import { getModelKnowledgeCutoff } from '../app/model-capabilities.js';
 import { resolvePersonPhoto } from './_lib/person-photos.js';
 import { MCP_TOOL_DEFINITIONS, executeMcpToolCall, retrieveIntegrationEvidence } from './_lib/mcp-tools.js';
+import { mcpInputError } from '../app/integrations/tool-definitions.js';
 import { isConceptualSoftwareQuery, buildOfficialDocumentationQuery, isGoogleNewsWrapper, preserveDiscoveryMetadata, buildPublisherRecoveryQuery, isMatchingPublisherArticle, isUnrelatedSoftwareIncident, buildComparisonSearchQueries, matchesComparisonAttribute } from './_lib/research-retrieval.js';
 export { MCP_TOOL_DEFINITIONS, classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt, crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, resolveEntityVisuals };
 
@@ -767,7 +768,16 @@ async function handler(req, res) {
     // MCP: tools/call execution endpoint
     if (req.body?.method === 'tools/call' || req.body?.action === 'mcp_call_tool' || req.body?.type === 'tools/call') {
         const toolName = String(req.body?.params?.name || req.body?.name || '').trim();
-        const args = req.body?.params?.arguments || req.body?.args || req.body?.arguments || {};
+        const args = Object.hasOwn(req.body.params || {}, 'arguments')
+            ? req.body.params.arguments : req.body.args ?? req.body.arguments ?? {};
+        const webMode = String(req.body.webMode || req.body.preferences?.webMode || '').trim().toLowerCase();
+        if (toolName === 'web_search' || toolName === 'web_fetch') {
+            // Keep the legacy q and query aliases for the two web tools.
+            const field = toolName === 'web_search' ? 'query' : 'url';
+            const alias = toolName === 'web_search' ? args?.q : args?.query;
+            const error = mcpInputError(toolName, alias && !args[field] ? { ...args, [field]: alias } : args, webMode);
+            if (error) return mcpReply({ isError: true, content: [{ type: 'text', text: error }] });
+        }
 
         if (toolName === 'web_search') {
             const q = String(args.query || args.q || '').trim();
@@ -806,7 +816,7 @@ async function handler(req, res) {
                     isError: true
                 });
             }
-            const extracted = await crawlArticleBody(fetchUrl, { timeoutMs: 8000 }).catch(() => null);
+            const extracted = await crawlArticleBody(fetchUrl, { timeoutMs: 8000, signal: req.signal }).catch(() => null);
             const textContent = extracted?.bodyText || '';
             return mcpReply({
                 content: [{ type: 'text', text: textContent }],
@@ -825,7 +835,7 @@ async function handler(req, res) {
                 });
             }
         }
-        const delegated = await executeMcpToolCall(toolName, args, { signal: req.signal, webMode: req.body?.webMode || req.body?.preferences?.webMode });
+        const delegated = await executeMcpToolCall(toolName, args, { signal: req.signal, webMode });
         if (delegated.isError && String(delegated.content?.[0]?.text || '').startsWith('Unknown MCP tool:')) {
             return mcpReply({
                 content: [{ type: 'text', text: `Unknown tool: ${toolName}` }],

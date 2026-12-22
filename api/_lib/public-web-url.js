@@ -76,6 +76,7 @@ export async function fetchPublicResource(url, init = {}, options = {}) {
         const declared = Number(response.headers.get('content-length'));
         if (declared > maxBytes) throw new Error('Integration response exceeds byte limit.');
         reader = response.body?.getReader();
+        const stopReading = options.createBodyObserver?.(response.headers);
         const chunks = []; let size = 0;
         while (reader) {
             const { done, value } = await Promise.race([reader.read(), aborted]);
@@ -83,6 +84,7 @@ export async function fetchPublicResource(url, init = {}, options = {}) {
             size += value.byteLength;
             if (size > maxBytes) throw new Error('Integration response exceeds byte limit.');
             chunks.push(value);
+            if (stopReading?.(value)) break;
         }
         signal.throwIfAborted();
         const cleanHeaders = new Headers(response.headers);

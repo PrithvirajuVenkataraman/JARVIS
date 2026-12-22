@@ -1,0 +1,92 @@
+# MCP catalog
+
+JARVIS exposes 11 tools through `tools/list` and `tools/call` on `POST /api/search`. Nine remote MCP servers provide read-only data. The public APIs below are separate sources reached through `integration_lookup`.
+
+## Remote MCP servers
+
+| Name | Tool or provider ID | What it does |
+| --- | --- | --- |
+| Context7 | `context7_docs` | Resolves library IDs and retrieves documentation and code examples. |
+| DeepWiki | `deepwiki_ask` | Answers questions about public GitHub repositories and reads their wiki structure or contents. |
+| Microsoft Learn | `microsoft-learn` | Searches official Microsoft, Azure and .NET documentation. |
+| AWS Knowledge | `aws-knowledge` | Finds AWS service guides and API references. |
+| Cloudflare Documentation | `cloudflare-docs` | Finds guides for Workers, Pages and related Cloudflare services. |
+| OpenAI Developer Documentation | `openai-docs` | Searches OpenAI API, SDK and developer guides. |
+| Astro Official Documentation MCP | `astro-docs-mcp` | Looks up Astro framework features and usage examples. |
+| Hugging Face Hub MCP | `huggingface-mcp` | Searches models, datasets, Spaces and papers or reads public repository metadata. |
+| MoSPI eSankhyiki | `mospi` | Retrieves selected Indian CPI and IIP series and Tamil Nadu CPI and GSDP observations. |
+
+## Tools exposed by JARVIS
+
+| Tool | What it does |
+| --- | --- |
+| `web_search` | Searches the public web and returns filtered results. |
+| `web_fetch` | Extracts readable text from a public page. |
+| `datetime_context` | Gets time and date by place, IANA time zone or UTC offset. |
+| `context7_docs` | Queries Context7 by library name or ID and topic. |
+| `deepwiki_ask` | Reads a repository wiki or asks a question about its code. |
+| `dictionary_lookup` | Retrieves English definitions, examples and available word origins. |
+| `currency_fx` | Converts amounts using current or historical exchange rates when available. |
+| `package_registry_lookup` | Looks up releases and metadata for npm or PyPI packages. |
+| `science_literature_lookup` | Searches Crossref, PubMed and Wikipedia by topic or identifier. |
+| `integration_lookup` | Selects a provider for a query or uses an explicit enabled provider ID. |
+| `music_theory` | Computes pitches, scales, chords, rhythms and Carnatic theory locally. |
+
+## Public APIs available through integration_lookup
+
+| Provider ID | What it does |
+| --- | --- |
+| `datacite` | Finds research datasets and DOI metadata. |
+| `openalex` | Searches scholarly publications and citation metadata. |
+| `doaj` | Finds open access journal articles. |
+| `zenodo` | Searches open research, software and datasets. |
+| `opencitations` | Counts indexed citations for a DOI. |
+| `clinical-trials` | Finds registered clinical studies. |
+| `rxnorm` | Looks up standardized drug names and identifiers. |
+| `pubchem` | Finds compound properties by name. |
+| `uniprot` | Retrieves protein annotations. |
+| `rcsb-pdb` | Looks up macromolecular structure records. |
+| `ebi-ols` | Searches biomedical ontology terms. |
+| `osv-dev` | Checks published package security advisories. |
+| `github-repos` | Searches public GitHub repositories. |
+| `stackexchange` | Finds relevant programming discussions. |
+| `crates-io` | Looks up Rust package metadata. |
+| `usgs-earthquakes` | Retrieves recent earthquake reports. |
+| `nasa-media` | Finds NASA images and videos. |
+| `spaceflight-news` | Searches spaceflight reporting. |
+| `launch-library` | Looks up upcoming space launches. |
+| `sunrise-sunset` | Calculates solar times for supported cities or permitted coordinates. |
+| `world-bank` | Retrieves selected country indicators for up to four countries. |
+| `imf-datamapper` | Looks up IMF growth and inflation estimates for supported economies. |
+| `india-post` | Finds Indian post offices by PIN or name. |
+| `razorpay-ifsc` | Looks up Indian bank branch details by IFSC. |
+| `tamil-wikisource` | Finds Tamil source texts. |
+| `tamil-wikipedia` | Searches Tamil encyclopedia entries. |
+| `tamil-wiktionary` | Looks up Tamil dictionary entries. |
+| `us-nws` | Retrieves active US alerts for a state abbreviation. |
+| `us-treasury` | Looks up US public debt records. |
+| `uk-gov-search` | Searches official UK government guidance. |
+| `uk-postcodes` | Resolves UK postcode geography. |
+| `canada-opendata` | Searches Canadian government datasets. |
+| `bank-of-canada` | Retrieves selected Canadian financial time series. |
+| `eurostat` | Looks up recent harmonized inflation figures for one covered country. |
+| `france-geo` | Finds French communes and administrative details. |
+| `germany-nina` | Retrieves German civil warnings. |
+| `singapore-weather` | Finds Singapore forecasts. |
+| `itunes-music` | Searches song metadata and Apple Music links. |
+| `listenbrainz` | Retrieves public music listening statistics. |
+| `internet-archive` | Searches archived media. |
+| `openverse-audio` | Finds openly licensed audio metadata. |
+| `peertube-search` | Finds videos across PeerTube servers. |
+| `gbif` | Looks up species and taxonomy records. |
+| `open-library` | Searches books and editions. |
+| `wikidata` | Finds entity IDs and descriptions. |
+| `wikimedia-commons` | Finds videos with supported license metadata. |
+| `tvmaze` | Searches television series. |
+| `open-food-facts` | Looks up product nutrition by barcode. |
+
+## Verification
+
+Run `npm run test:integrations` for offline checks and `npm run eval:integrations` for provider selection. Run `npm run test:mcp:live` for read-only public samples through the local search handler. To repeat selected probes, use `npm run test:mcp:live -- context7_docs mospi`. A live pass confirms a usable response for the sample at that time. Geographic coverage, supported fields and provider availability vary.
+
+See [operations](docs/integrations/operations.md) for regional limits and [the full inventory](docs/integrations/provider-inventory.md) for disabled candidates.

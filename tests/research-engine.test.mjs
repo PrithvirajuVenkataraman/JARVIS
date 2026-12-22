@@ -327,7 +327,7 @@ test('validated partial facts survive a failed final generation after targeted r
     assert.equal(result.facts.length, 1);
     assert.equal(result.facts[0].value, 'Fixture Observer');
     assert.match(result.content, /Fixture Observer \[1\]/);
-    assert.match(result.content, /Still unverified: the exact date/);
+    assert.match(result.content, /Live sources did not confirm the exact date/);
     assert.ok(result.research.warnings.includes('answer_model_unavailable'));
 });
 
@@ -397,15 +397,15 @@ test('a rejected or repeated follow-up extraction cannot erase an existing evide
     }
 });
 
-test('only stable or historical requests receive a bounded, labeled model-knowledge fallback', async () => {
-    for (const [query, allowed] of [
-        ['Explain the principle of orbital telescope calibration', true],
-        ['Who was the Prime Minister of India in 1995?', true],
-        ['When was the Eiffel Tower built?', true],
-        ['Who is the current CEO of Harbor Robotics?', false],
-        ['Latest price of a phone', false],
-        ['What happened yesterday?', false],
-        ['Fact-check the claim that the Eiffel Tower was built in 1900', false]
+test('live search never substitutes model knowledge when search results cannot answer the question', async () => {
+    for (const query of [
+        'Explain the principle of orbital telescope calibration',
+        'Who was the Prime Minister of India in 1995?',
+        'When was the Eiffel Tower built?',
+        'Who is the current CEO of Harbor Robotics?',
+        'Latest price of a phone',
+        'What happened yesterday?',
+        'Fact-check the claim that the Eiffel Tower was built in 1900'
     ]) {
         let calls = 0;
         const result = await runResearch(query, { fluentSynthesis: true, finalOnly: true }, {
@@ -413,10 +413,10 @@ test('only stable or historical requests receive a bounded, labeled model-knowle
             generate: async () => { throw new Error('no source evidence should reach extraction'); },
             synthesizeText: async () => { calls++; return 'A concise explanation from established general knowledge.'; }
         });
-        assert.equal(calls, allowed ? 1 : 0, query);
+        assert.equal(calls, 0, query);
         assert.equal(result.verified, false, query);
-        assert.equal(result.provenance === 'labeled_model_fallback', allowed, query);
-        if (allowed) assert.match(result.content, /General knowledge \(live verification unavailable\)/);
+        assert.equal(result.provenance, 'no_sources', query);
+        assert.match(result.content, /No qualifying search results|couldn.t verify/);
     }
 });
 
@@ -2258,7 +2258,7 @@ test('resolveRegionFromTimeZone maps regional editions and extractArticleFromHtm
     assert.ok(extracted?.bodyText?.includes('Ada Lovelace'), 'Organization JSON-LD CEO must be extracted alongside page paragraphs');
 });
 
-test('Fluent grounded synthesis validates citations/numbers, emits live search trace events, forwards cache bypass, and supports labeled pre-cutoff fallback', async () => {
+test('Fluent grounded synthesis validates citations/numbers, emits live search trace events, forwards cache bypass, and stays source-only', async () => {
     const { composeFluentGroundedResponse, verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
     const facts = [
         { sourceId: 1, value: 'Orion Framework released version 4.2 on May 12, 2026.', quote: 'Orion Framework released version 4.2 on May 12, 2026.' },
@@ -2317,8 +2317,8 @@ test('Fluent grounded synthesis validates citations/numbers, emits live search t
     });
     assert.equal(fallbackOut.answerStatus, 'unavailable');
     assert.equal(fallbackOut.verified, false);
-    assert.equal(fallbackOut.provenance, 'labeled_model_fallback');
-    assert.match(fallbackOut.content, /General knowledge \(live verification unavailable\)/);
+    assert.equal(fallbackOut.provenance, 'no_sources');
+    assert.match(fallbackOut.content, /No qualifying search results/);
 });
 
 test('Domain diversity cap prevents single-site monopoly, fluent prose handles list numerals/word-numbers and exhausted extraction budgets, and favicon badges avoid clipboard text pollution', async () => {
@@ -2347,7 +2347,7 @@ test('Domain diversity cap prevents single-site monopoly, fluent prose handles l
     assert.equal(verifyFluentProseAgainstFacts(structuredProse, facts, 'Orion Alpha'), true, 'Ordered lists and word-number equivalents like six decades->60 must verify cleanly');
 
     const grouped = formatVerifiedFactsMarkdown({ facts, gaps: [] });
-    assert.match(grouped, /^Orion Alpha spent six decades leading Nova Labs\. \[1\] Orion Alpha pledged 50 percent to public research\. \[2\]\n\n- Orion Alpha stepped down in 2025\. \[3\]/);
+    assert.match(grouped, /^Orion Alpha spent six decades leading Nova Labs\. \[1\]\n\n- Orion Alpha spent six decades leading Nova Labs\. \[1\]\n- Orion Alpha pledged 50 percent to public research\. \[2\]\n- Orion Alpha stepped down in 2025\. \[3\]/);
 
     clearResearchModelHealth(); resetTokenBudgetState();
     const origFetch = globalThis.fetch;

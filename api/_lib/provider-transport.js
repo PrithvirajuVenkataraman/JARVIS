@@ -2,6 +2,7 @@ import { answerInferenceMode, tokenBudgetManager, estimateGenerationInput, Token
 import { classifyProviderFailure, failureMessage } from './provider-failure.js';
 import { classifyCompletion } from '../../app/response-completion.js';
 import { createSseDecoder } from '../../app/sse-decoder.js';
+import { readStreamChunk, releaseStreamReader } from '../../app/stream-reader.js';
 
 export function generationRequest(input, init = {}) {
     let url, body;
@@ -107,7 +108,7 @@ async function readError(response, signal) {
             text += new TextDecoder().decode(chunk.value).slice(0, 8192 - text.length);
         }
         try { return JSON.parse(text); } catch { return text; }
-    } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); signal?.removeEventListener('abort', abort); }
+    } finally { releaseStreamReader(reader); signal?.removeEventListener('abort', abort); }
 }
 
 function finishReason(payload) {
@@ -198,14 +199,15 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 return Response.json(data, { status: response.status, headers: decodedHeaders(response) });
             }
             const reader = response.body.getReader();
-            let usage = null, reason = '', done = false, completed = false, released = false, cancelled = false, streamFailure;
-            const release = () => { if (!released) { reader.releaseLock(); released = true; } };
+            let usage = null, reason = '', done = false, completed = false, released = false, cancelled = false, streamFailure, finishedAt = 0;
+            const release = () => { if (!released) { releaseStreamReader(reader); released = true; } };
             const parser = createSseDecoder(({ data }) => {
                 if (data === '[DONE]') { done = true; return; }
                 try {
                     const payload = JSON.parse(data);
                     usage = normalizeUsage(request.provider, payload) || usage;
                     reason = finishReason(payload) || reason;
+                    if (reason && !finishedAt) finishedAt = Date.now();
                     if (payload.error) streamFailure = classifyProviderFailure({ status: Number(payload.error.code) || 0, body: payload });
                 } catch { streamFailure ||= { category: 'incomplete_response' }; }
             });
@@ -225,14 +227,15 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
             const body = new ReadableStream({
                 async pull(controller) {
                     try {
-                        const chunk = await reader.read();
+                        const chunk = await readStreamChunk(reader, finishedAt);
                         if (cancelled) return;
                         signal.throwIfAborted();
+                        if (!chunk) { await complete(); release(); controller.close(); return; }
                         if (chunk.done) { parser.finish(); await complete(); release(); controller.close(); return; }
                         parser.push(chunk.value);
                         controller.enqueue(chunk.value);
+                        if (done || (reason && usage) || streamFailure) { await complete(); release(); controller.close(); }
                     } catch (error) {
-                        await reader.cancel(error).catch(() => {});
                         release();
                         await complete(classifyProviderFailure({ error: signal.aborted ? signal.reason : error }));
                         if (!cancelled) controller.error(error);
@@ -240,7 +243,6 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
                 },
                 async cancel() {
                     cancelled = true;
-                    await reader.cancel().catch(() => {});
                     release();
                     await complete(done || reason ? undefined : { category: 'cancelled' });
                 }

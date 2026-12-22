@@ -11,14 +11,12 @@ import { classifySearchIntent } from './query-rewriter.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants, repairQueryFromEvidence } from './query-spelling.js';
 import { resolveEntityVisuals } from './visual-answer-engine.js';
 import { verifyWikidataTypeAlignment } from './media-verifier.js';
-import { UNIFIED_SAFETY_POLICY_DIRECTIVE, inspectOutputSafety, isBlockedSafetyDomain, sanitizeRetrievedSnippetSafety } from './safety-guard.js';
+import { UNIFIED_SAFETY_POLICY_DIRECTIVE, isBlockedSafetyDomain, sanitizeRetrievedSnippetSafety } from './safety-guard.js';
 import { normalizeUserLocation, applyLocationToSearchQuery } from './user-location.js';
 import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrationGeography } from './integration-selector.js';
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
-import { classifyLookupIntent, hasHistoricalOfficeholderScope, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup, parseWebSearchDirective } from '../../app/frontend-routing.js';
-import { classifySemanticWebRoute } from './intent-separator.js';
-import { extractQueryDateIntent } from './hybrid-reranker.js';
-import { classifyWorkAttribution, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './work-attribution.js';
+import { classifyLookupIntent, hasHistoricalOfficeholderScope, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
+import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime } from './live-search-answer.js';
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
 
 const cache = new Map();
@@ -479,7 +477,8 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
     }
     if (!citedIds.length) return false;
     if (citedIds.some(id => !validSourceIds.has(id))) return false;
-    const allowedCorpus = `${question || ''} ${(facts || []).map(f => `${f?.value || ''} ${f?.quote || ''}`).join(' ')}`;
+    const metadata = (options.sources || []).map(source => `${source.title || ''} ${source.publishedDate || source.date || ''}`).join(' ');
+    const allowedCorpus = `${question || ''} ${metadata} ${(facts || []).map(f => `${f?.value || ''} ${f?.quote || ''}`).join(' ')}`;
     const allowedNumbers = buildAllowedNumberTokens(allowedCorpus);
     const withoutCitationsAndLists = String(prose || '')
         .replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, ' ')
@@ -527,66 +526,32 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
     return true;
 }
 
-function deriveArticleHeadline(question = '') {
-    let raw = String(question || '').trim()
-        .replace(/^(?:please\s+)?(?:explain(?:ing)?|describ(?:e|ing)|summariz(?:e|ing)|analyz(?:e|ing)|examin(?:e|ing)|explor(?:e|ing)|outlin(?:e|ing)|tell\s+me\s+(?:all\s+)?about|give\s+me\s+(?:an?\s+)?(?:overview|summary|report|details)\s+(?:of|on|about)|what\s+happened\s+(?:in|to|during|at)|what\s+(?:is|are|was|were)|who\s+(?:is|was)|why\s+did|how\s+(?:does|did|do|is))\s+(?:the\s+|an?\s+)?/i, '')
-        .replace(/\s+(?:in\s+detail|in\s+full|thoroughly|completely|briefly|clearly|end[\s-]to[\s-]end|with\s+sources)[?.!,;\s]*$/i, '')
-        .replace(/[?.!,;:]+$/g, '')
-        .trim();
-    if (!raw || raw.length < 3) return '';
-    const minorWords = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'from', 'in', 'into', 'of', 'on', 'or', 'the', 'to', 'via', 'with']);
-    return raw.split(/\s+/).slice(0, 12).map((word, idx) => {
-        if (/^[A-Z0-9]{2,}$/.test(word) || /\d/.test(word)) return word;
-        const low = word.toLowerCase();
-        if (idx > 0 && minorWords.has(low)) return low;
-        return low.charAt(0).toUpperCase() + low.slice(1);
-    }).join(' ');
-}
-
-export function formatVerifiedFactsMarkdown(validation = {}, question = '') {
+export function formatVerifiedFactsMarkdown(validation = {}, _question = '', sources = []) {
     const facts = Array.isArray(validation?.facts) ? validation.facts : [];
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
-    if (!facts.length) return String(validation?.content || '').trim();
-    const formatted = facts.map(f => ({ sourceId: f.sourceId, text: String(f.value || '').trim() })).filter(f => f.text);
-    const hasQuestion = Boolean(String(question || '').trim());
-    const explicitFormat = hasQuestion ? detectExplicitFormatRequest(question) : 'bullets';
-    const wantsBrevity = hasQuestion && detectExplicitBrevityRequest(question);
-    const wantsBullets = !hasQuestion || explicitFormat === 'bullets' || explicitFormat === 'steps';
-    let body = '';
-    if (formatted.length <= 2) {
-        const prose = formatted.map(f => `${f.text} [${f.sourceId}]`).join(' ');
-        const headline = hasQuestion && !wantsBullets && !wantsBrevity ? deriveArticleHeadline(question) : '';
-        body = headline ? `# ${headline}\n\n${prose}` : prose;
-    } else if (wantsBullets) {
-        const leadCount = formatted.length >= 4 ? 2 : 1;
-        const leadParagraph = formatted.slice(0, leadCount).map(f => `${f.text} [${f.sourceId}]`).join(' ');
-        const detailBullets = formatted.slice(leadCount).map(f => `- ${f.text} [${f.sourceId}]`).join('\n');
-        body = `${leadParagraph}\n\n${detailBullets}`;
-    } else {
-        const headline = deriveArticleHeadline(question);
-        const leadCount = formatted.length >= 4 ? 2 : 1;
-        const leadParagraph = formatted.slice(0, leadCount).map(f => `${f.text} [${f.sourceId}]`).join(' ');
-        const rest = formatted.slice(leadCount);
-        const paragraphs = [];
-        for (let i = 0; i < rest.length; i += 3) {
-            paragraphs.push(rest.slice(i, i + 3).map(f => `${f.text} [${f.sourceId}]`).join(' '));
-        }
-        const sections = [headline ? `# ${headline}` : '', leadParagraph].filter(Boolean);
-        if (paragraphs.length) {
-            const firstHalf = paragraphs.slice(0, Math.min(3, paragraphs.length));
-            sections.push(`## Key Details\n\n${firstHalf.join('\n\n')}`);
-            const remaining = paragraphs.slice(3);
-            if (remaining.length) {
-                sections.push(`## Further Developments\n\n${remaining.join('\n\n')}`);
-            }
-        }
-        body = sections.join('\n\n');
+    if (!facts.length) return normalizeReplyText(String(validation?.content || '').trim());
+    const bySource = new Map();
+    for (const fact of facts) {
+        const text = String(fact.value || '').trim();
+        if (!text) continue;
+        const group = bySource.get(fact.sourceId) || [];
+        group.push(text);
+        bySource.set(fact.sourceId, group);
     }
-    if (gaps.length) {
-        const details = formatPublicResearchGaps(gaps);
-        if (details) body += `\n\n*Note: Live sources did not confirm ${details}.*`;
-    }
-    return body.trim();
+    const sourceById = new Map(sources.map(source => [Number(source.id), source]));
+    const groups = [...bySource].sort(([a], [b]) => (searchPublicationTime(sourceById.get(Number(b))) || 0) - (searchPublicationTime(sourceById.get(Number(a))) || 0));
+    const items = groups.slice(0, 5).map(([id, values]) => {
+        const source = sourceById.get(Number(id));
+        const date = source?.date || source?.publishedAt || source?.pubDate || source?.publishedDate;
+        return `- ${values.map(text => `${text} [${id}]`).join(' ')}${date ? ` (${date})` : ''}`;
+    });
+    const lead = groups.length ? `${groups[0][1][0]} [${groups[0][0]}]` : '';
+    const details = formatPublicResearchGaps(gaps);
+    return normalizeReplyText([
+        lead, items.join('\n'),
+        groups.length < 3 ? 'Coverage was limited to the qualifying results.' : '',
+        details ? `*Note: Live sources did not confirm ${details}.*` : ''
+    ].filter(Boolean).join('\n\n'));
 }
 
 export function detectExplicitBrevityRequest(query = '') {
@@ -604,7 +569,8 @@ export function detectExplicitFormatRequest(query = '') {
 }
 
 export async function composeFluentGroundedResponse(question, validation, _sources = [], options = {}) {
-    const facts = Array.isArray(validation?.facts) ? validation.facts : [];
+    const data = liveSearchPresentationData(question, Array.isArray(validation?.facts) ? validation.facts : [], _sources, options);
+    const facts = data.verifiedFacts;
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
     if (!facts.length) return null;
     const synthesizeFn = options.synthesizeText;
@@ -613,33 +579,14 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
     const presentationLedger = options.presentationLedger || (options.ledger ? { calls: 0, maxCalls: 2, attempts: [] } : null);
     const canCallModel = Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && !hasHardBlocker && presentationLedger && presentationLedger.calls < presentationLedger.maxCalls && (options.timeLeftMs ?? 99999) > 1800);
     if (canCallModel && (facts.length >= 2 || gaps.length > 0 || String(facts[0]?.value || '').length > 40 || options.forceFluentModel === true)) {
-        const verifiedPayload = facts.map(f => ({ sourceId: f.sourceId, value: f.value, quote: f.quote }));
-        const isNarrowAnswer = options.answerScope === 'narrow_fact';
         const wantsBrevity = detectExplicitBrevityRequest(question);
         const explicitFormat = detectExplicitFormatRequest(question);
-        const isVoiceMode = options.voiceMode === true;
-        const structureRule = wantsBrevity
-            ? '1) User explicitly requested brevity: answer concisely and directly without padding.'
-            : explicitFormat
-                ? `1) User explicitly requested a specific format (${explicitFormat}): strictly follow that requested format while covering every relevant verified detail from verifiedFacts without padding or dropping key facts.`
-                : isVoiceMode
-                    ? '1) Spoken news-brief style: Lead directly with the key headline fact covering the 5 W\'s + H, then walk through all verified details in clear, natural spoken prose without Markdown headings or bullet lists.'
-                    : isNarrowAnswer
-                        ? '1) Detailed newspaper-headline reporting: Start with a crisp, informative top-level `# Headline` summarizing the exact verified answer (e.g., `# Subject: Specific Answer and Key Context`). Directly beneath it, write a clear inverted-pyramid lede paragraph covering the 5 W\'s + H (who, what, when, where, why, how) and exact verified figures, followed by concise thematic `## Subheadings` with flowing narrative paragraphs covering all relevant verified context and dates—avoid bullet walls.'
-                        : '1) Detailed newspaper-headline feature article (default inverted-pyramid journalism): Always open with a bold, informative top-level `# Headline` summarizing the core story/subject and most notable verified outcome (never omit the headline or use a generic label). Directly below the `# Headline`, write a crisp, authoritative lede paragraph answering the 5 W\'s + H (who, what, when, where, why, how) with the biggest verified takeaway and key numbers. Follow with thorough, well-paced thematic `## Subheadings` (such as background & context, chronology / how it unfolded, key figures & impact, official responses, investigation/aftermath, and latest developments) written in cohesive narrative paragraphs instead of bullet walls—use bullets sparingly only for compact itemized stats or short lists. Cover EVERY distinct verified fact in verifiedFacts in full detail.';
         const history = Array.isArray(options.conversationHistory) ? options.conversationHistory.slice(-10).filter(t => t && t.text) : [];
-        const system = [
-            'You are JARVIS. Synthesize ONLY the verified facts below into an authoritative, detailed newspaper-style Markdown article using inline [sourceId] citations (e.g. "... [1]").',
-            UNIFIED_SAFETY_POLICY_DIRECTIVE,
-            'Presentation & grounding rules (applicable to every live search query):',
-            structureRule,
-            '2) Consistent tense: Maintain uniform grammatical tense throughout (for example, if verifiedFacts state someone died, refer to their roles and life in consistent past tense rather than switching back to "is a..." after reporting their death).',
-            '3) Grouped citations: Place inline [sourceId] citations cleanly at the end of sentences or grouped clauses; do not repeat the same [sourceId] redundantly inside one sentence.',
-            '4) Completeness & zero-hallucination: Every claim, name, number, percentage, date, and entity MUST come exclusively from verifiedFacts; never introduce any [N] outside verifiedFacts. Use conversationHistory only to maintain continuity on follow-up questions; never treat it as factual evidence.',
-            '5) Present only the supported facts. The application will append any uncertainty note separately. Do not repeat the user question or describe research instructions.',
-            'Output clean Markdown directly (never wrap in JSON).'
-        ].join('\n');
-        const prompt = JSON.stringify({ question, ...(history.length ? { conversationHistory: history } : {}), verifiedFacts: verifiedPayload });
+        const system = [LIVE_SEARCH_ANSWER_RULES, UNIFIED_SAFETY_POLICY_DIRECTIVE,
+            wantsBrevity ? 'The user explicitly requested brevity. Keep the answer concise and direct.' : '',
+            explicitFormat ? `The user explicitly requested this format: ${explicitFormat}. Preserve that format and the evidence rules.` : '',
+            userPreferenceDirective(options.preferences)].filter(Boolean).join('\n\n');
+        const prompt = JSON.stringify({ ...data, ...(history.length ? { conversationHistory: history } : {}) });
         const modelText = await (synthesizeFn
             ? synthesizeFn({ system, prompt })
             : callResearchModel({
@@ -651,7 +598,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 complexity: wantsBrevity ? 'instant' : 'standard',
                 preferSpeed: wantsBrevity,
                 timeoutMs: Math.min(16000, Math.max(1500, (options.timeLeftMs ?? 16000) - 200)),
-                maxOutputTokens: wantsBrevity ? 1500 : 16384,
+                maxOutputTokens: wantsBrevity ? 1500 : 4096,
                 maxAttempts: 2,
                 customGroqKey: options.customGroqKey,
                 customGeminiKey: options.customGeminiKey,
@@ -663,46 +610,21 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             options.ledger.attempts.push(...presentationLedger.attempts);
             options.ledger.calls += presentationLedger.calls;
         }
-        if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity })) {
-            const body = modelText.trim();
-            return gaps.length && !options.suppressGapNote ? `${body}\n\n*Note: Live sources did not confirm ${formatPublicResearchGaps(gaps)}.*` : body;
+        if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity, sources: data.results })) {
+            const body = normalizeReplyText(modelText.trim());
+            const count = new Set(facts.map(fact => fact.sourceId)).size;
+            const limited = count < 3 && !/coverage (?:was|is) limited/iu.test(body) ? '\n\nCoverage was limited to the qualifying results.' : '';
+            const note = gaps.length && !options.suppressGapNote ? `\n\n*Note: Live sources did not confirm ${formatPublicResearchGaps(gaps)}.*` : '';
+            return body + limited + note;
         }
     }
-    return formatVerifiedFactsMarkdown(validation, question);
+    return normalizeReplyText(options.fallbackContent || formatVerifiedFactsMarkdown({ ...validation, facts }, question, _sources));
 }
 
 export function researchFallback(_query, sources, gaps = []) {
     const target = formatPublicResearchGaps(gaps) || 'the requested information';
-    return `I could not verify ${target} from the retrieved pages.${sources.length ? ' The source links are available for inspection.' : ' The free search providers did not return usable evidence.'}`;
-}
-
-export function canUseResearchKnowledgeFallback(plan, options = {}) {
-    if (options.strictNoFallback || plan.ambiguous || plan.officeholder || plan.historicalAttribution || options.precomputedRoute?.historicalAttribution) return false;
-    const original = String(plan.originalQuery || plan.query || '');
-    const question = parseWebSearchDirective(plan.query)?.query || plan.query;
-    if (/\b(?:fact[- ]?check|verify this|are you sure|is (?:it|that|this) true|only (?:use |from )?(?:verified |live |web )?sources|sources only)\b|^\/(?:verify|fact-?check)\b/iu.test(original)) return false;
-    const freshness = options.precomputedRoute?.freshness;
-    if (['current', 'recent', 'scheduled'].includes(freshness) || classifyLookupIntent(question) === 'fresh') return false;
-    const dateIntent = extractQueryDateIntent(question);
-    if (['immediate', 'recent_week', 'target_month'].includes(dateIntent.type)) return false;
-    if (dateIntent.type === 'target_year' && dateIntent.targetYear >= new Date().getUTCFullYear()) return false;
-    if (/\b(?:current(?:ly)?|latest|today|tomorrow|yesterday|right now|breaking|newest|recent(?:ly)?|upcoming|this (?:week|month|year)|as of today)\b/iu.test(question) && dateIntent.type !== 'target_year') return false;
-    const route = classifySemanticWebRoute(question, { webMode: 'auto' });
-    if (route.bucket === 'NO_SEARCH' && route.confidence >= 0.8) return true;
-    return Boolean(freshness === 'historical' || (plan.narrowDate && /\b(?:did|was|were)\b/iu.test(question)) || (dateIntent.type === 'target_year' && hasHistoricalOfficeholderScope(question)))
-        && route.reason !== 'verification_or_fact_check' && route.bucket !== 'LIVE_ONLY';
-}
-
-function usefulKnowledgeReply(value, question) {
-    if (typeof value !== 'string') return false;
-    const normalize = text => clean(text).toLowerCase().replace(/[\p{P}\s]+/gu, ' ').trim();
-    const text = value.trim();
-    const normalized = normalize(text);
-    const original = normalize(question);
-    const trailing = original && normalized.startsWith(`${original} `) ? normalized.slice(original.length + 1) : normalized;
-    return /[\p{L}\p{N}]/u.test(text) && normalized !== original && !inspectOutputSafety(text).modified
-        && !/^(?:question\s*:|intent\s*:|payload json\s*:|system\s*:)/iu.test(text)
-        && !/^(?:i (?:do not|don t|cannot|can t) understand|i (?:am|m) not sure what you mean|could you clarify|please clarify)\b/u.test(trailing);
+    return sources.length ? `I could not verify ${target} from the qualifying search results. Coverage was limited; the source links are available for inspection.`
+        : 'No qualifying search results directly answered the question.';
 }
 
 const ANSWER_SYSTEM = `You are JARVIS. Extract the facts needed to answer the latest question thoroughly and accurately from the supplied source excerpts.
@@ -943,11 +865,12 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (!old || record.pageFetched || !old.pageFetched) sources.set(dedupKey, record);
     };
     const rankedSources = () => {
-        const ranked = rankResearchEvidence(plan, [...sources.values()], RESEARCH_LIMITS.MAX_SOURCES);
+        const eligible = selectAnswerSources(plan.query, [...sources.values()], { now: start });
+        const ranked = rankResearchEvidence(plan, eligible, RESEARCH_LIMITS.MAX_SOURCES);
         const selected = ranked.map(source => ({ ...source, id: sourceIds.get(researchUrlDedupKey(source.url) || source.url) }));
         // Ensure every cited fact's source is included even if it was ranked outside MAX_SOURCES
         for (const fact of validation?.facts || []) {
-            const cited = [...sources.values()].find(source => source.id === fact.sourceId);
+            const cited = eligible.find(source => source.id === fact.sourceId);
             if (cited && !selected.some(source => source.id === cited.id)) selected.unshift(cited);
         }
         // Apply cap AFTER adding cited sources so they are never dropped
@@ -1191,7 +1114,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }).catch(() => {});
         if (plan.ambiguous) {
             const question = isUsefulClarification(plan.clarification, query) ? plan.clarification : 'Which event or subject are you referring to?';
-            const result = { success: true, content: question, results: [], sources: [], answerStatus: 'clarification', verified: false, provenance: 'clarification', clarification: true, research: { plan, rounds: 0, modelCalls: 0, modelGenerations: 0, modelAttempts: [], warnings: [], diagnostics, events, elapsedMs: Date.now() - start } };
+            const result = { success: true, content: normalizeReplyText(question), results: [], sources: [], answerStatus: 'clarification', verified: false, provenance: 'clarification', clarification: true, research: { plan, rounds: 0, modelCalls: 0, modelGenerations: 0, modelAttempts: [], warnings: [], diagnostics, events, elapsedMs: Date.now() - start } };
             emit('sources', { sources: [] }); emit('done', result); return result;
         }
         if (!focusedLookup && plan.answerScope !== 'creative' && hasPresupposedPastParticipant(query) && !plan.historicalAttribution) {
@@ -1320,9 +1243,24 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             }
         }
         const gaps = validation.gaps || [];
-        let content = validation.content || researchFallback(plan.query, finalSources, gaps);
-        let fallbackProvenance = null;
-        const enableFluentPresentation = (isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && !plan.historicalAttribution && !plan.officeholder && !plan.narrowDate;
+        let content = validation.facts.length ? formatVerifiedFactsMarkdown(validation, plan.query, finalSources) : researchFallback(plan.query, finalSources, gaps);
+        const answerStatus = validation.answerStatus || 'unavailable';
+        const verified = answerStatus === 'complete' && validation.verified === true;
+        if (options.answer !== false && plan.officeholder) {
+            const { role, jurisdiction } = plan.officeholder;
+            const fact = validation.facts[0];
+            if (verified && fact) {
+                let asOf = new Date().toISOString().slice(0, 10);
+                try { asOf = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: options.timeZone || 'UTC' }).format(new Date()); } catch { /* Keep the UTC date. */ }
+                content = `As of ${asOf}, ${fact.value} is the ${role} of ${jurisdiction}. [${fact.sourceId}]`;
+            } else if (!fact) {
+                content = `I couldn’t verify who currently serves as ${role} of ${jurisdiction} from the sources I could reach.`;
+            }
+        } else if (options.answer !== false && plan.personCareer && !validation.facts.length) {
+            content = `I couldn’t verify ${plan.personCareer.name}’s earlier work from the sources I could reach.`;
+        }
+        const hasCustomInstructions = Boolean(options.preferences?.customSystemPrompt?.trim());
+        const enableFluentPresentation = (isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && (!plan.historicalAttribution || hasCustomInstructions) && (!plan.officeholder || hasCustomInstructions);
         if (enableFluentPresentation && validation.facts.length > 0 && !scope.signal.aborted && timeLeft() > 1500) {
             const hasUnmetExplicitGap = (validation.gaps || []).some(g => {
                 const req = requirements.find(r => r.id === g.requirementId);
@@ -1331,6 +1269,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const fluentHistory = selectFollowUpHistoryWindow(context, { maxTurns: 10, maxCharsPerTurn: 600 });
             const fluent = await composeFluentGroundedResponse(plan.query, validation, finalSources, {
                 ledger,
+                preferences: options.preferences,
+                forceFluentModel: hasCustomInstructions,
+                fallbackContent: content,
+                now: start,
+                timeZone: options.timeZone,
                 answerScope: plan.answerScope,
                 conversationHistory: fluentHistory,
                 suppressGapNote: !hasUnmetExplicitGap && requirements.length > 1,
@@ -1342,103 +1285,6 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 synthesizeText: dependencies.synthesizeText
             }).catch(() => null);
             if (fluent) content = fluent;
-            // Hybrid LLM + Web Search: when live search verifies only sparse facts on a historical/conceptual
-            // (non-fresh, non-fact-check) follow-up or topic, append clearly labeled established LLM context
-            // without inventing citations, URLs, or current claims.
-            const contentWords = String(content || '').split(/\s+/).filter(Boolean).length;
-            const hasHardFallbackBlocker = Boolean(ledger.attempts.some(a => a.outcome === 'no_available_credentials'))
-                || (Boolean(ledger.attempts.length) && ledger.attempts.every(a => ['rate_limited', 'quota_exhausted', 'no_available_credentials'].includes(a.outcome)));
-            const allowHybridSupplement = options.answer !== false
-                && !wantsBrevityFinal
-                && !focusedLookup
-                && isBroadExplanation
-                && validation.facts.length > 0
-                && validation.facts.length < 5
-                && contentWords < 180
-                && canUseResearchKnowledgeFallback(plan, options)
-                && !scope.signal.aborted
-                && timeLeft() > 2200
-                && (Boolean(dependencies.synthesizeText) || !hasHardFallbackBlocker);
-            if (allowHybridSupplement) {
-                const hybridLedger = { calls: 0, maxCalls: 2, attempts: [] };
-                const supplementSystem = `Live web search verified the cited facts shown above, but only limited details were available. Using established general knowledge, add rich, thorough analytical background, historical context, timeline, or implications that directly answer the user's question and follow-up. Write in cohesive newspaper-style prose paragraphs (no repeating the headline, no duplicating the already-cited sentences, NO [N] citation brackets, NO URLs, and NO invented current or post-cutoff claims). Express uncertainty where appropriate.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`;
-                const supplementPrompt = JSON.stringify({
-                    question: plan.query,
-                    ...(fluentHistory.length ? { conversationHistory: fluentHistory } : {}),
-                    alreadyCitedFacts: validation.facts.map(f => f.value)
-                });
-                const supplementText = await (dependencies.synthesizeText
-                    ? dependencies.synthesizeText({ system: supplementSystem, prompt: supplementPrompt, json: false })
-                    : callResearchModel({
-                        system: supplementSystem,
-                        prompt: supplementPrompt,
-                        json: false,
-                        budget: hybridLedger,
-                        stage: 'hybrid_supplement',
-                        timeoutMs: Math.min(8500, Math.max(2000, timeLeft() - 200)),
-                        maxOutputTokens: 4096,
-                        maxAttempts: 2,
-                        customGroqKey: options.customGroqKey,
-                        customGeminiKey: options.customGeminiKey,
-                        selectedModel: options.selectedModel,
-                        signal: scope.signal
-                    })
-                ).catch(() => null);
-                if (hybridLedger.attempts.length) {
-                    ledger.attempts.push(...hybridLedger.attempts);
-                    ledger.calls += hybridLedger.calls;
-                }
-                if (typeof supplementText === 'string' && usefulKnowledgeReply(supplementText, plan.query)) {
-                    const sanitizedSupplement = supplementText.trim().replace(/\s*\[\d+(?:\s*,\s*\d+)*\]/g, '');
-                    content = `${content.trim()}\n\n## Additional Background & Analysis (General Knowledge)\n\n${sanitizedSupplement}`;
-                    warnings.add('hybrid_knowledge_supplement');
-                }
-            }
-        } else if ((isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && validation.facts.length === 0
-            && canUseResearchKnowledgeFallback(plan, options) && timeLeft() > 2000 && !scope.signal.aborted
-            && !ledger.attempts.some(a => a.outcome === 'no_available_credentials')
-            && !(ledger.attempts.length > 0 && ledger.attempts.every(a => ['rate_limited', 'quota_exhausted', 'no_available_credentials'].includes(a.outcome)))) {
-            const fallbackLedger = { calls: 0, maxCalls: 2, attempts: [] };
-            const work = classifyWorkAttribution(plan.query, context);
-            const fallbackFormat = detectExplicitFormatRequest(plan.query);
-            const fallbackHistory = selectFollowUpHistoryWindow(context, { maxTurns: 10, maxCharsPerTurn: 600 });
-            const fallbackStyleDirective = wantsBrevityFinal
-                ? 'User explicitly requested brevity: answer concisely and directly without padding.'
-                : fallbackFormat
-                    ? `User explicitly requested a specific format (${fallbackFormat}): strictly follow that format thoroughly.`
-                    : 'Format as a thorough, detailed newspaper-headline feature article (minimum 250+ words when confident): open with a punchy top-level `# Headline`, follow immediately with an inverted-pyramid lede paragraph covering the 5 W\'s + H (who, what, when, where, why, how), and organize rich narrative paragraphs under thematic `## Subheadings` (background & causes, timeline / how it unfolded, key figures & numbers, impact & aftermath). Avoid brief 50-60 word summaries or raw bullet walls.';
-            const system = work ? `${WORK_ATTRIBUTION_PROMPT}\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`
-                : `Live sources did not establish the requested facts. Answer the question thoroughly using established general knowledge if you are confident. Preserve the subject, requested date or period, and language. Use conversationHistory only to resolve references and keep continuity on follow-up questions. ${fallbackStyleDirective} Express uncertainty about any missing or uncertain details. Avoid inventing current facts, post-cutoff news, titles, attributions, citations or URLs. Do not repeat the question or output research instructions.\n${UNIFIED_SAFETY_POLICY_DIRECTIVE}`;
-            const prompt = JSON.stringify({
-                question: plan.query,
-                ...(fallbackHistory.length ? { conversationHistory: fallbackHistory } : {}),
-                ...(work ? { previous: work.previous } : {})
-            });
-            const fallbackDraft = await (dependencies.synthesizeText
-                ? dependencies.synthesizeText({ system, prompt, json: Boolean(work) })
-                : callResearchModel({
-                    system, prompt,
-                    json: Boolean(work),
-                    budget: fallbackLedger,
-                    stage: 'labeled_fallback',
-                    timeoutMs: Math.min(10000, Math.max(2000, timeLeft() - 200)),
-                    maxOutputTokens: 8192,
-                    maxAttempts: 2,
-                    customGroqKey: options.customGroqKey,
-                    customGeminiKey: options.customGeminiKey,
-                    selectedModel: options.selectedModel,
-                    signal: scope.signal
-                })
-            ).catch(() => null);
-            if (fallbackLedger.attempts.length) {
-                ledger.attempts.push(...fallbackLedger.attempts);
-                ledger.calls += fallbackLedger.calls;
-            }
-            const labeledFallbackText = work ? (fallbackDraft && typeof fallbackDraft === 'object' ? renderWorkAttribution(fallbackDraft, work).response : null) : fallbackDraft;
-            if (usefulKnowledgeReply(labeledFallbackText, plan.query)) {
-                content = `**General knowledge (live verification unavailable)**\n\n${labeledFallbackText.trim()}`;
-                fallbackProvenance = 'labeled_model_fallback';
-            }
         }
         const isMedical = /\b(?:heart\s+attacks?|cardiac|stroke|diabetes|hypertension|blood\s+pressure|cholesterol|symptoms?|diagnosis|disease|illness|treatment|medicine|drugs?|patient|doctor|physician|syndrome|infection|health\s+issue|medical)\b/i.test(plan.query);
         const MEDICAL_DISCLAIMER = "*Disclaimer: Please consult a doctor for confirmed diagnosis and personalized evaluation. This information is provided to give you a basic idea and educational overview.*";
@@ -1454,22 +1300,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         const visualData = completedVisuals;
         enrichment.abort();
-        const answerStatus = validation.answerStatus || 'unavailable';
-        const verified = answerStatus === 'complete' && validation.verified === true;
-        if (options.answer !== false && plan.officeholder) {
-            const { role, jurisdiction } = plan.officeholder;
-            const fact = validation.facts[0];
-            if (verified && fact) {
-                let asOf = new Date().toISOString().slice(0, 10);
-                try { asOf = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: options.timeZone || 'UTC' }).format(new Date()); } catch { /* Keep the UTC date. */ }
-                content = `As of ${asOf}, ${fact.value} is the ${role} of ${jurisdiction}. [${fact.sourceId}]`;
-            } else if (!fact) {
-                content = `I couldn’t verify who currently serves as ${role} of ${jurisdiction} from the sources I could reach.`;
-            }
-        } else if (options.answer !== false && plan.personCareer && !validation.facts.length && !fallbackProvenance) {
-            content = `I couldn’t verify ${plan.personCareer.name}’s earlier work from the sources I could reach.`;
-        }
-        if (!fallbackProvenance && answerStatus === 'unavailable' && ledger.attempts.some(attempt => ['rate_limited', 'timeout', 'no_available_credentials'].includes(attempt.outcome))) {
+        if (answerStatus === 'unavailable' && ledger.attempts.some(attempt => ['rate_limited', 'timeout', 'no_available_credentials'].includes(attempt.outcome))) {
             content += '\n\nThe answer service is temporarily unavailable; the retrieved source links remain available.';
         }
         const coverage = validation.coverage || { sufficient: false, gaps };
@@ -1486,7 +1317,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             facts: validation.facts || [],
             entity: visualData?.entity || null,
             notableWorks: visualData?.notableWorks || [],
-            provenance: answerStatus === 'complete' || answerStatus === 'partial' ? 'web_grounded' : (fallbackProvenance || (finalSources.length ? 'synthesis_fallback' : 'no_sources')),
+            provenance: answerStatus === 'complete' || answerStatus === 'partial' ? 'web_grounded' : (finalSources.length ? 'synthesis_fallback' : 'no_sources'),
             fallback: !verified,
             research: { plan, requirements, coverage, rounds, searchedQueries: [...searched], fetchedPages: fetched.size, modelCalls: ledger.calls, modelGenerations: generations, modelAttempts: ledger.attempts, warnings: [...warnings], diagnostics, events, elapsedMs: Date.now() - start }
         };

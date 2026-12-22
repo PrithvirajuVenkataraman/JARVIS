@@ -1,7 +1,7 @@
 // Adapters executed by the existing MCP executor. No independent orchestration loop.
 import { scanDlp } from '../../app/dlp-engine.js';
 import { getIntegration } from '../../app/integrations/registry.js';
-import { resolveIntegrationGeography, selectIntegrations } from './integration-selector.js';
+import { nwsArea, resolveIntegrationGeography, selectIntegrations } from './integration-selector.js';
 import { fetchPublicResource, isPublicWebUrl } from './public-web-url.js';
 import { buildCacheKey, getCachedRAGEntry, setCachedRAGEntry, getKvConfig } from './distributed-cache.js';
 import { createMemoryQuotaStore, createRedisQuotaStore } from './quota-store.js';
@@ -402,7 +402,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     if (entry.id === 'imf-datamapper') {
         const geography = options.geography || resolveIntegrationGeography(q, options);
         const countries = geography.countries.map(c => ISO2_TO_ISO3[c]).filter(Boolean);
-        if (!countries.length) throw new Error('Country code required for IMF DataMapper.');
+        if (!countries.length || countries.length !== geography.countries.length || countries.length > 3) throw new Error('Specify one to three supported countries for IMF DataMapper.');
         const indicator = /\binflation\b|\bcpi\b/i.test(q) ? 'PCPIPCH' : 'NGDP_RPCH';
         const years = [...new Set(q.match(/\b(?:20\d\d)\b/g) || ['2024', '2025', '2026'])].slice(0, 4);
         const u = new URL(`${entry.endpoint}${indicator}/${countries.slice(0, 3).join('/')}`);
@@ -451,7 +451,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'us-nws') {
         const u = new URL(entry.endpoint);
-        const stateCode = q.match(/\b(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\b/)?.[1];
+        const stateCode = nwsArea(q);
         if (!stateCode) throw new Error('Specify a U.S. state abbreviation for NWS active alerts.');
         u.searchParams.set('area', stateCode);
         spec.headers = { Accept: 'application/geo+json', 'User-Agent': USER_AGENT };
@@ -511,9 +511,10 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'eurostat') {
         const geography = options.geography || resolveIntegrationGeography(q, options);
-        const euGeo = geography.countries.find(c => ['DE', 'FR', 'IT', 'ES', 'NL', 'BE', 'AT', 'PL', 'SE', 'FI', 'IE', 'PT', 'GR'].includes(c)) || 'DE';
+        const [euGeo] = geography.countries;
+        if (geography.countries.length !== 1 || !entry.countries.includes(euGeo)) throw new Error('Specify one covered Eurostat country.');
         const u = new URL(entry.endpoint);
-        u.searchParams.set('geo', euGeo);
+        u.searchParams.set('geo', euGeo === 'GR' ? 'EL' : euGeo);
         u.searchParams.set('coicop', 'CP00');
         u.searchParams.set('lastTimePeriod', '4');
         spec.url = u.href;
@@ -986,14 +987,14 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
         if (!entry?.enabled || entry.type === 'local_compute') throw new Error('No enabled external integration matches this query.');
         if (options.webMode === 'off') throw new Error('External integrations are disabled for this request.');
         const geography = options.geography || resolveIntegrationGeography(query, options);
-        if (entry.coverage === 'country' && geography.countries.length && !geography.countries.some(country => entry.countries.includes(country))) throw new Error('The selected provider does not cover the requested country.');
+        if (entry.coverage === 'country' && !geography.countries.every(country => entry.countries.includes(country))) throw new Error('The selected provider does not cover the requested country.');
         // Resolve coordinate requests before cache or quota access. A device
         // lookup can share a country and query with a different destination.
-        const coordinateRequest = ['sunrise-sunset', 'met-norway'].includes(entry.id)
+        const requestSpec = entry.type === 'public_api' && entry.id !== 'world-bank'
             ? buildIntegrationRequestSpec(entry, query, { ...options, geography }) : null;
         const cacheKey = buildCacheKey('integration-v2', query, {
             provider: entry.id, countries: geography.countries, regions: geography.regions,
-            ...(coordinateRequest ? { coordinateTarget: coordinateRequest.url } : {})
+            ...(['sunrise-sunset', 'met-norway'].includes(entry.id) ? { coordinateTarget: requestSpec.url } : {})
         });
         const useCache = !options.fetchFn || options.fetchFn === globalThis.fetch;
         if (useCache && !options.skipCache) {
@@ -1037,7 +1038,7 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
                     if (!sources.length) throw new Error('MCP result has no usable source attribution.');
                     records = [{ title: entry.name, excerpt: clean(result.text, 8500), url: sources[0].url, date: null }];
                 } else {
-                    const spec = coordinateRequest || buildIntegrationRequestSpec(entry, query, { ...options, geography });
+                    const spec = requestSpec;
                     const response = await fetchPublicResource(
                         spec.url,
                         { signal: options.signal, method: spec.method, headers: spec.headers, ...(spec.body ? { body: spec.body } : {}) },
@@ -1058,7 +1059,7 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
                     });
                     sources = recordSources(entry, records);
                 }
-                if (!records.length) throw new Error('No usable records returned; continue live search.');
+                if (!records.length || !sources.length) throw new Error('No attributable records returned; continue live search.');
                 const retrievedAt = new Date().toISOString();
                 const payload = { provider: entry.id, records, retrievedAt, sources, attribution: entry.license, untrustedExternalData: true };
                 const output = { isError: false, text: JSON.stringify(payload), sources, structuredContent: payload };

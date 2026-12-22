@@ -11,6 +11,7 @@ import { renderInteractiveVisualMarkup } from './interactive-illustrations.js';
 import { renderMermaidDiagramMarkup } from './mermaid-diagrams.js';
 import { renderVideoPreviewButton } from './integrations/video-player.js';
 import { markdownHeading, markdownIndent, markdownListItem, markdownTableRow, markdownTableSeparator } from './response-stream.js';
+import { normalizeReplyText } from './reply-style.js';
 
 const blockMarker = /^@@JARVIS_(?:CODE|MATH)_BLOCK_\d+@@$/;
 const thematicBreak = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
@@ -382,6 +383,7 @@ export function autoWrapBareLatexMath(rawText = '') {
 export function renderMarkdown(rawText = '', options = {}) {
     if (typeof rawText !== 'string') return '';
     if (!rawText.trim()) return '';
+    rawText = normalizeReplyText(rawText);
     const codeBlocks = [];
     const mathBlocks = [];
     const inline = [];
@@ -545,7 +547,9 @@ export function renderMarkdown(rawText = '', options = {}) {
                 tableRows.push(String(lines[i]));
                 i += 1;
             }
-            const cells = row => row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => escapeHtml(c.trim().replace(/\\\|/g, '|')));
+            // Permit only attribute-free line breaks. Code spans are already protected by tokens.
+            const cellMarkup = cell => cell.split(/<br\s*\/?\s*>|&lt;br\s*\/?\s*&gt;/gi).map(escapeHtml).join('<br>');
+            const cells = row => row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => cellMarkup(c.trim().replace(/\\\|/g, '|')));
             const header = cells(tableRows[0]);
             const body = tableRows.slice(1).map(cells);
             out.push(

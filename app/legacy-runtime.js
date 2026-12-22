@@ -4340,9 +4340,10 @@ async function streamChatCompletion(payload, options = {}) {
         if (event.event === 'status') {
             resetIdleTimer();
             const nextState = event.data?.state || 'THINKING';
+            if (firstDeltaLogged && nextState === 'SEARCHING') return;
             let label = event.data?.label || (nextState === 'SEARCHING' ? 'SEARCHING' : 'Thinking...');
             if (/\banalyz/i.test(label)) label = 'Thinking...';
-            window.JarvisInteractionState?.transition?.(nextState === 'ANALYZING' ? 'THINKING' : nextState); if (event.data) updateThinkingSearchTrace(event.data);
+            window.JarvisInteractionState?.transition?.(['ANALYZING', 'VERIFYING'].includes(nextState) ? 'THINKING' : nextState); if (event.data) updateThinkingSearchTrace(event.data);
             showThinkingIndicator(label);
             if (nextState === 'SEARCHING') {
                 const id = ensureStreamMessage();
@@ -4370,7 +4371,7 @@ async function streamChatCompletion(payload, options = {}) {
                 if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
                 if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(id);
                 if (typeof renderResearchSourcesBar === 'function') {
-                    renderResearchSourcesBar(id, sourcesList, false, { logosOnly: true });
+                    renderResearchSourcesBar(id, sourcesList, false, { logosOnly: !firstDeltaLogged });
                 }
             }
             return;
@@ -4430,8 +4431,9 @@ async function streamChatCompletion(payload, options = {}) {
                 });
             }
             const id = ensureStreamMessage();
-            if (Array.isArray(options?.sources) && options.sources.length > 0 && typeof scheduleResearchSourcesExpand === 'function') {
-                scheduleResearchSourcesExpand(id, options.sources, 1000, () => !donePayload && !signal?.aborted);
+            if (Array.isArray(options?.sources) && options.sources.length > 0 && typeof renderResearchSourcesBar === 'function') {
+                if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
+                renderResearchSourcesBar(id, options.sources, false, { logosOnly: false });
             }
             const pendingEntity = pendingEntityPayload;
             updateStreamingAssistantMessage(id, accumulated, {
@@ -4491,7 +4493,7 @@ async function streamChatCompletion(payload, options = {}) {
                 finishStreamingConverseSpeech(doneResponse || accumulated || '', activeTurnId);
             }
             hideThinkingIndicator(true);
-            const finalSources = Array.isArray(donePayload.sources) && donePayload.sources.length > 0
+            const finalSources = Array.isArray(donePayload.sources)
                 ? donePayload.sources
                 : (Array.isArray(options?.sources) ? options.sources : []);
             if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
@@ -4626,6 +4628,10 @@ async function streamChatCompletion(payload, options = {}) {
     } finally {
         if (idleTimer) clearTimeout(idleTimer);
         if (deadlineTimer) clearTimeout(deadlineTimer);
+        if (requestSessionId === activeChatSessionId && (!latencyTrace.requestId || !window.JarvisInteractionState?.isCurrentRequest || window.JarvisInteractionState.isCurrentRequest(latencyTrace.requestId))) {
+            hideThinkingIndicator(true);
+            if (!isConverseSpeechActive()) window.JarvisInteractionState?.transition?.('IDLE');
+        }
         reader.releaseLock();
     }
 
@@ -10916,7 +10922,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 : '';
             const textToRender = meta?.canonical ? cleanAnswer : cleanAnswer || (isMinimalThinking ? strippedMinimal : (isThinkingStream || thoughtText ? '' : text));
             const isStreaming = meta.streaming === true;
+            row.dataset.responseState = isStreaming ? (textToRender?.trim() ? 'generating' : 'thinking') : 'complete';
             renderAssistantTextIntoElement(textElement, textToRender, { streaming: isStreaming, meta, messageId });
+            if (row.dataset.responseState !== 'thinking') {
+                cancelResearchSourcesExpand(messageId);
+                const sources = Array.isArray(meta.sources) ? meta.sources : (existingThoughtMeta.sources || []);
+                renderResearchSourcesBar(messageId, sources, false, { logosOnly: false });
+            }
 
             try {
                 const actionRow = row.querySelector('.assistant-action-row');
@@ -12858,6 +12870,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!row) return;
             const bubble = row.querySelector('.chat-bubble-assistant') || row.querySelector('.min-w-0');
             if (!bubble) return;
+            const isReading = !['generating', 'complete'].includes(row.dataset.responseState);
+            isSearching = isSearching && isReading;
 
             let bar = bubble.querySelector('.research-dossier-bar');
             const existingLegacy = bubble.querySelector('.chat-source-carousel');
@@ -12886,7 +12900,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
             }
 
-            const logosOnly = Boolean(renderOptions?.logosOnly || isSearching);
+            const logosOnly = isReading && Boolean(renderOptions?.logosOnly || isSearching);
             const hasSources = Array.isArray(sources) && sources.length > 0;
 
             if (logosOnly && !hasSources) {
@@ -12954,7 +12968,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             const maxVisible = 8;
             const overflowCount = Math.max(0, sources.length - maxVisible);
-            bar.dataset.renderSignature = 'expanded';
+            const expandedSignature = 'expanded:' + sources.map(source => JSON.stringify([source.id, source.url, source.title, source.domain, source.favicon])).join('|');
+            if (bar.dataset.renderSignature === expandedSignature) return;
+            bar.dataset.renderSignature = expandedSignature;
             bar.classList.remove('is-logos-only');
             bar.innerHTML = `
                 <div class="research-status-header">
@@ -21550,7 +21566,11 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
             uiCallbacks: {
                 onStateTransition: ({ state, meta }) => {
                     if (!isCurrentResearch() || controller.searchAbortController.signal.aborted) return;
-                    if (state === 'SEARCHING') {
+                    if (state === 'COMPLETE') {
+                        hideThinkingIndicator(true);
+                        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
+                        if (!isConverseSpeechActive()) window.JarvisInteractionState?.transition?.('IDLE');
+                    } else if (state === 'SEARCHING') {
                         window.JarvisInteractionState?.transition?.('SEARCHING', researchState);
                         showThinkingIndicator('SEARCHING');
                         const row = getRow();
@@ -21592,9 +21612,9 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     if (validatedList.length > 0 && typeof renderResearchSourcesBar === 'function') {
                         if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
                         if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(assistantMessageId);
-                        renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: true });
+                        renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: !controller.streamedText });
                     }
-                    showThinkingIndicator('SEARCHING');
+                    if (!controller.streamedText) showThinkingIndicator('SEARCHING');
                 },
                 onToken: ({ streamedText }) => {
                     if (!isCurrentResearch() || controller.isTerminal) return;
@@ -21602,8 +21622,13 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     if (row && row.style.display === 'none') {
                         row.style.display = '';
                     }
-                    if (Array.isArray(controller.sources) && controller.sources.length > 0 && typeof scheduleResearchSourcesExpand === 'function') {
-                        scheduleResearchSourcesExpand(assistantMessageId, controller.sources, 1000, () => isCurrentResearch() && !controller.isTerminal);
+                    if (!controller.__generationStarted) {
+                        controller.__generationStarted = true;
+                        window.JarvisInteractionState?.transition?.('GENERATING', researchState);
+                    }
+                    if (Array.isArray(controller.sources) && controller.sources.length > 0 && typeof renderResearchSourcesBar === 'function') {
+                        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
+                        renderResearchSourcesBar(assistantMessageId, controller.sources, false, { logosOnly: false });
                     }
                     // Tokens are provisional. Keep the previous answer visible until canonical completion.
                     const label = document.querySelector('#chat-thinking-indicator .thinking-timer');
@@ -21718,9 +21743,11 @@ function parseWebSearchCompletionCommand(text) {
 function classifyClientWebExecutionMode(text, { isWebForced = false, hasExplicitSearchCue = false } = {}) {
     const raw = String(text || '').trim();
     if (!raw || /^\/verify\b/i.test(raw) || /^verify\s+this\s*:/i.test(raw)) return 'pure_factual_research';
+    if (/\b(?:sources only|only (?:use |from )?(?:the )?(?:provided |retrieved |search |web )?(?:results|sources))\b/i.test(raw)) return 'pure_factual_research';
     if (/\b(?:fact[- ]?check|is\s+(?:that|this|it)\s+true|are\s+you\s+sure)\b/i.test(raw)) return 'pure_factual_research';
 
-    const hasGenerativeOrAnalyticalTask = /\b(?:write|draft|compose|create|build|implement|code|refactor|debug|fix|optimize|convert|translate|format|design|architect|plan|itinerary|schedule|roadmap|checklist|email|letter|post|essay|script|function|class|component|module|api|sql|regex|formula|calculate|compute|estimate|simulate|recommend|suggest|advise|compare|vs\.?|versus|best\s+places|pros?\s+and\s+cons|table|spreadsheet|quiz|study\s+guide|strategy|workflow|guide|overview|analyze|analyse|tell\s+me\s+about)\b/i.test(raw)
+    const isExplanation = /^(?:please\s+)?(?:explain|describe|how\s+(?:does|do|did|is|are|can)|why\s+(?:does|do|did|is|are))\b/i.test(raw);
+    const hasGenerativeOrAnalyticalTask = isExplanation || /\b(?:write|draft|compose|create|build|implement|code|refactor|debug|fix|optimize|convert|translate|format|design|architect|plan|itinerary|schedule|roadmap|checklist|email|letter|post|essay|script|function|class|component|module|api|sql|regex|formula|calculate|compute|estimate|simulate|recommend|suggest|advise|compare|vs\.?|versus|best\s+places|pros?\s+and\s+cons|table|spreadsheet|quiz|study\s+guide|strategy|workflow|guide|overview|analyze|analyse|tell\s+me\s+about)\b/i.test(raw)
         || /```/.test(raw);
     const hasLiveOrExternalSignals = hasExplicitSearchCue
         || /\b(?:latest|current|currently|today|tonight|recent|recently|news|price|prices|rate|rates|weather|forecast|release\s+notes?|changelog|breaking\s+changes?|deprecat\w*|version\s+\d|202[5-9]|who\s+is|scores?|stock|crypto|bitcoin|schedule|next\.?js|react\s*1[89]|vue\s*3|python\s*3\.1[2-9]|fastapi|caching|migration)\b/i.test(raw);
@@ -21734,76 +21761,26 @@ function classifyClientWebExecutionMode(text, { isWebForced = false, hasExplicit
     }
     const isSelfContainedPureTask = (/^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you)[!.\s]*$|^(?:translate|rewrite|paraphrase|fix\s+grammar|summarize\s+this|refactor|debug|solve|calculate|compute|explain\s+(?:what\s+is|how\s+does)|write\s+(?:a\s+)?(?:poem|story|haiku|function|script|sql|regex|algorithm|sort))\b/i.test(raw) || /^\s*[\d\s+\-*/^().=]+\s*$/.test(raw))
         && !hasLiveOrExternalSignals && !hasExplicitSearchCue;
-    if (isSelfContainedPureTask) return 'pure_llm';
+    if (isSelfContainedPureTask || (isExplanation && !hasLiveOrExternalSignals && !hasExplicitSearchCue)) return 'pure_llm';
     return 'pure_factual_research';
 }
 
 async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) {
     const query = String(cleanText || rawUserText || '').trim();
     if (!query) return false;
-    const researchContext = getActiveResearchContext(query);
-    const selectedModel = typeof getSelectedModel === 'function' ? getSelectedModel() : 'auto';
-    const timeZone = (() => {
-        try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { return ''; }
-    })();
-
-    const searchAbort = typeof beginAbortableRequest === 'function' ? beginAbortableRequest() : new AbortController();
-    let searchCompleted = false;
-    window.JarvisInteractionState?.transition?.('SEARCHING', { metadata: { query } });
-    showThinkingIndicator('Searching live web & synthesizing...'); updateThinkingSearchTrace({ queries: [query] });
-
-    let sources = [];
-    const searchEndpoint = (typeof window !== 'undefined' && (window.APP_CONFIG || APP_CONFIG)?.endpoints?.search) || '/api/search';
-    const timer = setTimeout(() => { try { searchAbort.abort('search_timeout'); } catch (_) {} }, 15000);
-    try {
-        const res = await fetch(searchEndpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: searchAbort.signal,
-            body: JSON.stringify({
-                query,
-                originalQuery: query,
-                context: researchContext,
-                mode: 'rag',
-                answer: false,
-                limit: 8,
-                userLocation: getUserLocationForQuery(query),
-                timeZone, skipCache: Boolean(options?.skipCache || options?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)), forceLive: true,
-                selectedModel: selectedModel && selectedModel !== 'auto' ? selectedModel : undefined
-            })
-        });
-        if (res.ok) {
-            const data = await res.json();
-            const rawResults = Array.isArray(data?.results) ? data.results : (Array.isArray(data?.sources) ? data.sources : []);
-            sources = typeof window !== 'undefined' && window.JarvisLiveResearch?.normalizeResearchSources
-                ? window.JarvisLiveResearch.normalizeResearchSources(rawResults, query)
-                : rawResults;
-        }
-    } catch (_) {
-        if (searchAbort.signal.aborted && searchAbort.signal.reason !== 'search_timeout') {
-            hideThinkingIndicator();
-            return true;
-        }
-    } finally {
-        clearTimeout(timer);
-        if (!searchCompleted && typeof clearActiveRequest === 'function') clearActiveRequest(searchAbort);
-        searchCompleted = true;
-    }
-
-    const ragText = sources.length > 0
-        ? (typeof window !== 'undefined' && window.JarvisLiveResearch?.formatSourcesForPrompt
-            ? window.JarvisLiveResearch.formatSourcesForPrompt(sources)
-            : sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.snippet || s.description || ''} (${s.url || ''})`).join('\n\n'))
-        : '';
-
+    // The server owns retrieval and the optional parallel model background pass.
+    // One request carries their combined context into final synthesis and cancellation.
     await askGeminiAI(rawUserText || query, {
         stream: true,
-        sources,
-        ragText,
         hybridLiveGrounded: true,
-        liveSourcesEmpty: sources.length === 0, forceReasoning: typeof isDeepReasoningActive === 'function' ? isDeepReasoningActive() : Boolean(options?.forceReasoning), tier: (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ? 'deep' : undefined,
-        webMode: 'force', skipCache: Boolean(options?.skipCache || options?.isRetry), forceLive: Boolean(options?.skipCache || options?.isRetry), isRetry: Boolean(options?.isRetry),
+        forceReasoning: typeof isDeepReasoningActive === 'function' ? isDeepReasoningActive() : Boolean(options?.forceReasoning),
+        tier: (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ? 'deep' : undefined,
+        webMode: 'force',
+        skipCache: Boolean(options?.skipCache || options?.isRetry),
+        forceLive: Boolean(options?.skipCache || options?.isRetry),
+        isRetry: Boolean(options?.isRetry),
         displayUserMessage: rawUserText || query,
+        routingMessage: query,
         intent: 'hybrid_grounded'
     });
     return true;
@@ -22764,6 +22741,7 @@ function detectInputLanguageHint(text) {
                 if (handled) return;
             }
 
+            let useModelKnowledge = false;
             // Authoritative bounded live research / hybrid dispatch — only when live Web Search is not OFF
             const skipDuplicateSearch = _skipNextProcessCommandSearch;
             _skipNextProcessCommandSearch = false;
@@ -22776,6 +22754,8 @@ function detectInputLanguageHint(text) {
                     logRoutingDebug('processCommand -> hybrid live web + LLM', cleanText, { frontendRoute });
                     const handled = await handleHybridWebAndLlmQuery(cleanText, text, { isWebForced: true });
                     if (handled) return;
+                } else if (execMode === 'pure_llm') {
+                    useModelKnowledge = true;
                 } else {
                     logRoutingDebug('processCommand -> bounded live research', cleanText, {
                         selectedHandler: 'handleBoundedLiveResearchQuery',
@@ -22789,7 +22769,7 @@ function detectInputLanguageHint(text) {
                 }
             }
 
-            if (converseOffline || frontendRoute?.route === 'chat_direct') {
+            if (converseOffline || useModelKnowledge || frontendRoute?.route === 'chat_direct') {
                 logRoutingDebug('processCommand -> authoritative chat_direct', cleanText, {
                     selectedHandler: 'callAIWithTyping',
                     frontendRoute

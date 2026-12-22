@@ -348,6 +348,24 @@ test('stream usage is read from the final usage-only event and interrupted strea
     }
 });
 
+test('terminal provider output closes promptly while retaining a separate usage trailer', async () => {
+    const outcomes = [];
+    let cancelled = 0, deadline;
+    const source = new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Finished."},"finish_reason":"stop"}]}\n\n'));
+        setTimeout(() => controller.enqueue(new TextEncoder().encode('data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":200}}\n\n')), 5);
+    }, cancel() { cancelled++; return new Promise(() => {}); } });
+    try {
+        const response = await fetchWithTokenBudget(url, request(payload({ stream: true })), { onOutcome: value => outcomes.push(value) },
+            async () => new Response(source, { headers: { 'content-type': 'text/event-stream' } }), manager());
+        const text = await Promise.race([response.text(), new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('Terminal provider stream stayed open')), 1000); })]);
+        assert.match(text, /Finished/);
+        assert.equal(outcomes[0].completionStatus, 'complete');
+        assert.equal(outcomes[0].usage.outputTokens, 200);
+        assert.equal(cancelled, 1);
+    } finally { clearTimeout(deadline); }
+});
+
 test('request lifecycle decorates partial answers and cancellation reaches upstream', async () => {
     const original = globalThis.fetch;
     try {

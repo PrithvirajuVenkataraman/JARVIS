@@ -1,4 +1,6 @@
 import { REMOTE_RESEARCH_TIMEOUT_MS, researchTimeoutSignal } from './research-contract.mjs';
+import { createSseDecoder } from '../sse-decoder.js';
+import { releaseStreamReader } from '../stream-reader.js';
 
 export async function streamResearchRequest(endpoint, payload, { signal, onEvent, timeoutMs } = {}) {
     const scope = researchTimeoutSignal(timeoutMs || REMOTE_RESEARCH_TIMEOUT_MS, signal);
@@ -15,40 +17,26 @@ export async function streamResearchRequest(endpoint, payload, { signal, onEvent
             throw new Error(data?.error?.message || `Live research failed (${response.status})`);
         }
         reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
         let final = null;
-        const drain = flush => {
-            buffer = buffer.replace(/\r\n/g, '\n');
-            const events = buffer.split('\n\n');
-            buffer = flush ? '' : events.pop();
-            for (const block of events) {
-                if (final || scope.signal.aborted) break;
-                const lines = block.split('\n');
-                const event = lines.find(l => l.startsWith('event:'))?.slice(6).trim() || 'message';
-                const raw = lines.filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
-                if (!raw) continue;
-                let data;
-                try { data = JSON.parse(raw); } catch { throw new Error('The research stream returned invalid data.'); }
-                if (event === 'done') final = data;
-                if (!scope.signal.aborted) onEvent?.(event, data);
-            }
-        };
+        const parser = createSseDecoder(({ event, data: raw }) => {
+            if (final || scope.signal.aborted) return;
+            let data;
+            try { data = JSON.parse(raw); } catch { throw new Error('The research stream returned invalid data.'); }
+            if (event === 'done') final = data;
+            if (!scope.signal.aborted) onEvent?.(event, data);
+        });
         while (!scope.signal.aborted && !final) {
             const { value, done } = await reader.read();
             if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            if (buffer.length > 1_000_000) throw new Error('The research stream exceeded its response limit.');
-            drain(false);
+            parser.push(value);
         }
-        buffer += decoder.decode(); drain(true);
+        parser.finish();
         if (scope.signal.aborted) throw new Error('The research request was cancelled or exceeded its deadline.');
         if (!final) throw new Error('The research connection ended before completion.');
         return final;
     } finally {
         scope.signal.removeEventListener('abort', cancel);
-        await reader?.cancel().catch(() => {});
-        reader?.releaseLock();
+        releaseStreamReader(reader);
         scope.dispose();
     }
 }
@@ -61,19 +49,25 @@ export async function executeRemoteResearch(controller, options, helpers) {
     controller.telemetry.t_start = start;
     controller.transition(states.SEARCHING, {}, uiCallbacks);
     let settled = false;
+    let deadlineTimer;
     return new Promise(resolve => {
         const readSources = records => {
             const seen = new Set();
             return (Array.isArray(records) ? records : []).flatMap(source => {
-                const item = normalizeSources([source], query, 1)[0];
-                if (!item || !Number.isInteger(source.id) || seen.has(source.id)) return [];
-                seen.add(source.id);
-                return [{ ...item, id: source.id }];
+                if (!source || !Number.isInteger(source.id) || seen.has(source.id)) return [];
+                try {
+                    const item = normalizeSources([source], query, 1)[0];
+                    if (!item) return [];
+                    seen.add(source.id);
+                    return [{ ...item, id: source.id }];
+                } catch { return []; }
             });
         };
         const finish = (result = {}) => {
             if (settled || controller.isTerminal) return;
+            if (!result || typeof result !== 'object') result = {};
             settled = true;
+            clearTimeout(deadlineTimer);
             if (Array.isArray(result.sources)) controller.sources = readSources(result.sources);
             const sources = controller.sources;
             controller.provenance = result.provenance || provenanceModes.NO_SOURCES;
@@ -104,8 +98,15 @@ export async function executeRemoteResearch(controller, options, helpers) {
             try { uiCallbacks.onComplete?.(final); } catch { /* UI callbacks cannot reopen a completed request. */ }
             resolve(final);
         };
-        controller._resolveExecution = result => { if (!settled) { settled = true; resolve(result); } };
+        controller._resolveExecution = result => { if (!settled) { settled = true; clearTimeout(deadlineTimer); resolve(result); } };
         if (!String(query || '').trim()) { finish({ success: false, provenance: provenanceModes.NO_SOURCES, sources: [] }); return; }
+        deadlineTimer = setTimeout(() => {
+            finish({ answerStatus: controller.streamedText.trim() ? 'partial' : 'unavailable', verified: false,
+                content: controller.streamedText.trim() || 'Live research exceeded its deadline. Please try again.',
+                provenance: controller.sources.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES });
+            controller.searchAbortController.abort('research_deadline');
+        }, options.timeoutMs || REMOTE_RESEARCH_TIMEOUT_MS);
+        controller.timers?.push(deadlineTimer);
         (async () => researchStreamFn({
             query, userText, context, signal: controller.searchAbortController.signal,
             skipCache: Boolean(options?.skipCache || options?.forceLive),
@@ -114,6 +115,7 @@ export async function executeRemoteResearch(controller, options, helpers) {
             onEvent: (event, data) => {
                 if (settled || controller.isTerminal) return;
                 if (event === 'status') {
+                    if (controller.streamedText) return;
                     const nextState = data.status === 'synthesizing' ? states.SOURCE_GROUNDED_SYNTHESIS : states.SEARCHING;
                     controller.transition(nextState, { ...data }, uiCallbacks);
                 } else if (event === 'entity') {

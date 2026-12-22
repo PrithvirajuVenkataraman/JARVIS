@@ -5,6 +5,7 @@ import { isLocationDependentQuery, normalizeUserLocation } from './user-location
 
 // ISO country names are generated locally by ICU. No geocoding or device access.
 const ISO = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ');
+export const INTEGRATION_COUNTRY_CODES = Object.freeze(ISO);
 const names = new Intl.DisplayNames(['en'], { type: 'region' });
 const countryAliases = new Map(ISO.map(code => [names.of(code).toLowerCase(), code]));
 for (const [alias, code] of Object.entries({
@@ -42,6 +43,12 @@ const countryMatchers = [...countryAliases].sort(([a], [b]) => b.length - a.leng
 const countryCodes = new Set(ISO);
 const ambiguousCodes = new Set(['AM', 'AS', 'AT', 'BE', 'BY', 'DO', 'IN', 'IS', 'IT', 'ME', 'MY', 'NO', 'SO', 'TO']);
 const codeContext = /\b(?:country|countries|compare|versus|vs|gdp|population|inflation|eurostat|postcode|weather|forecast|sunrise|sunset)\b/i;
+const usStates = new Set('AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC'.split(' '));
+
+export function nwsArea(query) {
+    const codes = [...query.matchAll(/\b[A-Z]{2}\b/g)].map(m => m[0]).filter(code => usStates.has(code));
+    return codes.length === 1 ? codes[0] : '';
+}
 
 export function extractIntegrationGeography(text = '') {
     const query = String(text).normalize('NFKC');
@@ -57,9 +64,12 @@ export function extractIntegrationGeography(text = '') {
         }
     }
     for (const span of occupied.sort((a, b) => a.start - b.start)) countries.add(span.code);
+    const state = /\b(?:NWS|NOAA|national weather service|US|United States|USA)\b/i.test(query)
+        && /\b(?:NWS|weather|alerts?|warnings?|forecast)\b/i.test(query) && nwsArea(query);
+    if (state) countries.add('US');
     if (codeContext.test(query)) {
         for (const { 0: code, index } of query.matchAll(/\b[A-Z]{2}\b/g)) {
-            if (!countryCodes.has(code)) continue;
+            if (code === state || !countryCodes.has(code)) continue;
             const preceding = query.slice(0, index);
             if (!ambiguousCodes.has(code) || /\b(?:country(?: code)?|compare)\s*[:=]?\s*$/iu.test(preceding)) countries.add(code);
         }
@@ -241,6 +251,7 @@ export function selectIntegrations(query, context = {}, options = {}) {
         if (entry.coverage !== 'global' && geo.countries.length && !geo.countries.every(c => entry.countries.includes(c))) continue;
         if (entry.requiredCountry && !geo.countries.includes(entry.requiredCountry)) continue;
         if (entry.coverage === 'country' && !entry.countries.length) continue;
+        if (entry.id === 'eurostat' && geo.countries.length !== 1) continue;
 
         // Declarative country presence requirement when query is purely economic/stats without global cues
         if (entry.id === 'world-bank' && !geo.countries.length) continue;

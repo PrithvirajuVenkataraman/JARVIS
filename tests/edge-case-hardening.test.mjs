@@ -721,7 +721,7 @@ test('Edge 34: in-prompt selective data cleanup parser handles remove/keep choic
     assert.ok(settingsRuntime.includes('<span>Remove Data</span>'));
 });
 
-test('Edge 35: live web search never shrinks output budget from router hints and enforces detailed synthesis unless brevity is requested', async () => {
+test('Edge 35: live web search preserves extraction budgets and uses a direct answer with dated items', async () => {
     const fs = await import('node:fs');
     const { composeFluentGroundedResponse, verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
     const modelSrc = fs.readFileSync('api/_lib/research-model.js', 'utf8');
@@ -734,7 +734,7 @@ test('Edge 35: live web search never shrinks output budget from router hints and
         'research-model.js must preserve the full extraction token floor instead of letting router hints shrink it'
     );
 
-    // 2. composeFluentGroundedResponse must ask for detailed multi-section prose (not a 1-2 sentence cap) unless user asked for brevity
+    // 2. Presentation uses the requested concise source-based format, while extraction retains its budget.
     const capturedPrompts = [];
     const facts = [
         { sourceId: 1, value: 'The project launched in 2024 as an open-source initiative for distributed telemetry.', quote: 'The project launched in 2024 as an open-source initiative for distributed telemetry.' },
@@ -756,7 +756,8 @@ test('Edge 35: live web search never shrinks output budget from router hints and
     );
     assert.equal(capturedPrompts.length, 1);
     assert.ok(!/1[–-]2 sentences/i.test(capturedPrompts[0]), 'Non-brevity live search prompt must not cap answers at 1-2 sentences');
-    assert.match(capturedPrompts[0], /detailed|comprehensive|thorough/i);
+    assert.match(capturedPrompts[0], /one-sentence direct answer/i);
+    assert.match(capturedPrompts[0], /3 to 5 items, newest first/i);
 
     // 3. verifyFluentProseAgainstFacts must reject a lazy ~30-word ultra-short rewrite when rich multi-fact evidence exists (unless brevity requested)
     const tiny30WordDraft = 'The toolkit launched in 2024 [1]. Version 2.0 cut memory by 38% [1]. Over 12,000 groups use it [2].';
@@ -1196,7 +1197,7 @@ test('Edge 50: researchModelProviders routes fluent_answer >=4k chars to Gemini 
     assert.equal(explicitGroq[0]?.name, 'groq', 'Must still honor explicit user Groq model selection on fluent_answer');
 });
 
-test('Edge 51: composeFluentGroundedResponse defaults to newspaper-headline feature article style unless user specifies brevity or another format', async () => {
+test('Edge 51: composeFluentGroundedResponse starts directly and honors explicit formats', async () => {
     const { composeFluentGroundedResponse } = await import('../api/_lib/research-engine.js');
     const validation = {
         facts: [
@@ -1209,14 +1210,14 @@ test('Edge 51: composeFluentGroundedResponse defaults to newspaper-headline feat
     const seenSystems = [];
     const synth = async ({ system }) => {
         seenSystems.push(system);
-        return '# Climate Mission Reaches Orbit\n\nThe mission launched on 12 May 2025 carrying three climate sensors, and engineers confirmed nominal orbit within 40 minutes of liftoff [1, 2].\n\n## Next Phase\n\nGlobal data broadcasts are scheduled to begin in August 2025 [2].';
+        return 'The mission reached orbit after launching on 12 May 2025. [1, 2]\n\n- Three climate sensors launched on the mission. [1]\n- Engineers confirmed nominal orbit within 40 minutes of liftoff. [2]\n- Global data broadcasts are scheduled to begin in August 2025. [2]';
     };
 
     await composeFluentGroundedResponse('Explain the 2025 climate mission', validation, [], { synthesizeText: synth });
     assert.ok(seenSystems.length === 1);
-    assert.match(seenSystems[0], /newspaper/i, 'Default prompt must instruct newspaper-headline article style');
-    assert.match(seenSystems[0], /# Headline|single `#` headline/i, 'Default prompt must require a top-level # Headline');
-    assert.match(seenSystems[0], /5\s*W/i, 'Default prompt must instruct a 5 W\'s + H lede paragraph');
+    assert.match(seenSystems[0], /one-sentence direct answer/i);
+    assert.match(seenSystems[0], /3 to 5 items, newest first/i);
+    assert.doesNotMatch(seenSystems[0], /newspaper|# Headline/i);
 
     seenSystems.length = 0;
     await composeFluentGroundedResponse('Give me the 2025 climate mission facts in bullet points only', validation, [], { synthesizeText: synth });
@@ -1224,7 +1225,7 @@ test('Edge 51: composeFluentGroundedResponse defaults to newspaper-headline feat
     assert.doesNotMatch(seenSystems[0], /avoid bullet walls|narrative paragraphs instead of/i, 'Must honor explicit user request for bullet points');
 });
 
-test('Edge 52: formatVerifiedFactsMarkdown renders newspaper-style headline + narrative paragraphs when question is provided and user did not ask for bullets', async () => {
+test('Edge 52: formatVerifiedFactsMarkdown starts directly and groups verified facts by source', async () => {
     const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
     const facts = Array.from({ length: 8 }, (_, i) => ({
         sourceId: (i % 3) + 1,
@@ -1232,9 +1233,10 @@ test('Edge 52: formatVerifiedFactsMarkdown renders newspaper-style headline + na
         quote: `Verified detail number ${i + 1} explains an important aspect of the reported event.`
     }));
     const rendered = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'What happened in the 2019 Pulwama attack?');
-    assert.match(rendered, /^# 2019 Pulwama Attack\b/i, `Expected newspaper # Headline derived from question, got:\n${rendered.slice(0, 200)}`);
-    assert.ok(rendered.includes('## Key Details'), `Expected ## Key Details section heading, got:\n${rendered}`);
-    assert.ok(!/^-\s/m.test(rendered), `Expected cohesive narrative paragraphs instead of a raw bullet wall, got:\n${rendered}`);
+    assert.ok(rendered.startsWith(facts[0].value));
+    assert.doesNotMatch(rendered, /^#/m);
+    assert.equal((rendered.match(/^- /gm) || []).length, 3);
+    for (const fact of facts) assert.ok(rendered.includes(`${fact.value} [${fact.sourceId}]`));
 
     const bulleted = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'List the 2019 Pulwama attack facts in bullet points');
     assert.ok(/^-\s/m.test(bulleted), 'Must still use bullets when user explicitly asks for bullet points');
@@ -1343,24 +1345,28 @@ test('Edge 55: extractVerifiedPassagesFallback rescues sparse (<4 facts) or fail
         }
     );
     const words = res.content.split(/\s+/).filter(Boolean).length;
-    assert.ok(words >= 120, `Expected detailed extractive newspaper-style rescue (>=120 words) when LLM fails, got ${words} words:\n${res.content}`);
-    assert.match(res.content, /^# /m, `Expected # Headline in extractive fallback, got:\n${res.content}`);
+    assert.ok(words >= 120, `Expected supported extractive rescue (>=120 words) when LLM fails, got ${words} words:\n${res.content}`);
+    assert.ok(res.content.startsWith(res.facts[0].value));
+    assert.doesNotMatch(res.content, /^#/m);
+    assert.match(res.content, /Coverage was limited/);
 });
 
-test('Edge 56: formatVerifiedFactsMarkdown includes # Headline even when only 1-2 verified facts remain unless brevity or bullets requested', async () => {
+test('Edge 56: sparse verified facts start directly and report limited coverage', async () => {
     const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
     const twoFacts = [
         { sourceId: 1, value: 'The 2019 Pulwama attack occurred on 14 February 2019 on the Jammu-Srinagar highway.', quote: 'The 2019 Pulwama attack occurred on 14 February 2019 on the Jammu-Srinagar highway.' },
         { sourceId: 1, value: 'Forty CRPF personnel were killed in the suicide bombing.', quote: 'Forty CRPF personnel were killed in the suicide bombing.' }
     ];
     const article = formatVerifiedFactsMarkdown({ facts: twoFacts, gaps: [] }, 'What happened in the 2019 Pulwama attack?');
-    assert.match(article, /^# 2019 Pulwama Attack\b/i, `Expected # Headline even with 2 facts, got:\n${article}`);
+    assert.ok(article.startsWith(twoFacts[0].value));
+    assert.match(article, /Coverage was limited/);
+    assert.equal((article.match(/^- /gm) || []).length, 1);
 
     const brief = formatVerifiedFactsMarkdown({ facts: twoFacts, gaps: [] }, 'Explain the 2019 Pulwama attack briefly');
     assert.doesNotMatch(brief, /^# /m, 'Must omit headline when user explicitly requests brevity');
 });
 
-test('Edge 57: formatVerifiedFactsMarkdown produces clean headline for "Explaining how X works" without gerund prefix or word mangling', async () => {
+test('Edge 57: deterministic presentation never invents a headline or facts from the question', async () => {
     const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
     const facts = [{
         sourceId: 1,
@@ -1368,55 +1374,28 @@ test('Edge 57: formatVerifiedFactsMarkdown produces clean headline for "Explaini
         quote: 'CRISPR uses a guide RNA and Cas9 enzyme to make targeted edits in DNA sequences.'
     }];
     const h1 = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'Explaining how CRISPR gene editing works in detail');
-    assert.match(h1, /^# How CRISPR Gene Editing Works\b/, `Expected clean "# How CRISPR Gene Editing Works", got:\n${h1}`);
+    assert.ok(h1.startsWith(facts[0].value));
+    assert.doesNotMatch(h1, /^#|Explaining/m);
 
     const h2 = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'Describing the 2008 Mumbai attacks in full');
-    assert.match(h2, /^# 2008 Mumbai Attacks\b/, `Expected clean "# 2008 Mumbai Attacks", got:\n${h2}`);
+    assert.ok(h2.startsWith(facts[0].value));
+    assert.doesNotMatch(h2, /Mumbai|Describing/);
 });
 
-test('Edge 58: labeled_fallback uses detailed newspaper-headline article format and honors explicit brevity/format overrides', async () => {
+test('Edge 58: absent search results never invoke model knowledge, regardless of requested format', async () => {
     const engine = await import('../api/_lib/research-engine.js');
-    const seenSystems = [];
-    const seenPrompts = [];
-    await engine.runResearch(
-        'Explain the 2008 Mumbai attacks in detail',
-        { productionMode: true, finalOnly: true, timeoutMs: 8000, context: [{ role: 'user', content: 'Tell me about the 2008 Mumbai attacks' }] },
-        {
-            search: async () => [],
-            extract: async () => null,
-            generate: async () => null,
-            synthesizeText: async ({ system, prompt }) => {
-                seenSystems.push(system);
-                seenPrompts.push(prompt);
-                return '# 2008 Mumbai Attacks: Coordinated Assault and Aftermath\n\nTen gunmen carried out coordinated attacks across Mumbai in November 2008.\n\n## Background\n\nInvestigations later traced the operation to Lashkar-e-Taiba.';
-            }
-        }
-    );
-    assert.ok(seenSystems.length === 1, `Expected labeled_fallback synthesizeText call, got ${seenSystems.length}`);
-    assert.match(seenSystems[0], /newspaper/i, 'labeled_fallback must default to newspaper-headline article style');
-    assert.match(seenSystems[0], /# Headline/i, 'labeled_fallback must request a top-level # Headline');
-    assert.match(seenSystems[0], /5\s*W/i, 'labeled_fallback must request a 5 W\'s + H lede paragraph');
-    assert.ok(seenPrompts[0].includes('conversationHistory'), 'labeled_fallback must pass conversationHistory for follow-up continuity');
-
-    seenSystems.length = 0;
-    await engine.runResearch(
-        'Explain the 2008 Mumbai attacks briefly in one sentence',
-        { productionMode: true, finalOnly: true, timeoutMs: 8000 },
-        {
-            search: async () => [],
-            extract: async () => null,
-            generate: async () => null,
-            synthesizeText: async ({ system }) => {
-                seenSystems.push(system);
-                return 'Ten gunmen carried out coordinated terrorist attacks in Mumbai in November 2008.';
-            }
-        }
-    );
-    assert.ok(seenSystems.length === 1);
-    assert.match(seenSystems[0], /explicitly requested brevity/i, 'labeled_fallback must honor explicit brevity request');
+    for (const query of ['Explain the 2008 Mumbai attacks in detail', 'Explain the 2008 Mumbai attacks briefly in one sentence', 'Give the 2008 Mumbai attacks timeline as a table']) {
+        const result = await engine.runResearch(query, { productionMode: true, finalOnly: true, timeoutMs: 8000 }, {
+            search: async () => [], extract: async () => null,
+            generate: async () => assert.fail('Extraction needs source evidence'),
+            synthesizeText: async () => assert.fail('No model knowledge fallback is allowed')
+        });
+        assert.equal(result.provenance, 'no_sources');
+        assert.match(result.content, /No qualifying search results/);
+    }
 });
 
-test('Edge 59: hybrid LLM + web search passes follow-up conversationHistory and appends clearly labeled general-knowledge background when live facts are sparse on historical follow-ups', async () => {
+test('Edge 59: web presentation retains follow-up history without adding model-knowledge background', async () => {
     const engine = await import('../api/_lib/research-engine.js');
     const seen = [];
     const context = [
@@ -1449,7 +1428,7 @@ test('Edge 59: hybrid LLM + web search passes follow-up conversationHistory and 
             synthesizeText: async ({ system, prompt }) => {
                 seen.push({ system, prompt });
                 if (prompt.includes('verifiedFacts')) {
-                    return `# Coastal Security Overhaul After the 2008 Mumbai Attacks\n\n${body} [1]`;
+                    return `${body} [1]`;
                 }
                 return 'India expanded coastal radar chains, created regional National Security Guard hubs, and clarified maritime command jurisdiction between the Navy, Coast Guard, and marine police.';
             }
@@ -1457,8 +1436,9 @@ test('Edge 59: hybrid LLM + web search passes follow-up conversationHistory and 
     );
     assert.ok(seen.some(c => c.prompt.includes('verifiedFacts') && c.prompt.includes('conversationHistory')), 'fluent_answer must receive sanitized conversationHistory for follow-up continuity');
     assert.ok(res.content.includes('[1]'), 'Verified live source fact and citation must remain intact');
-    assert.match(res.content, /Additional Background.*General Knowledge/i, `Expected clearly labeled hybrid LLM supplement when live facts are sparse on historical follow-up, got:\n${res.content}`);
-    assert.ok(res.content.includes('coastal radar chains'), 'Expected hybrid LLM analytical background to be included');
+    assert.equal(seen.length, 1, 'Only the grounded presentation call is allowed');
+    assert.doesNotMatch(res.content, /General Knowledge|coastal radar chains/i);
+    assert.match(res.content, /Coverage was limited/);
 });
 
 test('Edge 60: selectFollowUpHistoryWindow anchors root topic turn across N follow-ups (12+ turns) without losing Turn 1', async () => {
@@ -1601,7 +1581,7 @@ test('Edge 62: sparse (<100 words) non-brevity narrow_fact follow-up triggers ex
     assert.ok(zeroWords >= 100, `Expected 0-fact narrow_fact explanation follow-up to be rescued to >=100 words, got ${zeroWords}:\n${zeroFactRes.content}`);
 });
 
-test('Edge 63: labeled_fallback uses dedicated ledger when extraction exhausts maxModelCalls and quota_exhausted cools down the model', async () => {
+test('Edge 63: exhausted extraction cannot trigger model knowledge and quota exhaustion cools down the model', async () => {
     const engine = await import('../api/_lib/research-engine.js');
     const { callResearchModel, researchModelProviders, clearResearchModelHealth } = await import('../api/_lib/research-model.js');
 
@@ -1647,7 +1627,7 @@ test('Edge 63: labeled_fallback uses dedicated ledger when extraction exhausts m
         globalThis.fetch = origFetch;
     }
 
-    // Part B: labeled_fallback still fires via dedicated fallbackLedger when extraction hit maxModelCalls
+    // Part B: exhaustion must not open an ungrounded model-knowledge generation path.
     let fallbackCalled = false;
     let extractionCalls = 0;
     const origFetchB = globalThis.fetch;
@@ -1678,8 +1658,9 @@ test('Edge 63: labeled_fallback uses dedicated ledger when extraction exhausts m
             }
         );
         assert.ok(extractionCalls >= 1, `Expected extraction to exhaust ledger, got ${extractionCalls}`);
-        assert.equal(fallbackCalled, true, 'labeled_fallback must run via dedicated fallbackLedger even when main extraction ledger is exhausted (maxModelCalls reached)');
-        assert.ok(res.content.includes('2008 Mumbai Attacks'), `Expected fallback article content, got: ${res.content}`);
+        assert.equal(fallbackCalled, false, 'Extraction exhaustion must never trigger an ungrounded fallback');
+        assert.equal(res.answerStatus, 'unavailable');
+        assert.doesNotMatch(res.content, /Coordinated Assault and Aftermath/);
     } finally {
         globalThis.fetch = origFetchB;
     }

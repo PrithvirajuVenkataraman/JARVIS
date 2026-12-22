@@ -1,8 +1,11 @@
+import { parseFixedUtcOffset, formatClockFromFixedOffset, tryFormatValidIanaZone } from '../../app/integrations/clock.js';
 import { executeIntegrationLookup, getIntegrationHealth } from './integration-adapters.js';
 import { selectIntegrations } from './integration-selector.js';
 import { computeMusicTheory, musicRequestFromQuery } from '../../app/integrations/music-theory.js';
 import { fetchPublicResource, isPublicWebUrl } from './public-web-url.js';
 import { scanDlp } from '../../app/dlp-engine.js';
+import { createSseDecoder } from '../../app/sse-decoder.js';
+import { mcpInputError } from '../../app/integrations/tool-definitions.js';
 import { fetchWikipediaSummary, searchWikipediaArticles } from './instant-fact-layer.js';
 
 export const CONTEXT7_MCP_URL = 'https://mcp.context7.com/mcp';
@@ -87,11 +90,11 @@ export function parseMcpTransportPayload(rawText = '', contentType = '', expecte
     if (!text) return null;
     let frames = [];
     if (/text\/event-stream/i.test(contentType) || /^(?:event:|data:)/m.test(text)) {
-        for (const frame of text.split(/\r?\n\r?\n/)) {
-            const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
-            if (!data || data === '[DONE]') continue;
+        const decoder = createSseDecoder(({ data }) => {
             try { frames.push(JSON.parse(data)); } catch { /* Ignore heartbeats and malformed events. */ }
-        }
+        });
+        decoder.push(new TextEncoder().encode(text));
+        decoder.finish();
     } else {
         try { const payload = JSON.parse(text); frames = Array.isArray(payload) ? payload : [payload]; } catch { return null; }
     }
@@ -121,6 +124,9 @@ function extractTextFromMcpResult(result = {}) {
         .filter(Boolean);
     if (texts.length) return texts.join('\n\n');
     if (typeof result.result === 'string') return result.result.trim();
+    if (result.structuredContent && typeof result.structuredContent === 'object' && Object.keys(result.structuredContent).length) {
+        return JSON.stringify(result.structuredContent);
+    }
     return '';
 }
 
@@ -143,11 +149,21 @@ async function remoteMcpRequest({ serverUrl, method, params, timeoutMs = REMOTE_
         const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
         if (session?.id) headers['mcp-session-id'] = session.id;
         if (session?.protocol) headers['mcp-protocol-version'] = session.protocol;
+        // Streamable HTTP can leave the connection open for notifications.
+        // Stop only on a complete JSON-RPC response matching this request.
+        let matched;
+        const createBodyObserver = headers => {
+            if (notification || !/text\/event-stream/i.test(headers.get('content-type'))) return;
+            const decoder = createSseDecoder(({ data }) => {
+                matched ||= parseMcpTransportPayload(data, 'application/json', id);
+            });
+            return bytes => { decoder.push(bytes); return Boolean(matched); };
+        };
         const response = await fetchPublicResource(serverUrl, {
             method: 'POST', headers, signal: combined,
             body: JSON.stringify({ jsonrpc: '2.0', ...(!notification ? { id } : {}), method: rpcMethod, params: rpcParams })
-        }, { timeoutMs: Math.max(1, deadline - Date.now()), maxBytes: 512000, fetchFn });
-        const payload = notification ? null : parseMcpTransportPayload(await response.text(), response.headers.get('content-type') || '', id);
+        }, { timeoutMs: Math.max(1, deadline - Date.now()), maxBytes: 512000, fetchFn, createBodyObserver });
+        const payload = notification ? null : matched || parseMcpTransportPayload(await response.text(), response.headers.get('content-type') || '', id);
         return { response, payload, sessionId: response.headers.get('mcp-session-id') || '' };
     };
     const initialize = async () => {
@@ -267,10 +283,10 @@ export async function executeContext7Docs(args = {}, options = {}) {
         resolveNote = resolved.text;
         if (!targetLibraryId) {
             return {
-                isError: false,
-                text: resolveNote.slice(0, 3200),
+                isError: true,
+                text: 'Context7 could not resolve this library.',
                 libraryId: '',
-                sources: [{ title: `Context7: ${libraryName}`, url: 'https://context7.com', snippet: resolveNote.slice(0, 280) }]
+                sources: []
             };
         }
     }
@@ -391,78 +407,6 @@ export async function executeDeepWiki(args = {}, options = {}) {
     };
 }
 
-function parseFixedUtcOffset(raw = '') {
-    const m = String(raw || '').trim().match(/^(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$/i);
-    if (!m) return null;
-    const sign = m[1] === '-' ? -1 : 1;
-    const hours = Number(m[2]);
-    const mins = Number(m[3] || 0);
-    if (!Number.isInteger(hours) || !Number.isInteger(mins) || hours > 14 || mins >= 60) return null;
-    const totalMinutes = sign * (hours * 60 + mins);
-    const label = `${m[1]}${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
-    return { totalMinutes, label: `UTC${label}` };
-}
-
-function formatClockFromFixedOffset(nowDate, offset) {
-    const shifted = new Date(nowDate.getTime() + offset.totalMinutes * 60_000);
-    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' }).format(shifted);
-    const date = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(shifted);
-    const time12 = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true, timeZone: 'UTC' }).format(shifted);
-    const time24 = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'UTC' }).format(shifted);
-    const formatted = `${weekday}, ${date} at ${time12} (${offset.label})`;
-    return {
-        formatted,
-        time12,
-        time24,
-        date,
-        weekday,
-        iso: shifted.toISOString().replace('Z', offset.label.slice(3)),
-        timezone: offset.label,
-        utcOffset: offset.label.slice(3),
-        utcFormatted: new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeStyle: 'long', timeZone: 'UTC' }).format(nowDate)
-    };
-}
-
-function formatClockForIanaTimezone(nowDate, tz) {
-    const dtf = new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeStyle: 'long', timeZone: tz });
-    const resolvedTz = dtf.resolvedOptions().timeZone || tz;
-    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: resolvedTz }).format(nowDate);
-    const date = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: resolvedTz }).format(nowDate);
-    const time12 = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true, timeZone: resolvedTz }).format(nowDate);
-    const time24 = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: resolvedTz }).format(nowDate);
-    let utcOffset = '';
-    try {
-        const offsetPart = new Intl.DateTimeFormat('en-US', { timeZone: resolvedTz, timeZoneName: 'longOffset' })
-            .formatToParts(nowDate)
-            .find(p => p.type === 'timeZoneName')?.value || '';
-        utcOffset = offsetPart;
-    } catch {
-        utcOffset = '';
-    }
-    return {
-        formatted: dtf.format(nowDate),
-        time12,
-        time24,
-        date,
-        weekday,
-        iso: nowDate.toISOString(),
-        timezone: resolvedTz,
-        utcOffset,
-        utcFormatted: new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeStyle: 'long', timeZone: 'UTC' }).format(nowDate),
-        year: nowDate.getUTCFullYear()
-    };
-}
-
-function tryFormatValidIanaZone(candidate, nowDate) {
-    const tz = String(candidate || '').trim();
-    if (!tz) return null;
-    try {
-        return formatClockForIanaTimezone(nowDate, tz);
-    } catch {
-        return null;
-    }
-}
-
 function cleanPlaceCandidate(raw = '') {
     return String(raw || '')
         .replace(/^(?:in|at|for|of|near)\s+/i, '')
@@ -482,7 +426,7 @@ function scorePlaceCandidate(item, primaryName, qualifierTokens = []) {
     for (const q of qualifierTokens) {
         if (!q) continue;
         if (country === q || countryCode === q || admin1 === q) score += 20;
-        else if (country.includes(q) || admin1.includes(q)) score += 12;
+        else return -Infinity;
     }
     if (item?.feature_code && /^PPLC$/i.test(item.feature_code)) score += 2;
     return score;
@@ -515,7 +459,14 @@ export async function resolvePlaceTimezone(placeQuery, options = {}) {
         candidates = await queryOpenMeteoGeo(clean);
     }
 
-    const withTz = candidates.filter(c => typeof c?.timezone === 'string' && c.timezone.trim());
+    const validZone = value => {
+        if (typeof value !== 'string' || !value.trim()) return false;
+        try { new Intl.DateTimeFormat('en', { timeZone: value.trim() }); return true; } catch { return false; }
+    };
+    const validPoint = (lat, lon) => [lat, lon].every(v => v != null && String(v).trim() && Number.isFinite(Number(v)))
+        && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+    const withTz = candidates.filter(c => validZone(c?.timezone) && validPoint(c.latitude, c.longitude)
+        && Number.isFinite(scorePlaceCandidate(c, primaryName, qualifierTokens)));
     if (withTz.length) {
         withTz.sort((a, b) => scorePlaceCandidate(b, primaryName, qualifierTokens) - scorePlaceCandidate(a, primaryName, qualifierTokens));
         const best = withTz[0];
@@ -545,11 +496,11 @@ export async function resolvePlaceTimezone(placeQuery, options = {}) {
         const first = Array.isArray(nomList) ? nomList[0] : null;
         const lat = Number(first?.lat);
         const lon = Number(first?.lon);
-        if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        if (validPoint(first?.lat, first?.lon)) {
             const tzUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m&timezone=auto`;
             const tzResp = await fetchWithTimeout(tzUrl, { headers: { Accept: 'application/json' }, signal: options.signal }, PUBLIC_API_TIMEOUT_MS, fetchFn).catch(() => null);
             const tzData = tzResp?.ok ? await tzResp.json().catch(() => null) : null;
-            if (typeof tzData?.timezone === 'string' && tzData.timezone.trim()) {
+            if (validZone(tzData?.timezone)) {
                 const addr = first?.address || {};
                 const placeName = [addr.city || addr.town || addr.state || first.name, addr.country].filter(Boolean).join(', ') || first.display_name || clean;
                 const resolved = {
@@ -599,7 +550,7 @@ export async function executeDatetimeContextTool(args = {}, options = {}) {
             }
         }
 
-        if (options.allowRemoteGeo !== false) {
+        if (options.allowRemoteGeo !== false && options.webMode !== 'off' && !/^(?:GMT|UTC)\s*[+-]/i.test(rawPlace)) {
             const resolved = await resolvePlaceTimezone(rawPlace, options);
             if (resolved?.timezone) {
                 const formattedClock = tryFormatValidIanaZone(resolved.timezone, nowDate);
@@ -640,7 +591,8 @@ export async function executeDatetimeContextTool(args = {}, options = {}) {
             sources: []
         };
     }
-    const direct = tryFormatValidIanaZone(tzCandidate, nowDate) || formatClockForIanaTimezone(nowDate, 'UTC');
+    const direct = tryFormatValidIanaZone(tzCandidate, nowDate);
+    if (!direct) return { isError: true, text: 'Invalid timezone.', sources: [] };
     return {
         isError: false,
         clock: direct,
@@ -771,12 +723,13 @@ export async function executeCurrencyFx(args = {}, options = {}) {
     if (!Number.isFinite(amountRaw) || amountRaw < 0) {
         return { isError: true, text: 'Amount must be a non-negative finite number.', sources: [] };
     }
-    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))
+        || new Date(date).toISOString().slice(0, 10) !== date || date > new Date().toISOString().slice(0, 10))) {
         return { isError: true, text: 'Historical date must use YYYY-MM-DD format.', sources: [] };
     }
 
     if (from === to) {
-        const result = { amount: amountRaw, from, to, rate: 1, converted: amountRaw, date: new Date().toISOString().slice(0, 10), provider: 'Identity' };
+        const result = { amount: amountRaw, from, to, rate: 1, converted: amountRaw, date: date || new Date().toISOString().slice(0, 10), provider: 'Identity' };
         return { isError: false, data: result, text: JSON.stringify(result, null, 2), sources: [] };
     }
 
@@ -792,8 +745,9 @@ export async function executeCurrencyFx(args = {}, options = {}) {
         if (!resp?.ok) continue;
         const data = await resp.json().catch(() => null);
         const val = Number(data?.rates?.[to]);
-        if (Number.isFinite(val)) {
-            const converted = idx === 0 ? val : Number((val * amountRaw).toFixed(4));
+        if (Number.isFinite(val) && val > 0 && (!data.base || data.base === from)) {
+            const converted = idx === 0 && amountRaw > 0 ? val : Number((val * amountRaw).toFixed(4));
+            if (!Number.isFinite(converted)) continue;
             const rate = idx === 0 && amountRaw > 0 ? Number((val / amountRaw).toFixed(6)) : val;
             const result = {
                 amount: amountRaw,
@@ -819,7 +773,7 @@ export async function executeCurrencyFx(args = {}, options = {}) {
         if (openResp?.ok) {
             const openData = await openResp.json().catch(() => null);
             const rate = Number(openData?.rates?.[to]);
-            if (openData?.result === 'success' && Number.isFinite(rate)) {
+            if (openData?.result === 'success' && rate > 0 && Number.isFinite(rate * amountRaw)) {
                 const converted = Number((rate * amountRaw).toFixed(4));
                 const result = {
                     amount: amountRaw,
@@ -872,6 +826,7 @@ export async function executePackageRegistryLookup(args = {}, options = {}) {
         }
         const data = await resp.json().catch(() => null);
         const latestVersion = String(data?.['dist-tags']?.latest || '').trim();
+        if (!latestVersion) return { isError: true, text: 'Missing npm version metadata.', sources: [] };
         let latestMeta = (latestVersion && data?.versions?.[latestVersion]) || {};
         if (latestVersion && (!latestMeta.description || !latestMeta.license)) {
             const verResp = await fetchWithTimeout(
@@ -919,6 +874,7 @@ export async function executePackageRegistryLookup(args = {}, options = {}) {
     }
     const data = await resp.json().catch(() => null);
     const info = data?.info || {};
+    if (!String(info.version || '').trim()) return { isError: true, text: 'Missing PyPI version metadata.', sources: [] };
     const result = {
         ecosystem: 'pypi',
         name: String(info.name || packageName).trim(),
@@ -1044,8 +1000,8 @@ export async function executeScienceLiteratureLookup(args = {}, options = {}) {
             tasks.push(runCrossRef(), runPubMed());
         }
     }
-    await Promise.all(tasks);
-    if (!entries.length && sourcePref === 'auto' && query) {
+    await Promise.allSettled(tasks);
+    if (!entries.length && sourcePref === 'auto' && query && !explicitPmid && !explicitDoi && !options.signal?.aborted) {
         await runWiki();
     }
 
@@ -1062,6 +1018,16 @@ export async function executeScienceLiteratureLookup(args = {}, options = {}) {
 
 export async function executeMcpToolCall(toolName, args = {}, options = {}) {
     const name = String(toolName || '').trim();
+    const error = mcpInputError(name, args, options.webMode);
+    if (error) return { isError: true, content: [{ type: 'text', text: error }], sources: [] };
+    try {
+        return await runMcpTool(name, args, options);
+    } catch {
+        return { isError: true, content: [{ type: 'text', text: 'Tool returned an unusable response.' }], sources: [] };
+    }
+}
+
+async function runMcpTool(name, args, options) {
     if (name === 'music_theory') {
         try { const output = computeMusicTheory(args); return { isError: false, content: [{ type: 'text', text: JSON.stringify(output) }], structuredContent: output, sources: [] }; }
         catch (error) { return { isError: true, content: [{ type: 'text', text: String(error.message) }], sources: [] }; }
@@ -1144,7 +1110,7 @@ function extractPlacesForClockQuery(text = '', llmRoute = null) {
     }
 
     const q = String(text || '').trim();
-    const prepMatch = q.match(/\b(?:time|clock|date|day|hour)\s+(?:is\s+it\s+)?(?:now\s+|currently\s+)?(?:in|at|for)\s+([A-Za-z0-9\u00C0-\u024F\s,.'+/:-]{2,80})/i);
+    const prepMatch = q.match(/\b(?:time|clock|date|day|hour)\s+(?:is\s+it\s+)?(?:now\s+|currently\s+)?(?:in|at|for)\s+([\p{L}\p{M}\p{N} _,.'’+/:-]{2,100})/iu);
     if (prepMatch?.[1]) {
         const rawSegment = prepMatch[1].replace(/\s+(?:now|right now|today|currently)\b.*$/i, '');
         if (/\s+and\s+/i.test(rawSegment)) {
@@ -1163,7 +1129,7 @@ export function detectStructuralTimeInPlaceIntent(text = '') {
         return false;
     }
     return /^(?:what(?:'s|\s+is)?\s+(?:the\s+)?(?:current\s+|local\s+)?(?:time|date|day)|what\s+time\s+is\s+it|current\s+(?:local\s+)?time|tell\s+me\s+(?:the\s+)?time)\b/i.test(raw)
-        || /\b(?:current\s+|local\s+)?time\s+(?:is\s+it\s+)?(?:now\s+)?(?:in|at|for)\s+[A-Za-z]/i.test(raw);
+        || /\b(?:current\s+|local\s+)?time\s+(?:is\s+it\s+)?(?:now\s+)?(?:in|at|for)\s+\p{L}/iu.test(raw);
 }
 
 function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = 'UTC') {
@@ -1244,7 +1210,7 @@ function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = '
     }
 
     // Context7 Library Docs (when explicit tool requested or clear SDK/docs phrasing)
-    const explicitDocsMatch = q.match(/\b(?:context7\s+(?:docs?|for)|(?:official\s+)?docs?\s+(?:for|of)\s+|documentation\s+(?:for|of)\s+|api\s+reference\s+(?:for|of)\s+)([A-Za-z0-9_.-]{2,40})/i);
+    const explicitDocsMatch = q.match(/\b(?:context7\s+(?:docs?\s+)?(?:for\s+)?|(?:official\s+)?docs?\s+(?:for|of)\s+|documentation\s+(?:for|of)\s+|api\s+reference\s+(?:for|of)\s+)([A-Za-z0-9_.-]{2,40})/i);
     if (required.has('context7_docs') || (explicitDocsMatch?.[1] && !normalizedRepo && !isTimeQuery)) {
         const libCandidate = explicitDocsMatch?.[1]
             || (Array.isArray(llmRoute?.entities) ? llmRoute.entities.find(e => e?.name)?.name : '')
@@ -1349,7 +1315,7 @@ export async function planAndRunMcpToolsForQuery({
     const nonClockHandled = successful.some(s => s.name !== 'datetime_context' && s.name !== 'integration_lookup');
     const satisfiesQueryWithoutScrape = Boolean(
         webMode !== 'force' && (
-            (isPureTimeQuery && successful.some(s => s.name === 'datetime_context')) ||
+            (isPureTimeQuery && successful.filter(s => s.name === 'datetime_context').length === requests.filter(s => s.name === 'datetime_context').length) ||
             nonClockHandled
         )
     );

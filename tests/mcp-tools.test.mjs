@@ -314,7 +314,7 @@ test('End-to-end integration: Router, /api/search tools/list + tools/call, app/t
     assert.deepEqual(routeCheck.decision.requiredTools, ['datetime_context']);
     assert.equal(routeCheck.decision.slots.location, 'Tokyo');
 
-    // 2. /api/search tools/list exposes all 9 MCP tools
+    // 2. /api/search tools/list exposes all advertised MCP tools
     const listRes = createMockRes();
     await searchHandler({ method: 'POST', headers: { 'content-type': 'application/json' }, body: { jsonrpc: '2.0', id: 700, method: 'tools/list', params: {} } }, listRes);
     assert.equal(listRes.statusCode, 200);
@@ -359,7 +359,7 @@ test('End-to-end integration: Router, /api/search tools/list + tools/call, app/t
             if (u === '/api/search') {
                 return new Response(JSON.stringify({
                     jsonrpc: '2.0',
-                    id: 1,
+                    id: JSON.parse(init.body).id,
                     result: { isError: false, content: [{ type: 'text', text: '{"converted":929.8}' }], sources: [{ title: 'ECB', url: 'https://www.frankfurter.app/' }] }
                 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
             }

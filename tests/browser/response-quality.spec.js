@@ -9,6 +9,17 @@ test.beforeEach(async ({ page }) => {
     await page.waitForFunction(() => window.__jarvisModernReady);
 });
 
+test('table breaks render as elements while code and unsafe HTML remain literal', async ({ page }) => {
+    const result = await page.evaluate(() => {
+        const host = document.createElement('div');
+        const source = '| Kind | Text |\n| --- | --- |\n| Breaks | First<br>Second&lt;br /&gt;Third |\n| Code | `<br>` |\n| Unsafe | <br onclick="alert(1)"><img src=x onerror="alert(1)"> |';
+        host.innerHTML = window.JarvisMarkupSecurity.sanitizeAssistantMarkup(window.JarvisMarkdownRenderer.renderMarkdown(source));
+        return { breaks: host.querySelectorAll('td br').length, text: host.querySelector('tbody tr').textContent,
+            code: host.querySelector('code').textContent, unsafe: Boolean(host.querySelector('img,[onclick],[onerror]')) };
+    });
+    expect(result).toEqual({ breaks: 2, text: 'BreaksFirstSecondThird', code: '<br>', unsafe: false });
+});
+
 test('structured streaming keeps headings, nested items and the table in place', async ({ page }, info) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ reducedMotion: 'reduce' });

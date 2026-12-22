@@ -103,20 +103,22 @@ test('unverified source links remain available without a second ungrounded answe
     expect(generations).toBe(0);
 });
 
-test('a labeled general-knowledge fallback is preserved without pretending live verification succeeded', async ({ page }) => {
+test('a hybrid explanation can finish from model knowledge when live verification is unavailable', async ({ page }) => {
     let generations = 0;
     page.on('request', request => { if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++; });
     const content = '**General knowledge (live verification unavailable)**\n\nA lens focuses light by refraction.';
-    await page.route('**/api/search', route => {
-        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ content, sources: [], answerStatus: 'unavailable', verified: false, provenance: 'labeled_model_fallback' })}\n\n` });
+    await page.route('**/api/chat-groq', route => {
+        const payload = route.request().postDataJSON();
+        if (!payload.stream) return route.fulfill({ json: { success: true, response: 'Refraction explanation' } });
+        expect(payload.hybridLiveGrounded).toBe(true);
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ response: content, sources: [], verified: false, provenance: 'model_knowledge', completionStatus: 'complete' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('How does a lens focus light?');
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('.assistant-message-text').last()).toContainText('A lens focuses light by refraction.');
-    await expect(page.locator('#request-status')).toHaveText('Some requested details could not be verified.');
-    expect(generations).toBe(0);
+    expect(await page.evaluate(() => window.JarvisInteractionState.isBusy())).toBe(false);
+    expect(generations).toBe(1);
 });
 
 test('partial factual answers retain uncertainty and source references without simulated typing', async ({ page }) => {

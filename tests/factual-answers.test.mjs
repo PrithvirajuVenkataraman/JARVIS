@@ -171,7 +171,8 @@ test('historical research preserves the attribution and independently sourced un
     });
     assert.ok(qs.includes(question));
     assert.equal(result.answerStatus, 'complete');
-    assert.match(result.content, /Reported association[\s\S]*Chempakaraman Pillai[\s\S]*What the records support[\s\S]*do not establish/);
+    assert.match(result.content, /later museum account linked Chempakaraman Pillai[\s\S]*naval records[\s\S]*do not establish/);
+    assert.match(result.content, /Coverage was limited/);
     const required = buildResearchRequirements(question, [], { historicalAttribution: true });
     const source = { ...inputs[1], id: 1 };
     const shortened = validateResearchAnswer({ facts: [{ requirementId: 'r2', sourceId: 1, quote: study, value: 'Chempakaraman Pillai was aboard.' }] }, required, [source]);

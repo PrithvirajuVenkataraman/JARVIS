@@ -3,6 +3,8 @@ import { normalizeGeminiGenerationConfig } from './model-failure.js';
 import { isGoogleChatModel } from '../../app/model-capabilities.js';
 import { createHash } from 'node:crypto';
 import { researchTimeoutSignal, RESEARCH_LIMITS } from '../../app/search/research-contract.mjs';
+import { createSseDecoder } from '../../app/sse-decoder.js';
+import { readStreamChunk, releaseStreamReader } from '../../app/stream-reader.js';
 
 const cooldowns = new Map();
 const TRANSIENT_COOLDOWN_MS = 90_000;
@@ -85,33 +87,29 @@ export function researchModelProviders(options = {}) {
 
 export async function consumeResearchSse(body, onEvent, signal) {
     const reader = body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
+    let terminal = false, finishedAt = 0;
     const abort = () => { reader.cancel().catch(() => {}); };
     signal?.addEventListener('abort', abort, { once: true });
-    const drain = final => {
-        buffer = buffer.replace(/\r\n/g, '\n');
-        const events = buffer.split('\n\n');
-        buffer = final ? '' : events.pop();
-        for (const event of events) {
-            const text = event.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('\n');
-            if (!text || text === '[DONE]') continue;
-            let payload;
-            try { payload = JSON.parse(text); } catch { continue; }
-            onEvent(payload);
-        }
-    };
+    const parser = createSseDecoder(({ data }) => {
+        if (terminal) return;
+        if (data === '[DONE]') { terminal = true; return; }
+        if (finishedAt) return;
+        let payload;
+        try { payload = JSON.parse(data); } catch { throw new Error('Invalid model stream data'); }
+        onEvent(payload);
+        if (!finishedAt && (payload.choices?.[0]?.finish_reason || payload.candidates?.[0]?.finishReason || payload.promptFeedback?.blockReason)) finishedAt = Date.now();
+    });
     try {
-        while (!signal?.aborted) {
-            const { value, done } = await reader.read();
+        while (!signal?.aborted && !terminal) {
+            const chunk = await readStreamChunk(reader, finishedAt);
+            if (!chunk) break;
+            const { value, done } = chunk;
             if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            if (buffer.length > 500000) throw new Error('Model response exceeded its limit');
-            drain(false);
+            parser.push(value);
         }
-        buffer += decoder.decode(); drain(true);
+        parser.finish();
         if (signal?.aborted) throw signal.reason || new Error('Research cancelled');
-    } finally { signal?.removeEventListener('abort', abort); reader.releaseLock(); }
+    } finally { signal?.removeEventListener('abort', abort); releaseStreamReader(reader); }
 }
 
 function retryDelay(response) {
@@ -203,7 +201,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     } else if (response.status >= 500) {
                         recordCooldown(modelHealthKey(provider), TRANSIENT_COOLDOWN_MS);
                     }
-                    await response.body?.cancel().catch(() => {});
+                    void response.body?.cancel().catch(() => {});
                     return null;
                 }
                 networkAttempts++;

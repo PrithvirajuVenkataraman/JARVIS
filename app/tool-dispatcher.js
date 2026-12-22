@@ -1,3 +1,5 @@
+import { parseFixedUtcOffset, formatClockFromFixedOffset, tryFormatValidIanaZone } from './integrations/clock.js';
+import { mcpInputError } from './integrations/tool-definitions.js';
 import { computeMusicTheory } from './integrations/music-theory.js';
 import { evaluateArithmetic } from './arithmetic.js';
 import { callLLM } from './api-client.js';
@@ -79,41 +81,12 @@ export async function executeKnowledgeLookup(topic) {
  * @returns {{ success: boolean, data: Record<string, any> }}
  */
 export function executeDatetimeContext(timezone = '', operation = '') {
-    try {
-        const now = new Date();
-        const tz = timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-        const formatter = new Intl.DateTimeFormat('en-US', {
-            timeZone: tz,
-            weekday: 'long',
-            year: 'numeric',
-            month: 'long',
-            day: 'numeric',
-            hour: 'numeric',
-            minute: 'numeric',
-            second: 'numeric',
-            timeZoneName: 'short'
-        });
-
-        return {
-            success: true,
-            data: {
-                formatted: formatter.format(now),
-                iso: now.toISOString(),
-                timestamp: now.getTime(),
-                timezone: tz,
-                year: now.getUTCFullYear(),
-                operation: operation || 'current_time'
-            }
-        };
-    } catch (err) {
-        return {
-            success: false,
-            data: {
-                formatted: new Date().toUTCString(),
-                error: String(err?.message || 'Timezone calculation fallback to UTC.')
-            }
-        };
-    }
+    const now = new Date();
+    const tz = timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const offset = parseFixedUtcOffset(tz);
+    const clock = offset ? formatClockFromFixedOffset(now, offset) : tryFormatValidIanaZone(tz, now);
+    if (!clock) return { success: false, data: { error: 'Invalid timezone.' } };
+    return { success: true, data: { ...clock, timestamp: now.getTime(), operation: operation || 'current_time' } };
 }
 
 /**
@@ -160,29 +133,34 @@ export function executeSessionMemory(query = '', conversationHistory = [], attac
     };
 }
 
-async function dispatchRemoteMcpTool(toolName, args = {}) {
+async function dispatchRemoteMcpTool(toolName, args, webMode) {
     try {
-        const mcpRes = await fetch('/api/search', {
+        const id = `mcp_${toolName}_${globalThis.crypto.randomUUID()}`;
+        const response = await fetch('/api/search', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(30000),
             body: JSON.stringify({
                 jsonrpc: '2.0',
-                id: `mcp_${toolName}_${Date.now()}`,
+                id, webMode,
                 method: 'tools/call',
                 params: { name: toolName, arguments: args }
             })
-        }).then(r => r.json()).catch(e => ({ isError: true, error: String(e?.message || e) }));
+        });
+        const mcpRes = await response.json();
+        if (mcpRes?.jsonrpc && (mcpRes.jsonrpc !== '2.0' || mcpRes.id !== id)) throw Error('Mismatched MCP response.');
         const resultObj = mcpRes?.result || mcpRes || {};
-        const contentText = resultObj?.content?.[0]?.text || '';
+        const contentText = resultObj.content?.[0]?.text || resultObj.markdown || (typeof resultObj.content === 'string' ? resultObj.content : '');
         let parsed = contentText;
-        if (contentText && (contentText.startsWith('{') || contentText.startsWith('['))) {
+        if (toolName !== 'web_fetch' && contentText && (contentText.startsWith('{') || contentText.startsWith('['))) {
             try { parsed = JSON.parse(contentText); } catch { /* Keep raw text */ }
         }
-        const isErr = Boolean(resultObj?.isError || mcpRes?.isError || mcpRes?.error || !contentText);
+        const output = resultObj.structuredContent ?? resultObj.results ?? parsed;
+        const isErr = Boolean(!response.ok || resultObj.isError || mcpRes?.error || !output);
         return {
             tool: toolName,
             success: !isErr,
-            output: resultObj?.structuredContent || parsed || mcpRes?.error || '',
+            output: output || mcpRes?.error?.message || mcpRes?.error || '',
             sources: Array.isArray(resultObj?.sources) ? resultObj.sources : []
         };
     } catch (err) {
@@ -207,6 +185,13 @@ export async function dispatchToolCall(name, args = {}, context = {}) {
         }
     }
 
+    const webMode = String(context.webMode || globalThis.getTurnWebMode?.() || globalThis.getWebSearchMode?.() || 'auto').trim().toLowerCase();
+    if (!['session_memory', 'code_interpreter', 'knowledge_lookup'].includes(name)) {
+        if (name === 'web_search' && parsedArgs?.raw) parsedArgs = { query: parsedArgs.raw };
+        if (name === 'web_fetch' && parsedArgs?.raw) parsedArgs = { url: parsedArgs.raw };
+        const error = mcpInputError(name, parsedArgs, webMode);
+        if (error) return { tool: name, success: false, output: error };
+    }
     switch (name) {
         case 'music_theory': {
             try { return { tool: name, success: true, output: computeMusicTheory(parsedArgs) }; }
@@ -222,14 +207,18 @@ export async function dispatchToolCall(name, args = {}, context = {}) {
         }
         case 'datetime_context': {
             if (parsedArgs?.place || parsedArgs?.location) {
-                return await dispatchRemoteMcpTool('datetime_context', parsedArgs);
+                if (webMode === 'off') {
+                    const { success, data } = executeDatetimeContext(parsedArgs.place || parsedArgs.location, parsedArgs.operation);
+                    return { tool: name, success, output: data };
+                }
+                return await dispatchRemoteMcpTool(name, parsedArgs, webMode);
             }
             const res = executeDatetimeContext(parsedArgs?.timezone, parsedArgs?.operation);
             return { tool: 'datetime_context', success: res.success, output: res.data };
         }
+        case 'web_fetch':
+        case 'web_search':
         case 'integration_lookup':
-            if (context.webMode === 'off') return { tool: name, success: false, output: 'External integrations are disabled for this request.' };
-            return await dispatchRemoteMcpTool(name, parsedArgs);
         case 'context7_docs':
         case 'resolve-library-id':
         case 'query-docs':
@@ -241,7 +230,7 @@ export async function dispatchToolCall(name, args = {}, context = {}) {
         case 'currency_fx':
         case 'package_registry_lookup':
         case 'science_literature_lookup': {
-            return await dispatchRemoteMcpTool(name, parsedArgs);
+            return await dispatchRemoteMcpTool(name, parsedArgs, webMode);
         }
         case 'session_memory': {
             const res = executeSessionMemory(
@@ -250,61 +239,6 @@ export async function dispatchToolCall(name, args = {}, context = {}) {
                 context.attachments || []
             );
             return { tool: 'session_memory', success: res.success, output: res.matches };
-        }
-        case 'web_search': {
-            const query = parsedArgs?.query || parsedArgs?.raw || '';
-            try {
-                const mcpRes = await fetch('/api/search', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        jsonrpc: '2.0',
-                        id: `mcp_search_${Date.now()}`,
-                        method: 'tools/call',
-                        params: { name: 'web_search', arguments: { query, limit: Number(parsedArgs?.limit) || 8 } }
-                    })
-                }).then(r => r.json()).catch(e => ({ isError: true, error: String(e?.message || e) }));
-                const contentText = mcpRes?.result?.content?.[0]?.text || mcpRes?.content?.[0]?.text || '';
-                let parsedResults = mcpRes?.results || [];
-                if (!parsedResults.length && contentText) {
-                    try {
-                        const decoded = JSON.parse(contentText);
-                        if (Array.isArray(decoded)) parsedResults = decoded;
-                    } catch (_) {}
-                }
-                const isErr = Boolean(mcpRes?.isError || mcpRes?.result?.isError || mcpRes?.error);
-                return {
-                    tool: 'web_search',
-                    success: !isErr,
-                    output: parsedResults.length ? parsedResults : (contentText || mcpRes?.error || [])
-                };
-            } catch (err) {
-                return { tool: 'web_search', success: false, output: String(err?.message || err) };
-            }
-        }
-        case 'web_fetch': {
-            const url = parsedArgs?.url || parsedArgs?.raw || '';
-            try {
-                const mcpRes = await fetch('/api/search', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        jsonrpc: '2.0',
-                        id: `mcp_fetch_${Date.now()}`,
-                        method: 'tools/call',
-                        params: { name: 'web_fetch', arguments: { url } }
-                    })
-                }).then(r => r.json()).catch(e => ({ isError: true, error: String(e?.message || e) }));
-                const contentText = mcpRes?.result?.content?.[0]?.text || mcpRes?.content?.[0]?.text || mcpRes?.content || mcpRes?.markdown || '';
-                const isErr = Boolean(mcpRes?.isError || mcpRes?.result?.isError || mcpRes?.error || !contentText);
-                return {
-                    tool: 'web_fetch',
-                    success: !isErr,
-                    output: contentText || mcpRes?.error || ''
-                };
-            } catch (err) {
-                return { tool: 'web_fetch', success: false, output: String(err?.message || err) };
-            }
         }
         default:
             return {

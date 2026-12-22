@@ -16,6 +16,7 @@ const EXISTING_MCP_TOOL_DEFINITIONS = Object.freeze([
                 },
                 limit: {
                     type: 'integer',
+                    minimum: 1, maximum: 20,
                     description: 'Maximum number of verified results to return (1-20, default 8).'
                 }
             },
@@ -84,7 +85,8 @@ const EXISTING_MCP_TOOL_DEFINITIONS = Object.freeze([
                     description: 'Optional library version string (e.g., "15", "4.0").'
                 }
             },
-            required: ['query']
+            required: ['query'],
+            anyOf: [{ required: ['libraryName'] }, { required: ['libraryId'] }]
         }
     },
     {
@@ -135,6 +137,7 @@ const EXISTING_MCP_TOOL_DEFINITIONS = Object.freeze([
             properties: {
                 amount: {
                     type: 'number',
+                    minimum: 0,
                     description: 'Amount to convert (default 1).'
                 },
                 from: {
@@ -197,9 +200,11 @@ const EXISTING_MCP_TOOL_DEFINITIONS = Object.freeze([
                 },
                 limit: {
                     type: 'integer',
+                    minimum: 1, maximum: 8,
                     description: 'Maximum results per provider (1-8, default 4).'
                 }
-            }
+            },
+            anyOf: [{ required: ['query'] }, { required: ['doi'] }, { required: ['pmid'] }]
         }
     }
 ]);
@@ -319,4 +324,35 @@ const INTEGRATION_TOOL = Object.freeze({
 });
 const MUSIC_TOOL = Object.freeze({ name: 'music_theory', description: 'Compute equal-tempered scales, modes, chords, chord identification, intervals, Roman-numeral progressions, key detection, transposition, MIDI frequencies, BPM tempo subdivisions, circle of fifths, Suladi Sapta Talas, and 72-Melakarta swaras locally.', inputSchema: getIntegration('music-theory').tools[0].inputSchema });
 export const MCP_TOOL_DEFINITIONS = Object.freeze([...EXISTING_MCP_TOOL_DEFINITIONS, INTEGRATION_TOOL, MUSIC_TOOL]);
+
+// Keep tools/list and tools/call in sync for the schema features used above.
+function validField(value, schema) {
+    if (schema.oneOf) return schema.oneOf.some(option => validField(value, option));
+    if (schema.enum && !schema.enum.includes(value)) return false;
+    if (schema.type === 'array') return Array.isArray(value) && value.length > 0 && value.every(v => validField(v, schema.items));
+    if (schema.type === 'string') return typeof value === 'string' && value.trim().length > 0 && value.length <= (schema.maxLength ?? 12000) && value.isWellFormed();
+    if (schema.type === 'integer' && !Number.isSafeInteger(value)) return false;
+    if (schema.type === 'number' || schema.type === 'integer') {
+        return Number.isFinite(value) && value >= (schema.minimum ?? -Infinity) && value <= (schema.maximum ?? Infinity);
+    }
+    return true;
+}
+
+export function mcpInputError(name, args, webMode) {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return 'Tool arguments must be an object.';
+    if (webMode === 'off' && !['datetime_context', 'music_theory'].includes(name)) return 'External tools are disabled for this request.';
+    const schema = MCP_TOOL_DEFINITIONS.find(tool => tool.name === name)?.inputSchema;
+    if (!schema) return '';
+    const supplied = key => Object.hasOwn(args, key);
+    for (const key of schema.required || []) if (!supplied(key)) return `Missing field: ${key}.`;
+    if (schema.anyOf && !schema.anyOf.some(option => option.required.every(supplied))) {
+        return `Provide one of: ${schema.anyOf.flatMap(option => option.required).join(', ')}.`;
+    }
+    for (const [key, value] of Object.entries(args)) {
+        if (!Object.hasOwn(schema.properties, key)) {
+            if (schema.additionalProperties === false) return 'Unexpected tool argument.';
+        } else if (!validField(value, schema.properties[key])) return `Invalid field: ${key}.`;
+    }
+    return '';
+}
 export const AGENTIC_TOOL_DEFINITIONS = Object.freeze([...EXISTING_AGENTIC_TOOL_DEFINITIONS, ...[INTEGRATION_TOOL, MUSIC_TOOL].map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } }))]);

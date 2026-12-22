@@ -44,6 +44,34 @@ const standard = prompt => ({ effectiveMessage: prompt, intent: 'casual_chat',
     routeDecision: { llmRoute: { source: 'llm_router', complexity: 'standard' } } });
 const policy = { maxTokens: 1200, timeoutMs: 5000 };
 
+test('Groq and Gemini finish without waiting for an open socket or stalled cancellation', async t => {
+    for (const [provider, model] of [['groq', groqModel], ['gemini', geminiModel]]) {
+        resetTokenBudgetState();
+        let cancelled = 0, calls = 0;
+        t.mock.method(globalThis, 'fetch', async () => {
+            calls++;
+            const data = provider === 'groq'
+                ? { choices: [{ delta: { content: 'A completed explanation.' }, finish_reason: 'stop' }] }
+                : { candidates: [{ content: { parts: [{ text: 'A completed explanation.' }] }, finishReason: 'STOP' }] };
+            return new Response(new ReadableStream({ start(controller) {
+                controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`));
+            }, cancel() { cancelled++; return new Promise(() => {}); } }), { headers: { 'content-type': 'text/event-stream' } });
+        });
+        let timer;
+        try {
+            const result = await Promise.race([
+                chat.streamModelWithFallback('Explain calibration.', policy, () => {}, model, undefined,
+                    { ...standard('Explain calibration.'), customGroqKey: 'fixture-key-groq', customGeminiKey: 'fixture-key-gemini' }),
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Completion waited for socket cleanup')), 1000); })
+            ]);
+            assert.equal(result.completionStatus, 'complete');
+            assert.equal(result.text, 'A completed explanation.');
+            assert.equal(calls, 1);
+            assert.equal(cancelled, 1);
+        } finally { clearTimeout(timer); t.mock.restoreAll(); }
+    }
+});
+
 test('SSE framing keeps whitespace, multiline data, Unicode and final byte flush', async () => {
     const input = ': keepalive\r\nevent: delta\r\ndata:  first  \r\ndata: தமிழ்😀\r\n\r\ndata:   ';
     for (let seed = 1; seed <= 30; seed++) {

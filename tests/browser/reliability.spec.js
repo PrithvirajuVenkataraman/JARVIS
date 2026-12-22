@@ -295,6 +295,36 @@ test('custom instructions apply on Done and dirty dismissal preserves the commit
     expect((await request).postDataJSON().preferences.customSystemPrompt).toBe('Answer in Tamil using concise steps.');
 });
 
+test('saved custom instructions reach live search after reload and clearing applies immediately', async ({ page }) => {
+    await page.evaluate(() => window.showHelpModal());
+    await page.locator('#settings-row-custom-instructions').click();
+    await page.locator('#custom-system-prompt-input').fill('Use concise sentences.');
+    await page.locator('#settings-view-custom-instructions .help-modal-ok-btn').click();
+    await page.reload();
+    await page.waitForFunction(() => window.__jarvisModernReady);
+    const requests = [];
+    await page.route('**/api/search', route => {
+        const body = route.request().postDataJSON();
+        if (body.action) return route.fulfill({ json: { success: true, entity: null } });
+        requests.push(body);
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ content: 'No qualifying search results directly answered the question.', sources: [], answerStatus: 'unavailable', verified: false })}\n\n` });
+    });
+    await page.evaluate(() => window.setWebSearchMode('force'));
+    await page.locator('#text-input').fill('Latest orbital telescope research updates');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('.assistant-message-text').last()).toContainText('No qualifying search results');
+    expect(requests.at(-1).preferences.customSystemPrompt).toBe('Use concise sentences.');
+    await page.evaluate(() => window.showHelpModal());
+    await page.locator('#settings-row-custom-instructions').click();
+    await page.locator('#custom-system-prompt-input').fill('');
+    await page.locator('#settings-view-custom-instructions .help-modal-ok-btn').click();
+    await page.evaluate(() => window.closeHelpModal());
+    await page.locator('#text-input').fill('Latest telescope calibration updates');
+    await page.locator('#text-input').press('Enter');
+    await expect.poll(() => requests.length).toBe(2);
+    expect(requests.at(-1).preferences.customSystemPrompt).toBe('');
+});
+
 test('one permission action reports partial results and stops temporary media tracks', async ({ page }, info) => {
     await page.setViewportSize({ width: 320, height: 568 });
     await page.evaluate(() => {
