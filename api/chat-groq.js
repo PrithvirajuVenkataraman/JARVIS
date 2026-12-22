@@ -1,6 +1,6 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
 import { GEMMA_CHAT_MODELS, getModelKnowledgeCutoff, isGoogleChatModel } from '../app/model-capabilities.js';
-import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isPossibleWorkTitle, parseCurrentOfficeholderQuery, resolveConverseWebMode } from '../app/frontend-routing.js';
+import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isPossibleWorkTitle, parseCurrentOfficeholderQuery, requiresTurnSearch, resolveConverseWebMode } from '../app/frontend-routing.js';
 import { resolveCareerFollowup } from './_lib/research-engine.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
@@ -1064,7 +1064,7 @@ async function handler(req, res) {
             if (lookupDisallowed || preferences.webMode === 'off') {
                 preferences.webMode = 'off';
                 preferences.isWebForced = false;
-            } else if (lookupIntent === 'explicit' && preferences.webMode === 'auto') {
+            } else if (intent !== 'chat_title' && requiresTurnSearch(sanitizedMessage, preferences.webMode, lookupIntent)) {
                 preferences.webMode = 'force';
                 preferences.isWebForced = true;
             }
@@ -1547,7 +1547,7 @@ async function handler(req, res) {
                         selectedModel: preferences?.selectedModel || null,
                         customGroqKey,
                         customGeminiKey,
-                        mediaQuery: locSearchTarget || mediaQuery
+                        mediaQuery: isAttachmentGrounding || hasRequestImages ? locSearchTarget || mediaQuery : ''
                     })
                     : await buildLiveRagContext(locSearchTarget || mediaQuery || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries);
                 timing.searchMs = Date.now() - searchStart;
@@ -2414,7 +2414,7 @@ async function handler(req, res) {
                     selectedModel,
                     customGroqKey,
                     customGeminiKey,
-                    mediaQuery: streamSearchTarget || mediaQuery
+                    mediaQuery: hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent) ? streamSearchTarget || mediaQuery : ''
                 })
                 : await buildLiveRagContext(streamSearchTarget || mediaQuery || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries);
             timing.searchMs = Date.now() - searchStartedAt;
@@ -5171,7 +5171,7 @@ async function handler(req, res) {
         liveSearchFn = null,
         draftModelFn = null
     } = {}) {
-        const searchQuery = mediaQuery || effectiveMessage || routingMessage;
+        const searchQuery = mediaQuery || routingMessage || effectiveMessage;
         const livePromise = typeof liveSearchFn === 'function'
             ? Promise.resolve().then(() => liveSearchFn(searchQuery, req, context, precomputedQueries))
             : buildLiveRagContext(searchQuery, req, context, precomputedQueries);

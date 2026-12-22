@@ -1389,20 +1389,23 @@ export function classifyQueryShape(text) {
     return { shape: 'conceptual', entityCandidate: null, tokenCount, titleCaseRatio, hasQueryVerb: true, hasMediaContext, hasNonLatinScript };
 }
 
-const webAction = String.raw`(?:(?:search|browse|surf)(?:\s+(?:on|through))?\s+(?:the\s+)?(?:web|internet)|(?:search|browse|look)\s+online|search\s+(?:again|further)|(?:use|run|do)\s+(?:(?:the|a)\s+)?(?:live\s+web|web|internet|live)\s+(?:search|research))`;
+const webAction = String.raw`(?:(?:search|browse|surf|check)(?:\s+(?:on|through))?\s+(?:the\s+)?(?:web|internet)|(?:search|browse|look|check|verify)(?:\s+(?:it|this|that))?\s+online|(?:look|search)\s+(?:it|this|that)\s+up(?:\s+(?:online|on (?:the )?(?:web|internet)))?|search\s+(?:again|further)|(?:use|run|do|trigger|perform|start)\s+(?:(?:the|a)\s+)?(?:live\s+web|web|internet|online|live)\s+(?:search|research))`;
 const webActionPrefix = new RegExp(`^${webAction}\\b`, 'iu');
-const webActionSuffix = new RegExp(String.raw`(?:[,;.?!]\s*|\s+and\s+)(?:please\s+)?${webAction}\s*[.!?]*$`, 'iu');
+const webActionSuffix = new RegExp(String.raw`(?:[,;.?!]\s*|\s+(?:and\s+)?)(?:(?:please|can you|could you|would you)\s+)*${webAction}(?:[,\s]+please)?\s*[.!?]*$`, 'iu');
+const webOptOut = /\b(?:without|never|do not|don['’]?t|no|avoid)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf|check|checking|trigger|run|do|look (?:it|this|that) up)\s+)?(?:(?:the|a)\s+)?(?:web|internet|online|live (?:web )?search)\b/iu;
 
 function lookupInstruction(query) {
     const addressed = query.replace(/^(?:(?:hi|hello|hey|okay)[\s,]+)?jarvis\s*[,!:]?\s*(?=$|(?:please|search|browse|surf|use|run|look|check|find|verify|tell|what|who|how|can|could|would|do|are|explain)\b)/iu, '');
-    return addressed.replace(/^(?:(?:please|can you|could you|would you|actually|okay|hi|hello|hey)[\s,]+)*/iu, '');
+    return addressed.replace(/^(?:(?:please|can you|could you|would you|will you|i (?:want|need) you to|actually|okay|ok|um+|uh+|hi|hello|hey)[\s,]+)*/iu, '');
 }
 
 export function parseWebSearchDirective(text) {
     const instruction = lookupInstruction(String(text || '').trim());
-    const prefix = instruction.match(webActionPrefix)?.[0];
+    if (webOptOut.test(instruction)) return null;
+    const prefix = instruction.match(webActionPrefix)?.[0]
+        || instruction.match(/^(?:\/(?:search|web|live)\b|(?:live (?:web )?|web |internet )search(?=$|[,:.?!]|\s+(?:for|about|on)\b))/iu)?.[0];
     if (prefix) {
-        const query = instruction.slice(prefix.length).replace(/^[\s,;:.!?]*(?:for\b|about\b|on\b|and\b|to\b)?[\s,;:.!?]*/iu, '').trim();
+        const query = instruction.slice(prefix.length).replace(/^[\s,;:.!?]*(?:for\b|about\b|on\b|and\b|to\b)?[\s,;:.!?]*/iu, '').replace(/[,\s]+please[.!?]*$/iu, '').trim();
         return { query: /^(?:again|further|more|it|this|that|please)[.!?]*$/iu.test(query) ? '' : query };
     }
     const suffix = instruction.match(webActionSuffix);
@@ -1425,7 +1428,7 @@ const EXPLICIT_LATEST_FRESHNESS_RE = /\b(?:latest|latst|laetst|lastest|latset|ne
 export function isExplicitLatestOrFreshnessRequest(text = '') {
     const raw = String(text || '').trim();
     if (!raw) return false;
-    if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(raw)) return false;
+    if (webOptOut.test(raw)) return false;
     // Strip quoted titles/phrases so e.g. `Find the film called "Latest News"` stays neutral
     const unquoted = raw.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
     // Neutralize scientific/programming idioms
@@ -1630,7 +1633,7 @@ export function isPossibleWorkTitle(text) {
 
 export function classifyLookupIntent(text) {
     const query = String(text || '').trim();
-    if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(query)) return 'offline';
+    if (webOptOut.test(query)) return 'offline';
     const instruction = lookupInstruction(query);
     const asksForSearch = parseWebSearchDirective(query) || isVerifyCommand(instruction) || /^\/(?:search|live|web)\b/iu.test(instruction)
         || /^(?:(?:search|browse) (?:the )?(?:web|internet)|search (?:wikipedia|google) for|(?:live search|web search|web research) (?:for|about|on)|google (?:it|this|that|for|about)|look (?:it|this|that) up)\b/iu.test(instruction)
@@ -1670,11 +1673,20 @@ export function classifyLookupIntent(text) {
     return infoRequest || personPhotoSubject(instruction).role ? 'factual' : 'conversation';
 }
 
+// Shared by the composer and API. A freshness request must survive later
+// conversation, model-first and clarification routing for this turn.
+export function requiresTurnSearch(text, mode, lookup = classifyLookupIntent(text)) {
+    if (lookup === 'explicit') return mode !== 'off' || Boolean(parseWebSearchDirective(text));
+    if (mode === 'off' || lookup !== 'fresh') return false;
+    return isExplicitLatestOrFreshnessRequest(text);
+}
+
 export function resolveConverseWebMode(text, mode) {
     const lookup = classifyLookupIntent(text);
     if (lookup === 'offline' || lookup === 'assistant') return 'off';
+    if (requiresTurnSearch(text, mode, lookup)) return 'force';
     if (mode !== 'off' && (parseCurrentOfficeholderQuery(text) || (isOfficeholderIntentCandidate(text) && !hasHistoricalOfficeholderScope(text)))) return mode === 'force' ? 'force' : 'auto';
-    return lookup === 'explicit' || mode === 'force' ? 'force' : 'off';
+    return mode === 'force' ? 'force' : 'off';
 }
 
 export function decideFrontendRoute(text, context = {}) {
