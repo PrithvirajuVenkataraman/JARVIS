@@ -1,5 +1,17 @@
 # JARVIS
 
+## Documentation
+
+| Topic | Guides |
+| --- | --- |
+| Getting started | [FAQ](docs/faq.md) · [GitHub and Vercel setup](docs/github-and-vercel.md) · [Models](MODELS.md) |
+| Architecture | [System design](SYSTEM_DESIGN.md) · [Enterprise RAG](ENTERPRISE_RAG_AND_SYSTEM_ARCHITECTURE.md) · [Source audit](docs/source-code-audit.md) |
+| Search and evidence | [Live web search](Live%20web%20search.md) · [Evidence and research](docs/evidence-research.md) · [Search resilience](docs/search-resilience.md) |
+| Conversation | [Voice and dictation](docs/voice-dictation.md) · [Memory](docs/memory.md) · [Response quality](docs/response-quality.md) |
+| Tools and providers | [MCP catalog](MCP.md) · [Provider inventory](docs/integrations/provider-inventory.md) · [Operations](docs/integrations/operations.md) |
+| Integration design | [Requirements](docs/integrations/requirements.md) · [Architecture audit](docs/integrations/architecture-audit.md) |
+| Reliability | [Accuracy evaluation](docs/accuracy-reliability-evaluation.md) · [Attribution evaluation](docs/work-attribution-evaluation.md) · [Inference stability](docs/inference-stabilization.md) · [Compliance](docs/compliance.md) |
+
 ## Generation budgets and provider quotas
 
 All Groq chat completions and Gemini generation requests use the same server budget manager, including routing, research, vision and extraction. The semantic router supplies complexity and visible response requirements. Completion capacity includes reasoning; it is bounded by input/history, model context, configured account quota, concurrent reservations and the remaining request deadline. Provider preference and Groq credential rotation remain unchanged.

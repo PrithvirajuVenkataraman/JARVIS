@@ -8,6 +8,7 @@ import { readAppSource } from './read-app-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import apiHandler, { resolveRequestPath } from '../api/_lib/api-router.js';
@@ -3039,7 +3040,7 @@ console.log('6. Testing pop-culture & media entity routing and truncated fragmen
 console.log('--- All Milestone 3 API Dispatch & Routing Resilience tests PASSED ---');
 });
 
-test('Service Unavailable Resilience & Fallbacks', async () => {
+test('Service Unavailable Resilience & Fallbacks', async t => {
 
 
 
@@ -3070,17 +3071,23 @@ assert.equal(parsed['# Comment line'], undefined, 'Comments should not be parsed
 console.log('  [PASS] 1.1 parseEnvContent correctly strips quotes, comments, and empty lines');
 
 // Precedence test: existing process.env must NOT be overwritten
+const tempDir = fs.mkdtempSync(path.join(tmpdir(), 'jarvis-env-'));
+t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 const originalTestKey = process.env.TEST_EXISTING_KEY;
-process.env.TEST_EXISTING_KEY = 'system_precedence_value';
-const tempDir = path.resolve('scratch/test_env_fixture');
-if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
-fs.writeFileSync(path.join(tempDir, '.env'), 'TEST_EXISTING_KEY=file_value\nNEW_KEY=new_val\n', 'utf8');
-loadEnvFiles(tempDir);
-assert.equal(process.env.TEST_EXISTING_KEY, 'system_precedence_value', 'System environment variable MUST take precedence over .env file');
-assert.equal(process.env.NEW_KEY, 'new_val', 'New environment variable from .env must be loaded');
-delete process.env.TEST_EXISTING_KEY;
-delete process.env.NEW_KEY;
-if (originalTestKey !== undefined) process.env.TEST_EXISTING_KEY = originalTestKey;
+const originalNewKey = process.env.NEW_KEY;
+try {
+    process.env.TEST_EXISTING_KEY = 'system_precedence_value';
+    delete process.env.NEW_KEY;
+    fs.writeFileSync(path.join(tempDir, '.env'), 'TEST_EXISTING_KEY=file_value\nNEW_KEY=new_val\n', 'utf8');
+    loadEnvFiles(tempDir);
+    assert.equal(process.env.TEST_EXISTING_KEY, 'system_precedence_value', 'System environment variable MUST take precedence over .env file');
+    assert.equal(process.env.NEW_KEY, 'new_val', 'New environment variable from .env must be loaded');
+} finally {
+    if (originalTestKey === undefined) delete process.env.TEST_EXISTING_KEY;
+    else process.env.TEST_EXISTING_KEY = originalTestKey;
+    if (originalNewKey === undefined) delete process.env.NEW_KEY;
+    else process.env.NEW_KEY = originalNewKey;
+}
 console.log('  [PASS] 1.2 loadEnvFiles enforces system environment variable precedence over .env');
 
 // ---------------------------------------------------------
