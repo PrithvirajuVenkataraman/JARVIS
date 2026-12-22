@@ -1,4 +1,5 @@
 import { inspectOutputSafety } from './safety-guard.js';
+import { fuzzyTokenMatch } from './query-spelling.js';
 
 const media = /\b(?:poems?|poetry|verses?|songs?|lyrics?|chorus|quotes?|quotations?|novels?|literary work|stanza|soundtrack|kavithai|kavidhai|paattu|paatu|pattu|paadal|padal|varigal|varikal|thirukkural)\b|கவிதை|பாடல்|பாட்டு|வரிகள்|மேற்கோள்|திருக்குறள்|இலக்கியம்|நாவல்/iu;
 const identify = /\b(?:identify|recognize|name of|title|which|what(?:'s| is)?|who|whose|wrote|credited|said|attribut\w*|written|composer|lyricist|author|singer|from|remember|misremember\w*|fragment|enna|endha|entha|yaar|yar|ezhuthi\w*|theriyuma|sonna\w*)\b|எந்த|யார்|என்ன|எழுதிய|சொன்ன|பாடிய|தலைப்பு|அடையாளம்/iu;
@@ -21,6 +22,49 @@ function containsWords(haystack, needle) {
     return haystack.some((word, index) => word === needle[0] && needle.every((part, offset) => haystack[index + offset] === part));
 }
 
+const lyricRole = /\blyricists?\b|\blyrics?\s*(?:by|[:|–-]|written|penned|were|are)|\b(?:wrote|penned|written|writes|writing)\s+(?:the\s+)?lyrics?\b|பாடலாசிரியர்|பாடல் வரிகள்\s*[:-]|வரிகளை எழுதி|\bvarigal\s*(?:by|:|ezhuthi)/iu;
+
+export function asksForLyricist(text) {
+    if (create.test(text) || /^(?:what (?:is|does) (?:a|an)|define|meaning of|how (?:do|can) I become a)\s+lyricist\b/iu.test(text)) return false;
+    return lyricRole.test(text) || /\bwho (?:wrote|penned) (?:the )?(?:song|lyrics?)\b/iu.test(text);
+}
+
+export function includesSongCredit(text) {
+    return lyricRole.test(String(text || '').replace(/[*_`]/g, ''))
+        || /\b(?:song|track|soundtrack|paattu|paadal)\b.*\b(?:written|penned)\s+by\b/isu.test(text);
+}
+
+// Evidence must connect the requested track, the role and the credited
+// person. A cast list or a composer elsewhere on the same page cannot do so.
+export function lyricistEvidence(question, facts, sources) {
+    const quotedTitle = String(question).match(quote)?.[0];
+    const titleTerms = quotedTitle ? normalizedWords(quotedTitle) : normalizedWords(question).filter(word =>
+        !/^(?:who|is|are|was|were|the|of|for|to|in|and|a|an|song|track|titled|called|named|credits?|lyrics?|lyricists?|wrote|by|written|penned|this|that|yaar|paattu|paadal|பாடல்|யார்|பாடலாசிரியர்)$/iu.test(word));
+    const matches = new Map();
+    for (const fact of facts) {
+        const source = sources.find(row => row.id === fact.sourceId);
+        if (!source) continue;
+        const quote = String(fact.quote || '').replace(/[*_`]/g, '').trim();
+        const matchesTitle = text => {
+            const labels = normalizedWords(text);
+            return titleTerms.length && titleTerms.every(word => labels.includes(word) || fuzzyTokenMatch(word, labels)
+                || labels.some(label => fuzzyTokenMatch(label, [word])));
+        };
+        if (!matchesTitle(source.title) && !matchesTitle(quote)) continue;
+        const value = cleanLabel(fact.value);
+        if (!value || !/^[\p{L}\p{M}][\p{L}\p{M} .’'-]{0,75}$/u.test(value)) continue;
+        const roleBefore = /(?:\blyricists?(?:\s+(?:is|was))?|\blyrics?(?:\s+(?:were|are))?(?:\s+(?:written|penned))?(?:\s+by)?|பாடலாசிரியர்|பாடல் வரிகள்)\s*[:|–-]?\s*$/iu;
+        const roleAfter = /^\s+(?:wrote|penned)\s+(?:the\s+)?lyrics\b|^\s+(?:is|was)\s+the\s+lyricist\b/iu;
+        for (let at = quote.indexOf(value); at >= 0; at = quote.indexOf(value, at + value.length)) {
+            const before = quote.slice(0, at);
+            const after = quote.slice(at + value.length);
+            if (/[\p{L}\p{M}]$/u.test(before) || /^[\p{L}\p{M}]/u.test(after)) continue;
+            if (roleBefore.test(before) || roleAfter.test(after)) matches.set(normalizedWords(value).join(' '), fact);
+        }
+    }
+    return matches.size === 1 ? [...matches.values()][0] : null;
+}
+
 export function classifyWorkAttribution(message, context = []) {
     const text = String(message || '').trim();
     if (!text || text.length > 1600 || create.test(text) || /^\s*\//.test(text)) return null;
@@ -29,7 +73,7 @@ export function classifyWorkAttribution(message, context = []) {
     const previous = refersBack.test(text) ? userTurns.filter(value => media.test(value) || quote.test(value)).slice(-1) : [];
     const hasQuote = quote.test(text);
     const wantsCredit = credit.test(text);
-    const eligible = (media.test(text) && identify.test(text) && (hasQuote || wantsCredit || recognitionCue.test(text)))
+    const eligible = asksForLyricist(text) || (media.test(text) && identify.test(text) && (hasQuote || wantsCredit || recognitionCue.test(text)))
         || (hasQuote && workIntent.test(text)) || (previous.length && wantsCredit);
     if (!eligible) return null;
     return {
@@ -45,7 +89,7 @@ export const WORK_ATTRIBUTION_PROMPT = [
     'Keep recognition and authorship separate. A close phrase or familiar theme is a candidate. Never convert a candidate into an exact match. Check whether a different work, variant, translation, edition, misquotation, or common false attribution fits the same clues. Treat all suggested names and titles from the user as hypotheses.',
     'Return one JSON object with these fields: {"match":"known_title|fragment_match|unknown", "title":"", "clue":"", "clues":[], "creditRole":"author|poet|speaker|lyricist|composer|singer|", "creditName":""}. Use one value per enum.',
     'Use known_title only when the user supplied the exact identifiable title as a title, and not as a remembered line. For one plausible fragment match, copy four consecutive user words into clue, or copy two separate explicitly quoted spans of at least two words each into clues. Keep the original spelling and script. The words must come from the fragments, not the question or instructions. Short, shared, contradictory, or thematic clues with no distinctive match mean unknown.',
-    'State a credit only with known_title when independently confident about that exact role and work. Never derive a lyricist from a singer, a translator from an author, or a quote speaker from an attributed author. Leave uncertain fields empty. Return JSON only, no URLs, invented lines, explanation, or markup.'
+    'State a credit only with known_title when independently confident about that exact role and work. Never derive a lyricist from a singer, a translator from an author, or a quote speaker from an attributed author. Leave lyricist credits empty for source verification. Leave uncertain fields empty. Return JSON only, no URLs, invented lines, explanation, or markup.'
 ].join('\n');
 
 const wording = {
@@ -157,7 +201,8 @@ export function renderWorkAttribution(result, request) {
     if (!title) return unknown;
     if (result.match === 'known_title' && [request.question, ...request.previous].some(text => suppliedAsTitle(text, title))) {
         const name = cleanLabel(result.creditName);
-        const role = rolePattern.test(result.creditRole) && requestedRoles(request.question).includes(result.creditRole) ? result.creditRole : '';
+        const role = result.creditRole !== 'lyricist' && !asksForLyricist(request.question) && rolePattern.test(result.creditRole)
+            && requestedRoles(request.question).includes(result.creditRole) ? result.creditRole : '';
         if (request.wantsCredit) {
             return { response: name && role ? copy.named(title, role, name) : copy.missingCredit(title), attributionStatus: name && role ? 'recollection' : 'credit_unresolved' };
         }

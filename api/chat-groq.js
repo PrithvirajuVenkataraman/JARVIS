@@ -1,6 +1,6 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
 import { GEMMA_CHAT_MODELS, getModelKnowledgeCutoff, isGoogleChatModel } from '../app/model-capabilities.js';
-import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, parseCurrentOfficeholderQuery, resolveConverseWebMode } from '../app/frontend-routing.js';
+import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isPossibleWorkTitle, parseCurrentOfficeholderQuery, resolveConverseWebMode } from '../app/frontend-routing.js';
 import { resolveCareerFollowup } from './_lib/research-engine.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
@@ -14,7 +14,7 @@ import { normalizeReplyPayload } from '../app/reply-style.js';
 import { readStreamChunk, releaseStreamReader } from '../app/stream-reader.js';
 import { normalizeUserInstructions, userPreferenceDirective, conversationalVoiceDirective, contextReferenceDirective, bindServerConversation, bindAnswerConversation } from './_lib/answer-preferences.js';
 import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
-import { classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './_lib/work-attribution.js';
+import { asksForLyricist, includesSongCredit, classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './_lib/work-attribution.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
@@ -1135,6 +1135,13 @@ async function handler(req, res) {
             const conversationalTurn = ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp && !officeholderCandidate));
             const modelFirst = ungroundedChat && preferences.webMode === 'auto' && !currentOfficeholder && !officeCareer
                 && (!officeholderCandidate || hasHistoricalOfficeholderScope(sanitizedMessage)) && (lookupIntent === 'factual' || hasMultiTurnPronounFollowUp);
+            const explicitLyricist = asksForLyricist(sanitizedMessage);
+            const explicitMusic = explicitLyricist || /\b(?:song|soundtrack|lyrics|paattu|paadal)\b|பாடல்|பாட்டு/iu.test(sanitizedMessage);
+            const checkSongCredits = ungroundedChat && !needsContextClarification && !req.body?.isContinuation
+                && intent !== 'chat_title' && !grounding?.selectedText && !grounding?.sourceAnswer
+                && !/^(?:write|draft|create|compose|translate|rewrite|imagine|invent)\b/i.test(sanitizedMessage)
+                && (isPossibleWorkTitle(sanitizedMessage) || explicitMusic);
+            const allowCreditSearch = checkSongCredits && preferences.webMode === 'auto' && !lookupDisallowed && !isVoiceConverse;
             if (conversationalTurn) preferences.webMode = 'off';
             const skipExternalEnrichment = preferences.webMode === 'off' || modelFirst;
             const workAttribution = !isInternalSummary && !isAttachmentGrounding && !hasRequestImages && !hasPreloadedHybridEvidence
@@ -1148,7 +1155,7 @@ async function handler(req, res) {
                 systemPrompt, selectedModel: preferences?.selectedModel, customGroqKey, customGeminiKey,
                 ...extra
             });
-            if (workAttribution && preferences.webMode === 'off') return await answerWork({ allowWebFallback: false });
+            if (workAttribution && preferences.webMode === 'off' && !(allowCreditSearch && explicitLyricist)) return await answerWork({ allowWebFallback: false });
             const skipVoiceLlmRouter = isVoiceConverse
                 && !hadForcedWebMode
                 && !(officeholderCandidate && preferences.webMode === 'auto')
@@ -1348,14 +1355,16 @@ async function handler(req, res) {
                     routeDecision.webEligible = false;
                 }
             }
-            const deliverFactualResponse = async ({ fallbackWorkResult = null } = {}) => {
+            const deliverFactualResponse = async ({ fallbackWorkResult = null, creditQuery = '', alreadyStreaming = false } = {}) => {
                 const streaming = req.body?.stream === true;
                 let keepaliveTimer = null;
                 if (streaming) {
-                    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-                    res.setHeader('Cache-Control', 'no-cache, no-transform');
-                    res.setHeader('Connection', 'keep-alive');
-                    writeSse(res, 'meta', { requestId });
+                    if (!alreadyStreaming) {
+                        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                        res.setHeader('Cache-Control', 'no-cache, no-transform');
+                        res.setHeader('Connection', 'keep-alive');
+                        writeSse(res, 'meta', { requestId });
+                    }
                     keepaliveTimer = setInterval(() => {
                         if (!res.destroyed && !res.writableEnded) {
                             writeSse(res, 'ping', { ts: Date.now() });
@@ -1365,8 +1374,8 @@ async function handler(req, res) {
                 }
                 let result;
                 try {
-                    result = await factualAnswer(shouldResume || llmRoute?.queryInterpretation ? routingMessage : sanitizedMessage, {
-                        context, preferences, customGroqKey, customGeminiKey, userLocation,
+                    result = await factualAnswer(creditQuery || (shouldResume || llmRoute?.queryInterpretation ? routingMessage : sanitizedMessage), {
+                        context, preferences: creditQuery ? { ...preferences, webMode: 'auto' } : preferences, customGroqKey, customGeminiKey, userLocation,
                         unavailable: evidencePolicy.mode === 'evidence_unavailable',
                         precomputedRoute: llmRoute, timeZone: req.body?.timeZone, skipCache: req.body?.skipCache === true || req.body?.forceLive === true, forceLive: req.body?.forceLive === true, strictNoFallback: preferences?.strictNoFallback === true,
                         originalTask: shouldResume ? pendingClarification.original : llmRoute?.queryInterpretation ? sanitizedMessage : undefined,
@@ -1397,6 +1406,13 @@ async function handler(req, res) {
                 }
                 return res.status(200).json(payload);
             };
+            // The draft can reveal a song intent in a bare, transliterated title.
+            // Never search for a model-suggested person or publish that draft.
+            const verifySong = allowCreditSearch ? (alreadyStreaming = false) => deliverFactualResponse({
+                alreadyStreaming,
+                creditQuery: explicitLyricist ? sanitizedMessage : `${sanitizedMessage} song credits and lyricist`
+            }) : null;
+            if (verifySong && explicitLyricist) return await verifySong();
             if (evidencePolicy.required) return await deliverFactualResponse();
             if (workAttribution && routeDecision.strategy === 'direct' && evidencePolicy.mode === 'model_knowledge'
                 && !mcpToolPlan?.sources?.length && !mcpToolPlan?.contextNote && !req.body?.ragText) {
@@ -1433,6 +1449,7 @@ async function handler(req, res) {
             }
             if (shouldStreamChatRequest(req.body, intent, grounding, routeDecision, isInternalSummary)) {
                 return await handleStreamingChatRequest(res, {
+                    checkSongCredits, explicitMusic, verifySong,
                     requestId,
                     req,
                     timing,
@@ -1837,6 +1854,11 @@ async function handler(req, res) {
             }
 
             if (finalParsed && typeof finalParsed.response === 'string') {
+                if (checkSongCredits && includesSongCredit(finalParsed.response)) {
+                    if (verifySong) return await verifySong();
+                    finalParsed.response = unverifiedSongCredit;
+                    if (typeof finalParsed.text === 'string') finalParsed.text = finalParsed.response;
+                }
                 const outGuard = inspectOutputSafety(finalParsed.response);
                 if (outGuard.modified) {
                     finalParsed.response = outGuard.text;
@@ -1936,6 +1958,8 @@ async function handler(req, res) {
     const BARE_ENTITY_EXCLUDED_START_RE = /^(?:hi|hello|hey|yo|thanks|thank\s+you|ok|okay|bye|goodbye|yes|no|reply|write|draft|compose|create|generate|draw|paint|sketch|solve|calculate|compute|explain|summarize|translate|compare|review|analy[sz]e|read|extract|check|verify)\b/i;
     const BARE_ENTITY_PRONOUN_RE = /\b(?:it|its|this|that|he|him|his|she|her|they|them|their|above|earlier|previous)\b/i;
 
+    const unverifiedSongCredit = 'I can’t verify the lyricist from the title alone. Which film or album is the song from?';
+
     function isBareOrVagueEntityLookup(message = '', options = {}) {
         if (options.needsContextClarification || options.hasImages || options.isInternalSummary || options.isAttachmentGrounding) return false;
         if (['fast_simple', 'chat_title', 'verify_answer', 'deep_reasoning', 'casual_conversation', 'translation'].includes(String(options.intent || ''))) return false;
@@ -1993,7 +2017,7 @@ async function handler(req, res) {
                 '- Explain references, characters, and cultural context clearly with rich background, roles, and significance.',
                 '- Default to a comprehensive, well-structured response detailing key context (title, creators, background) unless the user explicitly requests brevity.',
                 '- Strict entity and soundtrack attribution: When asked which work an entity is from, or which creator authored or scored it, verify the exact association. Never guess or attribute an entity to the wrong source, work, or creator. If the exact association cannot be verified with certainty, state clearly that the entity is known but the specific attribution requires verification, rather than naming an incorrect source.',
-                '- Song lyrics & music credits: Never fabricate song lyrics, verses, or lines. Never conflate composers or songs across different movies/albums. For song or lyrics inquiries, provide verified metadata (film, composer, singer, lyricist) and brief theme, and embed [View Full Lyrics](url) (using verified search results or web search) rather than generating full transliterated verses.',
+                '- Identify the song and version before giving credits. Only name a lyricist if a retrieved passage explicitly credits the lyrics for this track. Do not infer the lyricist from a singer, composer, album or a different track. Omit unsupported roles and ask for the film or album if ambiguous.',
                 '- Do not invent exact quotes, episode details, scenes, or obscure character facts.',
                 '- Say uncertainty clearly when unsure.'
             ].join('\n'));
@@ -2452,6 +2476,8 @@ async function handler(req, res) {
                 ? images
                 : (Array.isArray(grounding?.images) ? grounding.images : undefined);
             const streamUserQuery = options?.routingMessage || options?.userMessage || effectiveMessage;
+            let pendingCreditReview = options.explicitMusic && options.checkSongCredits;
+            let publishedChars = 0;
             const publishDelta = delta => {
                 if (!delta) return;
                 if (!firstTokenReceivedAt) {
@@ -2459,13 +2485,21 @@ async function handler(req, res) {
                     timing.ttftMs = firstTokenReceivedAt - (timing.startedAt || modelStartedAt);
                 }
                 streamedText += delta;
+                // Keep ordinary conversation streaming. Stop before a generated
+                // track description can expose an unverified credit.
+                if (options.checkSongCredits && !pendingCreditReview) {
+                    const recent = streamedText.slice(Math.max(0, publishedChars - 96));
+                    pendingCreditReview = includesSongCredit(recent) || /\b(?:song|track|lyrics?|soundtrack|singer|composer|music|paattu|paadal)\b|பாடல்|பாட்டு/iu.test(recent);
+                }
+                if (pendingCreditReview) return;
+                publishedChars = streamedText.length;
                 writeSse(res, 'delta', { text: delta });
             };
             const minimalThinking = options?.forceReasoning === true
                 ? false
                 : (options?.minimalThinking === true || isMultipleChoiceQuestion(streamUserQuery) || ['fast_simple', 'casual_chat', 'chat_title'].includes(String(intent || '')) || scoreChatIntent(String(streamUserQuery || '').toLowerCase(), 'trivial_greeting') >= 0.28);
             const publishThought = thoughtDelta => {
-                if (!thoughtDelta || minimalThinking) return;
+                if (!thoughtDelta || minimalThinking || options.checkSongCredits) return;
                 writeSse(res, 'thinking', { text: thoughtDelta });
             };
             const streamOptions = {
@@ -2513,6 +2547,8 @@ async function handler(req, res) {
                 onThought: publishThought,
                 onReset: () => {
                     streamedText = '';
+                    publishedChars = 0;
+                    pendingCreditReview = options.explicitMusic && options.checkSongCredits;
                     firstTokenReceivedAt = null;
                     writeSse(res, 'reset', { reason: 'failover' });
                 }
@@ -2589,6 +2625,21 @@ async function handler(req, res) {
                 })();
             timing.qualityMs = Date.now() - qualityStartedAt;
             let finalText = evaluationText;
+            if (options.checkSongCredits && (pendingCreditReview || includesSongCredit(finalText))) {
+                if (includesSongCredit(finalText)) {
+                    if (publishedChars) writeSse(res, 'reset', { reason: 'credit_verification' });
+                    publishedChars = 0;
+                    if (options.verifySong) {
+                        enrichment.abort();
+                        return await options.verifySong(true);
+                    }
+                    finalText = unverifiedSongCredit;
+                }
+                if (finalText.startsWith(streamedText.slice(0, publishedChars))) {
+                    writeSse(res, 'delta', { text: finalText.slice(publishedChars) });
+                    streamedText = finalText;
+                } else streamedText = streamedText.slice(0, publishedChars);
+            }
             let autoEscalatedFactual = null;
             const canAutoEscalateStream = completionStatus === 'complete'
                 && options?.webMode === 'auto'
@@ -2601,7 +2652,7 @@ async function handler(req, res) {
                 && !options?.needsContextClarification
                 && !isContinuation
                 && !['moderation_refusal', 'clarification'].includes(String(streamResult?.parsedResponse?.intent || ''));
-            if (canAutoEscalateStream) {
+            if (canAutoEscalateStream && finalText !== unverifiedSongCredit) {
                 const streamEsc = getUnknownGeneralKnowledgeEscalationDecision(finalText);
                 if (streamEsc.escalate && !currentRequestSignal()?.aborted) {
                     writeSse(res, 'status', { state: 'SEARCHING', label: 'Searching web & MCPs for verified details…' });

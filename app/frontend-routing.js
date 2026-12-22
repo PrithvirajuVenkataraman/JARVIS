@@ -1620,6 +1620,14 @@ export function parseDataCleanupRequest(text = '') {
     return { matched: true, selection };
 }
 
+// A standalone phrase can be a title in any script. This only preserves
+// automatic verification eligibility. It does not initiate a search.
+export function isPossibleWorkTitle(text) {
+    const value = String(text || '').trim();
+    return value.length <= 120 && /^["“‘']?[\p{L}\p{M}][\p{L}\p{M}\p{N}'’-]*(?: +[\p{L}\p{M}\p{N}'’-]+){1,8}["”’'?.!]?$/u.test(value)
+        && !/^(?:hi|hello|hey|thanks?|thank|good|please|i|we|my|our|you|can|could|would|do|does|how|who|why|when|where|what|which|tell|show|give|explain|define|write|create|generate|make|solve|list|summarize|translate|play|open|search|find|compare|draft|compose|continue|read|repeat|remember|forget)\b/i.test(value);
+}
+
 export function classifyLookupIntent(text) {
     const query = String(text || '').trim();
     if (/\b(?:without|never|do not|don['’]t)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf)\s+)?(?:the\s+)?(?:web|internet|online|live search)\b/iu.test(query)) return 'offline';

@@ -29,6 +29,9 @@ import * as JarvisSlashCommands from './slash-command-controller.js';
 import * as JarvisComposerTools from './composer-tools-controller.js';
 import * as JarvisPersonPhotos from './person-photos.js';
 import './core-ux.css';
+import { modelLogo } from './model-logo.js';
+
+window.JarvisModelLogo = modelLogo;
 
 Object.assign(window, { JarvisStreamRenderer, JarvisPersistence, JarvisPerformance, JarvisCodeRunner, JarvisCapabilities, JarvisPermissions, JarvisLocation, JarvisPaste, JarvisSettings, JarvisRecall, JarvisAnswerChecks, JarvisSlashCommands, JarvisComposerTools });
 window.JarvisResponseProtocol = { createSseDecoder, publicCompletion, classifyCompletion, notices: COMPLETION_NOTICES };

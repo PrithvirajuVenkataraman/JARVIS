@@ -3,7 +3,7 @@ import { computeBM25Scores } from './bm25.js';
 import { classifyDomainTrustTier } from './domain-trust-registry.js';
 import { parseDocumentDate, extractQueryDateIntent } from './hybrid-reranker.js';
 import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMatch } from './query-spelling.js';
-import { classifyWorkAttribution } from './work-attribution.js';
+import { asksForLyricist, classifyWorkAttribution, lyricistEvidence } from './work-attribution.js';
 import { normalizeOfficeholderRole, officeholderRoleNames, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { EVENT_QUERY_RE, CREATIVE_WORK_INTENT_RE, CREATIVE_ADAPTATION_SOURCE_RE } from './visual-answer-engine.js';
 
@@ -503,6 +503,10 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     const add = (type, description, extra = {}) => requirements.push({ id: `r${requirements.length + 1}`, type,
         description: type === 'date' && requestedDatePrecision(q) === 'day' ? `${description}. Establish the complete calendar date (day, month and year) explicitly supported by the event passage.` : description,
         query: q, ...extra });
+    if (asksForLyricist(q)) {
+        add('names', 'Find the lyricist of this exact track and recording. Return the exact name as value and an explicit lyrics credit as quote.', { entityKind: 'person', lyricist: true });
+        return requirements;
+    }
     const work = classifyWorkAttribution(q);
     if (work) {
         add('explanation', work.wantsCredit
@@ -735,7 +739,8 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
     const quoteContiguous = normalizedText(quote).includes(normalizedText(val));
     const quoteSupported = quoteContiguous || (requirement.type === 'explanation' && valueFitsExplanationEvidence(val, quote, source));
     if (!val || val.length > 1800 || !quoteSupported) return false;
-    if (normalizedText(val) === normalizedText(requirement.query) || /^[\s\W]*$/.test(val)) return false;
+    if (normalizedText(val) === normalizedText(requirement.query) || !/[\p{L}\p{N}]/u.test(val)) return false;
+    if (requirement.lyricist && !lyricistEvidence(requirement.query, [{ value: val, quote, sourceId: source.id }], [source])) return false;
     const relevanceTarget = requirement.type === 'qualification' ? `${requirement.query} ${requirement.description}` : requirement.query;
     const quoteAndTitleWords = new Set((normalizeResearchAliases(`${source.title || ''} ${quote}`).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []));
     const quoteHasTargetTerm = researchTerms(normalizeQueryCompoundSplits(relevanceTarget)).some(t => hasTokenOrStem(quoteAndTitleWords, t));

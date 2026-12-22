@@ -3,9 +3,10 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import chat from '../api/chat-groq.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
-import { classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution } from '../api/_lib/work-attribution.js';
+import { classifyWorkAttribution, lyricistEvidence, parseWorkAttributionDraft, renderWorkAttribution } from '../api/_lib/work-attribution.js';
 import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
 import { resetIntegrationHealth } from '../api/_lib/integration-adapters.js';
+import { runResearch } from '../api/_lib/research-engine.js';
 
 const cases = [
     { question: 'Which play is this quote from, and who wrote it? “To be, or not to be, that is the question”',
@@ -87,6 +88,76 @@ test('the classifier leaves creative writing and unrelated chat on their existin
     assert.equal(classifyWorkAttribution(cases[2].question).language, 'ta');
     assert.equal(classifyWorkAttribution(cases[3].question).language, 'tanglish');
     assert.equal(renderWorkAttribution({ match: 'fragment_match', title: '<iframe>', clue: 'To be or not to be' }, classifyWorkAttribution(cases[0].question)).attributionStatus, 'unresolved');
+});
+
+test('lyricist attribution requires the exact role and matching track and rejects conflicting records', () => {
+    const question = 'Who is the lyricist of Silver Lantern?';
+    const track = [{ id: 1, title: 'Silver Lantern' }];
+    const fact = { sourceId: 1, value: 'Example Writer', quote: 'Singer: Example Singer. Lyrics by Example Writer.' };
+    assert.equal(lyricistEvidence(question, [fact], track), fact);
+    assert.equal(lyricistEvidence('Who wrote the lyrics to "Silver Lantarn"?', [fact], track), fact);
+    const local = { sourceId: 2, value: 'நிலா', quote: 'பாடலாசிரியர்: நிலா' };
+    assert.equal(lyricistEvidence('“வானம்” பாடலாசிரியர் யார்?', [local], [{ id: 2, title: 'வானம்' }]), local);
+    assert.equal(lyricistEvidence(question, [{ ...fact, value: 'Example Singer' }], track), null);
+    assert.equal(lyricistEvidence(question, [fact], [{ id: 1, title: 'Other Recording' }]), null);
+    assert.equal(lyricistEvidence(question, [fact, { sourceId: 1, value: 'Other Writer', quote: 'Lyricist: Other Writer' }], track), null);
+    assert.doesNotMatch(renderWorkAttribution({ match: 'known_title', title: 'Silver Lantern', creditRole: 'lyricist', creditName: 'Invented Credit' },
+        classifyWorkAttribution(question)).response, /Invented Credit/);
+});
+
+test('research publishes a source-backed lyricist and rejects the singer from the same passage', async () => {
+    const query = 'Silver Lantern song credits and lyricist';
+    const quote = 'Silver Lantern song credits list the lead singer as Robin West. Lyrics by Casey North.';
+    const bodyText = quote + ' The soundtrack booklet lists the recording credits and the performers for each individual song on the original album.';
+    for (const value of ['Casey North', 'Robin West']) {
+        const result = await runResearch(query, { timeoutMs: 4000 }, {
+            plan: async () => ({ query, originalQuery: query, queries: [query], facets: [query], ambiguous: false }),
+            search: async () => [{ title: 'Silver Lantern song credits', url: 'https://music.example.org/recording', snippet: bodyText }],
+            extract: async url => ({ bodyText, url }),
+            synthesize: async ({ sources, requirements }) => ({
+                facts: [{ id: 'f1', sourceId: sources[0].id, requirementId: requirements[0].id, value, quote }], gaps: []
+            })
+        });
+        assert.doesNotMatch(result.content, /Robin West/);
+        assert.equal(result.verified, value === 'Casey North', result.content);
+        if (result.verified) assert.match(result.content, /Casey North.*\[1\]/);
+    }
+});
+
+test('bare title on GPT-OSS 120B withholds speculative credits in both delivery formats', async t => {
+    installTestKeys(t);
+    for (const stream of [true, false]) for (const webMode of ['off', 'auto']) {
+        resetTokenBudgetState();
+        const title = 'vaa rail vida polam';
+        const draft = 'This song has these credits:\n**Lyricist:** Wrong Person.';
+        const requests = [];
+        let modelCalls = 0;
+        t.mock.method(globalThis, 'fetch', async (url, init) => {
+            const target = new URL(url);
+            if (target.hostname === 'api.groq.com' || target.hostname === 'generativelanguage.googleapis.com') {
+                const body = JSON.parse(init.body);
+                if (++modelCalls > 1) return Response.json({ choices: [{ message: { content: '{"facts":[],"gaps":[]}' }, finish_reason: 'stop' }] });
+                assert.equal(body.model, 'openai/gpt-oss-120b');
+                if (!body.stream) return Response.json({ choices: [{ message: { content: draft }, finish_reason: 'stop' }] });
+                return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: draft }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n',
+                    { headers: { 'content-type': 'text/event-stream' } });
+            }
+            requests.push(decodeURIComponent(target.href));
+            return new Response('', { status: 404 });
+        });
+        try {
+            const response = mockResponse();
+            await chat(mockRequest({ message: title, stream, webMode, skipCache: true, useLlmRouter: false,
+                preferences: { webMode, selectedModel: 'openai/gpt-oss-120b' } }), response);
+            const actual = stream ? frames(response).find(row => row.event === 'done') : response.body;
+            assert.ok(actual?.response, JSON.stringify(actual));
+            assert.doesNotMatch(JSON.stringify([actual, response.wire, requests]), /Wrong Person/);
+            if (webMode === 'off') {
+                assert.deepEqual(requests, []);
+                assert.match(actual.response, /verify the lyricist/);
+            } else assert.ok(requests.some(url => /lyricist/i.test(url)), JSON.stringify(requests.slice(0, 3)));
+        } finally { t.mock.restoreAll(); }
+    }
 });
 
 test('two distinct quoted anchors can support a tentative title without asking for another clue', () => {
