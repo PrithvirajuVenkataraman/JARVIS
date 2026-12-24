@@ -277,6 +277,7 @@ test('ratings attach only with explicit source evidence', () => {
     assert.equal(places.find(p => p.name === 'Dosa House').rating, 4.6);
     assert.equal(places.find(p => p.name === 'Dosa House').ratingSource.domain, 'reviews.example.com');
     assert.equal(places.find(p => p.name === 'Green Bowl').rating, null);
+    assert.equal(rankPlaces(places, {})[0].name, 'Dosa House', 'highest rated first');
 });
 
 test('resolvePlacesTurn: execute, needs-location, named area, search-only, empty fallback', async () => {

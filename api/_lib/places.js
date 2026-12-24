@@ -547,11 +547,16 @@ export function rankPlaces(places, placeRequest = {}) {
         if (place.openNow === true) score += 2;
         if (place.openNow === false) score -= placeRequest.openNow ? 6 : 1.5;
         score += constraintMatchScore(place, constraints) * 3;
-        if (place.rating) score += Math.min(2, Number(place.rating) - 3);
+        if (place.rating) score += Math.min(4, (Number(place.rating) - 3) * 2);
         if (place.website) score += 0.2;
         return { place, score };
     });
+    const hasRatings = scored.some(s => Number(s.place.rating) > 0);
     scored.sort((a, b) => {
+        if (!sortMode && hasRatings) {
+            const ra = Number(a.place.rating) || 0, rb = Number(b.place.rating) || 0;
+            if (rb !== ra) return rb - ra;
+        }
         if (sortMode === 'distance') {
             return (a.place.distanceMeters ?? Infinity) - (b.place.distanceMeters ?? Infinity);
         }
@@ -587,6 +592,8 @@ export function attachRatingEvidence(places, sources) {
             const rating = Number(match[1]);
             if (!(rating > 0 && rating <= 5)) continue;
             place.rating = rating;
+            const reviews = text.match(/([\d,]+)\s*(?:reviews?|ratings?)\b/i);
+            if (reviews) place.reviewCount = Number(reviews[1].replace(/,/g, '')) || null;
             place.ratingSource = {
                 title: cleanText(source.title, 120),
                 url: safeHttpUrl(source.url),
@@ -985,7 +992,8 @@ export async function resolvePlacesTurn({
         CATEGORY_LABELS[request.category] || 'places',
         ...(request.constraints || []),
         areaLabel ? `in ${areaLabel}` : '',
-        request.openNow ? 'open now' : ''
+        request.openNow ? 'open now' : '',
+        'best rated reviews ratings'
     ].filter(Boolean).join(' ');
     const runSearch = async () => {
         if (typeof searchFn !== 'function') return { sources: [], ragText: '' };
