@@ -33,19 +33,36 @@ export function isResponseCacheEnabled(options = {}) {
     return String(process.env.SEARCH_STAGE0_CACHE_ENABLED || process.env.SEARCH_RESPONSE_CACHE_ENABLED || '').trim().toLowerCase() === 'true';
 }
 
+function cacheLocationSignature(options = {}) {
+    const loc = options.userLocation || options.location || null;
+    const label = typeof loc === 'string'
+        ? loc
+        : [loc?.city, loc?.state || loc?.region, loc?.country, loc?.label].filter(Boolean).join(', ');
+    const coords = loc && typeof loc === 'object' && Number.isFinite(Number(loc.latitude)) && Number.isFinite(Number(loc.longitude))
+        ? `${Number(loc.latitude).toFixed(2)},${Number(loc.longitude).toFixed(2)}` : '';
+    return [String(label || '').trim().toLowerCase().replace(/\s+/g, ' '), coords,
+        String(options.timeZone || '').trim().toLowerCase()].filter(Boolean).join('|');
+}
+
+export function isSearchCacheBypassed(options = {}) {
+    return options?.skipCache === true || options?.forceLive === true;
+}
+
 export function buildSearchCacheKey(query = '', options = {}) {
     const normQ = String(query || '').trim().toLowerCase().replace(/\s+/g, ' ');
     const signature = JSON.stringify({
         q: normQ,
         limit: options.limit || 8,
         mode: options.mode || 'default',
-        dateFilter: options.dateFilter || null
+        dateFilter: options.dateFilter || null,
+        location: cacheLocationSignature(options) || null
     });
     return createHash('sha256').update(signature).digest('hex').slice(0, 32);
 }
 
 export function getSearchResponseCache(key, query = '', options = {}) {
-    if (!isResponseCacheEnabled(options) || !key) return null;
+    // skipCache / forceLive must never be served a stored response (A3).
+    if (isSearchCacheBypassed(options) || !isResponseCacheEnabled(options) || !key) return null;
 
     const entry = SEARCH_RESPONSE_CACHE.get(key);
     const now = Date.now();
@@ -71,7 +88,7 @@ export function getSearchResponseCache(key, query = '', options = {}) {
 }
 
 export function setSearchResponseCache(key, data, options = {}, _query = '', customTtlMs = null) {
-    if (!isResponseCacheEnabled(options) || !key || !data) return;
+    if (isSearchCacheBypassed(options) || !isResponseCacheEnabled(options) || !key || !data) return;
 
     // Prune oldest if at capacity
     if (SEARCH_RESPONSE_CACHE.size >= MAX_CACHE_ENTRIES) {

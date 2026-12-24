@@ -1,5 +1,5 @@
 import { classifyQueryIntent, classifySemanticWebRoute } from './intent-separator.js';
-import { parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
+import { isSettledHistoricalExplainerQuery, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { hasPresupposedPastParticipant } from './llm-router.js';
 import { currentRequestSignal } from './request-lifecycle.js';
 
@@ -33,6 +33,12 @@ export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}
     if (grounded) return { mode: 'supplied_material', required: false };
     if (hybridLiveGrounded) return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
     if (internal || intent === 'chat_title') return { mode: 'conversation', required: false };
+    // Settled historical/overview explainers are model knowledge in Auto;
+    // explicit source-only/verify cues are excluded inside the helper, and
+    // Force mode still retrieves.
+    if (webMode !== 'force' && isSettledHistoricalExplainerQuery(message)) {
+        return { mode: 'model_knowledge', required: false, semanticBucket: 'NO_SEARCH' };
+    }
     if (officeCareer || parseCurrentOfficeholderQuery(message)) {
         return webMode === 'off' ? { mode: 'evidence_unavailable', required: true }
             : { mode: 'retrieved_passages', required: true, semanticBucket: 'LIVE_ONLY' };
@@ -89,6 +95,13 @@ export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}
 export async function factualAnswer(message, { context = [], preferences = {}, signal = currentRequestSignal(), customGroqKey, customGeminiKey, unavailable = false, onEvent, precomputedRoute = null, originalTask, timeZone, userLocation = null, skipCache = false, forceLive = false, strictNoFallback = false } = {}, research) {
     if (unavailable) return { success: true, response: 'I can’t verify that with Web search turned off. Enable Web search or attach a reliable source.', sources: [], facts: [], verified: false, sourceBased: false, answerStatus: 'unavailable', provenance: 'no_sources', verificationScope: 'none', provider: 'evidence_policy' };
     const run = research || (await import('../search.js')).runWebResearch;
-    const result = await run(message, { context, preferences, selectedModel: preferences.selectedModel, customGroqKey, customGeminiKey, signal, onEvent, precomputedRoute, originalTask, timeZone, userLocation, skipCache, forceLive, strictNoFallback, maxModelCalls: 4 });
+    // Web Force is an explicit source-required contract: empty retrieval
+    // stays fail-closed and must not spend generation quota on unsupported
+    // model knowledge. Auto-mode live routes may degrade to the labelled
+    // model-knowledge fallback in the research engine.
+    const effectiveStrictNoFallback = strictNoFallback === true
+        || preferences?.webMode === 'force'
+        || preferences?.isWebForced === true;
+    const result = await run(message, { context, preferences, selectedModel: preferences.selectedModel, customGroqKey, customGeminiKey, signal, onEvent, precomputedRoute, originalTask, timeZone, userLocation, skipCache, forceLive, strictNoFallback: effectiveStrictNoFallback, maxModelCalls: 4 });
     return { ...result, response: result.content, intent: 'factual_answer', provider: 'public_sources', sourceBased: Boolean(result.facts?.length), verificationScope: 'retrieved_passages', modelUsed: result.research?.modelAttempts?.findLast(attempt => attempt.outcome === 'success')?.model };
 }

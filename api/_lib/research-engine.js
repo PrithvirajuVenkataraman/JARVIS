@@ -16,9 +16,27 @@ import { UNIFIED_SAFETY_POLICY_DIRECTIVE, isBlockedSafetyDomain, sanitizeRetriev
 import { normalizeUserLocation, applyLocationToSearchQuery } from './user-location.js';
 import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrationGeography } from './integration-selector.js';
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
-import { classifyLookupIntent, hasHistoricalOfficeholderScope, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
+import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
 import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime } from './live-search-answer.js';
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
+
+// Effective per-query provider budget. RESEARCH_LIMITS.PROVIDER_MS (3500ms in
+// app/search/research-contract.mjs) killed working providers in production
+// (Bing News RSS ~2.6s, Wikipedia ~3.6s once the general stage took only 65%).
+// 6000ms per query still fits the 45s research total / 52s lifecycle / 60s
+// Vercel ceiling because retrieval is deadline-bounded and reserve-aware.
+export const RESEARCH_PROVIDER_MS = 6000;
+export const RESEARCH_GENERAL_STAGE_SHARE = 0.8;
+
+// Deep research (deepResearch, or forceReasoning forwarded from the client)
+// gets a real, bounded effect: more seed/gap queries and more pages read per
+// round, all still governed by the same overall deadline and reserve.
+export function researchDepthLimits(options = {}) {
+    const deep = options?.deepResearch === true || options?.forceReasoning === true;
+    return Object.freeze(deep
+        ? { deep: true, maxQueries: RESEARCH_LIMITS.MAX_QUERIES + 2, pagesPerRead: 8, initialQueries: 5, gapQueries: 3 }
+        : { deep: false, maxQueries: RESEARCH_LIMITS.MAX_QUERIES, pagesPerRead: 5, initialQueries: 4, gapQueries: 2 });
+}
 
 const cache = new Map();
 const inFlight = new Map();
@@ -622,6 +640,19 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
     return normalizeReplyText(options.fallbackContent || formatVerifiedFactsMarkdown({ ...validation, facts }, question, _sources));
 }
 
+export const MODEL_KNOWLEDGE_FALLBACK_LABEL = "I couldn't verify this from live sources, so here's what I know:";
+
+// Explicit source-only / verified-only requests stay fail-closed (A8).
+// forceLive is NOT strict: it forces a live retrieval attempt (and cache
+// bypass); once that attempt has genuinely failed, a clearly labelled
+// model-knowledge answer is still allowed.
+export function isStrictSourceOnlyRequest(query = '', options = {}) {
+    if (options?.strictNoFallback === true || options?.sourceOnly === true
+        || options?.verifiedOnly === true || options?.requireSources === true) return true;
+    const text = String(query || '');
+    return /\bsource[- ]only\b|\bverified[- ]only\b|\bonly\s+(?:verified|source[- ]backed|cited)\b|\b(?:verified|source[- ]backed)\s+(?:sources?|answers?|information)\s+only\b|\bdo\s+not\s+answer\s+(?:without|unless)\b[^.]*\b(?:sources?|verif\w*|evidence|citations?)\b|\bonly\s+answer\s+if\b[^.]*\b(?:verif\w*|sources?)\b|\bno\s+sources?,?\s+no\s+answer\b|\bif\s+you\s+can(?:not|'t)\s+verify\b[^.]*\b(?:do\s+not|don't|say\s+so)\b/i.test(text);
+}
+
 export function researchFallback(_query, sources, gaps = []) {
     const target = formatPublicResearchGaps(gaps) || 'the requested information';
     return sources.length ? `I could not verify ${target} from the qualifying search results. Coverage was limited; the source links are available for inspection.`
@@ -842,6 +873,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const timeLeft = () => Math.max(0, deadline - Date.now());
     const reserve = options.answer === false ? 0 : Math.min(RESEARCH_LIMITS.FINAL_RESERVE_MS, Math.max(100, Math.floor(totalMs * 0.4)));
     const retrievalLeft = () => Math.max(0, timeLeft() - reserve);
+    const depthLimits = researchDepthLimits(options);
     const emit = (event, data) => { if (!options.signal?.aborted) options.onEvent?.(event, data); };
     const status = (stage, message, extra = {}) => { events.push({ stage, elapsedMs: Date.now() - start, ...extra }); emit('status', { status: stage, message, ...extra }); };
     const diagnostic = record => {
@@ -900,17 +932,17 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         });
         return unsearchedQueries([...targeted, ...(plan.queries || []), ...alternates])
             .filter(candidate => assessSourceRelevance(plan.query, { title: candidate }).relevant || researchTerms(plan.query).some(term => researchTerms(candidate).includes(term)))
-            .slice(0, Math.min(Math.max(0, RESEARCH_LIMITS.MAX_QUERIES - searchedKeys.size), splitResearchQuestions(plan.query).length >= 2 ? 3 : 2));
+            .slice(0, Math.min(Math.max(0, depthLimits.maxQueries - searchedKeys.size), splitResearchQuestions(plan.query).length >= 2 ? 3 : depthLimits.gapQueries));
     };
     const gather = async candidate => {
         candidate = groundQuery(candidate);
         const key = searchKey(candidate);
-        if (!key || scope.signal.aborted || retrievalLeft() < 100 || searchedKeys.size >= RESEARCH_LIMITS.MAX_QUERIES || searchedKeys.has(key)) return;
+        if (!key || scope.signal.aborted || retrievalLeft() < 100 || searchedKeys.size >= depthLimits.maxQueries || searchedKeys.has(key)) return;
         searched.add(candidate);
         searchedKeys.add(key);
         try {
             const config = {
-                timeoutMs: Math.min(RESEARCH_LIMITS.PROVIDER_MS, retrievalLeft()),
+                timeoutMs: Math.min(RESEARCH_PROVIDER_MS, retrievalLeft()),
                 limit: 8,
                 query: plan.query,
                 originalQuery: plan.query,
@@ -922,10 +954,14 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 timeZone: options.timeZone,
                 skipCache: options.skipCache === true,
                 forceLive: options.forceLive === true,
+                deepResearch: depthLimits.deep,
+                forceReasoning: options.forceReasoning === true,
+                userLocation: options.userLocation || null,
+                groundingBudget: options.groundingBudget || null,
                 onDiagnostic: diagnostic
             };
             const beforeCount = sources.size;
-            const batch = await bounded(signal => dependencies.search(candidate, { ...config, signal }), Math.min(RESEARCH_LIMITS.PROVIDER_MS + 150, retrievalLeft()), scope.signal);
+            const batch = await bounded(signal => dependencies.search(candidate, { ...config, signal }), Math.min(RESEARCH_PROVIDER_MS + 150, retrievalLeft()), scope.signal);
             if (!scope.signal.aborted) {
                 for (const item of batch || []) retain(item);
                 if (sources.size > beforeCount) {
@@ -945,7 +981,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     };
     const readPages = async () => {
         const candidates = rankResearchEvidence(plan, [...sources.values()], 16).filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url));
-        const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(5, RESEARCH_LIMITS.MAX_PAGES - fetched.size));
+        const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(depthLimits.pagesPerRead, RESEARCH_LIMITS.MAX_PAGES + (depthLimits.deep ? 4 : 0) - fetched.size));
         if (!finalCandidates.length) return;
         status('reading', 'Reading relevant source pages…', {
             round: rounds,
@@ -1156,10 +1192,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const initialRoundLimit = isFastVertical
             ? 1
             : (plan.historicalAttribution || subQuestions.length >= 2
-                ? Math.min(4, RESEARCH_LIMITS.MAX_QUERIES)
+                ? Math.min(depthLimits.initialQueries, depthLimits.maxQueries)
                 : hasNamedEntityPlan && reqQueries.length
-                    ? Math.min(4, RESEARCH_LIMITS.MAX_QUERIES)
-                    : Math.min(3, Math.max(2, seedQueries.length)));
+                    ? Math.min(depthLimits.initialQueries, depthLimits.maxQueries)
+                    : Math.min(depthLimits.deep ? 4 : 3, Math.max(2, seedQueries.length)));
         let pending = unsearchedQueries(seedQueries).slice(0, initialRoundLimit);
         for (let round = 0; round < RESEARCH_LIMITS.MAX_ROUNDS && pending.length && retrievalLeft() > 200 && !scope.signal.aborted; round++) {
             rounds = round + 1;
@@ -1257,8 +1293,84 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         const gaps = validation.gaps || [];
         let content = validation.facts.length ? formatVerifiedFactsMarkdown(validation, plan.query, finalSources) : researchFallback(plan.query, finalSources, gaps);
-        const answerStatus = validation.answerStatus || 'unavailable';
-        const verified = answerStatus === 'complete' && validation.verified === true;
+        let answerStatus = validation.answerStatus || 'unavailable';
+        let verified = answerStatus === 'complete' && validation.verified === true;
+        let provenanceOverride = '';
+        let modelKnowledgeFallback = false;
+        // A8 graceful degradation: retrieval produced no qualifying facts.
+        // Unless the request is explicitly source-only/verified-only/strict
+        // (or a precise focused lookup where model memory is exactly the
+        // wrong source), answer from model knowledge, clearly labelled,
+        // never verified. Bounded by the same deadline and model ledger.
+        const strictSourceOnly = isStrictSourceOnlyRequest(`${query} ${plan.query} ${options.originalTask || ''}`, options);
+        const modelHardBlocked = ledger.attempts.length > 0
+            && ledger.attempts.every(attempt => ['rate_limited', 'no_available_credentials'].includes(attempt.outcome));
+        if (options.answer !== false
+            && validation.facts.length === 0
+            && answerStatus === 'unavailable'
+            && !strictSourceOnly
+            && !lyricLookup && !plan.officeholder && !plan.personCareer && !plan.historicalAttribution
+            // Current-officeholder identity is exactly where stale model
+            // memory misleads, even when the jurisdiction is unrecognized
+            // and no structured officeholder plan was built.
+            && !(isOfficeholderIntentCandidate(plan.query) && !hasHistoricalOfficeholderScope(plan.query))
+            // Production retrieval (runWebResearch) or an explicit opt-in.
+            // An injected synthesizeText alone is fluent-presentation wiring,
+            // not consent to substitute model knowledge.
+            && (isProductionRetrieval || options.allowModelKnowledgeFallback === true)
+            && !modelHardBlocked
+            && ledger.calls < ledger.maxCalls
+            && !scope.signal.aborted
+            && timeLeft() > 2500) {
+            const fallbackSystem = [
+                'You are JARVIS. Live web verification for this question failed: no qualifying sources could be verified.',
+                'Answer from your general knowledge only. Do not claim the information is current, live, or verified.',
+                'Do not invent citations, source names, URLs, or precise recent dates/figures you are unsure of; say plainly when something may have changed or you do not know.',
+                'Be direct and useful; do not repeat a disclaimer label, the application adds one.',
+                UNIFIED_SAFETY_POLICY_DIRECTIVE,
+                userPreferenceDirective(options.preferences)
+            ].filter(Boolean).join('\n\n');
+            const fallbackPrompt = JSON.stringify({
+                question: plan.query,
+                conversationHistory: selectFollowUpHistoryWindow(context, { maxTurns: 6, maxCharsPerTurn: 500 }),
+                note: 'Live sources could not be verified for this question. Answer from general knowledge with appropriate uncertainty.'
+            });
+            const fallbackTimeoutMs = Math.max(1000, Math.min(12000, timeLeft() - 300));
+            const modelText = await bounded(signal => (typeof dependencies.synthesizeText === 'function'
+                ? dependencies.synthesizeText({ system: fallbackSystem, prompt: fallbackPrompt, signal })
+                : callResearchModel({
+                    system: fallbackSystem,
+                    prompt: fallbackPrompt,
+                    json: false,
+                    budget: ledger,
+                    stage: 'model_knowledge_fallback',
+                    complexity: 'standard',
+                    timeoutMs: fallbackTimeoutMs,
+                    maxOutputTokens: wantsBrevityFinal ? 1200 : 3072,
+                    maxAttempts: 2,
+                    customGroqKey: options.customGroqKey,
+                    customGeminiKey: options.customGeminiKey,
+                    selectedModel: options.selectedModel,
+                    signal
+                })), fallbackTimeoutMs, scope.signal).catch(() => null);
+            const body = typeof modelText === 'string'
+                ? normalizeReplyText(modelText.replace(/\[\d+\]/g, '').replace(/https?:\/\/\S+/gi, '').trim())
+                : '';
+            const bareQuery = plan.query.toLowerCase().replace(/[?!.]+$/u, '');
+            const echoesQuestion = body.toLowerCase().startsWith(bareQuery)
+                && /^[?!.]/.test(body.slice(bareQuery.length).trimStart() || '.');
+            if (body.length >= 40 && !echoesQuestion && !/\bi\s+(?:don'?t|do\s+not)\s+understand\b/i.test(body) && !scope.signal.aborted) {
+                const unlabelled = body.startsWith(MODEL_KNOWLEDGE_FALLBACK_LABEL)
+                    ? body.slice(MODEL_KNOWLEDGE_FALLBACK_LABEL.length).trim() : body;
+                content = `${MODEL_KNOWLEDGE_FALLBACK_LABEL}\n\n${unlabelled}`;
+                answerStatus = 'partial';
+                verified = false;
+                provenanceOverride = 'model_knowledge_fallback';
+                modelKnowledgeFallback = true;
+                warnings.add('model_knowledge_fallback');
+                diagnostic({ stage: 'final', provider: 'model_knowledge', reason: 'model_knowledge_fallback', resultCount: 0, durationMs: Date.now() - start });
+            }
+        }
         if (options.answer !== false && plan.officeholder) {
             const { role, jurisdiction } = plan.officeholder;
             const fact = validation.facts[0];
@@ -1334,9 +1446,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             facts: validation.facts || [],
             entity: visualData?.entity || null,
             notableWorks: visualData?.notableWorks || [],
-            provenance: answerStatus === 'complete' || answerStatus === 'partial' ? 'web_grounded' : (finalSources.length ? 'synthesis_fallback' : 'no_sources'),
+            provenance: provenanceOverride || (answerStatus === 'complete' || answerStatus === 'partial' ? 'web_grounded' : (finalSources.length ? 'synthesis_fallback' : 'no_sources')),
             fallback: !verified,
-            research: { plan, requirements, coverage, rounds, searchedQueries: [...searched], fetchedPages: fetched.size, modelCalls: ledger.calls, modelGenerations: generations, modelAttempts: ledger.attempts, warnings: [...warnings], diagnostics, events, elapsedMs: Date.now() - start }
+            research: { plan, requirements, coverage, rounds, searchedQueries: [...searched], fetchedPages: fetched.size, modelCalls: ledger.calls, modelGenerations: generations, modelAttempts: ledger.attempts, warnings: [...warnings], diagnostics, events, modelKnowledgeFallback, elapsedMs: Date.now() - start }
         };
         if (visualData?.entity) {
             emit('entity', { entity: visualData.entity, notableWorks: visualData.notableWorks || [] });
@@ -1384,7 +1496,13 @@ function sanitizeKvSearchResults(results = []) {
 export async function cachedResearchSearch(query, options = {}, search) {
     const safeOptions = options && typeof options === 'object' ? options : {};
     const cleanQuery = clean(query);
-    const key = createHash('sha256').update(`v3|${cleanQuery.toLowerCase()}|retrieval:${Boolean(safeOptions.retrievalOnly)}`).digest('hex');
+    const loc = safeOptions.userLocation || safeOptions.location || null;
+    const locationKey = (typeof loc === 'string' ? loc
+        : [loc?.city, loc?.state || loc?.region, loc?.country, loc?.label].filter(Boolean).join(', ')
+            || (loc && Number.isFinite(Number(loc.latitude)) && Number.isFinite(Number(loc.longitude))
+                ? `${Number(loc.latitude).toFixed(2)},${Number(loc.longitude).toFixed(2)}` : ''))
+        .trim().toLowerCase().replace(/\s+/g, ' ');
+    const key = createHash('sha256').update(`v4|${cleanQuery.toLowerCase()}|retrieval:${Boolean(safeOptions.retrievalOnly)}|loc:${locationKey}|tz:${String(safeOptions.timeZone || '').trim().toLowerCase()}`).digest('hex');
     const ttl = /\b(today|latest|current|news|price|weather|score|now|yesterday)\b/i.test(cleanQuery) ? 60000 : 300000;
     const bypassCache = safeOptions.skipCache === true || safeOptions.forceLive === true;
     if (!bypassCache) {
@@ -1394,8 +1512,8 @@ export async function cachedResearchSearch(query, options = {}, search) {
     if (safeOptions.signal?.aborted) return [];
     let work = !bypassCache ? inFlight.get(key) : null;
     if (!work) {
-        const scope = researchTimeoutSignal(safeOptions.timeoutMs || RESEARCH_LIMITS.PROVIDER_MS);
-        const kvKey = buildCacheKey('research_search_v3', cleanQuery, { retrievalOnly: Boolean(safeOptions.retrievalOnly) });
+        const scope = researchTimeoutSignal(safeOptions.timeoutMs || RESEARCH_PROVIDER_MS);
+        const kvKey = buildCacheKey('research_search_v4', cleanQuery, { retrievalOnly: Boolean(safeOptions.retrievalOnly), location: locationKey, timeZone: String(safeOptions.timeZone || '') });
         const kvEnabled = !bypassCache && getKvConfig().enabled;
         work = { scope, users: 0, promise: null };
         work.promise = Promise.resolve().then(async () => {

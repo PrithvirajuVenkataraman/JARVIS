@@ -65,7 +65,13 @@ test('chat reserves both model attempts for the answer instead of consuming them
             const res = response(); await handler(req, res);
             assert.equal(res.statusCode, 200);
             if (webMode === 'force') {
-                assert.equal(generations.length, 0, 'Empty retrieval cannot consume generation quota or fall back to unsupported knowledge');
+                // B1: Gemini grounding is now a bounded retrieval provider in
+                // research (allowance explicitly enabled above), so empty
+                // retrieval may spend at most the grounding budget — but no
+                // answer-generation quota and no unsupported model fallback.
+                assert.ok(generations.length <= 2, `Grounding attempts stay within the per-run budget (${generations.length})`);
+                assert.ok(generations.every(generation => Array.isArray(generation.body.tools) && generation.body.tools.length > 0),
+                    'Empty retrieval cannot consume answer-generation quota or fall back to unsupported knowledge');
                 assert.equal(res.data.answerStatus, 'unavailable');
                 assert.equal(res.data.verified, false);
                 assert.ok(lookups.length > 0, 'Forced search still retrieves public evidence');

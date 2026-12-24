@@ -127,7 +127,10 @@ export function resolveDateFilter(options = {}, query = '') {
 
 function reportSearchResponse(options, provider, response) {
     if (options.signal?.aborted || response?.ok && response.status !== 202) return;
-    options.onDiagnostic?.({ provider, reason: response?.status ? `http_${response.status}` : 'provider_unavailable' });
+    // DDG answers datacenter egress with 202/403/429 bot challenges; surface
+    // that distinctly instead of a generic empty result (B3).
+    const botBlocked = provider === 'duckduckgo' && [202, 403, 429].includes(response?.status);
+    options.onDiagnostic?.({ provider, reason: botBlocked ? 'bot_blocked' : (response?.status ? `http_${response.status}` : 'provider_unavailable') });
 }
 
 const DDG_BLOCK_COOLDOWN_MS = 5 * 60 * 1000;
@@ -137,11 +140,11 @@ export function isDdgCoolingDown() { return Date.now() < ddgCooldownUntil; }
 
 export async function searchDuckDuckGoHtml(query, options = {}) {
     if (isDdgCoolingDown()) {
-        options.onDiagnostic?.({ provider: 'duckduckgo', reason: 'cooldown' });
+        options.onDiagnostic?.({ provider: 'duckduckgo', reason: 'bot_blocked' });
         return [];
     }
     const limit = options.limit || 8;
-    const timeoutMs = Math.min(Number(options.timeoutMs) || 2500, 3500);
+    const timeoutMs = Math.min(Number(options.timeoutMs) || 4000, 6000);
     const dateFilter = resolveDateFilter(options, query);
 
     const tryDdgLite = async (dfParam = dateFilter?.ddg) => {
@@ -388,9 +391,17 @@ export async function searchSearXNGRacer(query, options = {}) {
     const limit = clampInt(options.limit, 8, 1, 20);
     const dateFilter = resolveDateFilter(options, rawQ);
     const configuredUrl = String(process.env.SEARXNG_URL || process.env.SEARX_URL || '').trim().replace(/\/+$/, '');
+    // Bounded by the caller's stage budget; public instances get enough time
+    // to answer instead of being cut at 1.4s, self-hosted up to the full stage.
     const timeoutMs = configuredUrl
-        ? Math.min(options.timeoutMs || 2000, 2400)
-        : Math.min(options.timeoutMs || 1400, 1400);
+        ? Math.min(options.timeoutMs || 6000, 6000)
+        : Math.min(options.timeoutMs || 4000, 4000);
+    let formatDiagnosticSent = false;
+    const reportFormatDisabled = () => {
+        if (formatDiagnosticSent || options.signal?.aborted) return;
+        formatDiagnosticSent = true;
+        options.onDiagnostic?.({ provider: 'searxng', reason: 'format_disabled' });
+    };
     const endpoints = configuredUrl 
         ? [configuredUrl.endsWith('/search') ? configuredUrl : `${configuredUrl}/search`]
         : (Array.isArray(options.endpoints) && options.endpoints.length > 0 ? options.endpoints : VERIFIED_SEARXNG_POOL);
@@ -425,7 +436,7 @@ export async function searchSearXNGRacer(query, options = {}) {
         const runLegacy = async (ep, useDf) => {
             const res = await fetchSingleEndpoint(ep, useDf);
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = await res.json();
+            const data = await res.json().catch(() => { reportFormatDisabled(); throw new Error('format_disabled'); });
             const results = parseSearXNGResults(data, rawQ, limit);
             if (!results.length) throw new Error('No results from endpoint');
             return results;
@@ -515,6 +526,9 @@ export async function searchSearXNGRacer(query, options = {}) {
                     const isHtmlChallenge = trimmedRaw && !trimmedRaw.startsWith('{') && /<(?:html|!doctype|head|title)/i.test(trimmedRaw);
                     const isChallenge = hasCfHeader || isHtmlChallenge || rawText.includes('cf-browser-verification') || rawText.includes('challenge-running') || /cf-turnstile|challenges\.cloudflare\.com\/turnstile/i.test(rawText);
                     if (isChallenge) {
+                        // Public instances commonly serve HTML because the JSON
+                        // format is disabled in their settings (B3).
+                        reportFormatDisabled();
                         failureRecorded = true;
                         breaker.recordFailure(ep, { type: FAILURE_TYPES.HARD_FAILURE, reason: 'bot_challenge', latencyMs }, now, rng);
                         throw new Error('bot_challenge');
@@ -524,6 +538,7 @@ export async function searchSearXNGRacer(query, options = {}) {
                     try {
                         data = JSON.parse(rawText);
                     } catch (_) {
+                        reportFormatDisabled();
                         failureRecorded = true;
                         breaker.recordFailure(ep, { type: FAILURE_TYPES.SOFT_FAILURE, reason: 'invalid_json', latencyMs }, now, rng);
                         throw new Error('invalid_json');
@@ -933,7 +948,7 @@ export async function searchBingNewsRss(query, options = {}) {
     const rawQ = String(query || '').trim();
     if (!rawQ) return [];
     const limit = clampInt(options.limit, 6, 1, 15);
-    const timeoutMs = Math.min(Number(options.timeoutMs) || 2400, 3500);
+    const timeoutMs = Math.min(Number(options.timeoutMs) || 4000, 6000);
     const region = resolveRegionFromTimeZone(options.timeZone);
     try {
         const url = `https://www.bing.com/news/search?q=${encodeURIComponent(rawQ)}&format=rss&mkt=${encodeURIComponent(region.hl || 'en-US')}`;
@@ -1271,7 +1286,7 @@ export async function fetchWikipediaInfobox(title, options = {}) {
     if (!title) return null;
     try {
         const parseUrl = `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(title)}&prop=wikitext&section=0&format=json`;
-        const res = await fetchWithTimeout(parseUrl, { headers: { 'User-Agent': 'UnifyAssistant/2.0 (https://github.com/unify; contact@unify.ai)' }, signal: options.signal }, Math.min(Number(options.timeoutMs) || 5000, 5000));
+        const res = await fetchWithTimeout(parseUrl, { headers: { 'User-Agent': 'UnifyAssistant/2.0 (https://github.com/unify; contact@unify.ai)' }, signal: options.signal }, Math.min(Number(options.timeoutMs) || 6000, 6000));
         if (!res.ok) return null;
         const data = await res.json();
         const wikitext = data?.parse?.wikitext?.['*'];
@@ -1285,7 +1300,7 @@ export async function searchWikipediaApi(query, options = {}) {
     const limit = options.limit || 3;
     try {
         const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&utf8=&format=json&srlimit=${limit}`;
-        const res = await fetchWithTimeout(searchUrl, { headers: { 'User-Agent': 'UnifyAssistant/2.0 (https://github.com/unify; contact@unify.ai)' } }, 5000);
+        const res = await fetchWithTimeout(searchUrl, { headers: { 'User-Agent': 'UnifyAssistant/2.0 (https://github.com/unify; contact@unify.ai)' }, signal: options.signal }, Math.min(Number(options.timeoutMs) || 6000, 6000));
         if (!res.ok) return [];
         const data = await res.json();
         const list = data?.query?.search || [];
@@ -1295,7 +1310,7 @@ export async function searchWikipediaApi(query, options = {}) {
             let description = item.snippet ? cleanSnippetText(item.snippet) : `Wikipedia overview of ${rawTitle}`;
             
             // For top relevant Wikipedia hits, fetch and merge structured Infobox data
-            const infobox = await fetchWikipediaInfobox(rawTitle).catch(() => null);
+            const infobox = await fetchWikipediaInfobox(rawTitle, { timeoutMs: options.timeoutMs, signal: options.signal }).catch(() => null);
             if (infobox && infobox.summary) {
                 description = `${description} | Infobox: ${infobox.summary}`;
             }
@@ -1325,7 +1340,7 @@ export async function searchGdeltNews(query, options = {}) {
     const limit = options.limit || 3;
     try {
         const url = `https://api.gdeltproject.org/api/v2/doc/doc?query=${encodeURIComponent(query)}&mode=artlist&maxrecords=${limit}&format=json&timespan=14d`;
-        const res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 2500);
+        const res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' }, signal: options.signal }, Math.min(Number(options.timeoutMs) || 4000, 6000));
         if (!res.ok) return [];
         const data = await res.json();
         const articles = data?.articles || [];

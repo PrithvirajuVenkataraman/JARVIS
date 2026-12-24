@@ -18,8 +18,10 @@ function hasEnv(name) {
     return String(process.env[name] || '').trim().length > 0;
 }
 
-function isEnabled(name) {
-    return ['1', 'true', 'yes', 'on'].includes(String(process.env[name] || '').trim().toLowerCase());
+// Retrieval toggles default to enabled when unset; only an explicit
+// false/0/no/off disables them (matching api/search.js gating).
+function isRetrievalEnabled(name) {
+    return !['0', 'false', 'no', 'off'].includes(String(process.env[name] || '').trim().toLowerCase());
 }
 
 function isPublicFactSearchEnabled() {
@@ -35,7 +37,7 @@ export function buildDiagnosticsStatus() {
   const geminiConfigured = ['GEMINI_API_KEY', 'GOOGLE_API_KEY'].some(hasEnv);
   const chat = groqConfigured || geminiConfigured;
   const byok = isPersistentByokConfigured();
-  const liveSearch = isEnabled('LIVE_RETRIEVAL_ENABLED');
+  const liveSearch = isRetrievalEnabled('LIVE_RETRIEVAL_ENABLED') && isRetrievalEnabled('WEB_SEARCH_ENABLED');
   const publicFactSearchEnabled = isPublicFactSearchEnabled();
   const capability = (available, reasonCode) => ({ available, configured: available, state: available ? 'unverified' : 'disabled', reasonCode: available ? 'available' : reasonCode });
     return {
@@ -69,11 +71,11 @@ export function buildDiagnosticsStatus() {
             researchPipeline: 'evidence-driven-v2',
             answerPolicy: 'passage-supported-v3',
             maxAnswerProviderAttempts: 2,
-            emptyEvidenceModelFallback: false,
+            emptyEvidenceModelFallback: true,
             researchDeadlineMs: 45000,
             answerStatuses: ['complete', 'partial', 'unavailable', 'clarification'],
             freeSearchProvidersOnly: true,
-            liveSearchEnabled: isEnabled('LIVE_RETRIEVAL_ENABLED'),
+            liveSearchEnabled: isRetrievalEnabled('LIVE_RETRIEVAL_ENABLED') && isRetrievalEnabled('WEB_SEARCH_ENABLED'),
             publicFactSearchEnabled: isPublicFactSearchEnabled(),
             exaConfigured: hasEnv('EXA_API_KEY') || hasEnv('EXA_KEY'),
             serperConfigured: hasEnv('SERPER_API_KEY') || hasEnv('SERPER_KEY'),

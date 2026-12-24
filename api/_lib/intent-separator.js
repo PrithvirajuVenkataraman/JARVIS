@@ -1,5 +1,6 @@
 import { extractEntityTarget } from './entity-verifier.js';
 import { BM25Index } from './bm25.js';
+import { isSettledHistoricalExplainerQuery } from '../../app/frontend-routing.js';
 
 class FastLRU {
     constructor(maxSize = 1000) {
@@ -368,6 +369,18 @@ export function classifyUniversalEntityIntent(rawQuery = '', context = {}) {
         return res;
     }
 
+    if (isSettledHistoricalExplainerQuery(query)) {
+        const res = {
+            isLiveRequired: false,
+            isStableKnowledge: true,
+            entityTarget: null,
+            category: 'history',
+            reason: 'settled_historical_explainer'
+        };
+        INTENT_CACHE.set(cacheKey, res);
+        return res;
+    }
+
     const { compiledIntents, intentBm25Index } = getCompiledIntentsAndIndex();
     const qVec = textToEmbeddingVector(query, 512);
     let bestScore = -1;
@@ -531,6 +544,14 @@ export function classifyQueryIntent(rawQuery = '', context = {}) {
             type: 'explicit_search',
             category: 'web_search',
             requiresLiveGrounding: true
+        };
+    }
+
+    if (isSettledHistoricalExplainerQuery(query) && context.webMode !== 'force' && context.webMode !== 'on') {
+        return {
+            type: 'static_reasoning',
+            category: 'history',
+            requiresLiveGrounding: false
         };
     }
 
@@ -741,6 +762,17 @@ export function classifySemanticWebRoute(rawQuery = '', options = {}) {
             confidence: 1.0,
             reason: !query ? 'empty_query' : 'web_mode_off',
             intentCategory: 'static_reasoning',
+            useLiveWeb: false,
+            useParallelLlmDraft: false
+        };
+    }
+
+    if (!isWebForced && isSettledHistoricalExplainerQuery(query)) {
+        return {
+            bucket: 'NO_SEARCH',
+            confidence: 0.92,
+            reason: 'settled_historical_explainer',
+            intentCategory: 'history',
             useLiveWeb: false,
             useParallelLlmDraft: false
         };

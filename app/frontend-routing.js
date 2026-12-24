@@ -836,6 +836,22 @@ export function classifyUniversalEntityIntent(text = '', context = {}) {
         return res;
     }
 
+    // Settled historical/overview explainers are model knowledge even when a
+    // place-like token (e.g. "harbor") resembles a local-places prototype.
+    // Explicit search and forced mode were handled above; freshness cues are
+    // excluded inside the helper.
+    if (isSettledHistoricalExplainerQuery(raw)) {
+        const res = {
+            isLiveRequired: false,
+            isStableKnowledge: true,
+            entityTarget: null,
+            category: 'history',
+            reason: 'settled_historical_explainer'
+        };
+        FRONTEND_UNIVERSAL_CACHE.set(cacheKey, res);
+        return res;
+    }
+
     const qVec = textToEmbeddingVector(raw, 512);
     let bestScore = -1;
     let bestMatch = COMPILED_INTENTS[COMPILED_INTENTS.length - 1];
@@ -986,8 +1002,9 @@ export function classifyLiveVsNormal(text, context = {}) {
         };
     }
 
-    const isExplicitSearch = /\b(?:search\s+(?:the\s+)?web|look\s+up\s+online|google\s+(?:it|this|for)|search\s+online|with\s+sources|with\s+citations|live\s+information)\b/i.test(raw);
-    if (isExplicitSearch) {
+    const isExplicitSearch = /\b(?:search\s+(?:the\s+)?web|look\s+up\s+online|google\s+(?:it|this|for)|search\s+online|with\s+sources|with\s+citations|live\s+information)\b/i.test(raw)
+        || /^(?:(?:please|can you|could you|would you|hey jarvis)[,\s]+)*(?:look\s+up\s+(?!(?:at|to|from)\b)|google\s+(?!(?:is|was|means?|stands?)\b)|search\s+(?:for\s+)?(?!(?:is|was|means?)\b))\S/i.test(raw);
+    if (isExplicitSearch && !webOptOut.test(raw)) {
         return {
             route: 'live_required',
             confidence: 0.95,
@@ -996,9 +1013,22 @@ export function classifyLiveVsNormal(text, context = {}) {
         };
     }
 
+    if (isSettledHistoricalExplainerQuery(raw)) {
+        return {
+            route: 'normal_llm',
+            confidence: 0.9,
+            reason: 'settled_historical_explainer',
+            requiresSources: false,
+            modelKnowledgeCutoff: context.modelKnowledgeCutoff || getModelKnowledgeCutoff(context.activeModel || context.selectedModel || ''),
+            detectedYearMonth: null
+        };
+    }
+
     // Model knowledge cutoff check (handles ISO, written/typo months, quarters, FY, relative dates, and ignores "26/11")
     const effectiveCutoff = context.modelKnowledgeCutoff || getModelKnowledgeCutoff(context.activeModel || context.selectedModel || '');
-    const cutoffEval = evaluateKnowledgeCutoff(raw, effectiveCutoff, { now: context.now });
+    // Quoted titles ("News Today") are subjects, not freshness cues.
+    const unquotedRaw = raw.replace(/"[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|`[^`\n]+`/gu, ' ');
+    const cutoffEval = evaluateKnowledgeCutoff(unquotedRaw, effectiveCutoff, { now: context.now });
     const hasPostCutoffSignal = Boolean(cutoffEval.postCutoff);
 
     if (isCasualConversationQuery(raw) || isPersonalConversationalStatement(raw) || isStudyCommand(raw) || isJokeFastQuery(raw) || (isTransformFastQuery(raw) && !(cutoffEval.postCutoff && cutoffEval.ambiguity !== 'relative'))) {
@@ -1059,7 +1089,7 @@ export function classifyLiveVsNormal(text, context = {}) {
     const isLiveSports = /\b(?:live\s+(?:[a-z]+\s+){0,2}scores?|match\s+scores?|cricket\s+scores?|football\s+scores?|nba\s+scores?|game\s+scores?|ipl\s+scores?|current\s+scores?|who\s+won\s+yesterday|who\s+is\s+winning|match\s+status|premier\s+league\s+standings|points\s+table|who\s+won\s+(?:the\s+)?(?:latest|last|recent)\s+(?:super\s+bowl|fifa|world\s+cup|match|tournament|game))\b/i.test(raw);
 
     // Breaking News, Current Events & Recent Controversies
-    const isLiveNews = /\b(?:breaking\s+news|latest\s+news|recent\s+news|headlines?|what\s+happened\s+today|what('?s|\s+is)\s+happening\s+in|ongoing\s+events?|current\s+events?|latest\s+updates?\s+(?:on|about)|recent\s+controvers(?:y|ies)|caught\s+in\s+(?:a\s+)?controvers(?:y|ies)|recent\s+scandals?|recent\s+lawsuits?|ongoing\s+controvers(?:y|ies)|controvers(?:y|ies)\s+(?:around|involving|surrounding))\b/i.test(raw);
+    const isLiveNews = /\b(?:breaking\s+news|latest\s+news|recent\s+news|headlines?|top\s+stories|what\s+happened\s+today|what('?s|\s+is)\s+happening\s+(?:in|with|at)|ongoing\s+events?|current\s+events?|latest\s+updates?\s+(?:on|about)|recent\s+controvers(?:y|ies)|caught\s+in\s+(?:a\s+)?controvers(?:y|ies)|recent\s+scandals?|recent\s+lawsuits?|ongoing\s+controvers(?:y|ies)|controvers(?:y|ies)\s+(?:around|involving|surrounding))\b/i.test(unquotedRaw);
 
     // Tech releases & changelogs
     const isTechRelease = /\b(?:what'?s\s+new\s+in|changelog|release\s+notes|new\s+features?\s+in)\s+[a-zA-Z0-9_.-]+|\b(?:latest\s+version\s+of|latest\s+release\s+of)\b/i.test(raw);
@@ -1078,9 +1108,9 @@ export function classifyLiveVsNormal(text, context = {}) {
     const isExplicitLatest = isExplicitLatestOrFreshnessRequest(raw);
     const hasUnneutralizedFreshness = (
         isExplicitLatest
-        || (!isPhysicalCurrent && /\b(?:current|currently|presently)\b/i.test(raw))
-        || (!isCommonAncestor && /\b(?:latest|newest|recent|recently|lately|up[-\s]?to[-\s]?date)\b/i.test(raw))
-        || /\b(?:today|tonight|now|right\s+now|as\s+of\s+(?:today|now)|this\s+week|this\s+month|this\s+year)\b/i.test(raw)
+        || (!isPhysicalCurrent && /\b(?:current|currently|presently)\b/i.test(unquotedRaw))
+        || (!isCommonAncestor && /\b(?:latest|newest|recent|recently|lately|up[-\s]?to[-\s]?date)\b/i.test(unquotedRaw))
+        || /\b(?:today|tonight|now|right\s+now|as\s+of\s+(?:today|now)|this\s+week|this\s+month|this\s+year)\b/i.test(unquotedRaw)
         || (!isProgrammingNew && /\b(?:what'?s\s+new|new\s+features?)\b/i.test(raw))
     );
 
@@ -1403,13 +1433,48 @@ export function parseWebSearchDirective(text) {
     const instruction = lookupInstruction(String(text || '').trim());
     if (webOptOut.test(instruction)) return null;
     const prefix = instruction.match(webActionPrefix)?.[0]
-        || instruction.match(/^(?:\/(?:search|web|live)\b|(?:live (?:web )?|web |internet )search(?=$|[,:.?!]|\s+(?:for|about|on)\b))/iu)?.[0];
+        || instruction.match(/^(?:\/(?:search|web|live)\b|(?:live (?:web )?|web |internet )search(?=$|[,:.?!]|\s+(?:for|about|on)\b))/iu)?.[0]
+        // Plain-language search commands: "look up X", "google X",
+        // "search for X". Idioms ("look up at the sky", "google is ...")
+        // are not commands.
+        || instruction.match(/^(?:look\s+up\s+(?!(?:at|to|from)\b)|google\s+(?!(?:is|was|means?|stands?)\b)|search\s+for\s+|search\s+(?!(?:is|was|means?)\b))/iu)?.[0];
     if (prefix) {
-        const query = instruction.slice(prefix.length).replace(/^[\s,;:.!?]*(?:for\b|about\b|on\b|and\b|to\b)?[\s,;:.!?]*/iu, '').replace(/[,\s]+please[.!?]*$/iu, '').trim();
+        const query = instruction.slice(prefix.length).replace(/^[\s,;:.!?]*(?:for\b|about\b|on\b|and\b|to\b)?[\s,;:.!?]*/iu, '').replace(/[,\s]+please[.!?]*$/iu, '').replace(/\s+for\s+me[.!?]*$/iu, '').trim();
         return { query: /^(?:again|further|more|it|this|that|please)[.!?]*$/iu.test(query) ? '' : query };
     }
     const suffix = instruction.match(webActionSuffix);
     return suffix ? { query: instruction.slice(0, suffix.index).trim() } : null;
+}
+
+/**
+ * Settled historical / overview explainer questions: a past event, era or
+ * document asked about in overview form, with no freshness, actionable or
+ * explicit-search cue. These are answered from model knowledge in Auto mode
+ * (e.g. "What is the <place> incident?"); the same subject with "latest",
+ * "today", "near", "opening hours" or an explicit search command is not
+ * settled and keeps its live routing. Grammar-based only — no entity lists.
+ */
+export function isSettledHistoricalExplainerQuery(text = '') {
+    const raw = String(text || '').trim();
+    if (!raw || raw.length > 240) return false;
+    if (webOptOut.test(raw) || parseWebSearchDirective(raw)) return false;
+    if (parseCurrentOfficeholderQuery(raw)) return false;
+
+    // Freshness / actionable / verification cues always win over settled.
+    if (/\b(?:latest|current|currently|today|tonight|tomorrow|yesterday|recent|recently|lately|now|breaking|news|headlines?|top\s+stories|weather|forecast|rain|snow|temperature|prices?|scores?|standings|stock|shares?|crypto|exchange\s+rate|opening\s+hours|open\s+now|near|nearby|hotels?|restaurants?|directions|tickets?|booking|book|visit|visiting|release|version|updates?|sources?|citations?|verify|fact[- ]?check|this\s+(?:week|month|year)|next\s+(?:week|month|year)|202[5-9]|203\d)\b/iu.test(raw)) {
+        return false;
+    }
+
+    const instruction = lookupInstruction(raw);
+    const explainerForm = /^(?:what\s+(?:is|was|are|were)|what'?s|explain|describe|tell\s+me\s+about|give\s+(?:me\s+)?(?:an?\s+)?overview|overview\s+of|summar(?:ize|ise)|how\s+did|why\s+did|when\s+did|where\s+did|who\s+(?:was|were|won|founded|built|invented|discovered|wrote|signed)|what\s+happened|what\s+caused|history\s+of|causes?\s+of|significance\s+of|timeline\s+of|origins?\s+of)\b/iu.test(instruction);
+    if (!explainerForm) return false;
+
+    const pastEventSubject = /\b(?:incidents?|attacks?|battles?|wars?|revolutions?|uprisings?|rebellions?|sieges?|invasions?|bombings?|massacres?|genocide|holocaust|scandals?|crisis|crises|disasters?|depression|treat(?:y|ies)|armistice|assassinations?|landings?|expeditions?|voyages?|dynast(?:y|ies)|empires?|kingdoms?|eras?|movements?|protests?|marches|speeches|declarations?|constitutions?|amendments?|charters?|proclamations?|party|parties|tea\s+party|fall\s+of|collapse\s+of|founding\s+of|signing\s+of|aftermath\s+of|legacy\s+of|history\s+of|causes?\s+of|significance\s+of|timeline\s+of|origins?\s+of)\b/iu.test(instruction)
+        || /\bwhat\s+happened\s+(?:in|at|during|to)\b/iu.test(instruction)
+        || /\bhow\s+did\b[^?]*\b(?:start|begin|end|fall|happen|occur)\b/iu.test(instruction)
+        || /\bwhen\s+did\b[^?]*\b(?:happen|occur|start|begin|end)\b/iu.test(instruction)
+        || /\bwho\s+(?:won|founded|built|invented|discovered|wrote|signed)\b/iu.test(instruction);
+    return pastEventSubject;
 }
 
 export function isRegionalToolLookup(text) {
@@ -1649,7 +1714,7 @@ export function classifyLookupIntent(text) {
         || /^(?:who are you|are you jarvis|what(?:['’]s| is) your name|what (?:is this (?:app|website)|should i call you|can you do)|tell me about yourself)[\s?.!]*$/iu.test(instruction)) return 'assistant';
     if (/^(?:how (?:are you doing|are you\s*[?!\.]*$|have you been)|how(?:['’]s| is| was) (?:it going|your (?:day|morning|evening))|what(?:['’]s| is) up(?:\s+(?:today|jarvis))?[?!\.]*$|what (?:about you|happened(?: (?:today|there|next))?)[\s?.!]*$|(?:who|what|where) (?:am i|(?:is|are) (?:he|she|it|they|this|that))[\s?.!]*$)/iu.test(instruction)) return 'conversation';
     if (/^(?:what (?:did (?:i|we) do|did i (?:say|tell you)|was i (?:saying|talking about))|tell me about (?:my|our) (?:day|conversation))\b/iu.test(instruction)) return 'conversation';
-    const infoRequest = /^(?:(?:who|what|where|when|which|why|how)\b|tell me about\b|(?:find|show me|give me|check|identify|name|list|explain)\b)/iu.test(instruction)
+    const infoRequest = /^(?:(?:who|what|where|when|which|why|how|will|is it|are there)\b|tell me about\b|(?:find|show me|give me|check|identify|name|list|explain)\b)/iu.test(instruction)
         || /(?:^|\s)(?:யார்|எந்த|என்ன|எப்போது|எங்கே)(?=[?!.,\s]|$)/u.test(instruction)
         || /\b(?:yaar[u]?|enna|endha|entha|eppo|enga)\b/iu.test(instruction);
     if (infoRequest && /(?:^|[\s,])(?:with (?:reliable |cited )?sources|(?:include|cite|provide) (?:reliable )?sources)[\s?.!]*$/iu.test(instruction)) return 'explicit';
@@ -1660,16 +1725,29 @@ export function classifyLookupIntent(text) {
     if (parseCurrentOfficeholderQuery(topic)) return 'fresh';
     if (isOfficeholderIntentCandidate(topic) && hasHistoricalOfficeholderScope(topic)) return 'factual';
     if (isExplicitLatestOrFreshnessRequest(topic)) return 'fresh';
-    if (isRegionalToolLookup(topic) && (infoRequest || /^(?:current|latest|official|cpi|iip|gsdp|gdp|inflation|population)\b/iu.test(topic))) return 'fresh';
-    const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|news|scores?|flights?|open now|ceo|president|prime minister|chief minister|version|release|updates?|funding|funding rounds?|funds raised|valuation|investors?|ipo|controvers(?:y|ies)|scandals?|personal life|personal works)\b/iu;
-    const timeQualifier = /\b(?:now|current|currently|today(?:['’]s)?|tomorrow|latest|this (?:week|morning|evening)|live|in office)\b/iu;
+    const topicYears = [...topic.matchAll(/\b(1[89]\d{2}|20\d{2})\b/gu)].map(m => Number(m[1]));
+    const historicalYearOnly = topicYears.length > 0
+        && topicYears.every(y => y < new Date().getFullYear() - 1)
+        && !/\b(?:current|currently|latest|today|now|recent)\b/iu.test(topic);
+    if (!historicalYearOnly && isRegionalToolLookup(topic) && (infoRequest || /^(?:current|latest|official|cpi|iip|gsdp|gdp|inflation|population)\b/iu.test(topic))) return 'fresh';
+    const currentTopic = /\b(?:weather|forecast|temperature|raining|sunrise|sunset|stock prices?|share prices?|exchange rates?|headlines?|top stories|news|scores?|flights?|open now|opening hours|prices?|ceo|president|prime minister|chief minister|version|release|updates?|funding|funding rounds?|funds raised|valuation|investors?|ipo|controvers(?:y|ies)|scandals?|personal life|personal works)\b/iu;
+    const timeQualifier = /\b(?:now|current|currently|today(?:['’]s)?|tomorrow|yesterday|last night|recent|recently|latest|this (?:week|morning|evening)|live|in office)\b/iu;
     const localRequest = /^(?:(?:best|nearest)\s+)?(?:restaurants?|hotels?|museums?|places|attractions?|pharmacies|hospitals?)\b.{0,70}\b(?:near|nearby|open now)|^directions to\b/iu;
     const currentShorthand = /^(?:(?:today(?:['’]s)?|breaking|live|latest|current)\s+)?(?:weather|forecast|sunrise|sunset|news|headlines?|exchange rates?|flight status|stock prices?|share prices?|(?:prime|chief) minister)\b/iu;
     const currentRequest = currentShorthand.test(instruction) && !/\b(?:is|was|are|were|looks?|feels?|seems?)\b/iu.test(instruction);
     const marketRequest = /^(?:(?:current|latest)\s+)?(?:[\w.-]+\s+(?:stock price|share price|exchange rate)|(?:bitcoin|btc|ethereum|eth|gold|silver)\s+(?:price|rate)|price of (?:bitcoin|btc|ethereum|eth|gold|silver))(?:[\s?.!]*$|\s+(?:now|today|right now|in \w+|as of|on \d)\b)/iu;
     const conversion = /^(?:convert\s+)?\d+(?:[.,]\d+)?\s*[A-Z]{3}\s+(?:to|in|into)\s+[A-Z]{3}[\s?.!]*$/u;
     const clockRequest = /^(?:(?:what\s+(?:time\s+is\s+it|is\s+the\s+time)|(?:current\s+|local\s+)?time)(?:\s+now)?\s+(?:in|at|for)\s+\p{L})/iu;
-    if (localRequest.test(topic) || marketRequest.test(topic) || conversion.test(topic) || clockRequest.test(topic) || (infoRequest && isMeteorologicalWeatherIntent(topic))
+    // Plain-language fresh requests that carry no question word or whose
+    // time cue is implicit: today's top stories, a live score, what is
+    // happening with a subject, who won yesterday.
+    const freshShorthand = /\btop\s+stories\b/iu.test(topic)
+        || /^today(?:['’]s)?\s+(?:news|headlines?|top\s+stories)\b/iu.test(topic)
+        || /\blive\s+scores?\b/iu.test(topic)
+        || /\bwhat(?:['’]s|\s+is)\s+happening\s+(?:with|in|at)\s+\p{L}/iu.test(topic)
+        || /\bwho\s+won\b[^?]*\b(?:yesterday|last\s+night|today|recently|last\s+(?:match|game))\b/iu.test(topic)
+        || /\bwill\s+it\s+(?:rain|snow)\b/iu.test(topic);
+    if (freshShorthand || localRequest.test(topic) || marketRequest.test(topic) || conversion.test(topic) || clockRequest.test(topic) || (infoRequest && isMeteorologicalWeatherIntent(topic))
         || (currentTopic.test(topic) && timeQualifier.test(topic) && (infoRequest || currentRequest || /^(?:are there|is there|is it)\b/iu.test(topic)))
         || (currentRequest && /^(?:weather|forecast|flight status)\b/iu.test(topic))) return 'fresh';
     return infoRequest || personPhotoSubject(instruction).role ? 'factual' : 'conversation';
@@ -1677,17 +1755,35 @@ export function classifyLookupIntent(text) {
 
 // Shared by the composer and API. A freshness request must survive later
 // conversation, model-first and clarification routing for this turn.
+//
+// Uniform web-mode policy (text and Converse, client and server):
+//   * The Web Off toggle is a hard boundary: no search this turn, even if
+//     the prompt asks for one.
+//   * An explicit opt-out in the prompt ("do not search the web") always
+//     wins, including over the Force toggle.
+//   * In Auto or Force, an explicit search command or a fresh request
+//     (weather, scores, prices, yesterday's match, top stories, ...) does
+//     trigger search — including in Converse Auto.
+// Pure clock / currency-conversion lookups are served by structured tools
+// (datetime_context, currency_fx) inside the chat path, not by web search.
+export function isPureToolLookupQuery(text = '') {
+    const instruction = lookupInstruction(String(text || '').trim());
+    return /^(?:(?:what\s+(?:time\s+is\s+it|is\s+the\s+time)|(?:current\s+|local\s+)?time)(?:\s+now)?\s+(?:in|at|for)\s+\p{L})/iu.test(instruction)
+        || /^(?:convert\s+)?\d+(?:[.,]\d+)?\s*[A-Z]{3}\s+(?:to|in|into)\s+[A-Z]{3}[\s?.!]*$/u.test(instruction);
+}
+
 export function requiresTurnSearch(text, mode, lookup = classifyLookupIntent(text)) {
-    if (lookup === 'explicit') return mode !== 'off' || Boolean(parseWebSearchDirective(text));
-    if (mode === 'off' || lookup !== 'fresh') return false;
-    return isExplicitLatestOrFreshnessRequest(text);
+    if (mode === 'off') return false;
+    if (lookup === 'offline' || lookup === 'assistant') return false;
+    if (lookup === 'fresh' && isPureToolLookupQuery(text)) return false;
+    return lookup === 'explicit' || lookup === 'fresh';
 }
 
 export function resolveConverseWebMode(text, mode) {
     const lookup = classifyLookupIntent(text);
-    if (lookup === 'offline' || lookup === 'assistant') return 'off';
+    if (mode === 'off' || lookup === 'offline' || lookup === 'assistant') return 'off';
     if (requiresTurnSearch(text, mode, lookup)) return 'force';
-    if (mode !== 'off' && (parseCurrentOfficeholderQuery(text) || (isOfficeholderIntentCandidate(text) && !hasHistoricalOfficeholderScope(text)))) return mode === 'force' ? 'force' : 'auto';
+    if (parseCurrentOfficeholderQuery(text) || (isOfficeholderIntentCandidate(text) && !hasHistoricalOfficeholderScope(text))) return mode === 'force' ? 'force' : 'auto';
     return mode === 'force' ? 'force' : 'off';
 }
 
@@ -1717,12 +1813,25 @@ export function decideFrontendRoute(text, context = {}) {
 
     const threadKey = context.contextResolution?.activeThread?.entity || context.contextResolution?.activeThread?.topic || context.activeThread?.entity || context.activeThread?.topic || '';
     const isForceReasoning = context.forceReasoning === true;
-    const cacheKey = `${raw.toLowerCase()}::${context.webMode || ''}::${Boolean(context.placeGrounded)}::${Boolean(context.safetySensitive)}::${isForceReasoning}::${turnSource}::${threadKey}`;
+    const cacheKey = `${raw.toLowerCase()}::${context.webMode || ''}::${Boolean(context.explicitWeb)}::${Boolean(context.placeGrounded)}::${Boolean(context.safetySensitive)}::${isForceReasoning}::${turnSource}::${threadKey}`;
     const cached = FRONTEND_ROUTE_CACHE.get(cacheKey);
     if (cached) return cached;
 
+    // Prompt opt-out beats every toggle (see requiresTurnSearch policy).
+    if (classifyLookupIntent(raw) === 'offline') {
+        const res = {
+            ...base,
+            route: 'chat_direct',
+            reason: 'web_opt_out_direct_chat',
+            requiresSources: false,
+            sourcePolicy: 'none'
+        };
+        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
+        return res;
+    }
+
     const isWebForced = context.explicitWeb === true || context.webMode === 'force' || context.webMode === 'on';
-    if (isWebForced) {
+    if (isWebForced && !isWebOff) {
         const res = {
             ...base,
             route: 'live_required',
@@ -1778,6 +1887,50 @@ export function decideFrontendRoute(text, context = {}) {
             risk: context.risk || 'medium_risk',
             requiresSources: true,
             sourcePolicy: 'place_grounded'
+        };
+        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
+        return res;
+    }
+
+    const lookupIntent = classifyLookupIntent(raw);
+    const isConversationalStatement = lookupIntent === 'assistant'
+        || isCasualConversationQuery(raw) || isPersonalConversationalStatement(raw) || isJokeFastQuery(raw)
+        || /\b(?:what do you (?:think|feel)|how do you feel|web search is|what does search the web mean)\b/iu.test(raw)
+        || /^what (?:happened(?: (?:today|there|next))?|['’]s up)[\s?.!]*$/iu.test(raw)
+        || /^(?:the )?weather is (?:lovely|nice|great|beautiful|awful|terrible|bad|good)\b/iu.test(raw);
+    if (!isWebForced && isConversationalStatement) {
+        const isFastConversational = !isForceReasoning
+            && (isCasualConversationQuery(raw) || isJokeFastQuery(raw));
+        const res = {
+            ...base,
+            route: isFastConversational ? 'fast_simple' : 'chat_direct',
+            reason: isFastConversational ? 'casual_conversation' : 'conversational_direct_chat',
+            minimalThinking: isFastConversational,
+            requiresSources: false,
+            sourcePolicy: 'none'
+        };
+        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
+        return res;
+    }
+    if (!isWebForced && lookupIntent === 'fresh' && isPureToolLookupQuery(raw)) {
+        const res = {
+            ...base,
+            route: 'chat_direct',
+            reason: 'structured_tool_lookup',
+            requiresSources: false,
+            sourcePolicy: 'tool'
+        };
+        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
+        return res;
+    }
+    if (!isWebOff && (lookupIntent === 'explicit' || lookupIntent === 'fresh')) {
+        const res = {
+            ...base,
+            route: 'live_required',
+            reason: lookupIntent === 'explicit' ? 'explicit_web_requested' : 'fresh_lookup_required',
+            risk: 'medium_risk',
+            requiresSources: true,
+            sourcePolicy: 'required'
         };
         FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;

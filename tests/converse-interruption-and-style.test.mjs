@@ -325,7 +325,9 @@ test('Converse skips external retrieval for bare names, profiles and current que
         ['I met Jordan Mercer today.', 'auto'],
         ['Who is the author Jane Austen?', 'off'],
         ['Compare AWS and Azure API documentation', 'auto'],
-        ['What is the weather in Tokyo today?', 'auto'],
+        // Fresh requests trigger search in Converse Auto (2026-12-24 policy);
+        // the same prompt with Web Off must stay model-only.
+        ['What is the weather in Tokyo today?', 'off'],
         ['Search the web for eclipse dates', 'off'],
         ['Do not search the web. Tell me about Jane Austen.', 'force']
     ];

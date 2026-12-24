@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { lookup as dnsLookup } from 'node:dns';
-import { Agent } from 'undici';
+import undici, { Agent } from 'undici';
 
 const ipv6Global = new net.BlockList();
 ipv6Global.addSubnet('2000::', 3, 'ipv6');
@@ -47,6 +47,30 @@ export function createPublicLookup(lookup = dnsLookup) {
     };
 }
 
+/**
+ * Pair a DNS-pinning undici Agent with a fetch implementation that can
+ * actually dispatch through it. The undici package Agent is not guaranteed
+ * dispatch-compatible with Node's built-in fetch (different undici majors),
+ * and passing an incompatible dispatcher makes every request fail with
+ * "agent.dispatch is not a function". Prefer undici's own fetch; if that is
+ * unavailable, fall back to plain global fetch without a dispatcher rather
+ * than failing the request outright.
+ */
+const nativeFetch = globalThis.fetch;
+
+export function resolvePublicFetch(fetchFn, timeoutMs) {
+    // A caller-supplied fetch (including a test double installed as
+    // globalThis.fetch after this module loaded) must be used as-is: swapping
+    // in undici.fetch would silently bypass it.
+    const dispatcher = new Agent({ connect: { lookup: createPublicLookup() }, headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
+    if (fetchFn && fetchFn !== nativeFetch) return { fetchFn, dispatcher };
+    if (typeof undici?.fetch === 'function' && typeof dispatcher.dispatch === 'function') {
+        return { fetchFn: undici.fetch, dispatcher };
+    }
+    try { dispatcher.destroy()?.catch?.(() => {}); } catch { /* ignored */ }
+    return { fetchFn: globalThis.fetch, dispatcher: null };
+}
+
 // Fixed-endpoint APIs and MCP share the same DNS policy as page retrieval.
 // Buffer inside the deadline so a slow body cannot outlive the caller's budget.
 export async function fetchPublicResource(url, init = {}, options = {}) {
@@ -55,9 +79,7 @@ export async function fetchPublicResource(url, init = {}, options = {}) {
     const maxBytes = Math.max(1, Math.min(2_000_000, options.maxBytes || 256000));
     const controller = new AbortController();
     const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
-    const fetchFn = options.fetchFn || globalThis.fetch;
-    const dispatcher = fetchFn === globalThis.fetch
-        ? new Agent({ connect: { lookup: createPublicLookup() }, headersTimeout: timeoutMs, bodyTimeout: timeoutMs }) : null;
+    const { fetchFn, dispatcher } = resolvePublicFetch(options.fetchFn || globalThis.fetch, timeoutMs);
     let abortListener;
     const aborted = new Promise((_, reject) => {
         abortListener = () => reject(signal.reason || new DOMException('Request aborted.', 'AbortError'));
@@ -103,7 +125,7 @@ export async function fetchPublicPage(url, init = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new DOMException('Page deadline exceeded.', 'TimeoutError')), Math.min(10000, init.timeoutMs || 10000));
     const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
-    const dispatcher = new Agent({ connect: { lookup: createPublicLookup() }, headersTimeout: 10000, bodyTimeout: 10000 });
+    const { fetchFn: pageFetch, dispatcher } = resolvePublicFetch(globalThis.fetch, 10000);
     let target = url;
     try {
         const headers = new Headers(init.headers);
@@ -111,7 +133,7 @@ export async function fetchPublicPage(url, init = {}) {
         for (let hop = 0; hop < 5; hop++) {
             if (!isPublicWebUrl(target)) return null;
             signal.throwIfAborted();
-            const response = await fetch(target, { method: 'GET', headers, signal, dispatcher, redirect: 'manual' });
+            const response = await pageFetch(target, { method: 'GET', headers, signal, ...(dispatcher ? { dispatcher } : {}), redirect: 'manual' });
             if (response.status >= 300 && response.status < 400) {
                 const location = response.headers.get('location');
                 await response.body?.cancel();
@@ -144,6 +166,6 @@ export async function fetchPublicPage(url, init = {}) {
         return null;
     } finally {
         clearTimeout(timer);
-        await dispatcher.destroy();
+        if (dispatcher) await dispatcher.destroy();
     }
 }

@@ -1230,7 +1230,13 @@ async function handler(req, res) {
             const profileReply = skipExternalEnrichment || skipStaticProfileForLiveLlm ? null
                 : await personProfileReply(sanitizedMessage, { intent, grounding, images, webMode: preferences.webMode, isWebForced: preferences.isWebForced });
             if (profileReply) {
-                if (req.aborted || req.signal?.aborted || res.destroyed || res.writableEnded) return;
+                if (res.destroyed || res.writableEnded) return;
+                if (req.aborted || req.signal?.aborted) {
+                    // Client is gone; still end the response so the socket
+                    // is released instead of hanging until a proxy timeout.
+                    try { res.end(); } catch (_) {}
+                    return;
+                }
                 const payload = { ...profileReply, requestId };
                 if (req.body?.stream === true) {
                     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1388,7 +1394,19 @@ async function handler(req, res) {
                 } finally {
                     if (keepaliveTimer) clearInterval(keepaliveTimer);
                 }
-                if (req.aborted || req.signal?.aborted || currentRequestSignal()?.aborted || res.destroyed || res.writableEnded) return;
+                if (res.destroyed || res.writableEnded) return;
+                if (req.aborted || req.signal?.aborted || currentRequestSignal()?.aborted) {
+                    // Deadline/client abort after SSE headers (meta/ping) were
+                    // already sent: without a terminal event the client waits
+                    // for its 50s idle timeout with Stop stuck on screen.
+                    try {
+                        if (streaming) {
+                            writeSse(res, 'error', { code: 'timeout', message: 'The live search timed out before an answer was ready. Please try again.', requestId });
+                            return res.end();
+                        }
+                        return res.status(503).json({ success: false, requestId, error: { code: 'timeout', message: 'The live search timed out before an answer was ready. Please try again.' } });
+                    } catch (_) { return; }
+                }
                 if (fallbackWorkResult && (!result?.facts?.length || result.answerStatus === 'unavailable')) {
                     if (streaming) {
                         writeSse(res, 'delta', { text: fallbackWorkResult.response });
@@ -2125,7 +2143,25 @@ async function handler(req, res) {
             userMessage: work.question, effectiveMessage: work.question,
             response_format: true, workAttributionFormat: true, customGroqKey, customGeminiKey
         });
-        if (res.writableEnded || currentRequestSignal()?.aborted) return true;
+        if (res.writableEnded || res.destroyed) return true;
+        if (currentRequestSignal()?.aborted) {
+            // Callers treat `true` as "already responded"; an abort here
+            // must still send a terminal event/response and end, or the
+            // client hangs with no done/error.
+            try {
+                if (stream) {
+                    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                    res.setHeader('Cache-Control', 'no-cache, no-transform');
+                    res.setHeader('Connection', 'keep-alive');
+                    writeSse(res, 'meta', { requestId });
+                    writeSse(res, 'error', { code: 'timeout', message: 'The request timed out before an answer was ready. Please try again.', requestId });
+                    res.end();
+                } else {
+                    res.status(503).json({ success: false, requestId, error: { code: 'timeout', message: 'The request timed out before an answer was ready. Please try again.' } });
+                }
+            } catch (_) {}
+            return true;
+        }
         const rendered = pass.ok
             ? (pass.completionStatus === 'safety'
                 ? { response: pass.parsedResponse.response, attributionStatus: 'unresolved' }
@@ -2349,6 +2385,25 @@ async function handler(req, res) {
             }
         } catch (_) {}
         writeSse(res, 'meta', { requestId });
+
+        // Heartbeat during silent phases (live retrieval, provider TTFT,
+        // quality review, escalation): same ping format deliverFactualResponse
+        // uses and the client already handles by resetting its idle timer
+        // and touching the interaction-state watchdog. Without it, a silent
+        // phase longer than the client idle/watchdog windows aborted
+        // healthy answers. Cleared in the finally below, on response close,
+        // and self-clears if the response ends during the pre-try retrieval
+        // phase (whose errors propagate to the handler catch that ends res).
+        const heartbeatTimer = setInterval(() => {
+            if (res.destroyed || res.writableEnded) {
+                clearInterval(heartbeatTimer);
+                return;
+            }
+            writeSse(res, 'ping', { ts: Date.now() });
+        }, 10_000);
+        heartbeatTimer.unref?.();
+        const stopHeartbeat = () => clearInterval(heartbeatTimer);
+        res.once?.('close', stopHeartbeat);
 
         const enrichment = new AbortController();
         let resolvedVisualData = null;
@@ -2674,7 +2729,14 @@ async function handler(req, res) {
                             if (event === 'entity') writeSse(res, 'entity', data);
                         }
                     }).catch(() => null);
-                    if (currentRequestSignal()?.aborted || res.destroyed || res.writableEnded) return;
+                    if (res.destroyed || res.writableEnded) return;
+                    if (currentRequestSignal()?.aborted) {
+                        // Deltas already streamed; ending without done/error
+                        // left the client waiting on its idle timeout. The
+                        // error terminal lets it preserve the partial answer.
+                        writeSse(res, 'error', { code: 'timeout', message: 'Verification timed out before the answer finished. Please try again.', requestId });
+                        return res.end();
+                    }
                     const usableFactual = Boolean(
                         factualResult &&
                         factualResult.response &&
@@ -2789,6 +2851,8 @@ async function handler(req, res) {
                 message: error?.message || 'The streaming response failed. Please try again.'
             });
             return res.end();
+        } finally {
+            stopHeartbeat();
         }
     }
 
@@ -5042,7 +5106,14 @@ async function handler(req, res) {
 
         const { runVerifiedWebSearch } = await getSearchHelpers();
         const searchPromises = queries.slice(0, 3).map(candidateQuery =>
-            runVerifiedWebSearch(candidateQuery, { limit: 6, retrievalOnly: true, skipAutoDeepCrawl: true }).catch(() => null)
+            runVerifiedWebSearch(candidateQuery, {
+                limit: 6, retrievalOnly: true, skipAutoDeepCrawl: true,
+                // Retry/regenerate must not be served the cached hybrid
+                // evidence the user just rejected.
+                skipCache: req?.body?.skipCache === true || req?.body?.forceLive === true,
+                forceLive: req?.body?.forceLive === true,
+                signal: currentRequestSignal()
+            }).catch(() => null)
         );
         const searchSettled = await Promise.allSettled(searchPromises);
         for (let i = 0; i < searchSettled.length; i++) {

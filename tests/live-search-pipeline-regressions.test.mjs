@@ -1,0 +1,416 @@
+// Regressions for the live-search pipeline audit fixes (A2-A7, A9, B1, B3).
+// All providers are mocked through globalThis.fetch; no network, no entity
+// answer fixtures.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { EventEmitter } from 'node:events';
+import handler, {
+    LIVE_SEARCH_BUDGET,
+    generalStageBudgetMs,
+    isLiveSearchEnabled,
+    searchResearchSources,
+    searchPublicSources,
+    crawlArticleBody
+} from '../api/search.js';
+import {
+    RESEARCH_PROVIDER_MS,
+    researchDepthLimits,
+    cachedResearchSearch,
+    runResearch
+} from '../api/_lib/research-engine.js';
+import {
+    buildSearchCacheKey,
+    getSearchResponseCache,
+    setSearchResponseCache,
+    clearSearchResponseCache
+} from '../api/_lib/search-response-cache.js';
+import { clearDdgCooldown } from '../api/_lib/free-live/providers.js';
+import { clearExtractorCaches } from '../api/_lib/article-extractor.js';
+
+const ENV_KEYS = [
+    'SEARXNG_URL', 'SEARX_URL', 'SEARCH_CIRCUIT_BREAKER', 'SERPER_API_KEY', 'EXA_API_KEY',
+    'JINA_API_KEY', 'JINA_READER_DISABLED', 'TINYFISH_API_KEY', 'TINYFISH_DISABLED',
+    'CRAWL4AI_URL', 'CRAWL4AI_PUBLIC_EGRESS_VERIFIED', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+    'SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE', 'WEB_SEARCH_ENABLED', 'LIVE_RETRIEVAL_ENABLED'
+];
+
+async function withMockedProviders(fetcher, env, run) {
+    const originalFetch = globalThis.fetch;
+    const previous = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
+    for (const key of ENV_KEYS) delete process.env[key];
+    Object.assign(process.env, env || {});
+    globalThis.fetch = fetcher;
+    clearDdgCooldown();
+    clearExtractorCaches();
+    try {
+        return await run();
+    } finally {
+        globalThis.fetch = originalFetch;
+        clearDdgCooldown();
+        clearExtractorCaches();
+        for (const [key, value] of Object.entries(previous)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+        }
+    }
+}
+
+const emptyJson = () => Response.json({});
+const emptyRss = () => new Response('<rss><channel></channel></rss>', { status: 200 });
+
+function ddgLiteHtml(items) {
+    return items.map(item =>
+        `<a class="result-link" href="${item.url}">${item.title}</a>` +
+        `<td class="result-snippet">${item.snippet || item.title}</td>`).join('\n');
+}
+
+test('A5 budget constants: provider budget and general-stage share fit the deadlines', () => {
+    assert.equal(RESEARCH_PROVIDER_MS, 6000);
+    assert.equal(LIVE_SEARCH_BUDGET.providerMs, 6000);
+    assert.equal(LIVE_SEARCH_BUDGET.generalStageShare, 0.8);
+    // The measured production latencies that the old 2275ms stage killed.
+    assert.ok(generalStageBudgetMs(6000) >= 3606, 'general stage must outlive a 3.6s Wikipedia response');
+    assert.ok(generalStageBudgetMs(6000) >= 2551, 'general stage must outlive a 2.55s Bing News response');
+    assert.equal(generalStageBudgetMs(6000), 4800);
+    assert.equal(generalStageBudgetMs(6000, true), 5280);
+    // Supplementary stages keep the remainder of the per-query budget.
+    assert.ok(generalStageBudgetMs(6000) < 6000);
+    // Deadline nesting: research total < lifecycle < platform ceiling.
+    assert.ok(LIVE_SEARCH_BUDGET.researchTotalMs < LIVE_SEARCH_BUDGET.lifecycleMs);
+    assert.ok(LIVE_SEARCH_BUDGET.lifecycleMs < LIVE_SEARCH_BUDGET.platformMs);
+    // Even several sequential provider budgets fit inside the research total.
+    assert.ok(RESEARCH_PROVIDER_MS * 3 < LIVE_SEARCH_BUDGET.researchTotalMs);
+});
+
+test('A2/A6/B3 refined official-docs query re-runs providers; Bing/SearXNG run in general stage', async () => {
+    const ddgQueries = [];
+    const seen = [];
+    const diagnostics = [];
+    const item = {
+        title: 'Frobnicate widget documentation',
+        url: 'https://docs.example.test/frobnicate-widget',
+        snippet: 'Frobnicate widget documentation explains configuration and usage.'
+    };
+    await withMockedProviders(async (url, init) => {
+        const href = String(url);
+        seen.push(href);
+        if (href.includes('lite.duckduckgo.com')) {
+            ddgQueries.push(new URLSearchParams(String(init?.body || '')).get('q'));
+            return new Response(ddgLiteHtml([item]), { status: 200 });
+        }
+        if (href.includes('duckduckgo.com')) return new Response('', { status: 404 });
+        if (href.includes('bing.com/news/search')) return emptyRss();
+        if (href.includes('format=json')) {
+            // Public SearXNG serving HTML because JSON is disabled.
+            return new Response('<html><head><title>Search</title></head><body>results</body></html>', { status: 200 });
+        }
+        return emptyJson();
+    }, {}, async () => {
+        const results = await searchResearchSources('frobnicate widget documentation', {
+            timeoutMs: 3000,
+            onDiagnostic: entry => diagnostics.push(entry)
+        });
+        assert.ok(results.some(result => result.url === item.url));
+        // Same provider, different (refined) query: both executions happen.
+        assert.ok(ddgQueries.includes('frobnicate widget documentation'), `general DDG query missing: ${ddgQueries}`);
+        assert.ok(ddgQueries.some(q => q && q.includes('official documentation')), `refined DDG query missing: ${ddgQueries}`);
+        // Bing News RSS and public SearXNG are general-stage providers now.
+        assert.ok(seen.some(href => href.includes('bing.com/news/search')), 'Bing News must run in the general stage');
+        assert.ok(seen.some(href => href.includes('format=json')), 'public SearXNG must run in the general stage');
+        // Non-JSON SearXNG is reported distinctly, not as no_results.
+        assert.ok(diagnostics.some(entry => entry.provider === 'searxng' && entry.reason === 'format_disabled'),
+            `expected format_disabled diagnostic, got ${JSON.stringify(diagnostics)}`);
+    });
+});
+
+test('A2/B3 identical provider+query runs once; DDG 202 reports bot_blocked', async () => {
+    let googleNewsCalls = 0;
+    const diagnostics = [];
+    await withMockedProviders(async url => {
+        const href = String(url);
+        if (href.includes('news.google.com/rss/search')) { googleNewsCalls++; return emptyRss(); }
+        if (href.includes('duckduckgo.com')) return new Response('', { status: 202 });
+        if (href.includes('bing.com/news/search')) return emptyRss();
+        if (href.includes('format=json')) return Response.json({ results: [] });
+        return emptyJson();
+    }, {}, async () => {
+        await searchResearchSources('latest frobnicate widget release', {
+            timeoutMs: 3000,
+            onDiagnostic: entry => diagnostics.push(entry)
+        });
+        assert.equal(googleNewsCalls, 1, 'supplementary stage must not repeat an identical provider+query');
+        assert.ok(diagnostics.some(entry => entry.provider === 'duckduckgo' && entry.reason === 'bot_blocked'),
+            `expected bot_blocked diagnostic, got ${JSON.stringify(diagnostics)}`);
+    });
+});
+
+test('A3 response cache: skipCache/forceLive bypass reads; location separates keys', () => {
+    clearSearchResponseCache();
+    const options = { responseCache: true };
+    const key = buildSearchCacheKey('frobnicate widget', options);
+    setSearchResponseCache(key, { results: [1] }, options, 'frobnicate widget');
+    assert.ok(getSearchResponseCache(key, 'frobnicate widget', options), 'normal read hits');
+    assert.equal(getSearchResponseCache(key, 'frobnicate widget', { ...options, skipCache: true }), null);
+    assert.equal(getSearchResponseCache(key, 'frobnicate widget', { ...options, forceLive: true }), null);
+    const located = buildSearchCacheKey('frobnicate widget', { ...options, userLocation: { city: 'Exampletown', country: 'Exampleland' } });
+    assert.notEqual(located, key, 'location must be part of the cache key');
+    clearSearchResponseCache();
+});
+
+test('A3 cachedResearchSearch: forceLive and location changes re-run retrieval', async () => {
+    let calls = 0;
+    const search = async () => { calls++; return [{ title: 'Frobnicate widget', url: 'https://example.test/widget', snippet: 'Frobnicate widget reference.' }]; };
+    const query = `frobnicate widget cache probe ${Date.now()}`;
+    await cachedResearchSearch(query, { timeoutMs: 1000 }, search);
+    await cachedResearchSearch(query, { timeoutMs: 1000 }, search);
+    assert.equal(calls, 1, 'second identical call is cached');
+    await cachedResearchSearch(query, { timeoutMs: 1000, forceLive: true }, search);
+    assert.equal(calls, 2, 'forceLive bypasses the cache');
+    await cachedResearchSearch(query, { timeoutMs: 1000, skipCache: true }, search);
+    assert.equal(calls, 3, 'skipCache bypasses the cache');
+    await cachedResearchSearch(query, { timeoutMs: 1000, userLocation: { city: 'Exampletown', country: 'Exampleland' } }, search);
+    assert.equal(calls, 4, 'a different location is a different cache entry');
+});
+
+test('A4 deep research limits are real and bounded; streaming forwards the flags', async () => {
+    const normal = researchDepthLimits({});
+    const deep = researchDepthLimits({ deepResearch: true });
+    const forced = researchDepthLimits({ forceReasoning: true });
+    assert.equal(normal.deep, false);
+    assert.equal(deep.deep, true);
+    assert.equal(forced.deep, true, 'forceReasoning counts as deep for retrieval');
+    assert.ok(deep.maxQueries > normal.maxQueries);
+    assert.ok(deep.pagesPerRead > normal.pagesPerRead);
+    assert.ok(deep.maxQueries <= normal.maxQueries + 2, 'deep query growth stays bounded');
+
+    // Behavioural effect: with answer=false, normal mode skips page reads
+    // once it has sources; deep mode still reads pages.
+    const paragraph = 'The frobnicate widget calibration uses a reference gauge to measure response. '
+        + 'Researchers repeat the widget calibration before each observation to reduce uncertainty.';
+    const sources = [1, 2, 3].map(i => ({
+        title: `Frobnicate widget calibration reference ${i}`,
+        url: `https://science${i}.example.test/calibration`,
+        snippet: 'Frobnicate widget calibration measures reference gauges and instrument response.',
+        sourceType: 'live_web'
+    }));
+    const run = async options => {
+        let extracts = 0;
+        await runResearch('frobnicate widget calibration', { answer: false, timeoutMs: 20000, ...options }, {
+            plan: async () => ({ query: 'frobnicate widget calibration', queries: ['frobnicate widget calibration'], facets: [], ambiguous: false }),
+            search: async () => sources,
+            extract: async url => { extracts++; return { bodyText: paragraph, url }; }
+        });
+        return extracts;
+    };
+    assert.equal(await run({}), 0, 'normal retrieval-only run does not read pages');
+    assert.ok(await run({ deepResearch: true }) > 0, 'deep run reads source pages');
+
+    // The streaming handler forwards both flags to runWebResearch.
+    const source = fs.readFileSync(new URL('../api/search.js', import.meta.url), 'utf8');
+    const streaming = source.slice(source.indexOf('export async function handleStreamingWebRag'));
+    const call = streaming.slice(streaming.indexOf('await runWebResearch'), streaming.indexOf('await runWebResearch') + 1200);
+    assert.match(call, /deepResearch: req\.body\?\.deepResearch === true/);
+    assert.match(call, /forceReasoning: req\.body\?\.forceReasoning === true/);
+});
+
+test('A6 keyed providers join searchPublicSources when configured', async () => {
+    let serperCalls = 0;
+    await withMockedProviders(async url => {
+        const href = String(url);
+        if (href.includes('google.serper.dev')) {
+            serperCalls++;
+            return Response.json({ organic: [{ title: 'Frobnicate widget reference', link: 'https://reference.example.test/widget', snippet: 'Frobnicate widget reference and calibration notes.' }] });
+        }
+        if (href.includes('duckduckgo.com')) return new Response('', { status: 202 });
+        if (href.includes('format=json')) return new Response('<html>no json</html>', { status: 200 });
+        if (href.includes('rss') || href.includes('bing.com/news')) return emptyRss();
+        return emptyJson();
+    }, { SERPER_API_KEY: 'test-key' }, async () => {
+        const results = await searchPublicSources('frobnicate widget calibration', {
+            limit: 8, timeoutMs: 3000, skipAutoDeepCrawl: true, allowDeepCrawl: false
+        });
+        assert.equal(serperCalls, 1);
+        assert.ok(results.some(result => result.url === 'https://reference.example.test/widget'),
+            `keyed result missing from public sources: ${JSON.stringify(results.map(r => r.url))}`);
+    });
+});
+
+test('B1 Gemini grounding runs in research retrieval when the flag is enabled, bounded', async () => {
+    let groundingCalls = 0;
+    const budget = { remaining: 1 };
+    await withMockedProviders(async url => {
+        const href = String(url);
+        if (href.includes('generativelanguage.googleapis.com')) {
+            groundingCalls++;
+            return Response.json({
+                candidates: [{
+                    content: { parts: [{ text: 'Frobnicate widget calibration reference summary.' }] },
+                    groundingMetadata: {
+                        webSearchQueries: ['frobnicate widget calibration'],
+                        groundingChunks: [{ web: { uri: 'https://grounded.example.test/widget', title: 'Frobnicate widget calibration' } }]
+                    }
+                }]
+            });
+        }
+        if (href.includes('duckduckgo.com')) return new Response('', { status: 202 });
+        if (href.includes('bing.com/news/search')) return emptyRss();
+        if (href.includes('format=json')) return Response.json({ results: [] });
+        return emptyJson();
+    }, { SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE: 'true', GEMINI_API_KEY: 'test-key' }, async () => {
+        const results = await searchResearchSources('frobnicate widget calibration', {
+            timeoutMs: 3000, retrievalOnly: true, groundingBudget: budget
+        });
+        assert.equal(groundingCalls, 1, 'grounding must run even for retrievalOnly research');
+        assert.ok(results.some(result => result.url === 'https://grounded.example.test/widget'));
+        assert.equal(budget.remaining, 0);
+        await searchResearchSources('frobnicate widget calibration', {
+            timeoutMs: 3000, retrievalOnly: true, groundingBudget: budget
+        });
+        assert.equal(groundingCalls, 1, 'exhausted grounding budget blocks further attempts');
+    });
+});
+
+test('A7 Crawl4AI failure falls through to TinyFish extraction', async () => {
+    const target = 'https://spa.example.test/widget-calibration';
+    const seen = [];
+    await withMockedProviders(async url => {
+        const href = String(url);
+        seen.push(href);
+        if (href === target) {
+            return new Response('<html><body><div id="root"></div></body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+        }
+        if (href.includes('crawler.example.test')) {
+            return Response.json({ results: [{ markdown: '', text: '' }] });
+        }
+        if (href === 'https://api.fetch.tinyfish.ai') {
+            return Response.json({
+                results: [{
+                    url: target,
+                    title: 'Frobnicate widget calibration',
+                    text: 'Frobnicate widget calibration aligns the reference gauge against known standards to remove drift and preserve measurement accuracy during repeated laboratory observations.'
+                }]
+            });
+        }
+        return new Response('', { status: 404 });
+    }, {
+        CRAWL4AI_URL: 'https://crawler.example.test',
+        CRAWL4AI_PUBLIC_EGRESS_VERIFIED: 'true',
+        TINYFISH_API_KEY: 'test-key',
+        JINA_READER_DISABLED: 'true'
+    }, async () => {
+        const article = await crawlArticleBody(target, {
+            query: 'frobnicate widget calibration', timeoutMs: 8000, skipCache: true
+        });
+        assert.ok(seen.some(href => href.includes('crawler.example.test')), 'Crawl4AI is attempted first');
+        assert.ok(article, 'fallback extraction must produce an article');
+        assert.equal(article.extractor, 'tinyfish_fetch');
+        assert.match(article.bodyText, /reference gauge/);
+    });
+});
+
+function mockExchange(body) {
+    const req = Object.assign(new EventEmitter(), {
+        method: 'POST',
+        url: '/api/search',
+        headers: { host: 'localhost', 'content-type': 'application/json' },
+        socket: { remoteAddress: '127.0.0.1' },
+        body
+    });
+    const res = {
+        statusCode: 200, body: null, headers: {}, chunks: [], writableEnded: false,
+        setHeader(name, value) { this.headers[name] = value; return this; },
+        writeHead(code, headers) { this.statusCode = code; Object.assign(this.headers, headers || {}); return this; },
+        flushHeaders() { return this; },
+        write(chunk) { this.chunks.push(String(chunk)); return true; },
+        status(code) { this.statusCode = code; return this; },
+        json(payload) { this.body = payload; this.writableEnded = true; return this; },
+        end() { this.writableEnded = true; return this; }
+    };
+    return { req, res };
+}
+
+test('A9 env gating: unset enables, explicit false/0/off disables JSON and SSE cleanly', async () => {
+    assert.equal(isLiveSearchEnabled({}), true);
+    assert.equal(isLiveSearchEnabled({ WEB_SEARCH_ENABLED: 'true', LIVE_RETRIEVAL_ENABLED: 'true' }), true);
+    for (const value of ['false', '0', 'off', 'no', ' FALSE ']) {
+        assert.equal(isLiveSearchEnabled({ WEB_SEARCH_ENABLED: value }), false, value);
+        assert.equal(isLiveSearchEnabled({ LIVE_RETRIEVAL_ENABLED: value }), false, value);
+    }
+
+    let fetchCalls = 0;
+    await withMockedProviders(async () => { fetchCalls++; return emptyJson(); },
+        { WEB_SEARCH_ENABLED: 'false' }, async () => {
+            const { req, res } = mockExchange({ query: 'frobnicate widget calibration', mode: 'rag' });
+            await handler(req, res);
+            assert.equal(res.body?.success, false);
+            assert.equal(res.body?.disabled, true);
+            assert.equal(res.body?.error?.code, 'feature_disabled');
+            assert.deepEqual(res.body?.results, []);
+
+            const stream = mockExchange({ query: 'frobnicate widget calibration', stream: true });
+            await handler(stream.req, stream.res);
+            const sse = stream.res.chunks.join('');
+            assert.match(sse, /event: done/);
+            assert.match(sse, /feature_disabled/);
+            assert.equal(fetchCalls, 0, 'disabled search must not contact providers');
+        });
+});
+
+import {
+    MODEL_KNOWLEDGE_FALLBACK_LABEL,
+    isStrictSourceOnlyRequest
+} from '../api/_lib/research-engine.js';
+
+test('A8 zero qualifying facts degrade to a labelled model-knowledge answer', async () => {
+    let synthesizeCalls = 0;
+    const result = await runResearch('frobnicate widget calibration', {
+        timeoutMs: 20000,
+        allowModelKnowledgeFallback: true, // production mode enables this implicitly
+        forceLive: true // forces the live attempt; does not forbid labelled fallback
+    }, {
+        plan: async () => ({ query: 'frobnicate widget calibration', queries: ['frobnicate widget calibration'], facets: [], ambiguous: false }),
+        search: async () => [],
+        extract: async () => null,
+        synthesizeText: async ({ system }) => {
+            synthesizeCalls++;
+            assert.match(system, /Live web verification/);
+            return 'Frobnicate widget calibration generally means aligning the widget against a known reference gauge, recording the offset, and repeating the check until readings stay within tolerance. Exact procedures vary by model. [1]';
+        }
+    });
+    assert.equal(synthesizeCalls, 1);
+    assert.ok(result.content.startsWith(MODEL_KNOWLEDGE_FALLBACK_LABEL), result.content);
+    assert.match(result.content, /reference gauge/);
+    assert.doesNotMatch(result.content, /\[1\]/, 'fabricated citation markers are stripped');
+    assert.equal(result.answerStatus, 'partial');
+    assert.equal(result.verified, false);
+    assert.equal(result.provenance, 'model_knowledge_fallback');
+    assert.equal(result.research.modelKnowledgeFallback, true);
+    assert.ok(result.research.warnings.includes('model_knowledge_fallback'));
+});
+
+test('A8 source-only / strict requests stay fail-closed with no model fallback', async () => {
+    assert.equal(isStrictSourceOnlyRequest('answer with verified sources only'), true);
+    assert.equal(isStrictSourceOnlyRequest('do not answer without sources'), true);
+    assert.equal(isStrictSourceOnlyRequest('frobnicate widget calibration', { strictNoFallback: true }), true);
+    assert.equal(isStrictSourceOnlyRequest('frobnicate widget calibration', { forceLive: true }), false);
+
+    for (const [query, options] of [
+        ['frobnicate widget calibration, verified sources only', {}],
+        ['frobnicate widget calibration', { strictNoFallback: true }]
+    ]) {
+        let synthesizeCalls = 0;
+        const result = await runResearch(query, { timeoutMs: 20000, allowModelKnowledgeFallback: true, ...options }, {
+            plan: async () => ({ query, queries: [query], facets: [], ambiguous: false }),
+            search: async () => [],
+            extract: async () => null,
+            synthesizeText: async () => { synthesizeCalls++; return 'This must never be used as a fallback answer for a strict request.'; }
+        });
+        assert.equal(synthesizeCalls, 0, `strict request must not call the fallback model: ${query}`);
+        assert.equal(result.answerStatus, 'unavailable');
+        assert.equal(result.verified, false);
+        assert.equal(result.provenance, 'no_sources');
+        assert.ok(!result.content.startsWith(MODEL_KNOWLEDGE_FALLBACK_LABEL));
+        assert.equal(result.research.modelKnowledgeFallback, false);
+    }
+});

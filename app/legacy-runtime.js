@@ -3440,6 +3440,66 @@ function isGenericNonEntity(text) {
 }
 
 
+// Composer progress tracking + bounded fallback requests.
+//
+// The interaction-state watchdog (35s in GENERATING, longer in SEARCHING)
+// only knows about state transitions. Long answers therefore used to be
+// aborted mid-stream because stream deltas/pings never touched it, and the
+// watchdog resetting state alone left activeRequestController / processing
+// depth behind, so toggleSendButton kept showing Stop forever.
+//
+// Design: every progress signal (stream events via resetIdleTimer, bounded
+// research callbacks, beginAssistantProcessing, state transitions) calls
+// noteComposerProgress(), which touches the watchdog while processing and
+// stamps lastProgressAt. Silent fallback fetches are bounded by
+// createBoundedFallbackSignal() and stamp a grace window longer than their
+// own timeout, so the stale-composer recovery (see
+// scheduleComposerStaleRecoveryCheck) never kills a legitimate silent
+// fallback, yet a passive state with a leaked controller/depth and >5s of
+// no progress is force-reset to idle. We deliberately do not transition to
+// THINKING during fallbacks: that would resurrect a busy state after the
+// watchdog already recovered (and fight converse SPEAKING/LISTENING), while
+// the grace window plus the combined abort signal (Stop cancels the
+// fallback through the active request signal) covers the same ground.
+function noteComposerProgress(graceMs = 0) {
+    const now = Date.now();
+    const progress = globalThis.__jarvisComposerProgress
+        || (globalThis.__jarvisComposerProgress = { lastProgressAt: 0, graceUntil: 0 });
+    progress.lastProgressAt = now;
+    if (graceMs > 0) progress.graceUntil = Math.max(progress.graceUntil, now + graceMs);
+    // touch() no-ops in passive states in interaction-state.js; the
+    // isProcessing() guard also keeps the legacy fallback state machine
+    // (whose touch() would arm a watchdog in LISTENING/MUTED) safe.
+    const interactionState = window.JarvisInteractionState;
+    if (interactionState?.isProcessing?.()) interactionState.touch?.();
+}
+
+// where the lexical binding is unavailable; publish a bridge for them.
+// Research uiCallbacks are also exercised standalone (extracted in tests),
+globalThis.__jarvisNoteComposerProgress = noteComposerProgress;
+function getActiveRequestSignal() {
+    // Read through the published set instead of the activeRequestController
+    // binding so early calls cannot hit its temporal dead zone.
+    const controllers = globalThis.__activeRequestControllers;
+    if (controllers && typeof controllers[Symbol.iterator] === 'function') {
+        let latest = null;
+        for (const controller of controllers) latest = controller;
+        if (latest?.signal) return latest.signal;
+    }
+    return undefined;
+}
+
+function createBoundedFallbackSignal(timeoutMs) {
+    // Grace exceeds the fetch timeout so stale-composer recovery cannot
+    // fire while this silent fallback is still legitimately in flight.
+    noteComposerProgress(timeoutMs + 6000);
+    // createSafeTimeoutSignal is the codebase helper: manual
+    // controller + setTimeout (AbortSignal.timeout/any are missing in
+    // older Safari) combined with the active request signal so Stop
+    // cancels the fallback too.
+    return createSafeTimeoutSignal(timeoutMs, getActiveRequestSignal());
+}
+
 async function buildSearchFallbackAnswer(userMessage) {
     if (getTurnWebMode() !== 'force' || !isFactSearchEnabled()) return null;
 
@@ -3453,10 +3513,12 @@ async function buildSearchFallbackAnswer(userMessage) {
     }
     const query = resolvedMessage;
 
-    try { 
+    const boundedSearch = createBoundedFallbackSignal(12000);
+    try {
         const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.search, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: boundedSearch.signal,
             body: JSON.stringify({ query, maxResults: 6, answer: true, mode: 'auto' })
         });
         if (!response.ok) return null;
@@ -3513,6 +3575,8 @@ ${snippets}`
             return `${fallbackSummary}\n\nSources:\n${lines}`;
         }
     } catch (error) {
+    } finally {
+        boundedSearch.cleanup();
     }
     return null;
 }
@@ -3527,10 +3591,12 @@ async function buildStrictApiKnowledgeFallback(userMessage) {
     const promptTarget = subject || resolvedMessage;
     if (!promptTarget) return '';
 
+    const boundedStrict = createBoundedFallbackSignal(20000);
     try {
         const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: boundedStrict.signal,
             body: JSON.stringify({
                 message: `Answer this direct knowledge question in 2-4 sentences max.\n\nUser question: "${resolvedMessage}"\n\nNormalized subject: "${promptTarget}"\n\nRules:\n- Start with the answer immediately.\n- Do not ask for more context.\n- Do not use filler.\n- If the user misspelled a known term, answer the intended term directly.\n- If the term is still ambiguous, say what the most likely meaning is and answer that.`,
                 webMode: 'off',
@@ -3544,6 +3610,8 @@ async function buildStrictApiKnowledgeFallback(userMessage) {
         return cleaned || '';
     } catch (error) {
         return '';
+    } finally {
+        boundedStrict.cleanup();
     }
 }
 
@@ -3863,10 +3931,14 @@ Rules:
         options?.instruction ? `Instruction: ${options.instruction}` : ''
     ].filter(Boolean).join('\n\n');
 
+    const boundedCompose = createBoundedFallbackSignal(
+        Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : (isDetailed ? 30000 : 20000)
+    );
     try {
         const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: boundedCompose.signal,
             body: JSON.stringify({
                 message: prompt,
                 systemPrompt,
@@ -3879,6 +3951,8 @@ Rules:
         return postProcessAssistantResponse(String(result?.response || result?.text || '').trim(), intent);
     } catch (error) {
         return '';
+    } finally {
+        boundedCompose.cleanup();
     }
 }
 
@@ -4192,22 +4266,44 @@ async function streamChatCompletion(payload, options = {}) {
         : (typeof payload?.message === 'string' && payload.message !== '[object Object]' ? payload.message : '');
     userMessage = String(userMessage || '').trim();
     let firstDeltaLogged = false;
-    const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        body: window.JarvisApi.serializeRequestPayload({
-            ...payload,
-            webMode: payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto'),
-            isWebForced: Boolean(payload?.isWebForced ?? ((payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto')) === 'force')),
-            voiceMode: Boolean(payload?.voiceMode),
-            stream: true
-        })
-    });
+    const overallDeadlineMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : 120000;
+    let streamTimedOut = false;
+    let reader = null;
+    // The deadline timer starts before fetch: previously it was armed only
+    // after response headers arrived, so a pre-header hang (routing, search
+    // or provider stall before the first byte) never timed out. The bounded
+    // signal combines the caller's signal with the deadline and also aborts
+    // the body read if the deadline passes mid-stream.
+    const boundedStream = createSafeTimeoutSignal(overallDeadlineMs, signal);
+    let deadlineTimer = setTimeout(() => {
+        streamTimedOut = true;
+        try { reader?.cancel('deadline_timeout'); } catch (_) {}
+    }, overallDeadlineMs);
+    let response;
+    try {
+        response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: boundedStream.signal,
+            body: window.JarvisApi.serializeRequestPayload({
+                ...payload,
+                webMode: payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto'),
+                isWebForced: Boolean(payload?.isWebForced ?? ((payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto')) === 'force')),
+                voiceMode: Boolean(payload?.voiceMode),
+                stream: true
+            })
+        });
+    } catch (error) {
+        clearTimeout(deadlineTimer);
+        boundedStream.cleanup();
+        throw error;
+    }
 
     const contentType = String(response.headers.get('content-type') || '').toLowerCase();
     if (!contentType.includes('text/event-stream')) {
         const data = await parseJsonResponseSafely(response);
+        clearTimeout(deadlineTimer);
+        boundedStream.cleanup();
         if (!response.ok) {
             const err = new Error(response.status === 413 ? window.JarvisApi.PAYLOAD_TOO_LARGE_MESSAGE : String(data?.error?.message || data?.response || 'AI request failed.'));
             err.status = response.status;
@@ -4221,13 +4317,15 @@ async function streamChatCompletion(payload, options = {}) {
         return data;
     }
     if (!response.ok || !response.body) {
+        clearTimeout(deadlineTimer);
+        boundedStream.cleanup();
         const err = new Error('Streaming response failed.');
         err.status = response.status;
         if (response.status === 503) err.code = 'service_unavailable';
         throw err;
     }
 
-    const reader = response.body.getReader();
+    reader = response.body.getReader();
     let accumulated = '';
     let accumulatedThought = '';
     let donePayload = null;
@@ -4271,24 +4369,22 @@ async function streamChatCompletion(payload, options = {}) {
     }
     ensureStreamMessage();
 
-    const overallDeadlineMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : 120000;
     const idleTimeoutMs = 50000;
-    let streamTimedOut = false;
     let idleTimer = null;
-    let deadlineTimer = null;
 
     const resetIdleTimer = () => {
+        // Every progress event (ping/meta/entity/status/sources/thinking/
+        // delta) funnels through here: stamp progress and touch the
+        // interaction-state watchdog so answers streaming longer than the
+        // 35s GENERATING watchdog are not aborted mid-stream. Silence
+        // still recovers via the watchdog + idle/deadline timers.
+        noteComposerProgress();
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
             streamTimedOut = true;
             try { reader.cancel('idle_timeout'); } catch (_) {}
         }, idleTimeoutMs);
     };
-
-    deadlineTimer = setTimeout(() => {
-        streamTimedOut = true;
-        try { reader.cancel('deadline_timeout'); } catch (_) {}
-    }, overallDeadlineMs);
 
     resetIdleTimer();
     const handleEvent = event => {
@@ -4447,6 +4543,7 @@ async function streamChatCompletion(payload, options = {}) {
             return;
         }
         if (event.event === 'reset') {
+            noteComposerProgress();
             if (isConverseStream && streamingConverseSpeech.active && streamingConverseSpeech.turnId === activeTurnId) {
                 startStreamingConverseSpeech(activeTurnId);
             }
@@ -4467,6 +4564,7 @@ async function streamChatCompletion(payload, options = {}) {
             return;
         }
         if (event.event === 'correction') {
+            noteComposerProgress();
             if (typeof event.data?.text !== 'string') return;
             accumulated = event.data.text;
             updateStreamingAssistantMessage(ensureStreamMessage(), accumulated, {
@@ -4624,6 +4722,7 @@ async function streamChatCompletion(payload, options = {}) {
     } finally {
         if (idleTimer) clearTimeout(idleTimer);
         if (deadlineTimer) clearTimeout(deadlineTimer);
+        boundedStream.cleanup();
         if (requestSessionId === activeChatSessionId && (!latencyTrace.requestId || !window.JarvisInteractionState?.isCurrentRequest || window.JarvisInteractionState.isCurrentRequest(latencyTrace.requestId))) {
             hideThinkingIndicator(true);
             if (!isConverseSpeechActive()) window.JarvisInteractionState?.transition?.('IDLE');
@@ -7041,6 +7140,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         function toggleSendButton() {
+            try { scheduleComposerStaleRecoveryCheck(); } catch (_) {}
             const input = document.getElementById('text-input');
             const sendBtn = document.getElementById('send-message-btn');
             if (!sendBtn) return;
@@ -7412,6 +7512,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         window.addEventListener('jarvis:interaction-state', event => {
+            noteComposerProgress();
             const isProc = event.detail?.isProcessing;
             const state = event.detail?.state;
             const reason = event.detail?.metadata?.reason;
@@ -7460,6 +7561,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         let thinkingPhaseTimer = null;
 
         function beginAssistantProcessing() {
+            noteComposerProgress();
             assistantProcessingDepth += 1;
             window.__lastThinkingPhaseStartedAt = Date.now();
             window.dispatchEvent(new CustomEvent('jarvis:assistant-processing', {
@@ -7522,6 +7624,42 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             toggleSendButton();
         }
         window.resetComposerToIdle = resetComposerToIdle;
+
+        // Stale-composer recovery: the interaction-state watchdog resets only
+        // the state machine. If it (or any other path) leaves the state
+        // passive/not busy while a request controller or processing depth
+        // remains, toggleSendButton would show Stop forever. When that
+        // combination persists for >5s with no progress (stream events,
+        // research callbacks, transitions, begin-processing) and outside a
+        // silent-fallback grace window, force the composer back to idle.
+        let composerStaleRecoveryTimer = null;
+        function scheduleComposerStaleRecoveryCheck() {
+            if (composerStaleRecoveryTimer) return;
+            if (!activeRequestController && !isAssistantProcessing()) return;
+            if (window.JarvisInteractionState?.isBusy?.()) return;
+            composerStaleRecoveryTimer = setTimeout(runComposerStaleRecoveryCheck, 1000);
+        }
+        function runComposerStaleRecoveryCheck() {
+            composerStaleRecoveryTimer = null;
+            if (!activeRequestController && !isAssistantProcessing()) return;
+            if (window.JarvisInteractionState?.isBusy?.()) return;
+            const progress = globalThis.__jarvisComposerProgress || { lastProgressAt: 0, graceUntil: 0 };
+            const now = Date.now();
+            const staleAt = Math.max(progress.lastProgressAt + 5000, progress.graceUntil);
+            if (now < staleAt) {
+                // Legitimate silent work may still be in flight; re-check
+                // when its grace/progress window expires.
+                composerStaleRecoveryTimer = setTimeout(runComposerStaleRecoveryCheck, Math.min(staleAt - now + 250, 30000));
+                return;
+            }
+            console.warn('[JARVIS] Recovering stale composer: passive interaction state with leaked controller/depth and no progress for >5s.');
+            resetComposerToIdle();
+            const speechState = window.JarvisSpeechInput?.getState?.() || {};
+            if (speechState.converseEnabled) {
+                window.JarvisInteractionState?.transition?.(speechState.muted ? 'MUTED' : 'LISTENING', { metadata: { reason: 'stale_composer_recovery' } });
+                toggleSendButton();
+            }
+        }
 
         function setManagedTimeout(callback, delayMs) {
             const id = setTimeout(() => {
@@ -7783,6 +7921,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
 
         function stopActiveGeneration(reason = 'manual') {
+          try {
  window.JarvisLocation?.cancel();
  window.JarvisRecall?.cancel();
             const liveResearch = window.JarvisLiveResearch?.activeController;
@@ -7883,6 +8022,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (typeof updateLiveConverseOverlay === 'function') updateLiveConverseOverlay(keepConverseBar ? (postStopSpeechState.muted ? 'muted' : 'listening') : 'idle');
             toggleSendButton();
             if (reason === 'manual') showTemporaryMessage('Response stopped.');
+          } finally {
+            // Even if a cleanup sub-step above throws (speech, DOM cards,
+            // overlays), the composer must not stay stuck on Stop.
+            try { resetAssistantProcessingState(); } catch (_) {}
+            try { toggleSendButton(); } catch (_) {}
+          }
         }
         window.stopActiveGeneration = stopActiveGeneration;
 
@@ -14625,6 +14770,10 @@ Answer the user directly and conversationally based on the quoted context.`;
                     if (!ownsConverseTurn()) {
                         if (activeResponseRenderContext?.turnId === turn.id) restoreResponseRenderContext(previousRenderContext);
                         enteredInnerFinally = true;
+                        // Always balance beginAssistantProcessing(): returning
+                        // here used to leak processing depth, leaving Stop
+                        // stuck after a superseded converse turn.
+                        endAssistantProcessing();
                         return;
                     }
                     if (!preserveRejectedDraft) {
@@ -21503,7 +21652,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     query: researchQuery,
                     context: researchContext,
                     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-                    maxResults: 8, forceReasoning: isDeepReasoning,
+                    maxResults: 8, forceReasoning: isDeepReasoning, deepResearch: isDeep,
                     selectedModel: model && model !== 'auto' ? model : undefined,
                     userLocation: getUserLocationForQuery(researchQuery),
                     skipCache: shouldBypassSearchCache,
@@ -21572,6 +21721,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
             uiCallbacks: {
                 onStateTransition: ({ state, meta }) => {
                     if (!isCurrentResearch() || controller.searchAbortController.signal.aborted) return;
+                    globalThis.__jarvisNoteComposerProgress?.();
                     if (state === 'COMPLETE') {
                         hideThinkingIndicator(true);
                         if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
@@ -21603,6 +21753,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 },
                 onSourcesValidated: ({ sources, provenance }) => {
                     if (!isCurrentResearch() || controller.isTerminal) return;
+                    globalThis.__jarvisNoteComposerProgress?.();
                     const row = getRow();
                     const validatedList = Array.isArray(sources) ? sources : [];
                     if (row) {
@@ -21624,6 +21775,10 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 },
                 onToken: ({ streamedText }) => {
                     if (!isCurrentResearch() || controller.isTerminal) return;
+                    // Research transport has its own 48s deadline, so touching
+                    // on token progress cannot hang forever; silence still
+                    // recovers through the SEARCHING/GENERATING watchdog.
+                    globalThis.__jarvisNoteComposerProgress?.();
                     const row = getRow();
                     if (row && row.style.display === 'none') {
                         row.style.display = '';
@@ -21642,6 +21797,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 },
                 onEntityResolved: ({ entity, notableWorks }) => {
                     if (!isCurrentResearch() || controller.isTerminal || !entity) return;
+                    globalThis.__jarvisNoteComposerProgress?.();
                     controller.__pendingResolvedVisuals = { entity, notableWorks: notableWorks || [] };
                 },
                 onComplete: ({ content, sources, provenance, telemetry, answerStatus, verified, entity, notableWorks }) => {

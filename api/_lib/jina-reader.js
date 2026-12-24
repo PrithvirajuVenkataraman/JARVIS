@@ -10,8 +10,7 @@
  *   - Streamed response bodies are capped at 512 KB and bounded by caller deadlines.
  */
 
-import { Agent } from 'undici';
-import { createPublicLookup, isPublicWebUrl } from './public-web-url.js';
+import { isPublicWebUrl, resolvePublicFetch } from './public-web-url.js';
 import { researchTimeoutSignal } from '../../app/search/research-contract.mjs';
 import { resolveRegionFromTimeZone } from './temporal-query-planner.js';
 
@@ -135,10 +134,7 @@ export async function extractWithJinaReader(options = {}) {
 
     const timeoutMs = Math.max(400, Math.min(8000, Number(options.timeoutMs) || 3500));
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
-    const fetchFn = options.fetchFn || globalThis.fetch;
-    const dispatcher = fetchFn === globalThis.fetch
-        ? new Agent({ connect: { lookup: createPublicLookup() }, headersTimeout: timeoutMs, bodyTimeout: timeoutMs })
-        : null;
+    const { fetchFn: effectiveFetch, dispatcher } = resolvePublicFetch(options.fetchFn || globalThis.fetch, timeoutMs);
 
     const apiKey = getJinaApiKey(options.apiKey);
     const headers = {
@@ -154,7 +150,7 @@ export async function extractWithJinaReader(options = {}) {
     let reader;
 
     try {
-        const response = await fetchFn(readerUrl, {
+        const response = await effectiveFetch(readerUrl, {
             method: 'GET',
             headers,
             signal: scope.signal,
@@ -266,10 +262,7 @@ export async function searchJina(query, options = {}) {
     const limit = Math.max(1, Math.min(10, Number(options.limit) || 8));
     const timeoutMs = Math.max(500, Math.min(8000, Number(options.timeoutMs) || 3500));
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
-    const fetchFn = options.fetchFn || globalThis.fetch;
-    const dispatcher = fetchFn === globalThis.fetch
-        ? new Agent({ connect: { lookup: createPublicLookup() }, headersTimeout: timeoutMs, bodyTimeout: timeoutMs })
-        : null;
+    const { fetchFn: effectiveFetch, dispatcher } = resolvePublicFetch(options.fetchFn || globalThis.fetch, timeoutMs);
 
     const region = resolveRegionFromTimeZone(options.timeZone);
     const hl = String(options.hl || region.hl || 'en').split('-')[0].toLowerCase() || 'en';
@@ -288,7 +281,7 @@ export async function searchJina(query, options = {}) {
 
     let reader;
     try {
-        const response = await fetchFn(searchUrl.toString(), {
+        const response = await effectiveFetch(searchUrl.toString(), {
             method: 'GET',
             headers,
             signal: scope.signal,

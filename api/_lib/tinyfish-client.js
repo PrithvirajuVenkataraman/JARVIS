@@ -10,8 +10,7 @@
  *   - Streamed response bodies are capped at 512 KB and bounded by caller deadlines.
  */
 
-import { Agent } from 'undici';
-import { createPublicLookup, isPublicWebUrl } from './public-web-url.js';
+import { isPublicWebUrl, resolvePublicFetch } from './public-web-url.js';
 import { researchTimeoutSignal } from '../../app/search/research-contract.mjs';
 import { resolveRegionFromTimeZone } from './temporal-query-planner.js';
 
@@ -119,10 +118,7 @@ export async function searchTinyFish(query, options = {}) {
     const limit = Math.max(1, Math.min(10, Number(options.limit) || 8));
     const timeoutMs = Math.max(500, Math.min(8000, Number(options.timeoutMs) || 3500));
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
-    const fetchFn = options.fetchFn || globalThis.fetch;
-    const dispatcher = fetchFn === globalThis.fetch
-        ? new Agent({ connect: { lookup: createPublicLookup() }, headersTimeout: timeoutMs, bodyTimeout: timeoutMs })
-        : null;
+    const { fetchFn: effectiveFetch, dispatcher } = resolvePublicFetch(options.fetchFn || globalThis.fetch, timeoutMs);
 
     const region = resolveRegionFromTimeZone(options.timeZone);
     const language = String(options.language || options.hl || region.hl || 'en').split('-')[0].toLowerCase() || 'en';
@@ -138,7 +134,7 @@ export async function searchTinyFish(query, options = {}) {
     if (recencyMinutes > 0) url.searchParams.set('recency_minutes', String(Math.round(recencyMinutes)));
 
     try {
-        const response = await fetchFn(url.toString(), {
+        const response = await effectiveFetch(url.toString(), {
             method: 'GET',
             headers: {
                 Accept: 'application/json',
@@ -243,13 +239,10 @@ export async function extractWithTinyFish(options = {}) {
 
     const timeoutMs = Math.max(400, Math.min(8000, Number(options.timeoutMs) || 3500));
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
-    const fetchFn = options.fetchFn || globalThis.fetch;
-    const dispatcher = fetchFn === globalThis.fetch
-        ? new Agent({ connect: { lookup: createPublicLookup() }, headersTimeout: timeoutMs, bodyTimeout: timeoutMs })
-        : null;
+    const { fetchFn: effectiveFetch, dispatcher } = resolvePublicFetch(options.fetchFn || globalThis.fetch, timeoutMs);
 
     try {
-        const response = await fetchFn(TINYFISH_FETCH_URL, {
+        const response = await effectiveFetch(TINYFISH_FETCH_URL, {
             method: 'POST',
             headers: {
                 Accept: 'application/json',

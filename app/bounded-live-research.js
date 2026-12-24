@@ -13,7 +13,7 @@ import { bindUiEvent } from './trusted-ui.js';
 
 import { normalizeUserQuery, hasSearchableContent } from './query-normalizer.js?v=2.4.1';
 import { BM25Index, computeBM25Scores, tokenizeText } from './bm25.js?v=2.4.1';
-import { textToEmbeddingVector, vectorCosineSimilarity } from './frontend-routing.js?v=2.4.1';
+import { textToEmbeddingVector, vectorCosineSimilarity } from './frontend-routing.js?v=2.4.4';
 import { executeRemoteResearch } from './search/research-stream.mjs';
 import { REMOTE_RESEARCH_WATCHDOG_MS } from './search/research-contract.mjs';
 export { streamResearchRequest } from './search/research-stream.mjs';

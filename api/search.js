@@ -34,7 +34,7 @@ import { normalizeUserLocation, applyLocationToSearchQuery } from './_lib/user-l
 import { normalizeReplyPayload } from '../app/reply-style.js';
 import { classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt } from './_lib/query-rewriter.js';
 import { crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure } from './_lib/article-extractor.js';
-import { runResearch, cachedResearchSearch, resolveCareerFollowup } from './_lib/research-engine.js';
+import { runResearch, cachedResearchSearch, resolveCareerFollowup, RESEARCH_PROVIDER_MS, RESEARCH_GENERAL_STAGE_SHARE } from './_lib/research-engine.js';
 import { parseCurrentOfficeholderQuery } from '../app/frontend-routing.js';
 import { sanitizeModelHistory } from './_lib/model-context.js';
 import { matchesProtectedEntities, assessSourceRelevance } from './_lib/research-evidence.js';
@@ -58,9 +58,37 @@ const REDDIT_SEARCH_URL = 'https://www.reddit.com/search.json';
 const GDELT_DOC_URL = 'https://api.gdeltproject.org/api/v2/doc/doc';
 const EXA_SEARCH_URL = 'https://api.exa.ai/search';
 const GEMINI_GENERATE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
-const SEARCH_TIMEOUT_MS = 2_000;
-const PUBLIC_SOURCE_TIMEOUT_MS = 3_500;
+const SEARCH_TIMEOUT_MS = 4_000;
+// Per-provider ceiling aligned with RESEARCH_PROVIDER_MS: the old 3.5s cap
+// (further cut to a 2.275s general stage) killed providers that were still
+// returning results (Bing News RSS ~2.6s, Wikipedia ~3.6s).
+const PUBLIC_SOURCE_TIMEOUT_MS = RESEARCH_PROVIDER_MS;
 const GEMINI_SEARCH_TIMEOUT_MS = 2_500;
+
+// Budget math (A5): one research query gets up to RESEARCH_PROVIDER_MS, the
+// general stage may use ~80% of it, leaving the remainder for supplementary
+// stages. All of it stays inside the 45s research total / 52s lifecycle /
+// 60s Vercel ceiling because the engine deadline-bounds retrieval.
+export const LIVE_SEARCH_BUDGET = Object.freeze({
+    providerMs: RESEARCH_PROVIDER_MS,
+    generalStageShare: RESEARCH_GENERAL_STAGE_SHARE,
+    structuredStageShare: 0.88,
+    researchTotalMs: RESEARCH_LIMITS.TOTAL_MS,
+    lifecycleMs: 52_000,
+    platformMs: 60_000
+});
+export function generalStageBudgetMs(timeoutMs, structured = false) {
+    const total = Number(timeoutMs) || RESEARCH_PROVIDER_MS;
+    const share = structured ? LIVE_SEARCH_BUDGET.structuredStageShare : LIVE_SEARCH_BUDGET.generalStageShare;
+    return Math.max(100, Math.floor(total * share));
+}
+
+// WEB_SEARCH_ENABLED / LIVE_RETRIEVAL_ENABLED gate this route (A9): unset
+// means enabled; an explicit false/0/off/no disables with a clean error.
+export function isLiveSearchEnabled(env = process.env) {
+    const disabled = value => ['false', '0', 'off', 'no'].includes(String(value ?? '').trim().toLowerCase());
+    return !disabled(env?.WEB_SEARCH_ENABLED) && !disabled(env?.LIVE_RETRIEVAL_ENABLED);
+}
 const MAX_QUERY_LENGTH = 500;
 const LATEST_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 let lastLatestRefreshAt = 0;
@@ -394,18 +422,23 @@ function hasNamedPersonRoute(route) {
 }
 
 export async function searchResearchSources(query, options = {}) {
-    const timeoutMs = Number(options.timeoutMs) || RESEARCH_LIMITS.PROVIDER_MS;
+    const timeoutMs = Number(options.timeoutMs) || RESEARCH_PROVIDER_MS;
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
     const startedAt = Date.now();
     const results = [];
     const limit = Math.min(8, options.limit || 8);
     const relevant = () => dedupeSearchResults(results).filter(s => (assessSourceRelevance(query, s).relevant || (options.originalQuery && assessSourceRelevance(options.originalQuery, s).relevant)) && !isUnrelatedSoftwareIncident(options.originalQuery || query, s) && matchesComparisonAttribute(options.originalQuery || query, s));
+    // Dedup by provider + normalized query (A2): the same provider must run
+    // again for a refined query (official-docs / comparison subjects), while
+    // an identical provider+query pair still runs only once.
     const executedProviders = new Set();
+    const normalizeStageQuery = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[?!.]+$/u, '');
     const stage = async (entries, candidateQuery, budgetMs, stageName) => {
         if (scope.signal.aborted || budgetMs < 50) return;
         const dedupedEntries = entries.filter(([provider]) => {
-            if (executedProviders.has(provider)) return false;
-            executedProviders.add(provider);
+            const key = `${provider}\u0000${normalizeStageQuery(candidateQuery)}`;
+            if (executedProviders.has(key)) return false;
+            executedProviders.add(key);
             return true;
         });
         if (!dedupedEntries.length) return;
@@ -419,18 +452,22 @@ export async function searchResearchSources(query, options = {}) {
         try {
             const jobs = dedupedEntries.map(async ([provider, search, overrides = {}]) => {
                 const began = Date.now();
+                let specificReason = '';
                 try {
                     const items = await search(candidateQuery, {
                         limit, timeoutMs: budgetMs, signal: stageScope.signal, ...(options.timeZone ? { timeZone: options.timeZone } : {}),
                         onDiagnostic: diagnostic => {
-                            if (!stageScope.signal.aborted) options.onDiagnostic?.({ stage: stageName, provider, reason: String(diagnostic.reason || 'provider_error'), durationMs: Date.now() - began });
+                            specificReason = String(diagnostic.reason || 'provider_error');
+                            if (!stageScope.signal.aborted) options.onDiagnostic?.({ stage: stageName, provider, reason: specificReason, durationMs: Date.now() - began });
                         },
                         ...overrides
                     });
                     if (stageScope.signal.aborted) return;
                     const discovered = Array.isArray(items) ? items.map(item => preserveDiscoveryMetadata(item, query)) : [];
                     results.push(...discovered);
-                    options.onDiagnostic?.({ stage: stageName, provider, reason: discovered.length ? 'ok' : 'no_results', resultCount: discovered.length, durationMs: Date.now() - began });
+                    // Keep bot_blocked / format_disabled / http_* instead of
+                    // masking them as a generic no_results (B3).
+                    options.onDiagnostic?.({ stage: stageName, provider, reason: discovered.length ? 'ok' : (specificReason || 'no_results'), resultCount: discovered.length, durationMs: Date.now() - began });
                 } catch (error) {
                     if (stageScope.signal.aborted) return;
                     const status = /\b(4\d\d|5\d\d)\b/.exec(String(error?.message || ''))?.[1];
@@ -445,9 +482,15 @@ export async function searchResearchSources(query, options = {}) {
         // Broad web indexes lead. News indexes cannot substitute a flood of headlines
         // for answer-bearing general results, especially on conceptual software questions.
         const generalProviders = [];
-        if (!options.retrievalOnly && !options.disableGrounding && process.env.SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE === 'true' && hasGeminiKey(options.customGeminiKey)) {
+        const groundingBudget = options.groundingBudget && typeof options.groundingBudget === 'object' ? options.groundingBudget : null;
+        if (!options.disableGrounding && process.env.SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE === 'true' && hasGeminiKey(options.customGeminiKey)
+            && (!groundingBudget || Number(groundingBudget.remaining) > 0)) {
+            if (groundingBudget) groundingBudget.remaining = Math.max(0, Number(groundingBudget.remaining) - 1);
             generalProviders.push(['gemini_grounding', async (q, cfg) => {
-                const res = await searchGeminiGrounding(q, { ...cfg, customGeminiKey: options.customGeminiKey });
+                // One grounded attempt per research query (groundingBudget
+                // caps queries per run); model/tool-variant retries inside
+                // searchGeminiGrounding would multiply billed calls.
+                const res = await searchGeminiGrounding(q, { ...cfg, customGeminiKey: options.customGeminiKey, maxAttempts: 1 });
                 return res?.results || [];
             }]);
         }
@@ -467,7 +510,6 @@ export async function searchResearchSources(query, options = {}) {
         if (!hasNamedPersonRoute(options.precomputedRoute) && parseGovernmentRoleQuery(query)) {
             generalProviders.push(['government_role', searchGovernmentRole]);
         }
-        const hasSelfHostedSearx = Boolean(String(process.env.SEARXNG_URL || process.env.SEARX_URL || '').trim());
         const entityList = Array.isArray(options.entities) && options.entities.length
             ? options.entities
             : (Array.isArray(options.precomputedRoute?.entities) ? options.precomputedRoute.entities : []);
@@ -476,9 +518,12 @@ export async function searchResearchSources(query, options = {}) {
         const wikiQuery = (primaryEntity?.name && isLongQuestion)
             ? [primaryEntity.name, primaryEntity.roleOrContext].filter(Boolean).join(' ').trim()
             : query;
-        generalProviders.push(['duckduckgo', searchDuckDuckGoHtml], ...(hasSelfHostedSearx ? [['searxng', searchSearXNGRacer]] : []), ['wikipedia', (_, cfg) => searchWikipedia(wikiQuery, { ...cfg, limit: 3 })]);
+        // Bing News RSS and SearXNG (self-hosted or public pool) run in the
+        // general stage, not only as a late supplement (A6). Public SearXNG
+        // may still refuse JSON from datacenter egress; diagnostics say so.
+        generalProviders.push(['duckduckgo', searchDuckDuckGoHtml], ['searxng', searchSearXNGRacer], ['bing_news', searchBingNewsRss], ['wikipedia', (_, cfg) => searchWikipedia(wikiQuery, { ...cfg, limit: 3 })]);
         const comparisonCandidates = buildComparisonSearchQueries(query); for (const [index, candidate] of comparisonCandidates.entries()) {
-            generalProviders.push([`wikipedia_subject_${index + 1}`, (_, config) => searchWikipedia(candidate.replace(/\s+overview\s+features\s+specs$/i, ''), { ...config, limit: 1 })], ...(hasSelfHostedSearx ? [[`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]] : []));
+            generalProviders.push([`wikipedia_subject_${index + 1}`, (_, config) => searchWikipedia(candidate.replace(/\s+overview\s+features\s+specs$/i, ''), { ...config, limit: 1 })], [`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]);
         }
         const hint = options.precomputedRoute?.verticalHint || '';
         const hintMap = {
@@ -510,10 +555,10 @@ export async function searchResearchSources(query, options = {}) {
         const docsQuery = isTechnicalDocumentationQuery(options.originalQuery || query);
         const isCurrentOrExecutiveQuery = !docsQuery && /\b(?:ceo|cfo|cto|founder|cofounder|co-founder|president|prime\s+minister|chancellor|minister|director|chair(?:man|person)?|leader|incumbent|current|currently|today|latest|recent|recently|news|update|updates|breaking|happened|ipo|valuation|acquired|acquisition|launch|launched|released?|price|stock|market)\b/i.test(options.originalQuery || query);
         if (isCurrentOrExecutiveQuery && !['weather', 'sports', 'disasters', 'history'].includes(verticalCategory)) {
-            generalProviders.push(['google_news', searchGoogleNewsRss, { decodeUrls: true }], ['bing_news', searchBingNewsRss]);
+            generalProviders.push(['google_news', searchGoogleNewsRss, { decodeUrls: true }]);
         }
         const isStructuredVertical = ['weather', 'crypto', 'finance', 'disasters'].includes(verticalCategory);
-        await stage(generalProviders, query, Math.max(100, Math.floor(timeoutMs * (isStructuredVertical ? 0.88 : 0.65))), 'general_search');
+        await stage(generalProviders, query, generalStageBudgetMs(timeoutMs, isStructuredVertical), 'general_search');
         const direct = relevant().filter(item => !isGoogleNewsWrapper(item.url) && !/wikipedia\.org|wikidata\.org/i.test(item.url));
         const docs = isTechnicalDocumentationQuery(options.originalQuery || query);
         const hasPrimary = direct.some(item => isDirectPrimarySource(options.originalQuery || query, item.domain || getDomainFromUrl(item.url), item.title));
@@ -528,11 +573,11 @@ export async function searchResearchSources(query, options = {}) {
                 }
             }
             if (docs) {
-                await stage(hasSelfHostedSearx ? [['duckduckgo', searchDuckDuckGoHtml], ['searxng', searchSearXNGRacer]] : [['duckduckgo', searchDuckDuckGoHtml]], buildOfficialDocumentationQuery(query), remaining, 'official_documentation');
+                await stage([['duckduckgo', searchDuckDuckGoHtml], ['searxng', searchSearXNGRacer]], buildOfficialDocumentationQuery(query), Math.max(0, timeoutMs - (Date.now() - startedAt)), 'official_documentation');
             } else {
                 await stage([
                     ['google_news', searchGoogleNewsRss, { decodeUrls: true }],
-                    ['bing_news', searchBingNewsRss], ['gdelt', searchGdeltNews], ...(!hasSelfHostedSearx && direct.length < 2 ? [['searxng', searchSearXNGRacer]] : [])
+                    ['bing_news', searchBingNewsRss], ['gdelt', searchGdeltNews], ['searxng', searchSearXNGRacer]
                 ], query, Math.max(0, timeoutMs - (Date.now() - startedAt)), 'supplementary_news');
             }
         }
@@ -543,7 +588,10 @@ export async function searchResearchSources(query, options = {}) {
 }
 
 export async function runWebResearch(query, options = {}) {
-    return runResearch(query, { maxModelCalls: 4, productionMode: true, fluentSynthesis: true, ...options }, {
+    // Bound Gemini grounding attempts across the whole research run (B1):
+    // at most two grounded searches, however many queries the engine plans.
+    const groundingBudget = options.groundingBudget || { remaining: 2 };
+    return runResearch(query, { maxModelCalls: 4, productionMode: true, fluentSynthesis: true, ...options, groundingBudget }, {
         search: (candidate, config) => cachedResearchSearch(candidate, { ...config, retrievalOnly: true }, searchResearchSources),
         integrations: retrieveIntegrationEvidence,
         extract: crawlArticleBody
@@ -611,6 +659,9 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             userLocation: normalizeUserLocation(req.body?.userLocation || req.body?.location),
             skipCache: req.body?.skipCache === true,
             forceLive: req.body?.forceLive === true,
+            deepResearch: req.body?.deepResearch === true,
+            forceReasoning: req.body?.forceReasoning === true || req.body?.preferences?.forceReasoning === true,
+            skipAutoDeepCrawl: req.body?.skipAutoDeepCrawl === true || req.body?.deepResearch !== true,
             selectedModel: req.body?.selectedModel,
             preferences: req.body?.preferences,
             timeoutMs: RESEARCH_LIMITS.TOTAL_MS,
@@ -720,6 +771,24 @@ async function handler(req, res) {
         rateLimit: { max: 60, windowMs: 60 * 1000 }
     });
     if (guard.handled) return;
+
+    const isToolsList = req.body?.method === 'tools/list' || req.body?.action === 'mcp_list_tools' || req.body?.type === 'tools/list';
+    if (!isToolsList && !isLiveSearchEnabled()) {
+        if (req.body?.stream === true) {
+            res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+                Connection: 'keep-alive',
+                'X-Accel-Buffering': 'no'
+            });
+            res.write(`event: done\ndata: ${JSON.stringify({ ...LIVE_SEARCH_DISABLED_RESPONSE, content: 'Live search is disabled by server configuration.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources', fallback: true })}\n\n`);
+            return res.end();
+        }
+        const disabledPayload = { ...LIVE_SEARCH_DISABLED_RESPONSE, sources: [] };
+        return res.status(200).json(req.body?.jsonrpc === '2.0' && Object.prototype.hasOwnProperty.call(req.body, 'id')
+            ? { jsonrpc: '2.0', id: req.body.id, result: { content: [{ type: 'text', text: JSON.stringify(disabledPayload) }], isError: true } }
+            : disabledPayload);
+    }
 
     if (req.body?.action === 'person_photo') {
         const query = String(req.body?.query || '').trim();
@@ -968,6 +1037,7 @@ async function handler(req, res) {
                     customGeminiKey: customGemini,
                     customGroqKey: customGroq,
                     deepResearch: req.body?.deepResearch === true,
+                    forceReasoning: req.body?.forceReasoning === true || req.body?.preferences?.forceReasoning === true,
                     skipAutoDeepCrawl: req.body?.skipAutoDeepCrawl === true || req.body?.deepResearch !== true
                 });
             visualController.abort();
@@ -1437,8 +1507,7 @@ export async function searchPublicSources(query, options = {}) {
         ...targetQueries
     ])).slice(0, 2);
 
-    const maxCeiling = options.answer === false ? Math.max(4500, Number(options.timeoutMs) || 4500) : 4000;
-    const boundedTimeoutMs = Math.min(Number(options.timeoutMs) || maxCeiling, maxCeiling);
+    const boundedTimeoutMs = Math.min(Number(options.timeoutMs) || 4000, RESEARCH_PROVIDER_MS);
     const tracker = options.tracker || (isObservabilityEnabled(options) ? createSearchTelemetryTracker(normalizedQuery, options) : null);
     const startTime = performance.now();
 
@@ -1453,6 +1522,8 @@ export async function searchPublicSources(query, options = {}) {
     let governmentRoleResults = [];
     let gdelt = [];
     let geminiGroundingResults = [];
+    let bingNews = [];
+    let keyedWeb = [];
 
     // Technical documentation & software release queries must NEVER query Google News RSS
     const newsQueries = Array.from(new Set([
@@ -1463,7 +1534,7 @@ export async function searchPublicSources(query, options = {}) {
     if (tracker) tracker.startProvider('google_news_rss');
     const taskNews = isTechDocs
         ? Promise.resolve().then(() => { if (tracker) tracker.finishProvider('google_news_rss', { resultCount: 0, status: 204 }); })
-        : Promise.allSettled(newsQueries.map(candidate => searchGoogleNewsRss(candidate, { limit: Math.min(limit, 4), timeoutMs: Math.min(boundedTimeoutMs, 2000) })))
+        : Promise.allSettled(newsQueries.map(candidate => searchGoogleNewsRss(candidate, { limit: Math.min(limit, 4), timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal })))
             .then(s => {
                 liveNews = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
                 liveNews.forEach(item => { item.__provider = 'google_news_rss'; });
@@ -1475,7 +1546,7 @@ export async function searchPublicSources(query, options = {}) {
     if (tracker) tracker.startProvider('yahoo_news_rss');
     const taskYahooNews = isTechDocs
         ? Promise.resolve().then(() => { if (tracker) tracker.finishProvider('yahoo_news_rss', { resultCount: 0, status: 204 }); })
-        : Promise.allSettled(newsQueries.slice(0, 1).map(candidate => searchYahooNewsRss(candidate, { limit: 4, timeoutMs: Math.min(boundedTimeoutMs, 2000) })))
+        : Promise.allSettled(newsQueries.slice(0, 1).map(candidate => searchYahooNewsRss(candidate, { limit: 4, timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal })))
             .then(s => {
                 liveYahooNews = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
                 liveYahooNews.forEach(item => { item.__provider = 'yahoo_news_rss'; });
@@ -1487,7 +1558,7 @@ export async function searchPublicSources(query, options = {}) {
     if (tracker) tracker.startProvider('world_wire_rss');
     const taskWorldWire = isTechDocs
         ? Promise.resolve().then(() => { if (tracker) tracker.finishProvider('world_wire_rss', { resultCount: 0, status: 204 }); })
-        : Promise.allSettled(newsQueries.slice(0, 1).map(candidate => searchWorldWireRss(candidate, { limit: 4, timeoutMs: Math.min(boundedTimeoutMs, 2000) })))
+        : Promise.allSettled(newsQueries.slice(0, 1).map(candidate => searchWorldWireRss(candidate, { limit: 4, timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal })))
             .then(s => {
                 liveWireNews = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
                 liveWireNews.forEach(item => { item.__provider = 'world_wire_rss'; });
@@ -1496,8 +1567,7 @@ export async function searchPublicSources(query, options = {}) {
                 if (tracker) tracker.finishProvider('world_wire_rss', { resultCount: 0, status: 500, error: err?.message });
             });
     
-    // General web search (DuckDuckGo & SearXNG) given full 3800ms individual budget
-    const webSearchTimeoutMs = Math.min(boundedTimeoutMs, 3800);
+    const webSearchTimeoutMs = boundedTimeoutMs;
     const webParallelCount = Math.min(targetQueries.length, Math.max(3, compEntities.length, plannedQueries.length));
     const targetDateMetadata = extractQueryTargetMetadata(normalizedQuery);
     const dateContextText = `${targetDateMetadata?.dateContext || ''} ${options.dateContext || ''} ${normalizedQuery}`.toLowerCase();
@@ -1523,7 +1593,7 @@ export async function searchPublicSources(query, options = {}) {
 
     if (tracker) tracker.startProvider('duckduckgo');
     const ddgTasks = webQueries.slice(0, 2).map(candidate =>
-        searchDuckDuckGoHtml(candidate, { limit, timeoutMs: Math.min(webSearchTimeoutMs, 2500), signal: options.signal, dateFilter: effectiveDateFilter })
+        searchDuckDuckGoHtml(candidate, { limit, timeoutMs: webSearchTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter, onDiagnostic: options.onDiagnostic })
             .then(res => {
                 if (Array.isArray(res) && res.length) {
                     res.forEach(item => { item.__provider = 'duckduckgo'; });
@@ -1544,7 +1614,7 @@ export async function searchPublicSources(query, options = {}) {
     // No API key required. Works on Vercel free tier out of the box.
     if (tracker) tracker.startProvider('searxng');
     const searxngTasks = webQueries.map(candidate =>
-        searchSearXNGRacer(candidate, { limit: 6, timeoutMs: webSearchTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter })
+        searchSearXNGRacer(candidate, { limit: 6, timeoutMs: webSearchTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter, onDiagnostic: options.onDiagnostic })
             .then(res => {
                 if (Array.isArray(res) && res.length) {
                     res.forEach(item => { item.__provider = 'searxng'; });
@@ -1561,7 +1631,7 @@ export async function searchPublicSources(query, options = {}) {
     });
 
     if (tracker) tracker.startProvider('wikipedia');
-    const taskWiki = Promise.allSettled(targetQueries.slice(0, 2).map(candidate => searchWikipedia(candidate, { limit: 2, timeoutMs: Math.min(boundedTimeoutMs, 2000) })))
+    const taskWiki = Promise.allSettled(targetQueries.slice(0, 2).map(candidate => searchWikipedia(candidate, { limit: 2, timeoutMs: boundedTimeoutMs, signal: options.signal })))
         .then(s => {
             wiki = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []).slice(0, 3);
             wiki.forEach(item => { item.__provider = 'wikipedia'; });
@@ -1571,7 +1641,7 @@ export async function searchPublicSources(query, options = {}) {
         });
 
     if (tracker) tracker.startProvider('wikidata');
-    const taskWikidata = Promise.allSettled([searchWikidata(targetQueries[0] || normalizedQuery, { limit: 2, timeoutMs: Math.min(boundedTimeoutMs, 1800) })])
+    const taskWikidata = Promise.allSettled([searchWikidata(targetQueries[0] || normalizedQuery, { limit: 2, timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal })])
         .then(s => {
             wikidata = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []).slice(0, 2);
             wikidata.forEach(item => { item.__provider = 'wikidata'; });
@@ -1606,7 +1676,7 @@ export async function searchPublicSources(query, options = {}) {
     if (tracker) tracker.startProvider('gdelt');
     const taskGdelt = (options.skipGdelt === true || isTechDocs)
         ? Promise.resolve().then(() => { if (tracker) tracker.finishProvider('gdelt', { resultCount: 0, status: 204 }); })
-        : Promise.allSettled(gdeltQueries.map(candidate => searchGdeltNews(candidate, { limit, timeoutMs: Math.min(boundedTimeoutMs, 2500) })))
+        : Promise.allSettled(gdeltQueries.map(candidate => searchGdeltNews(candidate, { limit, timeoutMs: Math.min(boundedTimeoutMs, 4000), signal: options.signal, onDiagnostic: options.onDiagnostic })))
             .then(s => {
                 gdelt = (Array.isArray(s) ? s : []).flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
                 gdelt.forEach(item => { item.__provider = 'gdelt'; });
@@ -1618,7 +1688,7 @@ export async function searchPublicSources(query, options = {}) {
     // Gemini Grounding: primary live web provider — runs in the fast window alongside DDG/SearXNG.
     // Results rank first when available because Gemini grounds against live Google Search,
     // fully bypassing cloud-IP scraping blocks.
-    const geminiTimeoutMs = Math.min(boundedTimeoutMs, 3800);
+    const geminiTimeoutMs = boundedTimeoutMs;
     const hasSeedGrounding = Array.isArray(options.seedResults) && options.seedResults.length > 0;
     if (hasSeedGrounding) {
         geminiGroundingResults = options.seedResults;
@@ -1639,8 +1709,40 @@ export async function searchPublicSources(query, options = {}) {
             if (tracker) tracker.finishProvider('gemini_grounding', { resultCount: geminiGroundingResults.length, status: geminiGroundingResults.length ? 200 : 204 });
         });
 
+    if (tracker) tracker.startProvider('bing_news');
+    const taskBingNews = isTechDocs
+        ? Promise.resolve().then(() => { if (tracker) tracker.finishProvider('bing_news', { resultCount: 0, status: 204 }); })
+        : Promise.allSettled(newsQueries.slice(0, 1).map(candidate => searchBingNewsRss(candidate, { limit: Math.min(limit, 6), timeoutMs: boundedTimeoutMs, signal: options.signal, timeZone: options.timeZone })))
+            .then(s => {
+                bingNews = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
+                bingNews.forEach(item => { item.__provider = 'bing_news'; });
+                if (tracker) tracker.finishProvider('bing_news', { resultCount: bingNews.length, status: bingNews.length ? 200 : 204 });
+            }).catch(err => {
+                if (tracker) tracker.finishProvider('bing_news', { resultCount: 0, status: 500, error: err?.message });
+            });
+
+    // Keyed providers (when configured) also serve the hybrid/MCP public
+    // path, bounded by the same stage budget (A6).
+    const keyedProviders = [];
+    if (!options.disablePaidSearch && getSerperApiKey()) keyedProviders.push(['serper', searchSerper]);
+    if (!options.disablePaidSearch && getExaApiKey()) keyedProviders.push(['exa', searchExa]);
+    if (!options.disablePaidSearch && isJinaReaderEnabled() && getJinaApiKey()) keyedProviders.push(['jina_search', searchJina]);
+    if (!options.disablePaidSearch && isTinyFishEnabled() && getTinyFishApiKey()) keyedProviders.push(['tinyfish_search', searchTinyFish]);
+    if (tracker) tracker.startProvider('keyed_search');
+    const taskKeyed = keyedProviders.length
+        ? Promise.allSettled(keyedProviders.map(([provider, search]) =>
+            search(targetQueries[0] || normalizedQuery, { limit, timeoutMs: boundedTimeoutMs, signal: options.signal, timeZone: options.timeZone, dateFilter: effectiveDateFilter, onDiagnostic: options.onDiagnostic })
+                .then(items => (Array.isArray(items) ? items : []).map(item => ({ ...item, __provider: provider })))
+        )).then(s => {
+            keyedWeb = s.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+            if (tracker) tracker.finishProvider('keyed_search', { resultCount: keyedWeb.length, status: keyedWeb.length ? 200 : 204 });
+        }).catch(err => {
+            if (tracker) tracker.finishProvider('keyed_search', { resultCount: 0, status: 500, error: err?.message });
+        })
+        : Promise.resolve().then(() => { if (tracker) tracker.finishProvider('keyed_search', { resultCount: 0, status: 204 }); });
+
     // Gemini is now a fast-path provider: runs in parallel with News/DDG/SearXNG/Wikipedia/Wikidata/Yahoo.
-    const fastTasks = [taskNews, taskYahooNews, taskWorldWire, taskDdg, taskSearXNG, taskWiki, taskWikidata, taskYahoo, taskGov, taskGemini];
+    const fastTasks = [taskNews, taskYahooNews, taskWorldWire, taskBingNews, taskKeyed, taskDdg, taskSearXNG, taskWiki, taskWikidata, taskYahoo, taskGov, taskGemini];
     const allTasks = [...fastTasks, taskGdelt];
 
     const raceStartMs = Date.now();
@@ -1651,8 +1753,8 @@ export async function searchPublicSources(query, options = {}) {
 
     const earlyExitActive = isEarlyExitEnabled(options);
 
-    const getFastCount = () => (liveNews.length + liveYahooNews.length + liveWireNews.length + ddgWeb.length + searxngWeb.length + wiki.length + wikidata.length + liveWeb.length + governmentRoleResults.length + geminiGroundingResults.length);
-    const getGeneralWebCount = () => (ddgWeb.length + searxngWeb.length + geminiGroundingResults.length);
+    const getFastCount = () => (liveNews.length + liveYahooNews.length + liveWireNews.length + bingNews.length + keyedWeb.length + ddgWeb.length + searxngWeb.length + wiki.length + wikidata.length + liveWeb.length + governmentRoleResults.length + geminiGroundingResults.length);
+    const getGeneralWebCount = () => (ddgWeb.length + searxngWeb.length + keyedWeb.length + geminiGroundingResults.length);
 
     // Create an early-exit resolver promise
     let triggerEarlyExitResolve;
@@ -1661,7 +1763,7 @@ export async function searchPublicSources(query, options = {}) {
     });
 
     let newsSettled = isTechDocs;
-    Promise.allSettled([taskNews, taskYahooNews, taskWorldWire]).then(() => {
+    Promise.allSettled([taskNews, taskYahooNews, taskWorldWire, taskBingNews]).then(() => {
         newsSettled = true;
         checkEarlyExit();
     }).catch(() => {});
@@ -1670,6 +1772,7 @@ export async function searchPublicSources(query, options = {}) {
         if (!earlyExitActive || earlyExitTriggered) return;
         const currentPool = [
             ...geminiGroundingResults,
+            ...keyedWeb,
             ...governmentRoleResults,
             ...wikidata,
             ...wiki,
@@ -1677,6 +1780,7 @@ export async function searchPublicSources(query, options = {}) {
             ...ddgWeb,
             ...liveWeb,
             ...liveNews,
+            ...bingNews,
             ...liveYahooNews,
             ...liveWireNews
         ].filter(Boolean);
@@ -1685,7 +1789,7 @@ export async function searchPublicSources(query, options = {}) {
         const hasSubstantiveSnippets = currentPool.some(item => item.snippet && item.snippet !== item.title && item.snippet.length >= 70);
         const genCount = getGeneralWebCount();
         const hasGeneralWeb = (isLeadership && (governmentRoleResults.length > 0 || wikidata.length > 0)) || genCount >= 1;
-        const hasNews = (liveNews.length + liveYahooNews.length + liveWireNews.length) > 0;
+        const hasNews = (liveNews.length + bingNews.length + liveYahooNews.length + liveWireNews.length) > 0;
         const newsReady = isTechDocs || hasNews || newsSettled;
 
         if (evalResult.satisfied && hasGeneralWeb && hasSubstantiveSnippets && newsReady) {
@@ -1716,7 +1820,7 @@ export async function searchPublicSources(query, options = {}) {
         }
     });
 
-    const deadlineMs = Math.min(boundedTimeoutMs, 3800);
+    const deadlineMs = Math.min(boundedTimeoutMs, 4800);
     const deadlinePromise = new Promise(res => setTimeout(res, deadlineMs)).then(() => {
         if (!earlyExitTriggered && exitReason !== 'all_settled') {
             exitReason = 'deadline';
@@ -1733,7 +1837,7 @@ export async function searchPublicSources(query, options = {}) {
 
     // If early exit was NOT triggered, and fast tasks returned insufficient sources, wait for trailing tasks (GDELT)
     if (!earlyExitTriggered && (getFastCount() < 2 || (!isLeadership && getGeneralWebCount() === 0))) {
-        const remainingMs = Math.max(50, boundedTimeoutMs - 3800);
+        const remainingMs = Math.max(50, boundedTimeoutMs - deadlineMs);
         await Promise.race([
             Promise.all(allTasks),
             new Promise(res => setTimeout(res, remainingMs))
@@ -1747,6 +1851,7 @@ export async function searchPublicSources(query, options = {}) {
     const combined = [
         // Gemini Grounding first: cloud-IP-safe, grounded against live Google Search.
         ...geminiGroundingResults,
+        ...keyedWeb,
         ...governmentRoleResults,
         ...wikidata,
         ...wiki,
@@ -1754,6 +1859,7 @@ export async function searchPublicSources(query, options = {}) {
         ...ddgWeb,
         ...liveWeb,
         ...(isLeadership ? liveNews.slice(0, 3) : liveNews),
+        ...bingNews,
         ...liveYahooNews,
         ...liveWireNews,
         ...gdelt
@@ -2029,11 +2135,13 @@ export async function crawlArticleBody(url, options = {}) {
     if (!isPublicWebUrl(url) || options.signal?.aborted) return null;
     const start = Date.now();
     const crawl4AiEnabled = hasCrawl4AiConfig();
-    const tinyFishEnabled = !crawl4AiEnabled && isTinyFishEnabled();
-    const jinaEnabled = !crawl4AiEnabled && isJinaReaderEnabled();
+    // Crawl4AI no longer disables the other extractors: its failure/empty
+    // result falls through to TinyFish, then Jina (A7).
+    const tinyFishEnabled = isTinyFishEnabled();
+    const jinaEnabled = isJinaReaderEnabled();
     const hasRemoteFallback = crawl4AiEnabled || tinyFishEnabled || jinaEnabled;
     const defaultPageTimeout = crawl4AiEnabled
-        ? Math.max(RESEARCH_LIMITS.PAGE_MS, 8000)
+        ? Math.max(RESEARCH_LIMITS.PAGE_MS, (tinyFishEnabled || jinaEnabled) ? 10000 : 8000)
         : (tinyFishEnabled && jinaEnabled
             ? Math.max(RESEARCH_LIMITS.PAGE_MS, 7000)
             : (hasRemoteFallback ? Math.max(RESEARCH_LIMITS.PAGE_MS, 5500) : RESEARCH_LIMITS.PAGE_MS));
@@ -2071,10 +2179,20 @@ export async function crawlArticleBody(url, options = {}) {
             return null;
         }
         if (crawl4AiEnabled) {
-            const rendered = await extractWithCrawl4Ai({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(7500, remaining()), skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
+            const hasExtractorFallback = tinyFishEnabled || jinaEnabled;
+            // Reserve time for the fallback extractors instead of letting
+            // Crawl4AI consume the whole page budget.
+            const crawl4AiTimeout = hasExtractorFallback
+                ? Math.min(6000, Math.max(1000, remaining() - 2500))
+                : Math.min(7500, remaining());
+            const rendered = await extractWithCrawl4Ai({ url, query: options.query || '', textLimit: 12000, timeoutMs: crawl4AiTimeout, skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
             const bodyText = String(rendered?.text || rendered?.markdown || '').trim();
-            if (scope.signal.aborted || bodyText.length < 100 || !assessSourceRelevance(options.query || '', { title: rendered?.title, text: bodyText }).relevant) return null;
-            return { bodyText, url: rendered.url || url, title: rendered.title, pubDate: rendered.date || '', fetchedAt: rendered.fetchedAt, extractor: 'crawl4ai', links: [], ...metadata() };
+            if (!scope.signal.aborted && bodyText.length >= 100 && assessSourceRelevance(options.query || '', { title: rendered?.title, text: bodyText }).relevant) {
+                return { bodyText, url: rendered.url || url, title: rendered.title, pubDate: rendered.date || '', fetchedAt: rendered.fetchedAt, extractor: 'crawl4ai', links: [], ...metadata() };
+            }
+            options.onDiagnostic?.({ stage: 'page_reading', provider: 'crawl4ai', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
+            if (scope.signal.aborted || remaining() < 500 || !hasExtractorFallback) return null;
+            // Fall through to TinyFish / Jina below.
         }
         if (tinyFishEnabled) {
             const tfTimeout = jinaEnabled ? Math.min(2500, remaining()) : Math.min(3500, remaining());
@@ -2219,8 +2337,9 @@ export async function searchWikidata(query, options = {}) {
         headers: {
             Accept: 'application/json',
             'User-Agent': 'UnifyAssistant/2.0 (https://github.com/unify; contact@unify.ai)'
-        }
-    }, PUBLIC_SOURCE_TIMEOUT_MS);
+        },
+        signal: options.signal
+    }, Math.min(Number(options.timeoutMs) || PUBLIC_SOURCE_TIMEOUT_MS, PUBLIC_SOURCE_TIMEOUT_MS));
     if (!response.ok) return [];
     const data = await response.json();
     const hits = Array.isArray(data?.search) ? data.search : [];
@@ -2363,7 +2482,7 @@ export async function searchSerper(query, options = {}) {
                 q: normalizedQuery,
                 num: Math.min(20, Math.max(10, limit))
             })
-        }, Math.min(Number(options.timeoutMs) || SEARCH_TIMEOUT_MS, 5000));
+        }, Math.min(Number(options.timeoutMs) || SEARCH_TIMEOUT_MS, RESEARCH_PROVIDER_MS));
     } catch (error) {
         if (error?.name === 'AbortError') {
             throw createSearchError({
@@ -2447,7 +2566,7 @@ export async function searchExa(query, options = {}) {
                 ...searchPayload,
                 query: candidate
             })
-        }, Math.min(Number(options.timeoutMs) || SEARCH_TIMEOUT_MS, 5000));
+        }, Math.min(Number(options.timeoutMs) || SEARCH_TIMEOUT_MS, RESEARCH_PROVIDER_MS));
         if (!response.ok) {
             const detail = await response.text().catch(() => '');
             throw createSearchError({
@@ -5062,13 +5181,22 @@ export async function searchGeminiGrounding(query, options = {}) {
         'gemini-3.6-flash'
     ])).filter(Boolean);
 
+    // Bounded attempts inside one overall deadline: previously every
+    // model x tool-variant combination got a fresh timeout, so a failing
+    // grounding call could make ~6-8 sequential billed attempts.
+    const maxAttempts = clampInt(options.maxAttempts, 2, 1, 4);
+    const deadline = Date.now() + timeoutMs;
+    let attempts = 0;
     let lastGroundingError = null;
     for (const model of candidateModels) {
         for (const toolDef of [{ google_search: {} }, { googleSearch: {} }]) {
+            if (attempts >= maxAttempts || deadline - Date.now() < 250 || options.signal?.aborted) break;
+            attempts += 1;
             try {
                 const url = `${GEMINI_GENERATE_URL}/${model}:generateContent?key=${apiKey}`;
                 const response = await fetchWithTimeout(url, {
                     jarvisBudget: { purpose: 'planner', complexity: 'instant', responseRequirements: { targetOutputTokens: options.maxOutputTokens || 1400, minOutputTokens: 32, reasoningEffort: 'none', reasoningFraction: 0 } },
+                    signal: options.signal,
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -5079,7 +5207,7 @@ export async function searchGeminiGrounding(query, options = {}) {
                         }],
                         tools: [toolDef]
                     })
-                }, timeoutMs);
+                }, Math.max(250, deadline - Date.now()));
 
                 if (!response.ok) {
                     const errBody = await response.text().catch(() => '');
