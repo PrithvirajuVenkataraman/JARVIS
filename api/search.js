@@ -769,9 +769,9 @@ async function handler(req, res) {
         routeKey: 'search',
         maxBodyBytes: 10 * 1024 * 1024,
         rateLimit: { max: 60, windowMs: 60 * 1000 },
-        // MCP protocol requests multiplexed onto this route may present
-        // JARVIS_MCP_TOKEN instead of the owner access token.
-        allowMcpToken: isMcpRequestBody(req.body)
+        // Public search needs no token. MCP protocol requests multiplexed
+        // onto this route are gated only when JARVIS_MCP_TOKEN is set.
+        gate: isMcpRequestBody(req.body) ? 'mcp' : 'public'
     });
     if (guard.handled) return;
 

@@ -160,19 +160,15 @@ Set server variables in Vercel or `.env.local`:
 - Retrieval: `LIVE_RETRIEVAL_ENABLED`, `JARVIS_PUBLIC_FACT_SEARCH`, `SEARXNG_URL`, `CRAWL4AI_URL` / `CRAWL4AI_ENDPOINT`, `CRAWL4AI_TOKEN`; optional provider keys as documented in `.env.example`.
 - Limits: `JARVIS_QUALITY_CRITIC_ENABLED`, `JARVIS_STREAM_QUALITY_REVIEW`, token limits, `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `CORS_ALLOWED_ORIGINS`.
 - Saved BYOK: `JARVIS_BYOK_PRIVATE_KEY` and `JARVIS_BYOK_PUBLIC_KEY`, a matching RSA keypair of at least 2048 bits. Both are required before the saved-key UI is offered.
-- Access gate (strongly recommended): `JARVIS_ACCESS_TOKEN`, plus optional `JARVIS_MCP_TOKEN` for MCP clients only.
+- Public access: no token needed or asked for. Optional `JARVIS_ADMIN_TOKEN` (full diagnostics) and `JARVIS_MCP_TOKEN` (MCP clients) gate developer surfaces only.
 
-### Access gate
+### Public access
 
-The API routes burn provider quota, so a public deployment should not leave them open. The gate is opt-in so you cannot lock yourself out before configuring it:
+JARVIS is for everyone: chat, search, speech, vision, attachments, facts, markets, verify, feedback, quality and favicons are public and need no token. The app never prompts for or stores one. `JARVIS_ACCESS_TOKEN` is deprecated and ignored everywhere — do not set it; a stale value left in Vercel cannot lock public users out and may be deleted.
 
-1. Generate a long random token (for example `openssl rand -hex 32`).
-2. In Vercel, add it as the `JARVIS_ACCESS_TOKEN` environment variable and redeploy.
-3. Open the app: it prompts for the token once and stores it on that device (manage it later in Settings → Personal API Keys → Access Token). Every API request then carries it as the `x-jarvis-access-token` header; API clients may use `Authorization: Bearer <token>` instead.
+Because the deployment quota is shared, abuse control is per-IP rate limiting (with friendly retry-after messages), CORS, payload caps and SSRF defences. Heavy users can add their own provider keys in Settings → Personal API Keys (BYOK) so their usage draws on their own free-tier quota.
 
-While `JARVIS_ACCESS_TOKEN` is unset, behaviour is unchanged but diagnostics reports `access.unprotected: true` and Settings warns that the routes are unprotected. Once set, chat, search, STT, TTS, vision, attachment ingest, MCP, full diagnostics and the favicon proxy require the token (401 `access_required` otherwise, with failed attempts rate-limited); only the static app, CORS preflight and a minimal diagnostics health payload stay public. The token is stored in the browser's local storage on devices where you enter it (mirrored into a `SameSite=Lax` cookie used only so favicon images, which cannot attach headers, can authenticate), so only enter it on devices you trust.
-
-`JARVIS_MCP_TOKEN` is optional: MCP `tools/list`/`tools/call` requests on `POST /api/search` accept it instead of the owner token, so an MCP client never needs the owner credential. It unlocks MCP only — not chat, search, speech or diagnostics — and setting it alone gates MCP requests.
+Two developer/admin surfaces may be gated, only when the owner configures a token for them: full diagnostics (`JARVIS_ADMIN_TOKEN`, presented as `x-jarvis-admin-token` or `Authorization: Bearer`; everyone else gets health plus a public capability subset) and MCP `tools/list`/`tools/call` on `POST /api/search` (`JARVIS_MCP_TOKEN`, presented as `x-jarvis-mcp-token` or Bearer; unset means MCP stays open and rate-limited). Neither token ever gates the app or public search.
 
 Diagnostics adds `capabilities.chat`, `.search`, `.vision`, `.images`, and `.byok`, each containing `available` and `reasonCode`. Existing API routes and diagnostics fields remain compatible. Unreadable sealed credentials return `byok_reconfiguration_required` rather than silently using platform credentials.
 

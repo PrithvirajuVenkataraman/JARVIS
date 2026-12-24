@@ -1021,36 +1021,6 @@ function showHelpModal() {
                                 <p class="text-[11px] text-neutral-400 mt-1.5">Used for reading photos, screenshots, and Gemini models.</p>
                             </div>
 
-                            <!-- Access Token Card -->
-                            <div class="settings-group-card mb-4" style="padding:14px;">
-                                <div class="flex items-center justify-between mb-2">
-                                    <label for="access-token-input" class="text-xs font-semibold text-neutral-200 flex items-center gap-2">
-                                        <span>Access Token</span>
-                                        <span class="text-[10px] text-amber-400 font-mono">JARVIS_ACCESS_TOKEN</span>
-                                    </label>
-                                    <span id="access-token-badge" class="compliance-badge warning" style="font-size:10px;">No token saved</span>
-                                </div>
-                                <div class="relative flex items-center">
-                                    <input
-                                        type="password"
-                                        id="access-token-input"
-                                        class="w-full bg-neutral-900/90 text-neutral-100 text-xs font-mono rounded-lg px-3 py-2.5 border border-white/10 focus:border-sky-500/60 focus:outline-none pr-10"
-                                        placeholder="Paste JARVIS_ACCESS_TOKEN value"
-                                        autocomplete="off"
-                                        spellcheck="false"
-                                    />
-                                </div>
-                                <p id="access-token-status" class="text-[11px] text-neutral-400 mt-1.5">If JARVIS_ACCESS_TOKEN is set on the server, save the same value here. Until it is set, the API routes are unprotected.</p>
-                                <div class="flex items-center justify-between pt-2">
-                                    <button type="button" class="settings-danger-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { window.JarvisAccessToken?.clearFromSettings() })}>
-                                        <span>Remove Token</span>
-                                    </button>
-                                    <button type="button" class="settings-action-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { window.JarvisAccessToken?.saveFromSettings() })}>
-                                        <span>Save Token</span>
-                                    </button>
-                                </div>
-                            </div>
-
                             <div class="p-3 rounded-xl bg-sky-500/10 border border-sky-500/20 mb-4 flex items-start gap-2.5">
                                 <svg class="text-sky-400 shrink-0 mt-0.5" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                     <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>

@@ -132,11 +132,10 @@ export async function fetchUpstreamFavicon(domain, { fetchFn = null, timeoutMs =
     }
 }
 
-function sendFavicon(res, { contentType, body }, access) {
+function sendFavicon(res, { contentType, body }) {
     res.setHeader('Content-Type', contentType);
-    // A gated deployment must not let shared caches serve the icon to
-    // unauthenticated callers; unprotected deployments keep public caching.
-    res.setHeader('Cache-Control', access?.required ? 'private, max-age=86400' : 'public, max-age=86400');
+    // Public route: icons are the same for everyone, so shared caching is fine.
+    res.setHeader('Cache-Control', 'public, max-age=86400');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.status(200).send(body);
@@ -147,13 +146,9 @@ export default async function faviconHandler(req, res, deps = {}) {
         methods: ['GET'],
         routeKey: 'favicon',
         rateLimit: { max: deps.rateLimitMax || 120, windowMs: 60 * 1000 },
-        skipAbusiveCheck: true,
-        // <img src> cannot attach the access-token header, so the app-set
-        // SameSite=Lax cookie is accepted for this GET-only route.
-        allowAccessCookie: true
+        skipAbusiveCheck: true
     });
     if (guard.handled) return;
-    const access = guard.access;
 
     let parsedUrl = null;
     try { parsedUrl = new URL(req.url || '/', 'http://localhost'); } catch (_) {}
@@ -168,11 +163,11 @@ export default async function faviconHandler(req, res, deps = {}) {
     }
 
     if (!domain) {
-        return sendFavicon(res, { contentType: 'image/svg+xml', body: generateMonogramSvg('web') }, access);
+        return sendFavicon(res, { contentType: 'image/svg+xml', body: generateMonogramSvg('web') });
     }
 
     if (faviconCache.has(domain)) {
-        return sendFavicon(res, faviconCache.get(domain), access);
+        return sendFavicon(res, faviconCache.get(domain));
     }
 
     const upstream = await fetchUpstreamFavicon(domain, { fetchFn: deps.fetchFn || null });
@@ -181,5 +176,5 @@ export default async function faviconHandler(req, res, deps = {}) {
         faviconCache.delete(faviconCache.keys().next().value);
     }
     faviconCache.set(domain, result);
-    return sendFavicon(res, result, access);
+    return sendFavicon(res, result);
 }

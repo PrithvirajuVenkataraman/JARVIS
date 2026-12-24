@@ -247,7 +247,21 @@ process.env.NVIDIA_API_KEY = 'secret-nvidia-key';
 process.env.CRAWL4AI_URL = 'https://crawl4ai.example';
 process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED = 'true'; // Mock renderer with a public-only egress policy.
 process.env.LIVE_RETRIEVAL_ENABLED = 'true';
-const diagnostics = await callHandler(diagnosticsHandler, request('/api/diagnostics', {}));
+// Public diagnostics: health + capability subset, no provider inventory.
+const publicDiagnostics = await callHandler(diagnosticsHandler, request('/api/diagnostics', {}));
+assert.equal(publicDiagnostics.statusCode, 200);
+assert.equal(publicDiagnostics.body.ok, true);
+assert.equal(publicDiagnostics.body.access.public, true);
+assert.ok(publicDiagnostics.body.diagnostics.capabilities);
+assert.equal(publicDiagnostics.body.diagnostics.model.groqConfigured, undefined);
+assert.equal(publicDiagnostics.body.diagnostics.retrieval.exaConfigured, undefined);
+assert.equal(publicDiagnostics.body.diagnostics.retrieval.liveSearchEnabled, true);
+// Full diagnostics are admin-only via JARVIS_ADMIN_TOKEN.
+process.env.JARVIS_ADMIN_TOKEN = 'test-admin-token';
+const adminRequest = request('/api/diagnostics', {});
+adminRequest.headers['x-jarvis-admin-token'] = 'test-admin-token';
+const diagnostics = await callHandler(diagnosticsHandler, adminRequest);
+delete process.env.JARVIS_ADMIN_TOKEN;
 assert.equal(diagnostics.statusCode, 200);
 assert.equal(diagnostics.body.ok, true);
 assert.equal(diagnostics.body.diagnostics.model.groqConfigured, true);

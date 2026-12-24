@@ -1,4 +1,3 @@
-import { installAccessTokenFetchInterceptor } from './access-token.js';
 import { formatBytes } from './file-format.js';
 import * as JarvisTrustedUI from './trusted-ui.js';
 import { staticActions } from './static-ui-actions.js';
@@ -9,15 +8,16 @@ import * as JarvisMarkupSecurity from './markup-security.js';
 globalThis.JarvisMarkupSecurity = JarvisMarkupSecurity;
 JarvisMarkupSecurity.installAssistantActions();
 import { createConversationEngine } from './context-engine.js?v=2.4.1';
-import { ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isPayloadTooLarge, PAYLOAD_TOO_LARGE_MESSAGE } from './api-client.js?v=2.4.1';
+import { ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isPayloadTooLarge, PAYLOAD_TOO_LARGE_MESSAGE } from './api-client.js?v=2.4.2';
 
 // Expose JarvisApi immediately so downstream modules always have access
 globalThis.JarvisApi = Object.freeze({ ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isPayloadTooLarge, PAYLOAD_TOO_LARGE_MESSAGE });
-// Attach the owner access token (when saved) to every same-origin /api/
-// fetch and prompt once if the server requires one. Installed before the
-// legacy runtime and speech modules issue requests; their own fetch
-// wrappers chain on top of this one.
-installAccessTokenFetchInterceptor();
+// JARVIS is public: no access token is asked for, stored or attached.
+// Clean up any token saved by older versions so nothing lingers on device.
+try {
+    localStorage.removeItem('jarvis_access_token');
+    document.cookie = 'jarvis_access_token=; Max-Age=0; Path=/; SameSite=Lax';
+} catch (_) { /* storage unavailable: nothing to clean */ }
 import { createApplicationState } from './state.js?v=2.4.1';
 import { createSafeStorage } from './storage.js?v=2.4.1';
 import { installSpeechInputUI } from './speech-input.js?v=2.4.5';

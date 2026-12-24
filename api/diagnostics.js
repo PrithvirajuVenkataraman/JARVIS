@@ -1,4 +1,4 @@
-import { applyApiSecurity, getAccessGateStatus, getSealedSecretsPublicKey, isPersistentByokConfigured } from './_lib/security.js';
+import { applyApiSecurity, getGateStatus, getSealedSecretsPublicKey, isPersistentByokConfigured } from './_lib/security.js';
 import { getCostControls } from './_lib/cost-controls.js';
 import { tokenBudgetManager } from './_lib/token-budget.js';
 import { isTelemetryExporterConfigured } from './_lib/telemetry-exporter.js';
@@ -30,13 +30,13 @@ function isPublicFactSearchEnabled() {
     return true;
 }
 
-export function buildDiagnosticsStatus(access = getAccessGateStatus(null)) {
+export function buildDiagnosticsStatus(access = getGateStatus(null, 'admin')) {
+  // Full diagnostics are an admin surface. The app itself is public and
+  // needs no token; JARVIS_ACCESS_TOKEN is deprecated and ignored.
   const accessStatus = {
-    configured: Boolean(access?.configured),
-    required: Boolean(access?.required),
-    authenticated: Boolean(access?.authenticated),
-    unprotected: !access?.required,
-    ...(access?.required ? {} : { warning: access?.warning || 'JARVIS_ACCESS_TOKEN is not set on the server; API routes are unprotected.' })
+    public: true,
+    adminConfigured: Boolean(access?.configured),
+    adminAuthenticated: Boolean(access?.authenticated)
   };
   const inventory = getUnifiedIntegrationInventory();
   const costControls = getCostControls();
@@ -111,6 +111,28 @@ export function buildDiagnosticsStatus(access = getAccessGateStatus(null)) {
     };
 }
 
+/**
+ * Public-safe diagnostics subset the app needs without any token:
+ * capability availability, BYOK public key (public by design) and
+ * retrieval on/off flags. No provider inventory, cost, cache or budget
+ * detail — that stays in the admin-only full payload.
+ */
+export function buildPublicDiagnosticsStatus() {
+    const full = buildDiagnosticsStatus(getGateStatus(null, 'admin'));
+    return {
+        access: full.access,
+        capabilities: full.capabilities,
+        model: {
+            byokSupported: full.model.byokSupported,
+            byokPublicKey: full.model.byokPublicKey
+        },
+        retrieval: {
+            liveSearchEnabled: full.retrieval.liveSearchEnabled,
+            publicFactSearchEnabled: full.retrieval.publicFactSearchEnabled
+        }
+    };
+}
+
 export default async function handler(req, res) {
     const matchedPath = String(req?.headers?.['x-matched-path'] || req?.headers?.['x-original-uri'] || '').trim();
     const reqPath = resolveRequestPath(req);
@@ -153,35 +175,27 @@ export default async function handler(req, res) {
         // spelling silently shared the generic 'api' bucket.
         routeKey: 'diagnostics',
         rateLimit: { max: 40 },
-        // Full diagnostics are gated when JARVIS_ACCESS_TOKEN is set, but an
-        // unauthenticated caller still gets a minimal public health payload
-        // (no provider/config/capability detail) instead of a hard error.
-        accessGate: 'report'
+        // Never blocks: full diagnostics only for an authenticated admin
+        // (JARVIS_ADMIN_TOKEN); everyone else gets health + the public
+        // capability subset the app needs. No token is needed to use JARVIS.
+        gate: 'admin-report'
     });
     if (security.handled) return;
 
-    const access = security.access || getAccessGateStatus(req);
-    if (access.required && !access.authenticated) {
-        return res.status(200).json({
-            ok: true,
-            health: 'ok',
-            access: { required: true, authenticated: false, code: 'access_required' },
-            diagnostics: { access: { required: true, authenticated: false, code: 'access_required' } }
-        });
-    }
-
+    const access = security.access || getGateStatus(req, 'admin');
+    const publicAccess = {
+        public: true,
+        adminConfigured: Boolean(access.configured),
+        adminAuthenticated: Boolean(access.authenticated)
+    };
     try {
         return res.status(200).json({
             ok: true,
             health: 'ok',
-            access: {
-                configured: access.configured,
-                required: access.required,
-                authenticated: access.authenticated,
-                unprotected: access.unprotected,
-                ...(access.unprotected ? { warning: access.warning } : {})
-            },
-            diagnostics: buildDiagnosticsStatus(access)
+            access: publicAccess,
+            diagnostics: access.authenticated
+                ? buildDiagnosticsStatus(access)
+                : buildPublicDiagnosticsStatus()
         });
     } catch (err) {
         return res.status(500).json({

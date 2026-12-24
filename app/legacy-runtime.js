@@ -6945,7 +6945,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const hasActiveKeys = Boolean(sealedGroq || legacyGroq || sealedGemini || legacyGemini);
             updateByokTierBadge(hasActiveKeys);
             updateByokStatusBadge();
-            window.JarvisAccessToken?.syncSettingsUi?.();
         }
 
         function updateByokTierBadge(hasCustomKeys) {

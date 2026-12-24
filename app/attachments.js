@@ -923,10 +923,6 @@ function readByokHeaders() {
         if (llamaKey) {
             headers['x-llamacloud-api-key'] = llamaKey;
         }
-        // The fetch interceptor attaches this automatically, but the XHR
-        // upload path below bypasses fetch, so include it explicitly.
-        const accessToken = String(localStorage.getItem('jarvis_access_token') || '').trim();
-        if (accessToken) headers['x-jarvis-access-token'] = accessToken;
     } catch (_) {}
     return headers;
 }

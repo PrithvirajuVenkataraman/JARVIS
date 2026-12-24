@@ -14,23 +14,33 @@ function getRateStore() {
 }
 
 // ============================================================================
-// Opt-in access gate (owner token)
+// Public access model
 //
-// When JARVIS_ACCESS_TOKEN is set on the server, every quota-burning API
-// route that runs through applyApiSecurity requires that token, presented as
-// `x-jarvis-access-token: <token>` or `Authorization: Bearer <token>`.
-// MCP-shaped requests to /api/search may alternatively present
-// JARVIS_MCP_TOKEN (when set), so an MCP client never needs the owner token;
-// the MCP token is accepted for MCP requests only, never for chat/search/etc.
-// When neither token applies the gate is open (behaviour unchanged) and the
-// status reports `unprotected: true` so diagnostics/UI can warn the owner
-// instead of locking them out before they have set the env var.
+// JARVIS is a public app: user-facing API routes (chat, search, STT, TTS,
+// vision, ingest, extract, facts, markets, rank, verify, feedback, quality,
+// favicon) never require a token, and no token is asked for or stored by the
+// app. JARVIS_ACCESS_TOKEN is deprecated and ignored everywhere, so a stale
+// value left in the deployment environment cannot lock public users out.
+// Abuse control for public routes is per-IP rate limiting, CORS, payload
+// caps and SSRF defences, all of which stay in place.
+//
+// Only two developer/admin surfaces may be gated, and only when the owner
+// explicitly configures a token for them:
+//   - full diagnostics payload: JARVIS_ADMIN_TOKEN (header
+//     `x-jarvis-admin-token` or `Authorization: Bearer <token>`); everyone
+//     else gets a minimal health + public-capabilities payload.
+//   - MCP protocol requests on POST /api/search: JARVIS_MCP_TOKEN (header
+//     `x-jarvis-mcp-token` or Bearer). Unset = MCP stays open, rate-limited.
+// The legacy `x-jarvis-access-token` header is still accepted as a
+// presentation form for those two optional tokens (existing MCP/admin
+// clients keep working); it is never required for public use.
 // ============================================================================
 
-export const ACCESS_TOKEN_HEADER = 'x-jarvis-access-token';
-export const ACCESS_TOKEN_COOKIE = 'jarvis_access_token';
-export const ACCESS_REQUIRED_CODE = 'access_required';
-const ACCESS_UNPROTECTED_WARNING = 'JARVIS_ACCESS_TOKEN is not set on the server; API routes are unprotected. Set it in Vercel to require an access token.';
+export const ADMIN_TOKEN_HEADER = 'x-jarvis-admin-token';
+export const MCP_TOKEN_HEADER = 'x-jarvis-mcp-token';
+const LEGACY_TOKEN_HEADER = 'x-jarvis-access-token';
+export const ADMIN_REQUIRED_CODE = 'admin_token_required';
+export const MCP_REQUIRED_CODE = 'mcp_token_required';
 const AUTH_FAILURE_RATE_MAX = 20;
 
 function envToken(name) {
@@ -64,52 +74,35 @@ function readRequestHeader(req, name) {
     return String(headers[name] || headers[name.toLowerCase()] || '').trim();
 }
 
-function presentedAccessTokens(req, { allowCookie = false } = {}) {
+function presentedTokens(req, scope) {
     const candidates = [];
-    const headerToken = readRequestHeader(req, ACCESS_TOKEN_HEADER);
-    if (headerToken) candidates.push(headerToken);
-    const authorization = readRequestHeader(req, 'authorization');
-    const bearer = /^Bearer\s+(.+)$/i.exec(authorization);
-    if (bearer) candidates.push(bearer[1].trim());
-    if (allowCookie) {
-        // Cookie presentation is only enabled for the favicon proxy: favicons
-        // are loaded via <img src>, which cannot attach a header. The cookie
-        // is set by the app itself (SameSite=Lax) after the owner enters the
-        // token; it is never accepted for POST/quota routes.
-        for (const part of readRequestHeader(req, 'cookie').split(';')) {
-            const eq = part.indexOf('=');
-            if (eq < 0 || part.slice(0, eq).trim() !== ACCESS_TOKEN_COOKIE) continue;
-            try {
-                const value = decodeURIComponent(part.slice(eq + 1).trim());
-                if (value) candidates.push(value);
-            } catch (_) { /* malformed cookie value: ignore */ }
-        }
+    const scopedHeader = scope === 'admin' ? ADMIN_TOKEN_HEADER : MCP_TOKEN_HEADER;
+    for (const name of [scopedHeader, LEGACY_TOKEN_HEADER]) {
+        const value = readRequestHeader(req, name);
+        if (value) candidates.push(value);
     }
+    const bearer = /^Bearer\s+(.+)$/i.exec(readRequestHeader(req, 'authorization'));
+    if (bearer) candidates.push(bearer[1].trim());
     return candidates.filter(Boolean);
 }
 
 /**
- * Access-gate status for a request. `required` is true when an applicable
- * token is configured (owner token, or MCP token for an MCP request);
- * `authenticated` is only meaningful when `required` is true.
+ * Gate status for one scope: 'public' (default; never required, stale
+ * JARVIS_ACCESS_TOKEN ignored), 'admin' (full diagnostics) or 'mcp'.
+ * `required` is true only when the scope's optional token is configured;
+ * `authenticated` is only meaningful then. For 'admin', full payload access
+ * additionally requires authentication, so an unconfigured admin token means
+ * nobody gets the full payload rather than everybody.
  */
-export function getAccessGateStatus(req, options = {}) {
-    const accessToken = envToken('JARVIS_ACCESS_TOKEN');
-    const mcpToken = envToken('JARVIS_MCP_TOKEN');
-    const accepted = [];
-    if (accessToken) accepted.push(accessToken);
-    if (options.allowMcpToken && mcpToken) accepted.push(mcpToken);
-    const required = accepted.length > 0;
-    const presented = required ? presentedAccessTokens(req, { allowCookie: Boolean(options.allowCookie) }) : [];
-    const authenticated = required && presented.some(candidate => accepted.some(token => timingSafeTokenEqual(candidate, token)));
-    return {
-        configured: Boolean(accessToken),
-        mcpConfigured: Boolean(mcpToken),
-        required,
-        authenticated: Boolean(authenticated),
-        unprotected: !required,
-        ...(required ? {} : { warning: ACCESS_UNPROTECTED_WARNING })
-    };
+export function getGateStatus(req, scope = 'public') {
+    if (scope !== 'admin' && scope !== 'mcp') {
+        return { scope: 'public', public: true, configured: false, required: false, authenticated: false };
+    }
+    const token = envToken(scope === 'admin' ? 'JARVIS_ADMIN_TOKEN' : 'JARVIS_MCP_TOKEN');
+    const required = Boolean(token);
+    const authenticated = required && presentedTokens(req, scope)
+        .some(candidate => timingSafeTokenEqual(candidate, token));
+    return { scope, public: false, configured: required, required, authenticated: Boolean(authenticated) };
 }
 
 function parseAllowedOrigins() {
@@ -230,14 +223,14 @@ function applyCors(req, res, options = {}) {
     const requestHost = String(req?.headers?.host || '').trim().toLowerCase();
     const protocol = production || req?.socket?.encrypted ? 'https:' : 'http:';
     const sameOrigin = isSameOriginRequest(requestOrigin, requestHost, protocol);
-    res.setHeader('Vary', 'Origin, Authorization, X-Jarvis-Access-Token, Cookie');
+    res.setHeader('Vary', 'Origin, Authorization, X-Jarvis-Admin-Token, X-Jarvis-Mcp-Token');
 
     const corsMethods = Array.isArray(options.methods) && options.methods.length
         ? [...new Set([...options.methods.map(m => String(m).toUpperCase()), 'OPTIONS'])].join(', ')
         : 'POST, OPTIONS';
     res.setHeader('Access-Control-Allow-Methods', corsMethods);
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Jarvis-Access-Token, X-Groq-Api-Key, X-Gemini-Api-Key, X-Goog-Api-Key, X-BYOK-Groq, X-BYOK-Gemini');
-    res.setHeader('Vary', 'Origin, Authorization, X-Jarvis-Access-Token, Cookie');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Jarvis-Admin-Token, X-Jarvis-Mcp-Token, X-Groq-Api-Key, X-Gemini-Api-Key, X-Goog-Api-Key, X-BYOK-Groq, X-BYOK-Gemini');
+    res.setHeader('Vary', 'Origin, Authorization, X-Jarvis-Admin-Token, X-Jarvis-Mcp-Token');
 
     if (!allowedOrigins.length) {
         if (production && requestOrigin && !sameOrigin) {
@@ -249,7 +242,7 @@ function applyCors(req, res, options = {}) {
     }
 
     const allowed = requestOrigin && (sameOrigin || allowedOrigins.includes(requestOrigin));
-    res.setHeader('Vary', 'Origin, Authorization, X-Jarvis-Access-Token, Cookie');
+    res.setHeader('Vary', 'Origin, Authorization, X-Jarvis-Admin-Token, X-Jarvis-Mcp-Token');
     if (allowed) {
         res.setHeader('Access-Control-Allow-Origin', requestOrigin);
         return { ok: true };
@@ -304,7 +297,7 @@ function applyRateLimit(req, res, options = {}) {
 
     if (current.count > max) {
         res.setHeader('Retry-After', String(retryAfterSeconds));
-        sendSecurityError(res, 429, 'rate_limited', 'Too many requests. Please retry shortly.');
+        sendSecurityError(res, 429, 'rate_limited', `Too many requests right now. Please wait about ${retryAfterSeconds} second${retryAfterSeconds === 1 ? '' : 's'} and try again.`, { retryAfterSeconds });
         return false;
     }
 
@@ -321,7 +314,8 @@ export function applyApiSecurity(req, res, options = {}) {
     }
 
     // CORS preflight (and the minimal HEAD health probe) never require a
-    // token: preflight carries no credentials by design.
+    // token: preflight carries no credentials by design, and public routes
+    // require none at all.
     if (req.method === 'OPTIONS' || req.method === 'HEAD') {
         res.status(200).end();
         return { handled: true };
@@ -340,16 +334,16 @@ export function applyApiSecurity(req, res, options = {}) {
     // fell back to the shared 'api' bucket.
     const routeKey = options.routeKey || options.rateLimit?.key || 'api';
 
-    // Opt-in access gate: enforced only when the owner has set
-    // JARVIS_ACCESS_TOKEN (or JARVIS_MCP_TOKEN for an MCP request).
-    // options.accessGate === 'report' never blocks; it returns the status so
-    // the handler can serve a minimal public payload instead (diagnostics).
-    const access = getAccessGateStatus(req, {
-        allowMcpToken: Boolean(options.allowMcpToken),
-        allowCookie: Boolean(options.allowAccessCookie)
-    });
-    res.setHeader('X-Jarvis-Access-Required', access.required ? '1' : '0');
-    if (access.required && !access.authenticated && options.accessGate !== 'report' && options.accessGate !== false) {
+    // Public by default: user-facing routes never require a token (a stale
+    // JARVIS_ACCESS_TOKEN in the environment is ignored). Only an explicit
+    // gate scope may block: 'mcp' when JARVIS_MCP_TOKEN is configured.
+    // 'admin-report' never blocks; it reports status so diagnostics can
+    // serve the minimal public payload instead of the full one.
+    const gateScope = options.gate === 'mcp' ? 'mcp'
+        : options.gate === 'admin-report' ? 'admin'
+        : 'public';
+    const access = getGateStatus(req, gateScope);
+    if (gateScope === 'mcp' && access.required && !access.authenticated) {
         // Throttle token guessing separately from the route's own limit.
         const okAuthRate = applyRateLimit(req, res, {
             routeKey: `${routeKey}:auth-failed`,
@@ -357,13 +351,13 @@ export function applyApiSecurity(req, res, options = {}) {
             max: AUTH_FAILURE_RATE_MAX
         });
         if (!okAuthRate) return { handled: true, access };
-        res.setHeader('WWW-Authenticate', 'Bearer realm="jarvis"');
+        res.setHeader('WWW-Authenticate', 'Bearer realm="jarvis-mcp"');
         sendSecurityError(
             res,
             401,
-            ACCESS_REQUIRED_CODE,
-            'A valid access token is required. Enter the JARVIS_ACCESS_TOKEN configured on the server.',
-            { access: { required: true, authenticated: false } }
+            MCP_REQUIRED_CODE,
+            'This MCP endpoint requires the JARVIS_MCP_TOKEN configured on the server (x-jarvis-mcp-token header or Authorization: Bearer). The JARVIS app itself is public and needs no token.',
+            { access: { scope: 'mcp', required: true, authenticated: false } }
         );
         return { handled: true, access };
     }
