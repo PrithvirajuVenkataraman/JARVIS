@@ -516,9 +516,12 @@ export function createDictationController(options) {
 }
 
 // The composer is a draft plus ordered recording slots. An old result updates only its own slot.
-// Typing while a clip transcribes is an external edit slot in the same
-// order: the pending transcript lands alongside the typed words instead
-// of the edit cancelling (and silently losing) the transcription.
+// Appending typed words while a clip transcribes is an external edit
+// slot in the same order: the pending transcript lands alongside the
+// typed words instead of the edit cancelling the transcription. A
+// wholesale replace is different — the user has taken over the draft
+// and replaced what dictation put there, so pending clips are
+// cancelled and their late finals must never append obsolete words.
 export function createDictationDraft() {
     let prefix = '', rendered = '';
     const slots = new Map();
@@ -536,38 +539,50 @@ export function createDictationDraft() {
     }
     function reset(value = '') { prefix = rendered = String(value); slots.clear(); }
     function rebase(value) {
-        // Wholesale external replace while clips are pending: the typed
-        // text becomes the new prefix and clip slots are kept, so no
-        // pending words are lost (at worst they are repeated).
+        // Wholesale external replace while clips are pending: the user
+        // replaced the draft dictation was writing into, so every
+        // pending clip is obsolete. Drop the slots and report their
+        // ids so the caller cancels the sessions themselves (upload /
+        // recognizer), not just their place in the draft.
+        const cancelled = [...slots.entries()]
+            .filter(([, entry]) => !entry.external)
+            .map(([id]) => id);
         prefix = rendered = String(value);
-        for (const [id, entry] of slots) if (entry.external) slots.delete(id);
+        slots.clear();
+        return cancelled;
     }
+    // Returns the ids of pending clips this edit cancelled (wholesale
+    // replace only); appends and typed-text backspaces cancel nothing.
     function noteExternalEdit(value) {
         const next = String(value ?? '');
-        if (!slots.size) { reset(next); return true; }
-        if (next === rendered) return true;
-        if (next.startsWith(rendered)) {
+        if (!slots.size) { reset(next); return []; }
+        if (next === rendered) return [];
+        // Appending to a visible draft/interim preserves the pending
+        // clip. Typing into an empty composer while a transcript is
+        // pending is a new draft of the user's own, not an append:
+        // it cancels the pending clip like any wholesale replace.
+        if (rendered && next.startsWith(rendered)) {
             const suffix = next.slice(rendered.length);
             const last = [...slots.values()].at(-1);
             if (last?.external) last.text += suffix;
             else slots.set(`external:${++externalSeq}`, { text: suffix, settled: true, external: true });
             rendered = next;
-            return true;
+            return [];
         }
         if (rendered.startsWith(next)) {
             // Backspacing into typed text shrinks the external slot;
-            // deleting further leaves clip slots intact for the final.
+            // deleting into the dictated text itself is a wholesale
+            // edit and falls through to cancelling the pending clip.
             const removed = rendered.length - next.length;
             const lastEntry = [...slots.entries()].at(-1);
             if (lastEntry?.[1].external && removed <= lastEntry[1].text.length) {
                 lastEntry[1].text = lastEntry[1].text.slice(0, lastEntry[1].text.length - removed);
                 if (!lastEntry[1].text) slots.delete(lastEntry[0]);
                 rendered = next;
-                return true;
+                return [];
             }
         }
-        rebase(next);
-        return true;
+        return rebase(next);
     }
     function begin(id, value) {
         if (!slots.size) reset(value);

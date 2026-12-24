@@ -55,6 +55,15 @@ async function handleFixtureRequest(req, res) {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         const send = (event, value) => { if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`); };
         send('meta', { requestId: 'browser-fixture' });
+        // The real server's semantic router decides self-location and
+        // replies needsDeviceLocation with no answer text; the client
+        // then renders the device location itself. Mirror that one
+        // router decision for the deterministic fixture prompt.
+        if (/^\s*where am i\??\s*$/i.test(body.message)) {
+            send('done', { success: true, response: '', spokenSummary: '', needsDeviceLocation: true, intent: 'self_location', provider: 'device_location', modelUsed: '', completionStatus: 'complete' });
+            res.end();
+            return;
+        }
         if (/frame sampling fixture/i.test(body.message)) {
             const pieces = ['## Motion fixture\n\nWorld', ' War and com', 'merce.\n\n- First point\n',
                 '  - Nested point\n\n', '  1. Numbered detail\n\n', '> A block quote.\n\n',

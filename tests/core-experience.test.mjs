@@ -71,6 +71,29 @@ test('location uses one device fix and one name lookup; failure retains coordina
     await assert.rejects(resolveDeviceLocation({ nav: { geolocation: { getCurrentPosition: (_ok, fail) => fail({ code: 1 }) } }, fetchFn: () => { throw new Error('No network call expected'); } }));
 });
 
+test('location reuses a fresh labelled fix from the same turn without a second lookup', async () => {
+    globalThis.__jarvisLastResolvedLocation = {
+        latitude: 12.97, longitude: 77.59, label: 'Example City, Example State, Example Country',
+        accuracy: 20, approximate: false, updatedAt: Date.now()
+    };
+    try {
+        const value = await resolveDeviceLocation({
+            nav: { geolocation: { getCurrentPosition: () => { throw new Error('No second fix expected'); } } },
+            reverseUrl: 'https://example.test/reverse',
+            fetchFn: () => { throw new Error('No second reverse lookup expected'); }
+        });
+        assert.equal(formatLocation(value), 'Example City, Example State, Example Country\nLatitude 12.97000, Longitude 77.59000');
+        // A stale fix is not reused: it resolves fresh instead.
+        globalThis.__jarvisLastResolvedLocation.updatedAt = Date.now() - 120000;
+        await assert.rejects(resolveDeviceLocation({
+            nav: { geolocation: { getCurrentPosition: (_ok, fail) => fail({ code: 1 }) } },
+            fetchFn: () => { throw new Error('No network call expected'); }
+        }));
+    } finally {
+        delete globalThis.__jarvisLastResolvedLocation;
+    }
+});
+
 test('canceled location callbacks cannot provide a late result', async () => {
     let finish; const controller = new AbortController();
     const result = resolveDeviceLocation({ nav: { geolocation: { getCurrentPosition: success => finish = success } }, signal: controller.signal });

@@ -764,7 +764,13 @@ test(`location handoff handles ${scenario}`, async ({ page }) => {
         expect(payload.userLocation.latitude).toBeCloseTo(12.9716, 3);
         expect(payload.userLocation.longitude).toBeCloseTo(77.5946, 3);
         expect(payload.userLocation.approximate).toBe(scenario === 'device positioning unavailable');
-        expect(payload.userLocation.label).toContain(scenario === 'device positioning unavailable' ? 'Bengaluru' : '12.9716');
+        // Coordinate privacy: when reverse lookup fails the label stays
+        // empty — raw coordinates are never used as a place label.
+        if (scenario === 'device positioning unavailable') {
+            expect(payload.userLocation.label).toContain('Bengaluru');
+        } else {
+            expect(payload.userLocation.label).toBe('');
+        }
     }
 });
 }

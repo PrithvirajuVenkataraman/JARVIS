@@ -780,11 +780,12 @@ test('draft: typing while a clip transcribes preserves typed and pending words i
     draft.noteExternalEdit('Draft typed note');
     assert.equal(draft.update(1, 'Whisper words.', 'Draft typed note', true),
         'Draft Whisper words. typed note');
-    // No prefix, typed without a leading space: final still separated.
+    // No prefix and no interim yet: typing a new draft into the empty
+    // composer cancels the pending clip instead of merging with it.
     const bare = createDictationDraft();
     bare.begin(1, '');
-    bare.noteExternalEdit('hello');
-    assert.equal(bare.update(1, 'Whisper words.', 'hello', true), 'Whisper words. hello');
+    assert.deepEqual(bare.noteExternalEdit('hello'), [1]);
+    assert.equal(bare.update(1, 'Whisper words.', 'hello', true), null);
     // Interim visible, user appends, final revises the interim portion.
     const interim = createDictationDraft();
     interim.begin(1, '');
@@ -798,13 +799,17 @@ test('draft: typing while a clip transcribes preserves typed and pending words i
     shrink.noteExternalEdit('Draft typed');
     shrink.noteExternalEdit('Draft typ');
     assert.equal(shrink.update(1, 'Words.', 'Draft typ', true), 'Draft Words. typ');
-    // Wholesale replace keeps pending words rather than losing them.
+    // Wholesale replace means the user took over the draft: the
+    // pending clip is cancelled and its late final never appends.
     const replaced = createDictationDraft();
     replaced.begin(1, '');
     replaced.update(1, 'Hello there', '');
-    replaced.noteExternalEdit('Replacement');
-    assert.equal(replaced.update(1, 'Hello there.', 'Replacement', true),
-        'Replacement Hello there.');
+    assert.deepEqual(replaced.noteExternalEdit('Replacement'), [1]);
+    assert.equal(replaced.update(1, 'Hello there.', 'Replacement', true), null);
+    // Appends cancel nothing.
+    const appended = createDictationDraft();
+    appended.begin(2, 'Draft');
+    assert.deepEqual(appended.noteExternalEdit('Draft typed'), []);
 });
 
 test('cancelDictation(sessionId) kills only that clip; the overlapping clip still lands', async () => recorderEnvironment(async env => {

@@ -1285,21 +1285,30 @@ export function installSpeechInputUI(options = {}) {
         const state = controller?.getState?.();
         if (!state?.converseEnabled && state?.mode === 'dictation') {
             // Composer is hidden while recording, so this is a stray edit:
-            // cancel only the live clip. An older clip still transcribing
-            // alongside it keeps its pending words.
+            // cancel the live clip. An older clip still transcribing
+            // alongside it keeps its pending words unless the edit
+            // wholesale-replaced the draft, which cancels it too.
             controller.cancelDictation(state.activeSessionId ?? state.sessionId);
             input.value = currentVal;
-            dictationDraft.noteExternalEdit(currentVal);
+            for (const id of dictationDraft.noteExternalEdit(currentVal)) {
+                controller.cancelDictation(id);
+            }
+            input.value = currentVal;
             syncVoiceBar(controller.getState());
             return;
         }
         if (!state?.converseEnabled
             && (state?.transcribing || state?.finishing || state?.submissionPending)) {
-            // Typing while a transcript settles must not cancel it: the
-            // typed words become an external-edit slot and the pending
-            // transcript lands alongside them.
+            // Appending typed words while a transcript settles must not
+            // cancel it: they become an external-edit slot and the
+            // pending transcript lands alongside them. A wholesale
+            // replace means the user took over the draft, so the
+            // pending clip is cancelled and never appends late words.
             typedWhileTranscribing = true;
-            dictationDraft.noteExternalEdit(currentVal);
+            for (const id of dictationDraft.noteExternalEdit(currentVal)) {
+                controller.cancelDictation(id);
+            }
+            input.value = currentVal;
             return;
         }
         dictationDraft.reset(currentVal);
