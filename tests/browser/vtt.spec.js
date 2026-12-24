@@ -620,12 +620,12 @@ async function installRealAudioConverseDriver(page, sttResponses = []) {
 test('primary action button morphs between Converse and Send on typing and runs hands-free voice turns', async ({ page }) => {
     const sendBtn = page.locator('#send-message-btn');
     const input = page.locator('#text-input');
-    const liveBar = page.locator('#converse-live-bar');
+    const liveBar = page.locator('#voice-recording-bar');
 
     await expect(sendBtn).toBeEnabled();
     await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
     await expect(sendBtn).toHaveAttribute('aria-label', 'Use Voice mode');
-    await expect(liveBar).toHaveClass(/hidden/);
+    await expect(liveBar).toBeHidden();
 
     // Typing morphs Converse -> Send automatically
     await input.fill('Draft message');
@@ -646,8 +646,10 @@ test('primary action button morphs between Converse and Send on typing and runs 
     await sendBtn.click();
     await expect(sendBtn).toHaveAttribute('aria-label', 'End Voice mode');
     await expect(sendBtn).toHaveAttribute('aria-pressed', 'true');
-    await expect(liveBar).not.toHaveClass(/hidden/);
-    await expect(page.locator('#converse-live-state-label')).toHaveText('');
+    await expect(liveBar).toBeVisible();
+    await expect(liveBar).toHaveAttribute('data-mode', 'converse');
+    await expect(page.locator('#converse-live-bar')).toHaveCount(0);
+    await expect(page.locator('#voice-bar-state-label')).toHaveText('');
     await expect(page.locator('#speech-input-status')).toHaveText('');
     await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
     await expect(sendBtn).toHaveClass(/is-converse-active/);
@@ -697,19 +699,19 @@ test('primary action button morphs between Converse and Send on typing and runs 
     expect(await page.evaluate(() => window.__micRequests)).toBe(1);
     expect(await page.evaluate(() => window.__recognitions.length)).toBe(0);
 
-    // Mute and Unmute controls work reliably in #converse-live-bar without Listening text
+    // Mute and Unmute controls work reliably in the single voice bar without Listening text
     await page.locator('#converse-live-mic-btn').click();
-    await expect(page.locator('#converse-live-state-label')).toHaveText('Muted');
+    await expect(page.locator('#voice-bar-state-label')).toHaveText('Muted');
     await expect(page.locator('#converse-live-mic-label')).toHaveText('Unmute');
     await expect(sendBtn).toHaveClass(/is-converse-muted/);
     await page.locator('#converse-live-mic-btn').click();
-    await expect(page.locator('#converse-live-state-label')).toHaveText('');
+    await expect(page.locator('#voice-bar-state-label')).toHaveText('');
     await expect(page.locator('#converse-live-mic-label')).toHaveText('Mute');
     await expect(sendBtn).not.toHaveClass(/is-converse-muted/);
 
     // Converse button itself acts as the ON/OFF switch
     await sendBtn.click();
-    await expect(liveBar).toHaveClass(/hidden/);
+    await expect(liveBar).toBeHidden();
     await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
     await expect(sendBtn).toHaveAttribute('aria-label', 'Use Voice mode');
     await expect(sendBtn).toHaveAttribute('aria-pressed', 'false');

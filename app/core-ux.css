@@ -123,10 +123,6 @@ body #input-bar-inner .composer-trailing { display:inline-flex; align-items:cent
 .composer-entry { flex:1 1 auto; min-width:0; min-height:44px; display:flex; align-items:center; }
 body #input-bar-inner #text-input { font-weight:400; min-height:28px; padding:6px 6px; line-height:1.42; font-size:16px; }
 /* Keep text input visible in Converse mode so typing morphs #send-message-btn cleanly to Send */
-.converse-live-bar[hidden], .converse-live-bar.hidden { display:none !important; }
-.converse-live-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:2px 12px; margin:0 0 2px; border-radius:16px; border:1px solid transparent; background:transparent; color:var(--core-text,#f4f4f5); font-size:13px; }
-body:not(.dark) .converse-live-bar { background:transparent; color:#0f172a; border-color:transparent; }
-.converse-live-status { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 auto; }
 .converse-live-orb { --orb-level:0; width:9px; height:9px; border-radius:50%; flex:none; background:#38bdf8; box-shadow:0 0 0 calc(3px + var(--orb-level, 0) * 5px) rgba(56,189,248,calc(0.22 + var(--orb-level, 0) * 0.28)); transform:scale(calc(1 + var(--orb-level, 0) * 0.45)); transition:transform 65ms ease-out, box-shadow 85ms ease-out; will-change:transform, box-shadow; }
 .converse-live-orb[data-speaking="true"] { box-shadow:0 0 0 calc(4px + var(--orb-level, 0) * 6px) rgba(56,189,248,0.48), 0 0 12px rgba(56,189,248,0.45); }
 .converse-live-orb.is-thinking { background:#f59e0b; box-shadow:0 0 0 3px rgba(245,158,11,0.22); transform:none; }
@@ -135,10 +131,6 @@ body:not(.dark) .converse-live-bar { background:transparent; color:#0f172a; bord
 .converse-live-orb.is-recovering { background:#ef4444; box-shadow:0 0 0 3px rgba(239,68,68,0.25); transform:none; }
 .converse-live-orb.is-initializing { background:#38bdf8; opacity:0.65; transform:none; }
 @media (prefers-reduced-motion: reduce) { .converse-live-orb { transform:none !important; } }
-.converse-live-state-label { font-weight:600; white-space:nowrap; }
-.converse-live-state-label:empty, .converse-live-transcript:empty { display:none; }
-.converse-live-transcript { color:var(--core-muted,#a1a1aa); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
-.converse-live-actions { display:flex; align-items:center; gap:6px; flex:none; }
 .converse-bar-btn { min-height:32px; padding:0 10px; border-radius:999px; border:1px solid rgba(255,255,255,0.16); background:rgba(255,255,255,0.08); color:inherit; font-size:12px; font-weight:600; cursor:pointer; }
 body:not(.dark) .converse-bar-btn { border-color:rgba(15,23,42,0.16); background:rgba(15,23,42,0.06); }
 .converse-bar-btn.is-muted { border-color:rgba(245,158,11,0.5); color:#fbbf24; }
@@ -208,6 +200,8 @@ body.jarvis-dictating #input-bar-inner { display:none !important; }
 .voice-bar-state-label[hidden] { display:none; }
 .voice-bar-aux { display:flex; align-items:center; gap:6px; margin-left:auto; }
 .voice-recording-bar[data-mode="dictation"] .voice-bar-aux { display:none; }
+.voice-recording-bar[data-mode="dictation"] .converse-live-orb { display:none; }
+.voice-bar-head .converse-live-orb { margin-inline-start:6px; }
 .voice-bar-transcript {
     max-height:calc(3 * 1.45em);
     min-height:1.45em;
@@ -595,10 +589,6 @@ body:not(.dark) .composer-disclaimer-btn { text-decoration-color:rgba(15,23,42,0
     body #input-bar-inner.composer-shell .composer-leading { grid-area:leading; }
     body #input-bar-inner.composer-shell .composer-trailing { grid-area:trailing; }
     body #input-bar-inner.composer-shell #text-input { padding:2px 8px 4px 12px; }
-}
-@media(max-width:480px) {
-    .converse-live-bar { padding:6px 10px; gap:8px; }
-    .converse-live-transcript { font-size:11.5px; }
 }
 @media(max-width:640px) {
     :root { --chat-message-font-size:15px; --chat-message-line-height:1.6; }

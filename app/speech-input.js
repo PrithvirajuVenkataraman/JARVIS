@@ -1527,8 +1527,9 @@ export function installSpeechInputUI(options = {}) {
                     converseSettled = '';
                     converseInterim = cleaned;
                 }
+                // Live transcript lives in the chat bubble and this bar
+                // only — no third copy in a legacy overlay bar.
                 globalThis.updateLiveSpeechTranscriptionOnScreen?.(cleaned, true, 'converse');
-                globalThis.updateLiveConverseOverlay?.('listening', cleaned, true);
                 syncVoiceBar(state);
             }
         },
@@ -1647,15 +1648,18 @@ export function installSpeechInputUI(options = {}) {
                 }
             }
 
+            // Same precedence as syncVoiceBar and the legacy orb sync:
+            // recovering > muted > speaking > thinking > initializing >
+            // listening, so muted-while-speaking reads Muted everywhere.
             const overlayState = isConverse
                 ? (state.recovering
                     ? 'recovering'
-                    : (globalThis.isConverseSpeechActive?.()
-                        ? 'speaking'
-                        : (isProcessing
-                            ? 'thinking'
-                            : (state.muted
-                                ? 'muted'
+                    : (state.muted
+                        ? 'muted'
+                        : (globalThis.isConverseSpeechActive?.()
+                            ? 'speaking'
+                            : (isProcessing
+                                ? 'thinking'
                                 : (state.state === 'INITIALIZING' ? 'initializing' : 'listening')))))
                 : 'idle';
             globalThis.updateLiveConverseOverlay?.(overlayState);
@@ -1761,6 +1765,10 @@ export function installSpeechInputUI(options = {}) {
     };
 
     globalThis.toggleConverseMode = () => controller.toggleConverse();
+    // Legacy converse chrome (orb/interrupt/mute) calls this after
+    // TTS-driven transitions that fire no controller state change, so the
+    // one recording bar re-derives its phase from current state.
+    globalThis.syncVoiceRecordingBar = () => syncVoiceBar(controller.getState?.() || {});
 
     globalThis.__installedToggleVoiceToText = globalThis.toggleVoiceToText;
     globalThis.JarvisSpeechInput = controller;

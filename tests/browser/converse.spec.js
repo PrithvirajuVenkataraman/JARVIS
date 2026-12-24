@@ -510,12 +510,12 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
 
     // 1. Mute prevents speech from uploading without releasing persistent stream
     await page.locator('#converse-live-mic-btn').click();
-    await expect(page.locator('#converse-live-state-label')).toHaveText('Muted');
+    await expect(page.locator('#voice-bar-state-label')).toHaveText('Muted');
     await page.evaluate(() => window.__audioDriver.speakUtterance(400, 0, 0, 0.36));
     await page.waitForTimeout(1050);
     expect(sttCount).toBe(0);
     await page.locator('#converse-live-mic-btn').click();
-    await expect(page.locator('#converse-live-state-label')).toHaveText('');
+    await expect(page.locator('#voice-bar-state-label')).toHaveText('');
 
     // 2. Speak -> interrupt mid-TTS -> returns directly to LISTENING without losing Converse
     const chatReq = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
@@ -746,7 +746,9 @@ test('end-to-end Converse Stop button, Converse-to-VTT handoff during TTS, and V
         const s = window.JarvisSpeechInput?.getState?.();
         return Boolean(s && !s.converseEnabled && s.mode === 'dictation');
     })).toBe(true);
-    await expect(page.locator('#converse-live-bar')).toHaveClass(/hidden/);
+    await expect(page.locator('#converse-live-bar')).toHaveCount(0);
+    await expect(page.locator('#voice-recording-bar')).toHaveAttribute('data-mode', 'dictation');
+    await expect(page.locator('#converse-live-mic-btn')).toBeHidden();
     expect(await page.evaluate(() => Boolean(window.isConverseSpeechActive?.()))).toBe(false);
 
     // Cancel VTT cleanly back to idle

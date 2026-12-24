@@ -623,6 +623,45 @@ test('converse: speaking label disables delete/send, stop ends voice mode', asyn
     }
 });
 
+test('converse: muted outranks speaking in bar phase, label and overlay state', async () => {
+    const { els, fake, machine, controller } = await startConverse({
+        sttTexts: ['a question please'],
+        onSubmit: async () => {}
+    });
+    const overlayStates = [];
+    globalThis.updateLiveConverseOverlay = state => { overlayStates.push(state); };
+    try {
+        fake.speechStart();
+        fake.segment();
+        await wait(60);
+        globalThis.isConverseSpeechActive = () => true;
+        machine.transition('SPEAKING');
+        controller.noteSpeechPlaybackStarted();
+        await wait(10);
+        assert.equal(els['voice-recording-bar'].dataset.phase, 'speaking');
+
+        // Mute while the reply is still speaking: every surface must read
+        // Muted (previously the legacy bar said Speaking and dropped the
+        // mic toggle's muted indication).
+        controller.stop({ keepStream: true, mute: true });
+        await wait(10);
+        assert.equal(controller.getState().muted, true);
+        assert.equal(controller.getState().converseEnabled, true);
+        assert.equal(els['voice-recording-bar'].dataset.phase, 'muted');
+        assert.equal(els['voice-bar-state-label'].textContent, 'Muted');
+        assert.equal(overlayStates.at(-1), 'muted');
+
+        controller.resumeListening({ unmute: true, preserveProcessing: true });
+        await wait(10);
+        assert.equal(controller.getState().muted, false);
+        assert.equal(els['voice-recording-bar'].dataset.phase, 'speaking',
+            'unmuting during the reply returns to Speaking, not Listening');
+    } finally {
+        globalThis.isConverseSpeechActive = () => false;
+        controller.stop({ disableConverse: true, cancelled: true });
+    }
+});
+
 test('markup and styles: shared bar contract', () => {
     const html = fs.readFileSync('index.html', 'utf8');
     const css = fs.readFileSync('app/core-ux.css', 'utf8');
@@ -638,6 +677,27 @@ test('markup and styles: shared bar contract', () => {
         && html.indexOf('id="converse-live-mic-btn"') < html.indexOf('id="input-bar-inner"'),
         'mute toggle preserved inside the recording bar');
     assert.ok(!html.includes('dictation-controls'), 'old overlay removed');
+    // One bar only: the legacy converse-live-bar (second bar, third
+    // transcript copy, duplicate aria-live region, split controls) is gone;
+    // orb/interrupt/mute/resume all live inside the recording bar.
+    for (const gone of ['id="converse-live-bar"', 'id="converse-live-transcript"', 'id="converse-live-state-label"']) {
+        assert.ok(!html.includes(gone), `${gone} removed`);
+    }
+    const barHtml = html.slice(html.indexOf('id="voice-recording-bar"'), html.indexOf('id="input-bar-inner"'));
+    for (const id of ['converse-live-orb', 'converse-live-interrupt-btn', 'converse-live-resume-btn', 'converse-live-mic-btn']) {
+        assert.ok(barHtml.includes(`id="${id}"`), `${id} inside the single bar`);
+    }
+    assert.equal((barHtml.match(/aria-live="polite"/g) || []).length, 1,
+        'exactly one polite live region in the bar (settled transcript)');
+    assert.ok(!/id="voice-bar-state-label"[^>]*role="status"/.test(barHtml),
+        'state label is not a second live region');
+    const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
+    assert.ok(!legacy.includes('converse-live-bar') && !legacy.includes('converse-live-transcript'),
+        'legacy runtime no longer renders the duplicate bar/transcript');
+    assert.match(legacy, /const resolvedState = isRecovering \? 'recovering'\s*: isMuted \? 'muted'\s*: isSpeaking \? 'speaking'/,
+        'legacy orb precedence: muted outranks speaking');
+    assert.match(legacy, /interruptBtn\.classList\.toggle\('hidden', isRecovering \|\| \(!isSpeaking && !isThinking\)\)/,
+        'interrupt stays available while muted during a reply');
 
     assert.match(css, /grid-template-columns:44px auto minmax\(0,1fr\) 44px 44px/);
     assert.match(css, /\.voice-bar-btn \{[^}]*width:44px;[^}]*height:44px;/s);

@@ -406,7 +406,9 @@ test('settings wiring, cache version, tap-interrupt visible while thinking', () 
     const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
     assert.match(legacy, /nearFieldMode/);
     assert.match(legacy, /setConverseVadConfig\?\.\(\{ nearFieldMode: next\.nearFieldMode \}\)/);
-    assert.match(legacy, /interruptBtn\.classList\.toggle\('hidden', resolvedState !== 'speaking' && resolvedState !== 'thinking'\)/);
+    // Interrupt derives from speaking/thinking flags directly, so it stays
+    // visible while thinking and while muted during a speaking reply.
+    assert.match(legacy, /interruptBtn\.classList\.toggle\('hidden', isRecovering \|\| \(!isSpeaking && !isThinking\)\)/);
     for (const file of ['app/bootstrap.js', 'app/speech-input.js', 'app/converse-controller.js', 'app/converse-audio-session.js']) {
         assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.5/, file);
     }

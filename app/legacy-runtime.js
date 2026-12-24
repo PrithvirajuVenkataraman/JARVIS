@@ -11850,30 +11850,35 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
         });
 
+        // The single voice-recording bar (speech-input.js syncVoiceBar) owns
+        // the Converse phase label and transcript; the live transcript also
+        // stays in the chat bubble. This legacy entry point only syncs the
+        // orb and the aux controls (interrupt / resume / mute) that live in
+        // that same bar, then asks speech-input to re-derive the bar view so
+        // TTS-driven transitions (speaking) that fire no controller state
+        // change still land. transcriptText/isInterim are accepted for
+        // call-site compatibility and deliberately not rendered here: that
+        // was the duplicate third transcript in the removed second bar.
         function updateLiveConverseOverlay(state, transcriptText = '', isInterim = false) {
+            void transcriptText;
+            void isInterim;
             const overlay = document.getElementById('converse-live-overlay');
             if (overlay) overlay.classList.add('hidden');
 
-            const liveBar = document.getElementById('converse-live-bar');
             const orb = document.getElementById('converse-live-orb');
-            const stateLabel = document.getElementById('converse-live-state-label');
-            const statusText = document.getElementById('converse-live-status-text');
-            const transcriptEl = document.getElementById('converse-live-transcript');
             const resumeBtn = document.getElementById('converse-live-resume-btn');
             const micBtn = document.getElementById('converse-live-mic-btn');
             const micLabel = document.getElementById('converse-live-mic-label');
             const interruptBtn = document.getElementById('converse-live-interrupt-btn');
-            const langSelect = document.getElementById('converse-live-language');
 
             const speechState = window.JarvisSpeechInput?.getState?.() || {};
             const isConverseActive = Boolean(speechState.converseEnabled) && state !== 'idle';
             if (!isConverseActive) {
                 if (orb?.style?.setProperty) orb.style.setProperty('--orb-level', '0');
                 if (orb?.dataset) orb.dataset.speaking = 'false';
-                if (liveBar) { liveBar.classList.add('hidden'); liveBar.hidden = true; }
-                if (transcriptEl) {
-                    transcriptEl.textContent = '';
-                    transcriptEl.classList.remove('is-interim');
+                if (orb) {
+                    orb.classList.remove('is-thinking', 'is-speaking', 'is-muted', 'is-recovering', 'is-initializing');
+                    orb.classList.add('is-listening');
                 }
                 if (resumeBtn) resumeBtn.classList.add('hidden');
                 if (micBtn) {
@@ -11882,10 +11887,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
                 if (micLabel) micLabel.textContent = 'Mute';
                 if (interruptBtn) interruptBtn.classList.add('hidden');
+                globalThis.syncVoiceRecordingBar?.();
                 return;
             }
 
-            if (liveBar) { liveBar.classList.remove('hidden'); liveBar.hidden = false; }
             const vttBtn = document.getElementById('voice-to-text-btn');
             if (vttBtn) {
                 const isDictation = speechState.mode === 'dictation' && speechState.listening;
@@ -11898,14 +11903,23 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 composerShell.classList.toggle('is-voice-active', Boolean(speechState.listening));
                 composerShell.classList.toggle('is-processing', Boolean(speechState.processing));
             }
-            if (langSelect && speechState.language && langSelect.value !== speechState.language) {
-                langSelect.value = speechState.language;
-            }
 
-            const resolvedState = (state === 'recovering' || speechState.recovering) ? 'recovering'
-                : (state === 'speaking' || isConverseSpeechActive()) ? 'speaking'
-                : (state === 'thinking' || state === 'submitting' || state === 'responding' || speechState.processing) ? 'thinking'
-                : (state === 'muted' || speechState.muted) ? 'muted'
+            // One precedence everywhere (bar phase in speech-input.js,
+            // controller state, orb here): recovering > muted > speaking >
+            // thinking > initializing > listening. Muted outranks speaking
+            // so the mic toggle never loses its muted indication while a
+            // reply plays; interrupt visibility below is derived from the
+            // speaking/thinking flags independently, so muting during a
+            // reply does not strand the user without a Stop control.
+            const isRecovering = state === 'recovering' || Boolean(speechState.recovering);
+            const isMuted = state === 'muted' || Boolean(speechState.muted);
+            const isSpeaking = state === 'speaking' || isConverseSpeechActive();
+            const isThinking = state === 'thinking' || state === 'submitting'
+                || state === 'responding' || Boolean(speechState.processing);
+            const resolvedState = isRecovering ? 'recovering'
+                : isMuted ? 'muted'
+                : isSpeaking ? 'speaking'
+                : isThinking ? 'thinking'
                 : (state === 'initializing') ? 'initializing'
                 : 'listening';
 
@@ -11917,40 +11931,19 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     if (orb.dataset) orb.dataset.speaking = 'false';
                 }
             }
-            const labelMap = {
-                recovering: 'Audio paused',
-                initializing: 'Starting...',
-                speaking: 'Speaking...',
-                thinking: 'Thinking...',
-                muted: 'Muted',
-                listening: ''
-            };
-            const labelText = labelMap[resolvedState] || '';
-            if (stateLabel) stateLabel.textContent = labelText;
-            if (statusText) statusText.textContent = labelText || (resolvedState === 'listening' ? 'Listening' : '');
-
-            const isRecovering = resolvedState === 'recovering';
-            const isMuted = resolvedState === 'muted';
             if (resumeBtn) resumeBtn.classList.toggle('hidden', !isRecovering);
             if (micBtn) {
                 micBtn.classList.toggle('is-muted', isMuted);
                 micBtn.classList.toggle('hidden', isRecovering);
                 micBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
+                micBtn.setAttribute('aria-label', isMuted ? 'Unmute microphone' : 'Mute microphone');
+                micBtn.setAttribute('title', isMuted ? 'Unmute microphone' : 'Mute microphone');
             }
             if (micLabel) micLabel.textContent = isMuted ? 'Unmute' : 'Mute';
             if (interruptBtn) {
-                interruptBtn.classList.toggle('hidden', resolvedState !== 'speaking' && resolvedState !== 'thinking');
+                interruptBtn.classList.toggle('hidden', isRecovering || (!isSpeaking && !isThinking));
             }
-
-            if (transcriptEl) {
-                if (transcriptText) {
-                    transcriptEl.textContent = transcriptText;
-                    transcriptEl.classList.toggle('is-interim', isInterim);
-                } else if (!isInterim) {
-                    transcriptEl.textContent = '';
-                    transcriptEl.classList.remove('is-interim');
-                }
-            }
+            globalThis.syncVoiceRecordingBar?.();
         }
 
         function updateLiveSpeechTranscriptionOnScreen(text = '', isInterim = false, source = 'voice') {
