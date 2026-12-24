@@ -349,7 +349,8 @@ test('follow-up refinement filters/reranks cached results without re-query', asy
         placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: [], area: '' },
         areaLabel: 'Bengaluru',
         origin: ORIGIN,
-        places: parseOverpassElements(overpassFixture().elements, ORIGIN, { category: 'restaurant' }, NOW)
+        places: parseOverpassElements(overpassFixture().elements, ORIGIN, { category: 'restaurant' }, NOW),
+        savedAt: NOW.getTime()
     });
     const vegetarian = applyPlacesFollowUp(previous, sanitizePlaceRequest({
         isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant',
@@ -420,4 +421,14 @@ test('frontend wiring: coarse cached location, cards, chip, spokenSummary prefer
     assert.match(chat, /Searching nearby/);
     assert.match(chat, /Reading live sources/);
     assert.match(chat, /resolvePlacesTurn/);
+});
+
+test('rating: hotel class is not a rating; distant rating not attached', () => {
+    const places = [{ name: 'Grand Hotel' }, { name: 'Far Place' }];
+    attachRatingEvidence(places, [
+        { title: 'Grand Hotel, a 5 star hotel', description: 'luxury stay' },
+        { title: 'Far Place guide', description: 'x'.repeat(300) + ' rated 4.9/5' }
+    ]);
+    assert.equal(places[0].rating, undefined);
+    assert.equal(places[1].rating, undefined);
 });

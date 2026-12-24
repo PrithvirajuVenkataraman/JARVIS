@@ -586,13 +586,16 @@ export function attachRatingEvidence(places, sources) {
         const nameKey = place.name.toLowerCase();
         for (const source of list) {
             const text = `${source?.title || ''} ${source?.description || source?.snippet || source?.extract || ''}`;
-            if (!text.toLowerCase().includes(nameKey)) continue;
-            const match = text.match(/(\d(?:\.\d)?)\s*(?:\/\s*5|out of 5|stars?\b|★)/i);
+            const nameAt = text.toLowerCase().indexOf(nameKey);
+            if (nameAt < 0) continue;
+            const near = text.slice(nameAt, nameAt + nameKey.length + 140);
+            const match = near.match(/(?:rated?\s*)?(\d\.\d)\s*(?:\/\s*5|out of 5|stars?\b|★)?/i)
+                || near.match(/(\d(?:\.\d)?)\s*(?:\/\s*5|out of 5|★)/i);
             if (!match) continue;
             const rating = Number(match[1]);
             if (!(rating > 0 && rating <= 5)) continue;
             place.rating = rating;
-            const reviews = text.match(/([\d,]+)\s*(?:reviews?|ratings?)\b/i);
+            const reviews = near.match(/([\d,]+)\s*(?:reviews?|ratings?)\b/i);
             if (reviews) place.reviewCount = Number(reviews[1].replace(/,/g, '')) || null;
             place.ratingSource = {
                 title: cleanText(source.title, 120),
@@ -701,7 +704,7 @@ export async function fetchNearbyPlaces({
     const tzInfo = timeZoneInfo?.timeZone
         ? { ...timeZoneInfo, timeZone: validateTimeZone(timeZoneInfo.timeZone) || 'UTC' }
         : resolvePlacesTimeZone({ timeZone, origin: roundedOrigin, now });
-    const cacheKey = `${roundedOrigin.latitude},${roundedOrigin.longitude}|${request.category}|${radiusMeters}|${tzInfo.timeZone}`;
+    const cacheKey = `${roundedOrigin.latitude},${roundedOrigin.longitude}|${request.category}|${radiusMeters}|${tzInfo.timeZone}|${[...(request.constraints||[])].sort().join(',')}|${request.openNow?'open':''}`;
     if (useCache) {
         const hit = placesCache.get(cacheKey);
         if (hit && hit.expiresAt > Date.now()) {
@@ -803,7 +806,7 @@ export function sanitizePlacesContext(raw) {
         // Zone the cached open-now verdicts were computed in; validated
         // here and re-resolved against the current client zone on use.
         timeZone: validateTimeZone(raw.timeZone),
-        savedAt: Number.isFinite(Number(raw.savedAt)) ? Number(raw.savedAt) : Date.now()
+        savedAt: Number.isFinite(Number(raw.savedAt)) ? Number(raw.savedAt) : 0
     };
 }
 
@@ -891,7 +894,7 @@ export function buildPlacesAnswer({
         ? ` matching ${placeRequest.constraints.join(', ')}`
         : '';
     const intro = shown.length
-        ? `Here are ${shown.length} ${label}${where}${constraintText}, closest and best-matching first.`
+        ? `Here are ${shown.length} ${label}${where}${constraintText}, ${shown.some(p=>p.rating) ? 'highest-rated first' : 'closest and best-matching first'}.`
         : `I could not find ${label}${where}${constraintText} in map data right now.`;
     const lines = shown.map((place, i) => {
         const bits = [
@@ -927,7 +930,7 @@ export function buildPlacesAnswer({
                         ? `open now${place.openTill ? ` till ${place.openTill}` : place.alwaysOpen ? ', 24 hours' : ''}`
                         : ''
                 ].filter(Boolean).join(', ');
-                const lead = i === 0 ? 'Closest is' : i === 1 ? 'Then' : 'And';
+                const lead = i === 0 ? (shown.some(p=>p.rating) ? 'Top rated is' : 'Closest is') : i === 1 ? 'Then' : 'And';
                 return `${lead} ${place.name}${bits ? `, ${bits}` : ''}.`;
             }).join(' ')
             + ' The full list with directions is in the chat.'
@@ -1022,7 +1025,10 @@ export async function resolvePlacesTurn({
     }
 
     // Follow-up refinement against cached results first.
-    if (request.followUpOfPreviousPlaces && previous?.places?.length) {
+    const previousFresh = previous && (now?.getTime?.() || Date.now()) - Number(previous.savedAt || 0) < 30 * 60 * 1000
+        && normalizePlaceCategory(previous.placeRequest?.category) === normalizePlaceCategory(request.category)
+        && (!request.area || !previous.areaLabel || request.area.toLowerCase() === previous.areaLabel.toLowerCase());
+    if (request.followUpOfPreviousPlaces && previousFresh && previous?.places?.length) {
         // Prefer the current client zone; fall back to the zone the
         // cached results were computed in, then the cached origin.
         const followUpTz = resolvePlacesTimeZone({
@@ -1069,6 +1075,11 @@ export async function resolvePlacesTurn({
             areaOrigin = geocoded;
             resolvedAreaLabel = request.area;
         }
+    }
+    if (request.area && !origin) {
+        return { action: 'needs_location', placeRequest: request,
+            response: `I could not find the area "${request.area}" on the map, so I have not searched around your current location instead. Please check the area name or share your location.`,
+            spokenSummary: `I could not find ${request.area} on the map. Please check the area name.`, places: [] };
     }
     if (!origin && hasLocation) {
         origin = {
