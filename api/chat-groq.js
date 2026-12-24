@@ -1266,7 +1266,7 @@ async function handler(req, res) {
                     hasPrevious: Boolean(sanitizePlacesContext(req.body?.placesContext)?.places?.length)
                 })
                 : 'chat';
-            if (routerProbeOnly && placesAction === 'chat') {
+            if (routerProbeOnly && placesAction === 'chat' && !llmRoute?.selfLocationRequest?.isSelfLocationRequest) {
                 llmRoute = null;
             } else if (placesAction !== 'chat') {
                 preferences.webMode = hadForcedWebMode ? 'force' : 'auto';
@@ -1274,6 +1274,20 @@ async function handler(req, res) {
                 conversationalTurn = false;
                 modelFirst = false;
                 skipExternalEnrichment = false;
+            }
+            if (placesAction === 'chat' && llmRoute?.selfLocationRequest?.isSelfLocationRequest
+                && llmRoute.selfLocationRequest.confidence >= 0.7 && !hasAttachmentContent && !hasRequestImages && !isInternalSummary) {
+                const payload = { success: true, requestId, response: '', spokenSummary: '', needsDeviceLocation: true,
+                    intent: 'self_location', provider: 'device_location', modelUsed: 'semantic_router',
+                    completionStatus: 'complete', routing: { strategy: 'device', reason: 'self_location', confidence: llmRoute.selfLocationRequest.confidence } };
+                if (req.body?.stream === true) {
+                    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                    res.setHeader('Cache-Control', 'no-cache, no-transform');
+                    writeSse(res, 'meta', { requestId });
+                    writeSse(res, 'done', payload);
+                    return res.end();
+                }
+                return res.status(200).json(publicAnswer(completionMetadata(payload)));
             }
             const resolution = interpretClarification(pendingClarification, llmRoute, clarificationChoice);
             const shouldResume = ['select', 'answer'].includes(resolution?.action);

@@ -4640,6 +4640,10 @@ async function streamChatCompletion(payload, options = {}) {
                 ? donePayload.notableWorks
                 : (pendingEntityPayload?.notableWorks || []);
             pendingEntityPayload = null;
+            if (donePayload.needsDeviceLocation === true) {
+                void window.JarvisLocation?.request?.(userMessage);
+                return;
+            }
             updateStreamingAssistantMessage(id, doneResponse, {
                 userMessage,
                 streaming: false,
@@ -4650,6 +4654,7 @@ async function streamChatCompletion(payload, options = {}) {
                 clarificationResolution: donePayload.clarificationResolution,
                 places: Array.isArray(donePayload.places) ? donePayload.places : undefined,
                 needsLocation: donePayload.needsLocation === true,
+                needsDeviceLocation: donePayload.needsDeviceLocation === true,
                 spokenSummary: donePayload.spokenSummary || undefined,
                 placeRequest: donePayload.placeRequest || undefined,
                 failureCode: completionStatus === 'complete' ? '' : completionStatus,
@@ -23303,10 +23308,9 @@ function detectInputLanguageHint(text) {
         let _skipNextProcessCommandSearch = false;
         async function processCommand(text) {
             const rawCommandText = String(text || '').trim();
-            if (isCurrentLocationIntentText(rawCommandText)) {
-                await handleCurrentLocationRequest(rawCommandText);
-                return;
-            }
+            // Self-location vs nearby-places is decided semantically by
+            // the server LLM router (selfLocationRequest / placeRequest),
+            // never by frontend keyword patterns.
             if (String(activeResponseRenderContext?.source || '').toLowerCase() === 'converse') {
                 setConverseUiState('submitting', 'command_received');
             }
