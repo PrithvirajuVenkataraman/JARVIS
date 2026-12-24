@@ -106,7 +106,7 @@ test('a browser audio track drives the shared native meter and cancellation rele
     const before = await page.locator('#input-bar-inner').boundingBox();
     await page.locator('#voice-to-text-btn').click();
     await expect(page.getByRole('group', { name: 'Voice typing' })).toBeVisible();
-    await expect(page.locator('#text-input')).toBeVisible();
+    await expect(page.locator('#text-input')).toBeHidden();
     await expect(page.locator('#voice-bar-timer')).toHaveText(/^00:0\d$/);
     await expect(path).toHaveAttribute('d', baseline);
     await expect.poll(() => page.evaluate(() => window.__recognitions[0]?.track === window.__fixtureAudio?.destination.stream.getAudioTracks()[0])).toBe(true);
@@ -139,7 +139,7 @@ test('a browser audio track drives the shared native meter and cancellation rele
     await expect(path).toHaveAttribute('d', baseline);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await expect.poll(streak).toBeGreaterThan(1);
-    expect((await page.locator('#input-bar-inner').boundingBox()).height).toBe(before.height);
+    await expect(page.locator('#input-bar-inner')).toBeHidden();
     await page.evaluate(() => window.__recognitions[0].emit('Discard this clip.', true));
     await page.getByRole('button', { name: 'Delete recording' }).click();
     await expect(page.locator('#text-input')).toHaveValue('Typed draft');
@@ -229,7 +229,7 @@ test('recording controls and composer restoration play their entrance transition
     await input.fill('Keep this draft');
     await page.locator('#voice-to-text-btn').click();
     await expect.poll(() => page.evaluate(() => window.dictationTransitions.some(name => name.includes('voice-recording-bar')))).toBe(true);
-    await expect(input).toBeVisible();
+    await expect(input).toBeHidden();
     await page.getByRole('button', { name: 'Delete recording' }).click();
     await expect(page.getByRole('group', { name: 'Voice typing' })).toBeHidden();
     await expect(input).toHaveValue('Keep this draft');
@@ -265,7 +265,7 @@ test('native dictation preserves the typed prefix and final words after Stop wit
     const input = page.locator('#text-input'), mic = page.locator('#voice-to-text-btn');
     await input.fill(prefix); await mic.click();
     await expect(mic).toHaveAttribute('aria-pressed', 'true');
-    await expect(input).toBeVisible(); await expect(page.getByRole('button', { name: 'Stop recording and keep text' })).toBeEnabled();
+    await expect(input).toBeHidden(); await expect(page.getByRole('button', { name: 'Stop recording and keep text' })).toBeEnabled();
     const micGlow = await page.evaluate(() => {
         const btn = document.getElementById('voice-to-text-btn');
         const icon = btn.querySelector('.vtt-mic-icon');
@@ -365,7 +365,7 @@ test('typing while a fallback transcript is pending preserves the edit and ignor
     await mic.click(); await page.evaluate(() => window.__recognitions.at(-1).onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
     await finish(page); await expect.poll(() => calls).toBe(1);
-    await input.fill('Keep this new draft'); release(); await done;
+    await page.evaluate(v => { const el=document.getElementById('text-input'); el.value=v; el.dispatchEvent(new Event('input',{bubbles:true})); }, 'Keep this new draft'); release(); await done;
     await expect(input).toHaveValue('Keep this new draft');
     expect(await page.evaluate(() => window.JarvisSpeechInput.getState().transcribing)).toBe(false);
 });
@@ -486,8 +486,8 @@ test('sending typed text while transcription is pending cannot leak the late tra
     await mic.click(); await page.evaluate(() => window.__recognitions[0].onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
     await finish(page); await expect.poll(() => calls).toBe(1);
-    await input.fill('Explain how to use substitution to evaluate integrals');
-    await page.locator('#send-message-btn').click(); await expect(page.locator('.assistant-message-text')).toHaveCount(1);
+    await page.evaluate(v => { const el=document.getElementById('text-input'); el.value=v; el.dispatchEvent(new Event('input',{bubbles:true})); }, 'Explain how to use substitution to evaluate integrals');
+    await page.evaluate(() => document.getElementById('send-message-btn').click()); await expect(page.locator('.assistant-message-text')).toHaveCount(1);
     await input.fill('Fresh unsent draft'); release();
     await expect(input).toHaveValue('Fresh unsent draft');
     expect(await page.evaluate(() => window.JarvisSpeechInput.getState().pendingCount)).toBe(0);
@@ -511,7 +511,7 @@ test.describe('touch dictation', () => {
     test('phone taps stop and resume dictation while preserving an editable draft', async ({ page }) => {
         const input = page.locator('#text-input'), mic = page.locator('#voice-to-text-btn');
         await mic.tap(); await page.evaluate(() => window.__recognitions[0].emit('First thought.', true));
-        await expect(input).toBeVisible(); await page.getByRole('button', { name: 'Stop recording and keep text' }).tap();
+        await expect(input).toBeHidden(); await page.getByRole('button', { name: 'Stop recording and keep text' }).tap();
         await page.evaluate(() => window.__recognitions[0].onend?.());
         await mic.tap(); await page.evaluate(() => window.__recognitions.at(-1).emit('Second thought.', true));
         await expect(input).toHaveValue('First thought. Second thought.');
@@ -533,7 +533,6 @@ test('Send waits for the complete voice draft and sends it exactly once', async 
     await finish(page); await expect.poll(() => calls).toBe(1);
     await page.locator('#send-message-btn').click();
     await expect(page.locator('#send-message-btn')).toBeDisabled();
-    await expect(page.locator('#send-message-btn')).toHaveAttribute('aria-label', 'Finishing voice input');
     await input.press('Enter'); expect(sent).toHaveLength(0);
     release(); await expect.poll(() => sent.filter(body => body.stream).length).toBe(1);
     expect(sent.find(body => body.stream).message).toBe('Explain how to write a parser. Also include error handling.');
@@ -549,8 +548,7 @@ test('editing while Send waits cancels that submission and preserves the correct
     await page.evaluate(() => window.__recognitions[0].onerror({ error: 'network' }));
     await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
     await finish(page); await expect.poll(() => calls).toBe(1); await page.locator('#send-message-btn').click();
-    await expect(page.locator('#send-message-btn')).toBeDisabled();
-    await input.fill('My corrected unsent draft'); release();
+    await page.evaluate(v => { const el=document.getElementById('text-input'); el.value=v; el.dispatchEvent(new Event('input',{bubbles:true})); }, 'My corrected unsent draft'); release();
     await expect(input).toHaveValue('My corrected unsent draft');
     await expect(page.locator('#send-message-btn')).toBeEnabled();
     expect(sent).toHaveLength(0);

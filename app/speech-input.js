@@ -1243,7 +1243,7 @@ export function installSpeechInputUI(options = {}) {
     }
 
     function updateVoiceBar(view) {
-        document.body?.classList?.toggle('jarvis-dictating', view.mode === 'dictation');
+        document.body?.classList?.toggle('jarvis-dictating', view.mode === 'dictation' && ['starting','recording'].includes(view.phase));
         lastBarView = { mode: view.mode, at: Date.now(), startedAt: view.startedAt || 0, frozenMs: view.frozenMs ?? null };
         voiceBar.update(view);
     }

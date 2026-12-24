@@ -1388,7 +1388,7 @@ async function handler(req, res) {
                         sources: placesResult.sources || [],
                         intent: 'nearby_places',
                         provider: 'nearby_places',
-                        modelUsed: placesResult.places?.length ? 'openstreetmap+live_search' : 'live_search',
+                        modelUsed: '',
                         completionStatus: 'complete',
                         verified: Boolean(placesResult.places?.length || placesResult.sources?.length),
                         sourceType: placesResult.places?.length || placesResult.sources?.length ? 'verified' : 'model',
