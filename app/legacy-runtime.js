@@ -13479,6 +13479,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 return;
             }
             renderResearchSourcesBar(key, sources, false, { consultedLogos: true });
+            const textEl = document.querySelector('.assistant-message-text[data-message-id="' + CSS.escape(key) + '"]');
+            if (textEl && !textEl.textContent.trim()) {
+                setTimeout(() => showConsultedSources(key, sources), 50);
+                return;
+            }
             const pending = activeSourceExpandTimers.get(key);
             if (pending) {
                 pending.sources = sources;
