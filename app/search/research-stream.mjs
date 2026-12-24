@@ -93,6 +93,12 @@ export async function executeRemoteResearch(controller, options, helpers) {
                 notableWorks: result.notableWorks || controller.notableWorks || [],
                 telemetry: { ...controller.telemetry, research: result.research }
             };
+            // Render the terminal no-sources label before COMPLETE: the
+            // remote path otherwise jumped straight to COMPLETE, so the
+            // searching pulse was never replaced or cleaned up.
+            if (controller.provenance === provenanceModes.NO_SOURCES && sources.length === 0 && states.NO_SOURCES) {
+                controller.transition(states.NO_SOURCES, { provenance: controller.provenance }, uiCallbacks);
+            }
             controller.transition(states.COMPLETE, {}, uiCallbacks);
             controller._resolveExecution = null;
             try { uiCallbacks.onComplete?.(final); } catch { /* UI callbacks cannot reopen a completed request. */ }
@@ -138,11 +144,27 @@ export async function executeRemoteResearch(controller, options, helpers) {
                         controller.notableWorks = data.notableWorks || [];
                     }
                     controller.telemetry.t_sources_rendered = performance.now();
-                    uiCallbacks.onSourcesValidated?.({ sources: controller.sources, entity: controller.entity, notableWorks: controller.notableWorks, turnId: controller.turnId, assistantMessageId, provenance: provenanceModes.WEB_GROUNDED });
+                    uiCallbacks.onSourcesValidated?.({ sources: controller.sources, entity: controller.entity, notableWorks: controller.notableWorks, turnId: controller.turnId, assistantMessageId, provenance: controller.sources.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES });
                 } else if (event === 'token') {
-                    controller.streamedText += String(data.token || '');
+                    // Server contract is { token }; accept delta/text aliases
+                    // defensively so a fixture or provider variant cannot
+                    // silently swallow the first token (and its logo hold).
+                    const tokenText = String(data?.token ?? data?.delta ?? data?.text ?? '');
+                    if (!tokenText) return;
+                    controller.streamedText += tokenText;
                     if (!controller.telemetry.t_first_token) controller.telemetry.t_first_token = performance.now();
-                    uiCallbacks.onToken?.({ token: data.token, streamedText: controller.streamedText, sources: controller.sources, turnId: controller.turnId });
+                    uiCallbacks.onToken?.({ token: tokenText, streamedText: controller.streamedText, sources: controller.sources, turnId: controller.turnId });
+                } else if (event === 'error') {
+                    const preservedText = typeof controller.streamedText === 'string' ? controller.streamedText.trim() : '';
+                    controller.telemetry.searchError = String(data?.message || data?.error?.message || 'Live research failed.');
+                    finish({
+                        success: Boolean(preservedText),
+                        answerStatus: preservedText ? 'partial' : 'unavailable',
+                        verified: false,
+                        failureReason: controller.telemetry.searchError,
+                        content: preservedText || 'Live research could not finish. Please try again.',
+                        provenance: preservedText && controller.sources?.length ? provenanceModes.WEB_GROUNDED : provenanceModes.NO_SOURCES
+                    });
                 } else if (event === 'done') finish(data);
             }
         }))().then(finish).catch(error => {

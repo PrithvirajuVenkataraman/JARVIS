@@ -904,10 +904,13 @@ test('bounded live research renders animated circular source logos through SEARC
                         });
                         await advance('test:research-sources');
                         sendEvent('sources', { sources, provenance: 'web_grounded' });
-                        await new Promise(r => setTimeout(r, 250));
-                        sendEvent('token', { delta: 'Bounded research synthesis ' });
-                        await new Promise(r => setTimeout(r, 1450));
-                        sendEvent('token', { delta: 'with verified sources.' });
+                        await advance('test:research-token');
+                        // Server contract is { token }: the first token must
+                        // retire Synthesizing and start the 1s consulted
+                        // logo hold, not expand the cards immediately.
+                        sendEvent('token', { token: 'Bounded research synthesis ' });
+                        await advance('test:research-finish');
+                        sendEvent('token', { token: 'with verified sources.' });
                         sendEvent('done', {
                             content: 'Bounded research synthesis with verified sources [1][2].',
                             sources,
@@ -927,23 +930,113 @@ test('bounded live research renders animated circular source logos through SEARC
         };
     });
 
+    await page.evaluate(() => {
+        window.__boundedTiming = { consultedAt: null, cardsAt: null, cardsAtConsulted: null, logosAtConsulted: false };
+        const check = () => {
+            const timing = window.__boundedTiming;
+            const header = document.querySelector('.research-status-header')?.textContent || '';
+            if (timing.consultedAt === null && header.includes('2 Sources Consulted')) {
+                timing.consultedAt = performance.now();
+                timing.cardsAtConsulted = document.querySelectorAll('.research-source-card').length;
+                timing.logosAtConsulted = Boolean(document.querySelector('.research-source-logos-strip.is-animating'));
+            }
+            if (timing.cardsAt === null && document.querySelectorAll('.research-source-card').length > 0) {
+                timing.cardsAt = performance.now();
+            }
+            if (timing.consultedAt !== null && timing.cardsAt !== null) observer.disconnect();
+        };
+        const observer = new MutationObserver(check);
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        check();
+    });
     await page.evaluate(() => window.setWebSearchMode?.('force'));
     await page.locator('#text-input').fill('What is the current weather in Tokyo');
     await page.locator('#text-input').press('Enter');
 
     await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
     await expect(page.locator('.research-source-logos-strip.is-animating').first()).toBeVisible();
+    await expect(page.locator('.research-status-header').first()).toContainText('Searching…');
     await expect(page.locator('.research-source-logo-orb.is-placeholder svg.research-source-logo-svg')).toHaveCount(5);
     expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoPopIn');
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-reading')));
+    await expect(page.locator('.research-status-header').first()).toContainText('Reading live sources…');
     await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=developer.mozilla.org"]').first()).toBeVisible({ timeout: 2000 });
     await expect(page.locator('.research-source-card')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-sources')));
+    await expect(page.locator('.research-status-header').first()).toContainText('Synthesizing…');
+    await expect(page.locator('.research-source-card')).toHaveCount(0);
 
-    // Wait for expanded clickable source pills after T-1s hold + completion
-    await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 5000 });
+    // First token: Synthesizing disappears, consulted logos hold for 1s
+    // (recorded in-page so a loaded runner cannot race the assertions),
+    // then the cards expand while the stream is still open.
+    await page.evaluate(() => window.dispatchEvent(new Event('test:research-token')));
+    await expect(page.locator('.research-status-header').first()).toContainText('2 Sources Consulted');
+    await expect(page.locator('.research-status-pulse')).toHaveCount(0);
+    await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 3000 });
     await expect(page.locator('.research-source-logos-strip')).toHaveCount(0);
+    const timing = await page.evaluate(() => window.__boundedTiming);
+    expect(timing.consultedAt).not.toBeNull();
+    expect(timing.cardsAt).not.toBeNull();
+    expect(timing.cardsAtConsulted).toBe(0);
+    expect(timing.logosAtConsulted).toBe(true);
+    expect(timing.cardsAt - timing.consultedAt).toBeGreaterThanOrEqual(850);
+
+    await page.evaluate(() => window.dispatchEvent(new Event('test:research-finish')));
     await expect(page.locator('.assistant-message-text').first()).toContainText('Bounded research synthesis');
+    await expect(page.locator('.research-source-card')).toHaveCount(2);
+    expect(await page.evaluate(() => window.__jarvisResearchStatusActive)).toBe(false);
+    const sourcesBelowAnswer = await page.evaluate(() => {
+        const text = document.querySelector('.assistant-message-text');
+        const bar = document.querySelector('.research-dossier-bar');
+        return Boolean(text && bar && (text.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING));
+    });
+    expect(sourcesBelowAnswer).toBe(true);
+});
+
+test('bounded live research NO_SOURCES renders its label, clears the pulse and flag', async ({ page }) => {
+    await page.evaluate(() => {
+        const origFetch = window.fetch.bind(window);
+        const advance = event => new Promise(resolve => window.addEventListener(event, resolve, { once: true }));
+        window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input?.url || '');
+            if (url.endsWith('/api/search') && String(init?.method || 'GET').toUpperCase() === 'POST') {
+                const enc = new TextEncoder();
+                const stream = new ReadableStream({
+                    async start(controller) {
+                        const sendEvent = (event, data) => {
+                            controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+                        };
+                        sendEvent('status', { state: 'SEARCHING', message: 'Searching web sources...' });
+                        await advance('test:research-no-sources');
+                        sendEvent('sources', { sources: [], provenance: 'no_sources' });
+                        sendEvent('done', {
+                            content: 'Live web search did not return usable evidence for this question.',
+                            sources: [],
+                            provenance: 'no_sources',
+                            answerStatus: 'unavailable',
+                            verified: false
+                        });
+                        controller.close();
+                    }
+                });
+                return new Response(stream, {
+                    status: 200,
+                    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' }
+                });
+            }
+            return origFetch(input, init);
+        };
+    });
+    await page.evaluate(() => window.setWebSearchMode?.('force'));
+    await page.locator('#text-input').fill('What is the current weather in Tokyo');
+    await page.locator('#text-input').press('Enter');
+    await expect(page.locator('.research-status-header').first()).toContainText('Searching…');
+    await page.evaluate(() => window.dispatchEvent(new Event('test:research-no-sources')));
+    await expect(page.locator('.assistant-message-text').first()).toContainText('did not return usable evidence');
+    await expect(page.locator('.research-status-header').first()).toContainText('No live sources found');
+    await expect(page.locator('.research-status-pulse')).toHaveCount(0);
+    await expect(page.locator('.research-source-card')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__jarvisResearchStatusActive)).toBe(false);
 });
 
 test('Think mode streams interactive Chain of Thought card, finishes with toggleable Thought summary, and persists across restore', async ({ page }) => {

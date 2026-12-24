@@ -4477,6 +4477,13 @@ async function streamChatCompletion(payload, options = {}) {
         if (event.event === 'sources') {
             resetIdleTimer();
             const sourcesList = Array.isArray(event.data?.sources) ? event.data.sources : [];
+            if (sourcesList.length === 0 && !firstDeltaLogged) {
+                const id = ensureStreamMessage();
+                if (typeof hasResearchPhase === 'function' && hasResearchPhase(id)
+                    && typeof finishResearchStatus === 'function') {
+                    finishResearchStatus(id, 'no_sources', []);
+                }
+            }
             if (sourcesList.length > 0) {
                 options.sources = sourcesList;
                 const id = ensureStreamMessage();
@@ -4538,12 +4545,12 @@ async function streamChatCompletion(payload, options = {}) {
                     requestId: latencyTrace.requestId || activeResponseRenderContext?.turnId
                 });
                 hideThinkingIndicator();
-                window.__jarvisResearchStatusActive = false;
-                // Synthesizing label disappears the moment answer starts.
+                // Synthesizing label disappears the moment answer starts;
+                // advancing to answering clears the research-status flag.
                 const _rid = ensureStreamMessage();
                 const _adv = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
                 if (typeof _adv === 'function') _adv(_rid, { type: 'token' }, phase =>
-                    renderResearchSourcesBar(_rid, options?.sources || [], false, { logosOnly: true, consultedLogos: true, phase }));
+                    renderResearchSourcesBar(_rid, options?.sources || [], false, { logosOnly: true, consultedLogos: true, holdConsultedLogos: true, phase }));
                 latencyTrace.firstDeltaAt = performance.now();
                 logLatencyTrace('chat_first_delta', {
                     requestId: latencyTrace.requestId || '',
@@ -4579,10 +4586,17 @@ async function streamChatCompletion(payload, options = {}) {
             pendingEntityPayload = null;
             accumulatedThought = '';
             firstDeltaLogged = false;
+            firstTokenAt = 0;
             tokenChunkCount = 0;
+            options.sources = [];
+            options.readingSources = [];
             const id = ensureStreamMessage();
-            if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
-            if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(id);
+            // Regeneration reuses this message id: the old phase entry,
+            // expanded set and source bar must not leak into the new
+            // answer (a stale synthesizing/answering phase would swallow
+            // the fresh Searching → Reading sequence).
+            if (typeof finishResearchStatus === 'function') finishResearchStatus(id, 'clear', []);
+            else if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
             updateStreamingAssistantMessage(id, '', {
                 userMessage,
                 streaming: true,
@@ -4625,9 +4639,12 @@ async function streamChatCompletion(payload, options = {}) {
             const finalSources = Array.isArray(donePayload.sources)
                 ? donePayload.sources
                 : (Array.isArray(options?.sources) ? options.sources : []);
-            if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
-            if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.add(id);
-            if (typeof renderResearchSourcesBar === 'function') {
+            if (typeof finishResearchStatus === 'function') {
+                const noSourcesDone = finalSources.length === 0
+                    && (donePayload.provenance === 'no_sources' || donePayload.answerStatus === 'unavailable')
+                    && typeof hasResearchPhase === 'function' && hasResearchPhase(id);
+                finishResearchStatus(id, noSourcesDone ? 'no_sources' : 'done', finalSources);
+            } else if (typeof renderResearchSourcesBar === 'function') {
                 renderResearchSourcesBar(id, finalSources, false, { logosOnly: false });
             }
             const totalStreamDuration = (performance.now() - (firstTokenAt || streamStartedAt)) / 1000;
@@ -4688,6 +4705,10 @@ async function streamChatCompletion(payload, options = {}) {
             if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
             if (deadlineTimer) { clearTimeout(deadlineTimer); deadlineTimer = null; }
             hideThinkingIndicator(true);
+            if (options?.preserveMessageOnAbort !== true && assistantMessageId
+                && typeof finishResearchStatus === 'function') {
+                finishResearchStatus(assistantMessageId, 'error', options?.sources || []);
+            }
             if (isConverseStream) {
                 stopStreamSpeech('stream_error');
             }
@@ -4714,9 +4735,9 @@ async function streamChatCompletion(payload, options = {}) {
             stopStreamSpeech(completionStatus);
         }
         const id = ensureStreamMessage();
-        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
-        if (Array.isArray(options?.sources) && options.sources.length > 0 && typeof renderResearchSourcesBar === 'function') {
-            if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.add(id);
+        if (typeof finishResearchStatus === 'function') {
+            finishResearchStatus(id, 'done', options?.sources || []);
+        } else if (Array.isArray(options?.sources) && options.sources.length > 0 && typeof renderResearchSourcesBar === 'function') {
             renderResearchSourcesBar(id, options.sources, false, { logosOnly: false });
         }
         updateStreamingAssistantMessage(id, accumulated, {
@@ -4751,7 +4772,14 @@ async function streamChatCompletion(payload, options = {}) {
         }
         if (accumulated.trim()) return preservePartial(streamTimedOut || error?.name === 'TimeoutError' ? 'timeout'
             : signal?.aborted || isAbortError(error) ? 'cancelled' : 'interrupted');
-        if (signal?.aborted && assistantMessageId && options?.preserveMessageOnAbort !== true) discardStreamingAssistantMessage(assistantMessageId);
+        if (signal?.aborted && assistantMessageId && options?.preserveMessageOnAbort !== true) {
+            discardStreamingAssistantMessage(assistantMessageId);
+        } else if (assistantMessageId && options?.preserveMessageOnAbort !== true
+            && typeof finishResearchStatus === 'function') {
+            // Error/abort with no partial answer: retire the pulse and the
+            // research-status flag instead of leaving them stuck.
+            finishResearchStatus(assistantMessageId, signal?.aborted || isAbortError(error) ? 'aborted' : 'error', options?.sources || []);
+        }
         if (assistantMessageId && !error.assistantMessageId) {
             error.assistantMessageId = assistantMessageId;
         }
@@ -9868,6 +9896,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const candidate = renderContext?.replacementCandidate;
             if (!candidate) return;
             candidate.messageDiv.__typewriterRun && (candidate.messageDiv.__typewriterRun.cancelled = true);
+            if (candidate.messageId && typeof finishResearchStatus === 'function') {
+                finishResearchStatus(candidate.messageId, 'clear', []);
+            }
             if (candidate.oldElement && candidate.messageDiv?.isConnected) {
                 candidate.messageDiv.replaceWith(candidate.oldElement);
             } else if (candidate.messageDiv?.isConnected) {
@@ -11222,10 +11253,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             renderAssistantTextIntoElement(textElement, textToRender, { streaming: isStreaming, meta, messageId });
             if (row.dataset.responseState !== 'thinking') {
                 const sources = Array.isArray(meta.sources) ? meta.sources : (existingThoughtMeta.sources || []);
-                if (isStreaming && sources.length) showConsultedSources(messageId, sources);
-                else {
-                    cancelResearchSourcesExpand(messageId);
-                    renderResearchSourcesBar(messageId, sources, false, { logosOnly: false });
+                if (isStreaming && sources.length) {
+                    showConsultedSources(messageId, sources);
+                } else if (isStreaming && Array.isArray(meta.sources)) {
+                    // Explicit empty sources retire the pulse (a terminal
+                    // no-sources label, if rendered, is preserved).
+                    renderResearchSourcesBar(messageId, [], false, { logosOnly: false });
+                } else if (!isStreaming) {
+                    // Completion retires the phase entry (no per-message
+                    // leak, flag cleared) and respects a running 1s
+                    // consulted-logo hold instead of expanding early.
+                    clearResearchPhase(messageId);
+                    renderFinalResearchSources(messageId, sources);
                 }
             }
 
@@ -11432,6 +11471,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function discardStreamingAssistantMessage(messageId) {
             const id = String(messageId || '').trim();
             if (!id) return;
+            if (typeof finishResearchStatus === 'function') finishResearchStatus(id, 'clear', []);
+            else if (typeof clearResearchPhase === 'function') clearResearchPhase(id);
             const meta = getAssistantMessageMeta(id);
             const turnId = String(meta?.turnId || '').trim();
             const turn = getConversationTurn(turnId);
@@ -13498,32 +13539,89 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
         }
 
-        // End the reading indicator on the first token. Keep the logo strip
-        // briefly, without restarting its timer when more source data arrives.
+        function hasPendingResearchSourcesExpand(messageId) {
+            return activeSourceExpandTimers.has(String(messageId || '').trim());
+        }
+
+        // End the reading indicator on the first token. Keep the consulted
+        // logo strip for a full 1s hold before expanding the source cards,
+        // without restarting the timer when more source data arrives. The
+        // hold starts at the first token itself: bounded research withholds
+        // the provisional answer text until validation, so waiting for
+        // visible text here previously spun an unbounded, uncancellable
+        // 50ms retry whose stale closure could overwrite the completed
+        // cards. The single stored timer is cancellable and identity-
+        // checked, so a cancelled/superseded hold can never render.
         function showConsultedSources(messageId, sources) {
             const key = String(messageId || '').trim();
-            if (expandedResearchSourceIds.has(key)) {
-                renderResearchSourcesBar(key, sources);
-                return;
-            }
-            renderResearchSourcesBar(key, sources, false, { consultedLogos: true });
-            const textEl = document.querySelector('.assistant-message-text[data-message-id="' + CSS.escape(key) + '"]');
-            if (textEl && !textEl.textContent.trim()) {
-                setTimeout(() => showConsultedSources(key, sources), 50);
+            if (!key) return;
+            const list = Array.isArray(sources) ? sources : [];
+            if (!list.length) {
+                cancelResearchSourcesExpand(key);
+                expandedResearchSourceIds.delete(key);
+                renderResearchSourcesBar(key, [], false, { clearResearchBar: true });
                 return;
             }
             const pending = activeSourceExpandTimers.get(key);
             if (pending) {
-                pending.sources = sources;
+                // Newer sources update the held strip; the 1s clock and the
+                // timer identity stay with the original first token.
+                pending.sources = list;
+                renderResearchSourcesBar(key, list, false, { consultedLogos: true, holdConsultedLogos: true });
                 return;
             }
-            const hold = { sources };
+            const row = findAssistantMessageRow(key);
+            if (expandedResearchSourceIds.has(key) && row?.dataset.responseState !== 'complete') {
+                renderResearchSourcesBar(key, list);
+                return;
+            }
+            if (row?.dataset.responseState === 'complete') {
+                // No hold was started while streaming (answer landed in one
+                // piece): expand now and keep no per-message state behind.
+                expandedResearchSourceIds.delete(key);
+                renderResearchSourcesBar(key, list);
+                return;
+            }
+            renderResearchSourcesBar(key, list, false, { consultedLogos: true, holdConsultedLogos: true });
+            const hold = { sources: list, timer: null };
             hold.timer = setTimeout(() => {
+                if (activeSourceExpandTimers.get(key) !== hold) return;
                 activeSourceExpandTimers.delete(key);
-                expandedResearchSourceIds.add(key);
+                const currentRow = findAssistantMessageRow(key);
+                if (!currentRow) {
+                    expandedResearchSourceIds.delete(key);
+                    return;
+                }
+                if (currentRow.dataset.responseState === 'complete') {
+                    expandedResearchSourceIds.delete(key);
+                } else {
+                    expandedResearchSourceIds.add(key);
+                }
                 renderResearchSourcesBar(key, hold.sources);
             }, 1000);
             activeSourceExpandTimers.set(key, hold);
+        }
+
+        // Final sources for a completed/partial answer: respect a hold that
+        // is still running (completion must not expand the cards early),
+        // otherwise expand immediately and drop per-message state.
+        function renderFinalResearchSources(messageId, sources, renderOptions = {}) {
+            const key = String(messageId || '').trim();
+            if (!key) return;
+            const list = Array.isArray(sources) ? sources : [];
+            if (!list.length) {
+                cancelResearchSourcesExpand(key);
+                expandedResearchSourceIds.delete(key);
+                renderResearchSourcesBar(key, [], false, renderOptions);
+                return;
+            }
+            if (hasPendingResearchSourcesExpand(key)) {
+                showConsultedSources(key, list);
+                return;
+            }
+            cancelResearchSourcesExpand(key);
+            expandedResearchSourceIds.delete(key);
+            renderResearchSourcesBar(key, list, false, { logosOnly: false });
         }
 
         const SEARCH_PLACEHOLDER_ORB_SVGS = [
@@ -13560,75 +13658,96 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         // Sequential search status: one monotonic phase per message
-        // (Searching… → Reading live sources… → answer). The reducer lives
+        // (Searching… → Reading live sources… → Synthesizing… → answer,
+        // sources below). The reducer and the minimum-display queue live
         // in app/search/research-status.mjs; rounds repeating searching
         // only update the detail line, never regress the main label.
-        const researchPhaseEntries = new Map();
+        let researchPhaseTracker = null;
+        function getResearchPhaseTracker() {
+            if (researchPhaseTracker) return researchPhaseTracker;
+            const createTracker = window.JarvisLiveResearch?.createResearchPhaseTracker;
+            if (typeof createTracker !== 'function') return null;
+            researchPhaseTracker = createTracker({
+                minPhaseMs: 350,
+                onActiveChange: active => {
+                    window.__jarvisResearchStatusActive = active;
+                    if (active) window.hideSynthesizingBlinker?.(true);
+                }
+            });
+            return researchPhaseTracker;
+        }
         function advanceResearchPhase(messageId, event, apply) {
-            const key = String(messageId || '').trim();
-            const reducer = window.JarvisLiveResearch?.reduceResearchPhase;
-            const createState = window.JarvisLiveResearch?.createResearchPhaseState;
-            if (!key || typeof reducer !== 'function' || typeof createState !== 'function') {
+            const tracker = getResearchPhaseTracker();
+            if (!tracker) {
+                window.__jarvisResearchStatusActive = false;
                 apply?.(null);
                 return null;
             }
-            let entry = researchPhaseEntries.get(key);
-            if (!entry) {
-                entry = { state: createState(), shownAt: 0, timer: null, pending: null };
-                researchPhaseEntries.set(key, entry);
+            return tracker.advance(messageId, event || {}, apply);
+        }
+        function hasResearchPhase(messageId) {
+            return Boolean(getResearchPhaseTracker()?.has(messageId));
+        }
+        function clearResearchPhase(messageId) {
+            const tracker = getResearchPhaseTracker();
+            if (tracker) tracker.clear(messageId);
+            else window.__jarvisResearchStatusActive = false;
+        }
+        // Terminal cleanup for the status component. Every outcome renders
+        // or removes the pulse and clears the phase entry + active flag, so
+        // NO_SOURCES / error / abort can never leave a stuck pulse that
+        // suppresses the next turn's Searching indicator.
+        function finishResearchStatus(messageId, outcome, sources = []) {
+            const key = String(messageId || '').trim();
+            if (!key) return;
+            const list = Array.isArray(sources) ? sources : [];
+            if (outcome === 'no_sources') {
+                cancelResearchSourcesExpand(key);
+                expandedResearchSourceIds.delete(key);
+                advanceResearchPhase(key, { state: 'NO_SOURCES' }, phase =>
+                    renderResearchSourcesBar(key, [], false, { phase }));
+                return;
             }
-            const next = reducer(entry.state, event || {});
-            const commit = state => {
-                if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
-                entry.state = state;
-                entry.shownAt = Date.now();
-                entry.pending = null;
-                window.__jarvisResearchStatusActive = ['searching', 'reading', 'synthesizing'].includes(state?.phase);
-                if (window.__jarvisResearchStatusActive) window.hideSynthesizingBlinker?.(true);
-                apply?.(state);
-                if (['done', 'no_sources', 'error'].includes(state?.phase)) {
-                    researchPhaseEntries.delete(key);
-                    window.__jarvisResearchStatusActive = false;
+            if (outcome === 'error' || outcome === 'aborted') {
+                if (!hasResearchPhase(key)) {
+                    // Already terminal (e.g. ABORTED callback followed by
+                    // the execute() settlement, or error event + catch):
+                    // do not recreate a phase entry or cancel a running
+                    // consulted-logo hold on the second call.
+                    renderFinalResearchSources(key, list);
+                    return;
                 }
-                return state;
-            };
-            if (next === entry.state) { if (!entry.pending) apply?.(entry.state); return entry.state; }
-            // Same-phase detail update must not discard a held next phase.
-            if (entry.pending && next.phase === entry.state.phase) return entry.state;
-            const immediate = !entry.state.phase
-                || next.phase === entry.state.phase
-                || ['answering', 'done', 'no_sources', 'error'].includes(next.phase);
-            const elapsed = entry.shownAt ? Date.now() - entry.shownAt : 350;
-            if (!immediate && elapsed < 350) {
-                // Minimum phase display so fast/cached turns don't flash;
-                // answering/done always commit immediately (never delay
-                // the answer for the status animation).
-                entry.pending = { state: next, apply };
-                if (entry.timer) clearTimeout(entry.timer);
-                entry.timer = setTimeout(() => {
-                    entry.timer = null;
-                    if (!entry.pending) return;
-                    // The answer may start while a phase commit is held for
-                    // its minimum display time. That commit is then stale:
-                    // applying it would repaint the pre-answer status over
-                    // the consulted-sources hold and expand the source
-                    // cards immediately, skipping the T-1s logo hold.
-                    const row = findAssistantMessageRow(key);
-                    if (['generating', 'complete'].includes(row?.dataset.responseState)) {
-                        entry.state = entry.pending.state;
-                        entry.shownAt = Date.now();
-                        entry.pending = null;
-                        window.__jarvisResearchStatusActive = false;
-                        return;
-                    }
-                    commit(entry.pending.state);
-                }, 350 - elapsed);
-                return entry.state;
+                const state = advanceResearchPhase(key, { type: 'error' }, phase => {
+                    cancelResearchSourcesExpand(key);
+                    expandedResearchSourceIds.delete(key);
+                    if (list.length) renderResearchSourcesBar(key, list, false, { logosOnly: false, phase });
+                    else renderResearchSourcesBar(key, [], false, { clearResearchBar: true, phase });
+                });
+                if (state?.phase === 'answering') {
+                    // Answer already started: keep it (and its sources),
+                    // just retire the phase entry and the active flag.
+                    clearResearchPhase(key);
+                    renderFinalResearchSources(key, list);
+                }
+                return;
             }
-            if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
-            return commit(next);
+            // done / clear / reset
+            clearResearchPhase(key);
+            if (outcome === 'done') {
+                renderFinalResearchSources(key, list);
+            } else {
+                cancelResearchSourcesExpand(key);
+                expandedResearchSourceIds.delete(key);
+                renderResearchSourcesBar(key, [], false, { clearResearchBar: true });
+            }
         }
         window.advanceResearchPhase = advanceResearchPhase;
+        window.clearResearchPhase = clearResearchPhase;
+        window.hasResearchPhase = hasResearchPhase;
+        window.finishResearchStatus = finishResearchStatus;
+        window.cancelResearchSourcesExpand = cancelResearchSourcesExpand;
+        window.showConsultedSources = showConsultedSources;
+        window.renderFinalResearchSources = renderFinalResearchSources;
 
         function renderResearchSourcesBar(messageId, sources = [], isSearching = false, renderOptions = {}) {
             const row = findAssistantMessageRow(messageId);
@@ -13648,7 +13767,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 && earlyPhaseName !== 'no_sources') {
                 cancelResearchSourcesExpand(messageId);
                 expandedResearchSourceIds.delete(String(messageId || '').trim());
-                if (bar) bar.remove();
+                // A rendered terminal "No live sources found" label stays
+                // below the fallback answer through completion renders;
+                // only an explicit clear (reset / abort / new turn) or a
+                // fresh searching render replaces it.
+                if (bar && (renderOptions?.clearResearchBar || bar.dataset.researchPhase !== 'no_sources')) {
+                    bar.remove();
+                }
                 return;
             }
 
@@ -13667,17 +13792,24 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     bubble.insertBefore(bar, bubble.firstChild);
                 }
             }
+            const answerTextEl = bubble.querySelector('.assistant-message-text');
+            if (answerTextEl && bar.parentNode === bubble
+                && !(answerTextEl.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+                bubble.insertBefore(bar, answerTextEl.nextSibling);
+            }
 
             if (earlyPhaseName === 'no_sources' && (!Array.isArray(sources) || sources.length === 0)) {
                 bar.classList.add('is-logos-only');
                 bar.dataset.researchPhase = 'no_sources';
+                delete bar.dataset.logoSignature;
                 if (bar.dataset.renderSignature !== 'no-sources') {
                     bar.dataset.renderSignature = 'no-sources';
                     bar.innerHTML = '<div class="research-status-header" aria-live="polite"><span class="research-phase-active">No live sources found</span></div>';
                 }
                 return;
             }
-            const consultedLogos = renderOptions.consultedLogos && row.dataset.responseState !== 'complete';
+            const consultedLogos = Boolean(renderOptions.consultedLogos)
+                && (row.dataset.responseState !== 'complete' || renderOptions.holdConsultedLogos === true);
             // An explicit logos-only render must never expand the cards,
             // even if it lands after the answer has started generating;
             // only completion (or the hold timer) expands them.
@@ -13687,19 +13819,47 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const hasSources = Array.isArray(sources) && sources.length > 0;
             const phaseName = typeof renderOptions?.phase === 'string'
                 ? renderOptions.phase : (renderOptions?.phase?.phase || '');
-            const phaseDetail = String(renderOptions?.phase?.detail || renderOptions?.detail || '').trim();
             if (phaseName) bar.dataset.researchPhase = phaseName;
             const phaseHeaderHtml = activeLabel => {
                 return `<div class="research-status-header" aria-live="polite"><span class="research-status-pulse"></span><span class="research-phase-active">${escapeHtml(activeLabel)}</span></div>`;
             };
+            const phaseLabel = phaseName === 'reading'
+                ? 'Reading live sources…'
+                : phaseName === 'synthesizing'
+                    ? 'Synthesizing…'
+                    : 'Searching…';
+            // Label-only transitions update the existing aria-live header
+            // in place: recreating it (and the logo strip) on every phase
+            // or detail change flickered the orbs and dropped the live
+            // region announcement. The invisible detail line is therefore
+            // deliberately absent from every render signature below.
+            const updateLogosHeaderInPlace = (logoSignature, signature, headerLabel, consulted) => {
+                if (bar.dataset.logoSignature !== logoSignature) return false;
+                const header = bar.querySelector('.research-status-header');
+                const labelEl = header?.querySelector('.research-phase-active');
+                if (!header || !labelEl || !bar.querySelector('.research-source-logos-strip')) return false;
+                if (labelEl.textContent !== headerLabel) labelEl.textContent = headerLabel;
+                const pulse = header.querySelector('.research-status-pulse');
+                if (consulted) pulse?.remove();
+                else if (!pulse) {
+                    const pulseEl = document.createElement('span');
+                    pulseEl.className = 'research-status-pulse';
+                    header.insertBefore(pulseEl, labelEl);
+                }
+                bar.classList.add('is-logos-only');
+                bar.dataset.renderSignature = signature;
+                return true;
+            };
 
             if (logosOnly && !hasSources) {
-                const signature = 'logos-placeholder:' + phaseName + ':' + phaseDetail;
+                const signature = 'logos-placeholder:' + phaseName;
                 bar.classList.add('is-logos-only');
                 if (bar.dataset.renderSignature === signature) return;
+                if (updateLogosHeaderInPlace('placeholder', signature, phaseLabel, false)) return;
                 bar.dataset.renderSignature = signature;
+                bar.dataset.logoSignature = 'placeholder';
                 bar.innerHTML = `
-                    ${phaseHeaderHtml('Searching…')}
+                    ${phaseHeaderHtml(phaseLabel)}
                     <div class="research-source-logos-strip is-animating" role="list" aria-label="Searching source logos">
                         ${SEARCH_PLACEHOLDER_ORB_SVGS.map((svgMarkup, i) => `
                             <span class="research-source-logo-orb is-placeholder" data-orb-tone="${i}" style="--logo-index:${i}" role="listitem" aria-hidden="true">${svgMarkup}</span>
@@ -13715,15 +13875,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const overflowLogoCount = Math.max(0, sources.length - maxLogoOrbs);
                 const headerLabel = consultedLogos
                     ? `${sources.length} Source${sources.length === 1 ? '' : 's'} Consulted`
-                    : phaseName === 'searching'
-                        ? 'Searching…'
-                        : phaseName === 'synthesizing'
-                            ? 'Synthesizing…'
-                            : 'Reading live sources…';
-                const signature = 'logos:' + phaseName + ':' + phaseDetail + ':' + visibleSources.map((s) => String(s?.domain || s?.url || '').trim().toLowerCase()).join('|') + ':' + overflowLogoCount;
+                    : phaseName
+                        ? phaseLabel
+                        : 'Reading live sources…';
+                const logoSignature = visibleSources.map((s) => String(s?.domain || '').trim().toLowerCase() + '@' + String(s?.url || '').trim().toLowerCase()).join('|') + ':' + overflowLogoCount + ':' + sources.length;
+                const signature = consultedLogos
+                    ? 'consulted:' + logoSignature
+                    : 'logos:' + phaseName + ':' + logoSignature;
                 bar.classList.add('is-logos-only');
                 if (bar.dataset.renderSignature === signature) return;
+                if (updateLogosHeaderInPlace(logoSignature, signature, headerLabel, consultedLogos)) return;
                 bar.dataset.renderSignature = signature;
+                bar.dataset.logoSignature = logoSignature;
                 bar.innerHTML = `
                     ${consultedLogos
                         ? `<div class="research-status-header" aria-live="polite"><span class="research-phase-active">${headerLabel}</span></div>`
@@ -13759,6 +13922,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const expandedSignature = 'expanded:' + sources.map(source => JSON.stringify([source.id, source.url, source.title, source.domain, source.favicon])).join('|');
             if (bar.dataset.renderSignature === expandedSignature) return;
             bar.dataset.renderSignature = expandedSignature;
+            delete bar.dataset.logoSignature;
             bar.classList.remove('is-logos-only');
             bar.innerHTML = `
                 <div class="research-status-header">
@@ -22352,6 +22516,9 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
     });
     const replacement = renderContext?.replacementCandidate;
     if (replacement?.messageId === assistantMessageId) replacement.requiresEvidenceValidation = true;
+    // A reused/regenerated message id starts from a clean phase, hold and
+    // expanded set; nothing from the previous answer may leak into this one.
+    if (typeof finishResearchStatus === 'function') finishResearchStatus(assistantMessageId, 'clear', []);
 
     let activeRow = null;
     const getRow = () => {
@@ -22453,13 +22620,37 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
             },
             uiCallbacks: {
                 onStateTransition: ({ state, meta }) => {
-                    if (!isCurrentResearch() || controller.searchAbortController.signal.aborted) return;
+                    const isTerminalState = state === 'COMPLETE' || state === 'NO_SOURCES' || state === 'ABORTED';
+                    // Terminal states always render/clean up, even when the
+                    // turn was superseded or its signal already aborted:
+                    // skipping them left the pulse spinning and the
+                    // research-status flag suppressing later turns.
+                    if (!isTerminalState && (!isCurrentResearch() || controller.searchAbortController.signal.aborted)) return;
+                    if (!isTerminalState && controller.streamedText) return;
                     globalThis.__jarvisNoteComposerProgress?.();
-                    if (state === 'COMPLETE') {
+                    if (state === 'NO_SOURCES') {
+                        const row = getRow();
+                        if (row) row.style.display = '';
                         hideThinkingIndicator(true);
-                        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
-                        if (!isConverseSpeechActive()) window.JarvisInteractionState?.transition?.('IDLE');
-                    } else if (state === 'SEARCHING' || state === 'READING' || state === 'SOURCE_GROUNDED_SYNTHESIS') {
+                        if (typeof finishResearchStatus === 'function') finishResearchStatus(assistantMessageId, 'no_sources', []);
+                    } else if (state === 'ABORTED') {
+                        hideThinkingIndicator(true);
+                        if (typeof finishResearchStatus === 'function') {
+                            finishResearchStatus(assistantMessageId, 'aborted', controller.sources || []);
+                        }
+                    } else if (state === 'COMPLETE') {
+                        hideThinkingIndicator(true);
+                        // Retire the phase entry without cancelling a running
+                        // consulted-logo hold; onComplete renders the final
+                        // sources and respects the remaining hold.
+                        if (typeof clearResearchPhase === 'function') clearResearchPhase(assistantMessageId);
+                        if (isCurrentResearch() && !isConverseSpeechActive()) window.JarvisInteractionState?.transition?.('IDLE');
+                    } else if (state === 'SEARCHING' || state === 'READING' || state === 'SOURCE_VALIDATION' || state === 'SOURCE_GROUNDED_SYNTHESIS') {
+                        // SOURCE_VALIDATION is the local bounded path's
+                        // reading step: handling it (queued behind Searching
+                        // for its minimum display) makes the Reading live
+                        // sources label reachable instead of jumping
+                        // Searching → Synthesizing in the same tick.
                         window.JarvisInteractionState?.transition?.('SEARCHING', researchState);
                         const row = getRow();
                         if (row) row.style.display = '';
@@ -22503,15 +22694,27 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         );
                         row.style.display = hasMountedContent ? '' : 'none';
                     }
+                    if (validatedList.length === 0 && provenance === 'no_sources'
+                        && typeof finishResearchStatus === 'function') {
+                        if (row) row.style.display = '';
+                        finishResearchStatus(assistantMessageId, 'no_sources', []);
+                    }
                     if (validatedList.length > 0 && typeof renderResearchSourcesBar === 'function') {
-                        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
-                        if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(assistantMessageId);
-                        const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
-                        if (typeof advanceFn === 'function' && !controller.streamedText) {
-                            advanceFn(assistantMessageId, { type: 'sources' }, phase =>
-                                renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: true, phase }));
+                        if (controller.streamedText) {
+                            // Sources landing after the first token join the
+                            // consulted-logo hold; they must not cancel it
+                            // or expand the cards early.
+                            if (typeof showConsultedSources === 'function') showConsultedSources(assistantMessageId, validatedList);
                         } else {
-                            renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: !controller.streamedText });
+                            if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
+                            if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(assistantMessageId);
+                            const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
+                            if (typeof advanceFn === 'function') {
+                                advanceFn(assistantMessageId, { type: 'sources' }, phase =>
+                                    renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: true, phase }));
+                            } else {
+                                renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: true });
+                            }
                         }
                     }
                     if (!controller.streamedText) hideThinkingIndicator(true);
@@ -22522,18 +22725,26 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     // on token progress cannot hang forever; silence still
                     // recovers through the SEARCHING/GENERATING watchdog.
                     globalThis.__jarvisNoteComposerProgress?.();
-                    window.__jarvisResearchStatusActive = false;
                     const row = getRow();
                     if (row && row.style.display === 'none') {
                         row.style.display = '';
                     }
+                    const tokenSources = Array.isArray(controller.sources) ? controller.sources : [];
                     if (!controller.__generationStarted) {
                         controller.__generationStarted = true;
                         window.JarvisInteractionState?.transition?.('GENERATING', researchState);
+                        // First token: Synthesizing disappears and the
+                        // consulted logos hold for 1s before the source
+                        // cards expand below the answer. Expanding here
+                        // (the old behaviour) skipped the hold entirely.
+                        const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
+                        if (typeof advanceFn === 'function') {
+                            advanceFn(assistantMessageId, { type: 'token' }, phase =>
+                                renderResearchSourcesBar(assistantMessageId, tokenSources, false, { logosOnly: true, consultedLogos: true, holdConsultedLogos: true, phase }));
+                        }
                     }
-                    if (Array.isArray(controller.sources) && controller.sources.length > 0 && typeof renderResearchSourcesBar === 'function') {
-                        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
-                        renderResearchSourcesBar(assistantMessageId, controller.sources, false, { logosOnly: false });
+                    if (tokenSources.length > 0 && typeof showConsultedSources === 'function') {
+                        showConsultedSources(assistantMessageId, tokenSources);
                     }
                     // Tokens are provisional. Keep the previous answer visible until canonical completion.
                     const label = document.querySelector('#chat-thinking-indicator .thinking-timer');
@@ -22550,7 +22761,11 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     notableWorks = (Array.isArray(notableWorks) && notableWorks.length)
                         ? notableWorks
                         : (bufferedVisuals?.notableWorks || []);
-                    if (!isCurrentResearch() || controller.searchAbortController.signal.aborted) { resolve(!replacement?.requiresEvidenceValidation); return; }
+                    if (!isCurrentResearch() || controller.searchAbortController.signal.aborted) {
+                        if (typeof clearResearchPhase === 'function') clearResearchPhase(assistantMessageId);
+                        resolve(!replacement?.requiresEvidenceValidation);
+                        return;
+                    }
                     hideThinkingIndicator();
                     const row = getRow();
                     const hasSources = Array.isArray(sources) && sources.length > 0;
@@ -22559,21 +22774,27 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     if (replacement?.requiresEvidenceValidation) {
                         replacement.researchValidated = hasValidatedAnswer;
                         if (!hasValidatedAnswer) {
+                            if (typeof finishResearchStatus === 'function') finishResearchStatus(assistantMessageId, 'clear', []);
                             window.JarvisInteractionState?.transition?.('IDLE');
                             resolve(false);
                             return;
                         }
                     }
 
-                    if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
-                    if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.add(assistantMessageId);
                     if (row) {
                         row.style.display = '';
                         if (!isVerified) {
                             row.dataset.boundedResearchTerminal = 'true';
                         }
-                        if (hasSources && typeof renderResearchSourcesBar === 'function') {
+                        if (hasSources && typeof renderFinalResearchSources === 'function') {
+                            // Respect a consulted-logo hold still running
+                            // from the first token; completion alone does
+                            // not expand the cards early.
+                            renderFinalResearchSources(assistantMessageId, sources);
+                        } else if (hasSources && typeof renderResearchSourcesBar === 'function') {
                             renderResearchSourcesBar(assistantMessageId, sources, false, { logosOnly: false });
+                        } else if (!hasSources && typeof finishResearchStatus === 'function') {
+                            finishResearchStatus(assistantMessageId, provenance === 'no_sources' ? 'no_sources' : 'done', []);
                         } else if (hasSources && window.JarvisLiveResearch?.renderOrUpdateSourcesCarousel) {
                             window.JarvisLiveResearch.renderOrUpdateSourcesCarousel(row, sources);
                         }
@@ -22616,19 +22837,28 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 }
             }
         }).then(async (result) => {
-            if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
-            if (result?.aborted && isCurrentResearch()) {
+            // Never cancel a running consulted-logo hold here: completion
+            // can land inside the 1s hold and the timer owns expansion.
+            if (result?.aborted) {
                 const currentRow = getRow();
-                if (!controller.streamedText?.trim() && !(controller.sources?.length)) {
-                    currentRow?.remove();
-                } else if (currentRow) {
-                    currentRow.style.display = '';
+                if (typeof finishResearchStatus === 'function') {
+                    finishResearchStatus(assistantMessageId, 'aborted', controller.sources || []);
                 }
-                hideThinkingIndicator();
+                if (isCurrentResearch()) {
+                    if (!controller.streamedText?.trim() && !(controller.sources?.length)) {
+                        currentRow?.remove();
+                    } else if (currentRow) {
+                        currentRow.style.display = '';
+                    }
+                    hideThinkingIndicator();
+                }
             }
             // A started submission owns its turn, including cancellation. Regeneration still requires a valid replacement.
             resolve(!replacement?.requiresEvidenceValidation || (!result?.aborted && isCurrentResearch()));
         }).catch((err) => {
+            if (typeof finishResearchStatus === 'function') {
+                finishResearchStatus(assistantMessageId, controller.searchAbortController.signal.aborted ? 'aborted' : 'error', controller.sources || []);
+            }
             if (isCurrentResearch()) {
                 hideThinkingIndicator();
                 window.JarvisInteractionState?.transition?.('IDLE');

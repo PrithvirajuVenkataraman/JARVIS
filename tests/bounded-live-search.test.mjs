@@ -69,6 +69,8 @@ test('Architecture 1: Search returns zero sources -> NO_SOURCES state -> no norm
 
     assert.equal(llmSynthesisCalled, false, 'LLM synthesis must NEVER be called with zero sources');
     assert.ok(statesObserved.includes(RESEARCH_STATES.NO_SOURCES), 'Must transition through NO_SOURCES state');
+    assert.ok(statesObserved.indexOf(RESEARCH_STATES.NO_SOURCES) < statesObserved.indexOf(RESEARCH_STATES.COMPLETE),
+        'NO_SOURCES must render before COMPLETE so the pulse is replaced, not stuck');
     assert.equal(result.state, RESEARCH_STATES.COMPLETE);
     assert.equal(result.provenance, PROVENANCE_MODES.NO_SOURCES);
     assert.equal(result.success, false);
@@ -115,6 +117,8 @@ test('Architecture 2: Search returns valid sources -> SOURCE_GROUNDED_SYNTHESIS'
 
     assert.equal(llmSynthesisCalled, true, 'LLM synthesis must be invoked with valid sources');
     assert.ok(statesObserved.includes(RESEARCH_STATES.SOURCE_GROUNDED_SYNTHESIS), 'Must transition to SOURCE_GROUNDED_SYNTHESIS');
+    assert.ok(statesObserved.indexOf(RESEARCH_STATES.SOURCE_VALIDATION) < statesObserved.indexOf(RESEARCH_STATES.SOURCE_GROUNDED_SYNTHESIS),
+        'Local reading/validation step must precede synthesis (Reading label reachable)');
     assert.ok(promptPassed.includes('[1] Title: NASA Artemis Updates'), 'Prompt must include verified source');
     assert.equal(result.provenance, PROVENANCE_MODES.WEB_GROUNDED);
     assert.equal(result.success, true);
@@ -351,6 +355,7 @@ test('Architecture 9: New request while previous research is active -> previous 
     });
 
     let controller1Completed = false;
+    const controller1States = [];
 
     // Start request 1 (simulating slow research)
     const req1Promise = controller1.execute({
@@ -366,6 +371,7 @@ test('Architecture 9: New request while previous research is active -> previous 
             onToken('Token from Request 1');
         },
         uiCallbacks: {
+            onStateTransition: ({ state }) => controller1States.push(state),
             onComplete: () => {
                 controller1Completed = true;
             }
@@ -402,6 +408,8 @@ test('Architecture 9: New request while previous research is active -> previous 
     assert.equal(res1.provenance, PROVENANCE_MODES.ABORTED);
     assert.equal(controller1.state, RESEARCH_STATES.ABORTED);
     assert.equal(controller1Completed, false, 'Request 1 onComplete must NOT fire');
+    assert.ok(controller1States.includes(RESEARCH_STATES.ABORTED),
+        'Abort must notify the UI callbacks so the pulse/flag are cleaned up');
 
     assert.equal(res2.success, true, 'Request 2 must succeed');
     assert.equal(res2.provenance, PROVENANCE_MODES.WEB_GROUNDED);

@@ -21,7 +21,9 @@ export {
     RESEARCH_PHASES,
     RESEARCH_PHASE_LABELS,
     createResearchPhaseState,
+    createResearchPhaseTracker,
     reduceResearchPhase,
+    researchPhaseFromEvent,
     researchPhaseLabel,
     researchPhaseSteps
 } from './search/research-status.mjs?v=2.4.2';
@@ -1480,7 +1482,12 @@ export class BoundedLiveResearchController {
     abort() {
         if (this.isTerminal) return;
         this.provenance = PROVENANCE_MODES.ABORTED;
-        this.transition(RESEARCH_STATES.ABORTED);
+        // Notify the UI that owns the status component: without the stored
+        // callbacks the ABORTED transition never rendered, leaving the
+        // pulse spinning and the research-status flag suppressing later
+        // turns. Transition before aborting the signals so the callback
+        // still sees a live turn.
+        this.transition(RESEARCH_STATES.ABORTED, {}, this._uiCallbacks || {});
         this.clearAllTimers();
         try { this.searchAbortController.abort(); } catch (_) {}
         try { this.streamAbortController.abort(); } catch (_) {}
@@ -1506,6 +1513,8 @@ export class BoundedLiveResearchController {
     }
 
     execute(options = {}) {
+        this._uiCallbacks = options.uiCallbacks || {};
+        this._assistantMessageId = options.assistantMessageId || '';
         if (typeof options.researchStreamFn === 'function') {
             return executeRemoteResearch(this, options, {
                 states: RESEARCH_STATES,
@@ -1535,6 +1544,7 @@ export class BoundedLiveResearchController {
                 this.telemetry.t_completed = performance.now();
                 const fallbackContent = generateSnippetFallback(query, []);
                 this.provenance = PROVENANCE_MODES.NO_SOURCES;
+                this.transition(RESEARCH_STATES.NO_SOURCES, { provenance: this.provenance }, uiCallbacks);
                 this.transition(RESEARCH_STATES.COMPLETE, { provenance: this.provenance }, uiCallbacks);
                 const finalPayload = {
                     success: false,

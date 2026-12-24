@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
     createResearchPhaseState,
+    createResearchPhaseTracker,
     reduceResearchPhase,
+    researchPhaseFromEvent,
     researchPhaseLabel,
     researchPhaseSteps
 } from '../app/search/research-status.mjs';
+import { executeRemoteResearch } from '../app/search/research-stream.mjs';
 
 const runtime = fs.readFileSync('app/legacy-runtime.js', 'utf8');
 const styles = fs.readFileSync('styles.css', 'utf8');
@@ -81,11 +84,18 @@ test('no-sources and error terminate cleanly, never after answer starts', () => 
 test('DOM wiring: one component, blinker suppressed, placeholders become favicons', () => {
     assert.match(runtime, /advanceResearchPhase/, 'phase reducer wired in legacy');
     assert.match(runtime, /__jarvisResearchStatusActive/, 'blinker suppression flag');
-    assert.match(runtime, /phaseHeaderHtml\('Searching…'\)/, 'placeholder phase label');
+    assert.match(runtime, /phaseHeaderHtml\(phaseLabel\)/, 'placeholder label follows the phase, not always Searching');
+    assert.match(runtime, /phaseName === 'reading'[\s\S]{0,120}'Reading live sources…'/, 'placeholder reading label');
+    assert.ok(!runtime.includes('phaseDetail'), 'invisible detail cannot bust the render signature');
+    assert.match(runtime, /updateLogosHeaderInPlace/, 'aria-live header updated in place, not recreated');
+    assert.ok(!/setTimeout\(\(\) => showConsultedSources/.test(runtime), 'no unbounded consulted-sources retry');
+    assert.match(runtime, /finishResearchStatus\(assistantMessageId, 'no_sources'/, 'NO_SOURCES rendered');
+    assert.match(runtime, /finishResearchStatus\(assistantMessageId, 'aborted'/, 'abort cleaned up');
+    assert.match(runtime, /state === 'SOURCE_VALIDATION'/, 'local bounded reading step handled');
     assert.match(runtime, /'Reading live sources…'/, 'reading phase label');
     assert.ok(!runtime.includes('✓ Searching'), 'completed step label gone');
     assert.match(runtime, /Synthesizing…/, 'synthesizing label');
-    assert.match(runtime, /insertBefore\(bar, textEl\.nextSibling\)/, 'sources below answer');
+    assert.match(runtime, /insertBefore\(bar, (?:textEl|answerTextEl)\.nextSibling\)/, 'sources below answer');
     assert.match(runtime, /aria-live="polite"/, 'aria-live header');
     assert.ok(!runtime.includes('Searching live sources...'), 'old stacked label gone');
     assert.ok(!runtime.includes('Reading ${sources.length} source'), 'old dossier label gone');
@@ -103,5 +113,149 @@ test('DOM wiring: one component, blinker suppressed, placeholders become favicon
 test('label lifecycle guards wired', () => {
     assert.match(runtime, /late status never repaints over answer/);
     assert.match(runtime, /Synthesizing label disappears the moment answer starts/);
-    assert.match(runtime, /Same-phase detail update must not discard a held next phase/);
+    const status = fs.readFileSync('app/search/research-status.mjs', 'utf8');
+    assert.match(status, /Detail-only update: invisible in the header/, 'detail cannot discard a held phase or reset its clock');
+    assert.match(runtime, /consulted logos hold for 1s/, 'bounded first token starts the consulted-logo hold');
+    assert.match(runtime, /stream reset|Regeneration reuses this message id/, 'reset clears the old phase');
+});
+
+test('terminal state is never masked by a stale stage field', () => {
+    assert.equal(researchPhaseFromEvent({ state: 'NO_SOURCES', stage: 'searching' }), 'no_sources');
+    assert.equal(researchPhaseFromEvent({ state: 'ABORTED', stage: 'reading' }), 'error');
+    assert.equal(researchPhaseFromEvent({ state: 'COMPLETE', stage: 'synthesizing' }), 'done');
+    assert.equal(researchPhaseFromEvent({ type: 'error', stage: 'searching' }), 'error');
+    assert.equal(researchPhaseFromEvent({ type: 'token', stage: 'synthesizing' }), 'answering');
+    assert.equal(researchPhaseFromEvent({ state: 'SEARCHING', stage: 'reading' }), 'reading',
+        'non-terminal stage still wins over the coarse state');
+    assert.equal(run([{ stage: 'searching' }, { state: 'NO_SOURCES', stage: 'searching' }]).phase, 'no_sources');
+    assert.equal(run([{ stage: 'reading' }, { type: 'reset' }, { stage: 'searching' }]).phase, 'searching',
+        'reset starts a fresh sequence for a regenerated answer');
+});
+
+function fakeTracker() {
+    let now = 0;
+    const timers = [];
+    const activeLog = [];
+    const tracker = createResearchPhaseTracker({
+        minPhaseMs: 350,
+        now: () => now,
+        setTimer: (fn, ms) => { const t = { fn, at: now + ms, cleared: false }; timers.push(t); return t; },
+        clearTimer: t => { t.cleared = true; },
+        onActiveChange: active => activeLog.push(active)
+    });
+    const tick = ms => {
+        now += ms;
+        for (const t of timers.splice(0)) if (!t.cleared && t.at <= now) t.fn();
+    };
+    return { tracker, tick, activeLog, advanceNow: ms => { now += ms; } };
+}
+
+test('tracker queues a fast local burst so Reading renders before Synthesizing', () => {
+    const { tracker, tick, activeLog } = fakeTracker();
+    const shown = [];
+    const apply = state => shown.push(state.phase);
+    tracker.advance('m1', { state: 'SEARCHING' }, apply);
+    // Local bounded burst in one tick: validation (reading) then synthesis.
+    tracker.advance('m1', { state: 'SOURCE_VALIDATION' }, apply);
+    tracker.advance('m1', { state: 'SOURCE_GROUNDED_SYNTHESIS' }, apply);
+    assert.deepEqual(shown, ['searching'], 'later labels queue instead of overwriting');
+    tick(350);
+    assert.deepEqual(shown, ['searching', 'reading'], 'Reading live sources is reachable');
+    tick(350);
+    assert.deepEqual(shown, ['searching', 'reading', 'synthesizing']);
+    assert.equal(tracker.isActive(), true);
+    tracker.advance('m1', { type: 'token' }, apply);
+    assert.deepEqual(shown.at(-1), 'answering', 'Synthesizing disappears at the answer');
+    assert.equal(tracker.isActive(), false, 'active flag clears at the answer');
+    tracker.advance('m1', { type: 'done' }, apply);
+    assert.equal(tracker.size, 0, 'phase entry does not leak per message');
+    assert.equal(activeLog.at(-1), false);
+});
+
+test('tracker: detail updates, answering and terminal cleanup', () => {
+    const { tracker, tick, advanceNow } = fakeTracker();
+    const shown = [];
+    const apply = state => shown.push(state.phase);
+    tracker.advance('m1', { stage: 'searching' }, apply);
+    advanceNow(300);
+    tracker.advance('m1', { stage: 'searching', message: 'Scanning discovered sources…' }, apply);
+    tracker.advance('m1', { stage: 'reading' }, apply);
+    tick(50);
+    assert.equal(shown.at(-1), 'reading', 'detail update did not reset the display clock');
+    // Answer starts while synthesizing is queued: queue drops, no repaint.
+    tracker.advance('m1', { type: 'sources' }, apply);
+    tracker.advance('m1', { type: 'token' }, apply);
+    assert.equal(shown.at(-1), 'answering');
+    tick(1000);
+    assert.equal(shown.at(-1), 'answering', 'queued synthesizing never repaints over the answer');
+    let errorApplied = false;
+    tracker.advance('m1', { type: 'error' }, () => { errorApplied = true; });
+    assert.equal(errorApplied, false, 'late error cannot clean up over a visible answer');
+    tracker.clear('m1');
+    assert.equal(tracker.size, 0);
+    tracker.advance('unknown', { state: 'THINKING' }, () => {});
+    assert.equal(tracker.size, 0, 'unknown events do not leak a phase entry');
+    assert.equal(tracker.isActive(), false);
+
+    for (const [event, phase] of [[{ state: 'NO_SOURCES', stage: 'searching' }, 'no_sources'],
+        [{ state: 'ABORTED', stage: 'reading' }, 'error']]) {
+        const seen = [];
+        tracker.advance('m2', { stage: 'searching' }, s => seen.push(s.phase));
+        tracker.advance('m2', event, s => seen.push(s.phase));
+        assert.equal(seen.at(-1), phase, 'terminal phase renders immediately');
+        assert.equal(tracker.size, 0, 'terminal entry deleted');
+        assert.equal(tracker.isActive(), false, 'flag cannot suppress the next turn');
+    }
+});
+
+test('remote research: token alias, error and NO_SOURCES terminal order', async () => {
+    const makeController = () => ({
+        telemetry: {}, sources: [], streamedText: '', entity: null, notableWorks: [],
+        turnId: 't1', isTerminal: false, timers: [],
+        searchAbortController: new AbortController(),
+        transitions: [],
+        transition(state) { this.transitions.push(state); if (state === 'COMPLETE' || state === 'ABORTED') this.isTerminal = true; }
+    });
+    const helpers = {
+        states: { SEARCHING: 'SEARCHING', READING: 'READING', SOURCE_GROUNDED_SYNTHESIS: 'SOURCE_GROUNDED_SYNTHESIS', NO_SOURCES: 'NO_SOURCES', COMPLETE: 'COMPLETE' },
+        provenanceModes: { NO_SOURCES: 'no_sources', WEB_GROUNDED: 'web_grounded' },
+        normalizeSources: records => records
+    };
+    // { delta } fixture shape must not swallow the first token.
+    let controller = makeController();
+    const tokens = [];
+    let result = await executeRemoteResearch(controller, {
+        query: 'q', assistantMessageId: 'm1',
+        researchStreamFn: async ({ onEvent }) => {
+            onEvent('sources', { sources: [{ id: 1, domain: 'example.com', url: 'https://example.com' }] });
+            onEvent('token', { delta: 'Bounded answer ' });
+            onEvent('done', { content: 'Bounded answer.', sources: [{ id: 1, domain: 'example.com', url: 'https://example.com' }], provenance: 'web_grounded', answerStatus: 'complete', verified: true });
+        },
+        uiCallbacks: { onToken: ({ token }) => tokens.push(token) }
+    }, helpers);
+    assert.deepEqual(tokens, ['Bounded answer ']);
+    assert.equal(result.content, 'Bounded answer.');
+
+    controller = makeController();
+    result = await executeRemoteResearch(controller, {
+        query: 'q', assistantMessageId: 'm2',
+        researchStreamFn: async ({ onEvent }) => {
+            onEvent('sources', { sources: [] });
+            onEvent('done', { content: 'No evidence.', sources: [], provenance: 'no_sources', answerStatus: 'unavailable' });
+        },
+        uiCallbacks: {}
+    }, helpers);
+    assert.deepEqual(controller.transitions, ['SEARCHING', 'NO_SOURCES', 'COMPLETE'],
+        'NO_SOURCES renders before COMPLETE');
+    assert.equal(result.provenance, 'no_sources');
+
+    controller = makeController();
+    result = await executeRemoteResearch(controller, {
+        query: 'q', assistantMessageId: 'm3',
+        researchStreamFn: async ({ onEvent }) => { onEvent('error', { message: 'boom' }); },
+        uiCallbacks: {}
+    }, helpers);
+    assert.deepEqual(controller.transitions, ['SEARCHING', 'NO_SOURCES', 'COMPLETE'],
+        'stream error terminates cleanly instead of leaving the pulse');
+    assert.equal(result.answerStatus, 'unavailable');
 });
