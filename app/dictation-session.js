@@ -93,6 +93,11 @@ export function createDictationController(options) {
             transcriptionPhase: pending.some(s => s.recorder) ? 'transcribing' : transcribing ? 'cleanup' : 'idle',
             interruptible: false, language, pendingCount: pending.length,
             sessionId: active?.id ?? pending[0]?.id ?? null, submissionPending: Boolean(pendingSubmission),
+            // Overlapping clips: the bar displays the active clip, or the
+            // oldest still-transcribing clip when none is recording. Event
+            // sessionIds alone cannot tell those apart.
+            activeSessionId: active?.id ?? null,
+            pendingSessionIds: pending.map(s => s.id),
             // Recording-bar facts: total timer origin and whether interim
             // text can exist (native) or only a final transcript (recorder).
             startedAt: active?.startedAt ?? pending[0]?.startedAt ?? 0,
@@ -444,12 +449,17 @@ export function createDictationController(options) {
         }
         return await begin();
     }
-    function cancel(activeOnly = false) {
-        // 'active' for the recording bar means the live clip plus any clip
-        // still transcribing: deleting during transcription must cancel the
-        // upload/cleanup too, not just the microphone.
-        const targets = [...sessions.values()];
-        active = null;
+    function cancel(activeOnly = false, sessionId = null) {
+        // Session-scoped when an id is given: deleting the clip the bar is
+        // showing (live, or transcribing) must not kill an overlapping
+        // clip that is still recording/transcribing alongside it. A null
+        // id is the deliberate whole-dictation teardown (pagehide, reset).
+        const targets = sessionId === null || sessionId === undefined
+            ? [...sessions.values()]
+            : [sessions.get(sessionId)].filter(Boolean);
+        if (active && targets.includes(active)) active = null;
+        // Deleting any clip while a send is waiting on transcripts means
+        // "do not send"; the other clips' words stay in the composer.
         pendingSubmission = null;
         for (const s of targets) {
             s.done = true;
@@ -483,7 +493,7 @@ export function createDictationController(options) {
         emitState();
     }
     return {
-        getState, start, stop, cancelActive: () => cancel(true),
+        getState, start, stop, cancelActive: (sessionId = null) => cancel(true, sessionId),
         async prepareSubmit() {
             if (pendingSubmission) return false;
             if (!sessions.size) return true;
@@ -506,30 +516,80 @@ export function createDictationController(options) {
 }
 
 // The composer is a draft plus ordered recording slots. An old result updates only its own slot.
+// Typing while a clip transcribes is an external edit slot in the same
+// order: the pending transcript lands alongside the typed words instead
+// of the edit cancelling (and silently losing) the transcription.
 export function createDictationDraft() {
     let prefix = '', rendered = '';
     const slots = new Map();
+    let externalSeq = 0;
+    function compose() {
+        let out = prefix;
+        for (const entry of slots.values()) {
+            if (!entry.text) continue;
+            const needsSpace = Boolean(out) && !/\s$/.test(out)
+                && !entry.text.startsWith('\n') && !/^\s/.test(entry.text)
+                && !/^[,.;:!?%)\]]/.test(entry.text);
+            out += `${needsSpace ? ' ' : ''}${entry.text}`;
+        }
+        return out;
+    }
     function reset(value = '') { prefix = rendered = String(value); slots.clear(); }
+    function rebase(value) {
+        // Wholesale external replace while clips are pending: the typed
+        // text becomes the new prefix and clip slots are kept, so no
+        // pending words are lost (at worst they are repeated).
+        prefix = rendered = String(value);
+        for (const [id, entry] of slots) if (entry.external) slots.delete(id);
+    }
+    function noteExternalEdit(value) {
+        const next = String(value ?? '');
+        if (!slots.size) { reset(next); return true; }
+        if (next === rendered) return true;
+        if (next.startsWith(rendered)) {
+            const suffix = next.slice(rendered.length);
+            const last = [...slots.values()].at(-1);
+            if (last?.external) last.text += suffix;
+            else slots.set(`external:${++externalSeq}`, { text: suffix, settled: true, external: true });
+            rendered = next;
+            return true;
+        }
+        if (rendered.startsWith(next)) {
+            // Backspacing into typed text shrinks the external slot;
+            // deleting further leaves clip slots intact for the final.
+            const removed = rendered.length - next.length;
+            const lastEntry = [...slots.entries()].at(-1);
+            if (lastEntry?.[1].external && removed <= lastEntry[1].text.length) {
+                lastEntry[1].text = lastEntry[1].text.slice(0, lastEntry[1].text.length - removed);
+                if (!lastEntry[1].text) slots.delete(lastEntry[0]);
+                rendered = next;
+                return true;
+            }
+        }
+        rebase(next);
+        return true;
+    }
     function begin(id, value) {
-        if (!slots.size || String(value) !== rendered) reset(value);
+        if (!slots.size) reset(value);
+        else if (String(value) !== rendered) noteExternalEdit(value);
         slots.set(id, { text: '', settled: false });
     }
     function update(id, text, value, settled = false) {
-        if (String(value) !== rendered) { reset(value); return null; }
+        if (String(value) !== rendered) noteExternalEdit(value);
         const slot = slots.get(id);
         if (!slot) return null;
         slot.text = String(text || ''); slot.settled = settled;
-        rendered = prefix;
-        for (const entry of slots.values()) {
-            if (entry.text) rendered += `${rendered && !/\s$/.test(rendered) && !entry.text.startsWith('\n') ? ' ' : ''}${entry.text}`;
-        }
+        rendered = compose();
         const result = rendered;
         if ([...slots.values()].every(entry => entry.settled)) reset(rendered);
         return result;
     }
     function discard(ids, value) {
-        for (const id of ids) if (slots.has(id)) value = update(id, '', value, true) ?? value;
-        return value;
+        let current = String(value ?? '');
+        for (const id of ids) {
+            if (slots.has(id)) current = update(id, '', current, true) ?? current;
+        }
+        return current;
     }
-    return { reset, begin, update, discard };
+    return { reset, begin, update, discard, noteExternalEdit };
 }

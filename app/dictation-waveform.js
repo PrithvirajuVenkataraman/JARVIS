@@ -190,7 +190,10 @@ export function createDictationWaveform(path) {
             try { source?.disconnect(); } catch { /* Node may have been disconnected by the browser. */ }
             try { analyser?.disconnect(); } catch { /* Same cleanup applies to incomplete graphs. */ }
             try { silentSink?.disconnect(); } catch { /* Same cleanup applies to sink gain node. */ }
-            if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
+            // A stub/partial AudioContext must never throw out of cleanup:
+            // that once propagated into recorder start as a fake
+            // microphone-permission error.
+            try { if (ctx && ctx.state !== 'closed') void ctx.close?.()?.catch?.(() => {}); } catch { /* Already closed. */ }
             meterRunning = false;
             if (stopMeter === stopGraph) stopMeter = null;
             resetBaseline();
@@ -244,7 +247,7 @@ export function createDictationWaveform(path) {
             };
             ctx.addEventListener?.('statechange', syncLoop);
             if (ctx.state === 'running') syncLoop();
-            else void ctx.resume().then(syncLoop).catch(() => {});
+            else void ctx.resume?.()?.then?.(syncLoop)?.catch?.(() => {});
         } catch { stopGraph(); }
     }
 

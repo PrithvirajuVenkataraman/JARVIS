@@ -8417,14 +8417,32 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             window.__jarvisKeyboardShortcutsInit = true;
             document.addEventListener('keydown', (event) => {
                 if (event.key !== 'Escape') return;
+                // Escape closes open chrome (Settings/sidebar/menus) only;
+                // it must not also end voice on the same press. Flag the
+                // event so the speech-input Escape handler (which owns
+                // ending dictation/Converse, session-scoped) skips it
+                // regardless of listener order. With no chrome open, this
+                // handler leaves the event for speech-input.
+                const sidebarPanel = document.getElementById('chat-sidebar-panel');
+                const chromeWasOpen = Boolean(
+                    document.getElementById('help-modal')
+                    || document.getElementById('memory-manager-modal')
+                    || sidebarPanel?.classList.contains('is-open')
+                    || document.body.classList.contains('sidebar-docked')
+                    || (document.getElementById('chat-session-menu')
+                        && !document.getElementById('chat-session-menu').classList.contains('hidden'))
+                    || (document.getElementById('composer-actions-menu')
+                        && !document.getElementById('composer-actions-menu').classList.contains('hidden'))
+                    || document.querySelector('.assistant-action-menu:not(.hidden)')
+                );
                 closeChatSessionMenu();
                 closeChatSidebar();
                 closeMemoryManager();
                 closeAssistantActionMenus();
                 closeComposerActionsMenu();
-                window.JarvisSpeechInput?.stop({ disableConverse: true });
                 const helpModal = document.getElementById('help-modal');
                 if (helpModal) closeHelpModal();
+                if (chromeWasOpen) event.__jarvisEscapeConsumedByChrome = true;
             });
         }
 
@@ -11931,6 +11949,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     if (orb.dataset) orb.dataset.speaking = 'false';
                 }
             }
+            const activeBeforeAuxSync = document.activeElement;
             if (resumeBtn) resumeBtn.classList.toggle('hidden', !isRecovering);
             if (micBtn) {
                 micBtn.classList.toggle('is-muted', isMuted);
@@ -11942,6 +11961,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (micLabel) micLabel.textContent = isMuted ? 'Unmute' : 'Mute';
             if (interruptBtn) {
                 interruptBtn.classList.toggle('hidden', isRecovering || (!isSpeaking && !isThinking));
+            }
+            // Hiding the focused aux button would drop focus to body;
+            // park it on the bar so keyboard control is not lost.
+            if (activeBeforeAuxSync && activeBeforeAuxSync !== document.body
+                && activeBeforeAuxSync.classList?.contains('hidden')) {
+                document.getElementById('voice-recording-bar')?.focus?.({ preventScroll: true });
             }
             globalThis.syncVoiceRecordingBar?.();
         }
@@ -14281,6 +14306,11 @@ function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLaz
         function autoResizeComposerTextarea(element, beforeHeight) {
             const input = element || document.getElementById('text-input');
             if (!input) return;
+            // While dictating the composer is display:none: scrollHeight
+            // measures nothing and resizing here collapses a long
+            // dictation to one clipped line during transcribing. Keep the
+            // last real height; speech-input resizes when it reappears.
+            if (typeof input.getClientRects === 'function' && input.getClientRects().length === 0) return;
             const motion = window.JarvisChatMotion;
             const from = beforeHeight || (motion && document.activeElement === input ? input.getBoundingClientRect().height : 0);
             motion?.cancelComposerResize(input);

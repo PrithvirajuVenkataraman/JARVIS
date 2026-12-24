@@ -49,9 +49,15 @@ class MockElement {
     setAttribute(k, v) { this.attributes[k] = String(v); }
     getAttribute(k) { return this.attributes[k] ?? null; }
     appendChild(child) { this.children.push(child); return child; }
+    contains(child) {
+        return this.children.some(c => c === child || c.contains?.(child));
+    }
     remove() { this.removed = true; }
     querySelectorAll() { return []; }
-    focus() { globalThis.__activeElement = this; }
+    focus() {
+        globalThis.__activeElement = this;
+        if (globalThis.document) globalThis.document.activeElement = this;
+    }
     setSelectionRange(start) { this.selectionStart = start; }
 }
 
@@ -68,12 +74,22 @@ function installDom() {
     const elements = Object.fromEntries(BAR_IDS.map(id => [id, new MockElement(id)]));
     elements['voice-recording-bar'].hidden = true;
     const body = new MockElement('body');
+    const docListeners = {};
     globalThis.document = {
         body,
+        activeElement: null,
+        listeners: docListeners,
         getElementById: id => elements[id] || null,
         createElement: tag => new MockElement(tag),
-        addEventListener() {}
+        querySelector: () => null,
+        addEventListener(event, fn) { (docListeners[event] ||= []).push(fn); }
     };
+    elements['input-bar-inner'].appendChild(elements['text-input']);
+    elements['input-bar-inner'].appendChild(elements['voice-to-text-btn']);
+    elements['input-bar-inner'].appendChild(elements['send-message-btn']);
+    for (const id of ['voice-bar-delete', 'voice-bar-stop', 'voice-bar-send']) {
+        elements['voice-recording-bar'].appendChild(elements[id]);
+    }
     globalThis.addEventListener = () => {};
     globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
     globalThis.requestAnimationFrame = fn => setTimeout(() => fn(performance.now()), 5);
@@ -350,6 +366,7 @@ function recorderGlobals({ fetchImpl }) {
     }
     delete globalThis.SpeechRecognition;
     delete globalThis.webkitSpeechRecognition;
+    delete globalThis.AudioContext;
     Object.defineProperty(globalThis, 'navigator', {
         configurable: true, writable: true,
         value: {
@@ -662,6 +679,178 @@ test('converse: muted outranks speaking in bar phase, label and overlay state', 
     }
 });
 
+test('dictation overlap: older clip finishing does not corrupt newer bar, delete is session-scoped', async () => {
+    const els = installDom();
+    const fetches = [];
+    recorderGlobals({
+        fetchImpl: () => new Promise(resolve => { fetches.push(resolve); })
+    });
+    const controller = installSpeechInputUI({});
+    const resolveFetch = (index, text) => fetches[index](Response.json({ success: true, text }));
+    try {
+        // Clip A transcribing, clip B recording: deleting B (displayed)
+        // must not kill A's pending transcription.
+        await controller.toggleDictation();
+        await wait(10);
+        els['voice-bar-stop'].click();
+        await wait(30);
+        assert.equal(els['voice-recording-bar'].dataset.phase, 'transcribing', els['voice-bar-placeholder'].textContent);
+        await controller.toggleDictation();
+        await wait(10);
+        assert.equal(els['voice-recording-bar'].dataset.phase, 'recording');
+        assert.equal(barText(els), '');
+        els['voice-bar-delete'].click();
+        await wait(10);
+        assert.equal(controller.getState().mode, 'idle', 'live clip B deleted');
+        assert.equal(controller.getState().transcribing, true, 'clip A still transcribing');
+        assert.equal(els['voice-recording-bar'].dataset.phase, 'transcribing',
+            'bar falls back to the surviving clip');
+        resolveFetch(0, 'First words.');
+        await wait(40);
+        assert.equal(els['text-input'].value, 'First words.', 'A words survive B delete');
+        assert.equal(els['voice-recording-bar'].hidden, true);
+
+        // Clip C finishing while clip D records: C lands in the composer
+        // without overwriting D's bar transcript/placeholder.
+        await controller.toggleDictation();
+        await wait(10);
+        els['voice-bar-stop'].click();
+        await wait(30);
+        await controller.toggleDictation();
+        await wait(10);
+        assert.equal(els['voice-recording-bar'].dataset.phase, 'recording');
+        resolveFetch(1, 'Third words.');
+        await wait(40);
+        assert.equal(els['text-input'].value, 'First words. Third words.');
+        assert.equal(barText(els), '', 'newer clip bar not corrupted by older final');
+        assert.equal(els['voice-bar-placeholder'].textContent, 'Listening…');
+        assert.equal(controller.getState().mode, 'dictation', 'D still recording');
+        els['voice-bar-stop'].click();
+        await wait(30);
+        resolveFetch(2, 'Fourth words.');
+        await wait(40);
+        assert.equal(els['text-input'].value, 'First words. Third words. Fourth words.');
+        assert.equal(els['voice-recording-bar'].hidden, true);
+    } finally {
+        controller.stop({ disableConverse: true, cancelled: true });
+    }
+});
+
+test('dictation: typing during transcribing keeps pending words, cursor and composer height', async () => {
+    const els = installDom();
+    let resolveFetch;
+    recorderGlobals({
+        fetchImpl: () => new Promise(resolve => { resolveFetch = resolve; })
+    });
+    els['text-input'].value = 'Draft';
+    const controller = installSpeechInputUI({});
+    try {
+        await controller.toggleDictation();
+        await wait(10);
+        let resizes = 0;
+        globalThis.autoResizeComposerTextarea = () => { resizes += 1; };
+        els['voice-bar-stop'].click();
+        await wait(30);
+        assert.equal(els['voice-recording-bar'].dataset.phase, 'transcribing');
+        assert.ok(resizes >= 1, 'composer resized when it reappears for transcribing');
+
+        // User clicks into the composer and types while Whisper settles.
+        els['text-input'].focus();
+        els['text-input'].value = 'Draft typed note';
+        els['text-input'].dispatchEvent({ type: 'input' });
+        els['text-input'].selectionStart = 5;
+        await wait(10);
+        assert.equal(controller.getState().transcribing, true,
+            'typing does not cancel the pending transcription');
+        assert.equal(els['voice-recording-bar'].dataset.phase, 'transcribing');
+
+        resolveFetch(Response.json({ success: true, text: 'Whisper words.' }));
+        await wait(50);
+        assert.equal(els['text-input'].value, 'Draft Whisper words. typed note',
+            'pending transcript lands alongside typed words, neither lost');
+        assert.equal(els['voice-recording-bar'].hidden, true);
+        assert.equal(globalThis.__activeElement, els['text-input']);
+        assert.equal(els['text-input'].selectionStart, 5,
+            'cursor not yanked to the end while typing');
+    } finally {
+        controller.stop({ disableConverse: true, cancelled: true });
+    }
+});
+
+test('escape: open Settings/sidebar consumes the press, plain Escape ends voice', async () => {
+    const els = installDom();
+    FakeRecognition.instances = [];
+    globalThis.SpeechRecognition = FakeRecognition;
+    const controller = installSpeechInputUI({});
+    const pressEscape = (extra = {}) => {
+        for (const fn of globalThis.document.listeners.keydown || []) {
+            fn({ key: 'Escape', target: { closest: () => null }, ...extra });
+        }
+    };
+    try {
+        await controller.toggleDictation();
+        assert.equal(controller.getState().mode, 'dictation');
+        // Settings modal open: Escape closes Settings, dictation survives.
+        globalThis.document.querySelector = sel => (sel.includes('#help-modal') ? {} : null);
+        pressEscape();
+        assert.equal(controller.getState().mode, 'dictation', 'Settings Escape keeps dictation');
+        globalThis.document.querySelector = () => null;
+        // Legacy handler already closed chrome on this press.
+        pressEscape({ __jarvisEscapeConsumedByChrome: true });
+        assert.equal(controller.getState().mode, 'dictation', 'chrome-consumed Escape keeps dictation');
+        // Sidebar docked open.
+        globalThis.document.body.classList.add('sidebar-docked');
+        pressEscape();
+        assert.equal(controller.getState().mode, 'dictation', 'sidebar Escape keeps dictation');
+        globalThis.document.body.classList.remove('sidebar-docked');
+        // Nothing open: Escape ends dictation.
+        pressEscape();
+        assert.equal(controller.getState().mode, 'idle', 'plain Escape cancels dictation');
+        assert.equal(els['voice-recording-bar'].hidden, true);
+    } finally {
+        controller.stop({ disableConverse: true, cancelled: true });
+    }
+});
+
+test('bar focus: never steals from modal/other field, parks when focused button disables', () => {
+    const els = Object.fromEntries(BAR_IDS.map(id => [id, new MockElement(id)]));
+    const modalField = new MockElement('settings-field');
+    const body = new MockElement('body');
+    globalThis.document = { body, activeElement: modalField };
+    globalThis.__activeElement = modalField;
+    const bar = createVoiceRecordingBar({
+        root: els['voice-recording-bar'],
+        transcript: els['voice-bar-transcript'],
+        settled: els['voice-bar-settled'],
+        interim: els['voice-bar-interim'],
+        placeholder: els['voice-bar-placeholder'],
+        stateLabel: els['voice-bar-state-label'],
+        timer: els['voice-bar-timer'],
+        deleteButton: els['voice-bar-delete'],
+        stopButton: els['voice-bar-stop'],
+        sendButton: els['voice-bar-send'],
+        claimFocusFrom: els['input-bar-inner'],
+        reducedMotion: false
+    });
+    bar.update({ mode: 'dictation', phase: 'recording', startedAt: Date.now(), returnFocusTo: els['text-input'] });
+    assert.equal(globalThis.__activeElement, modalField, 'bar appearing does not steal modal focus');
+    bar.hide();
+    assert.equal(globalThis.__activeElement, modalField, 'bar hiding does not steal modal focus');
+
+    // Focus inside the bar on a button a phase change disables: park on root.
+    globalThis.document.activeElement = body;
+    bar.update({ mode: 'dictation', phase: 'recording', startedAt: Date.now(), canSend: true, hasUtterance: true, returnFocusTo: els['text-input'] });
+    assert.equal(globalThis.__activeElement, els['voice-recording-bar'], 'unowned focus claimed by bar');
+    els['voice-recording-bar'].appendChild(els['voice-bar-send']);
+    els['voice-bar-send'].focus();
+    bar.update({ mode: 'dictation', phase: 'transcribing', frozenMs: 1000, settled: 'Words' });
+    assert.equal(els['voice-bar-send'].disabled, true);
+    assert.equal(globalThis.__activeElement, els['voice-recording-bar'],
+        'focus parked on bar instead of dropped to body');
+    bar.hide();
+    assert.equal(globalThis.__activeElement, els['text-input'], 'focus restored from inside bar');
+});
+
 test('markup and styles: shared bar contract', () => {
     const html = fs.readFileSync('index.html', 'utf8');
     const css = fs.readFileSync('app/core-ux.css', 'utf8');
@@ -698,6 +887,12 @@ test('markup and styles: shared bar contract', () => {
         'legacy orb precedence: muted outranks speaking');
     assert.match(legacy, /interruptBtn\.classList\.toggle\('hidden', isRecovering \|\| \(!isSpeaking && !isThinking\)\)/,
         'interrupt stays available while muted during a reply');
+    assert.match(legacy, /__jarvisEscapeConsumedByChrome = true/,
+        'legacy Escape flags chrome-closed presses so voice survives');
+    assert.ok(!legacy.includes('JarvisSpeechInput?.stop({ disableConverse: true });\n                const helpModal'),
+        'legacy Escape no longer stops voice alongside closing Settings');
+    assert.match(legacy, /input\.getClientRects\(\)\.length === 0\) return;/,
+        'composer resize skipped while display:none during dictation');
 
     assert.match(css, /grid-template-columns:44px auto minmax\(0,1fr\) 44px 44px/);
     assert.match(css, /\.voice-bar-btn \{[^}]*width:44px;[^}]*height:44px;/s);

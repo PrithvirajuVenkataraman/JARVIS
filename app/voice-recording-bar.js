@@ -125,6 +125,33 @@ export function createVoiceRecordingBar(options = {}) {
         button.setAttribute?.('aria-disabled', enabled ? 'false' : 'true');
     }
 
+    // Focus is only claimed/restored when it is not already owned by
+    // somewhere else (Settings modal, sidebar, another field, or the
+    // composer the user clicked into while a clip transcribes). Claiming
+    // on appear is for the composer/mic/send controls that started voice;
+    // restoring on hide is for focus still inside the bar (or lost to
+    // body when a focused bar button was disabled/hidden).
+    function activeElement() {
+        return globalThis.document?.activeElement || null;
+    }
+    function isInside(element, ancestor) {
+        return Boolean(element && ancestor
+            && (element === ancestor || ancestor.contains?.(element)));
+    }
+    function focusIsUnowned() {
+        const active = activeElement();
+        return !active || active === globalThis.document?.body;
+    }
+    function shouldClaimFocus() {
+        const active = activeElement();
+        return focusIsUnowned() || isInside(active, root)
+            || isInside(active, options.claimFocusFrom);
+    }
+    function shouldRestoreFocus() {
+        const active = activeElement();
+        return focusIsUnowned() || isInside(active, root);
+    }
+
     function update(view = {}) {
         mode = view.mode === 'converse' ? 'converse' : 'dictation';
         phase = view.phase || 'recording';
@@ -172,8 +199,15 @@ export function createVoiceRecordingBar(options = {}) {
         syncTicker();
         // Focus lands on the bar itself (not a destructive button) when it
         // appears, so keyboard users start inside the recording controls
-        // without the composer keyboard popping open on touch devices.
-        if (!wasVisible) root.focus?.({ preventScroll: true });
+        // without the composer keyboard popping open on touch devices —
+        // unless focus already lives in a modal/sidebar/other field.
+        if (!wasVisible && shouldClaimFocus()) root.focus?.({ preventScroll: true });
+        else if (wasVisible) {
+            // A phase change disabling the focused bar button would drop
+            // focus to body; park it on the bar instead of losing it.
+            const active = activeElement();
+            if (isInside(active, root) && active.disabled) root.focus?.({ preventScroll: true });
+        }
         return controls;
     }
 
@@ -182,11 +216,12 @@ export function createVoiceRecordingBar(options = {}) {
             root.hidden = true;
             return;
         }
+        const restore = restoreFocus && shouldRestoreFocus();
         visible = false;
         root.hidden = true;
         if (root.dataset) delete root.dataset.phase;
         syncTicker();
-        if (restoreFocus && returnFocusTo?.focus) {
+        if (restore && returnFocusTo?.focus) {
             returnFocusTo.focus({ preventScroll: true });
         }
         returnFocusTo = null;

@@ -772,3 +772,61 @@ test('dictation waveform animates pulse() when AudioContext stays suspended and 
         if (prevMatchMedia === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = prevMatchMedia;
     }
 });
+
+test('draft: typing while a clip transcribes preserves typed and pending words in order', () => {
+    // Recorder fallback: no interim text yet, user types after the draft.
+    const draft = createDictationDraft();
+    draft.begin(1, 'Draft');
+    draft.noteExternalEdit('Draft typed note');
+    assert.equal(draft.update(1, 'Whisper words.', 'Draft typed note', true),
+        'Draft Whisper words. typed note');
+    // No prefix, typed without a leading space: final still separated.
+    const bare = createDictationDraft();
+    bare.begin(1, '');
+    bare.noteExternalEdit('hello');
+    assert.equal(bare.update(1, 'Whisper words.', 'hello', true), 'Whisper words. hello');
+    // Interim visible, user appends, final revises the interim portion.
+    const interim = createDictationDraft();
+    interim.begin(1, '');
+    assert.equal(interim.update(1, 'Hello there', ''), 'Hello there');
+    interim.noteExternalEdit('Hello there friend');
+    assert.equal(interim.update(1, 'Hello there.', 'Hello there friend', true),
+        'Hello there. friend');
+    // Backspacing typed text shrinks only the external slot.
+    const shrink = createDictationDraft();
+    shrink.begin(1, 'Draft');
+    shrink.noteExternalEdit('Draft typed');
+    shrink.noteExternalEdit('Draft typ');
+    assert.equal(shrink.update(1, 'Words.', 'Draft typ', true), 'Draft Words. typ');
+    // Wholesale replace keeps pending words rather than losing them.
+    const replaced = createDictationDraft();
+    replaced.begin(1, '');
+    replaced.update(1, 'Hello there', '');
+    replaced.noteExternalEdit('Replacement');
+    assert.equal(replaced.update(1, 'Hello there.', 'Replacement', true),
+        'Replacement Hello there.');
+});
+
+test('cancelDictation(sessionId) kills only that clip; the overlapping clip still lands', async () => recorderEnvironment(async env => {
+    const first = deferred(), second = deferred(); let calls = 0, value = 'Keep:';
+    env.respond = () => ++calls === 1 ? first.promise : second.promise;
+    const draft = createDictationDraft();
+    const ids = [];
+    const controller = createSpeechInputController({ Recognition: null,
+        onSessionStart({ sessionId }) { ids.push(sessionId); draft.begin(sessionId, value); },
+        onFinal(text, event) { value = draft.update(event.sessionId, text, value, event.settled) ?? value; },
+        onCancel(cancelled) { value = draft.discard(cancelled, value); }
+    });
+    try {
+        await controller.toggleDictation(); controller.stop(); await tick();
+        await controller.toggleDictation(); controller.stop(); await tick();
+        assert.equal(controller.getState().pendingCount, 2);
+        assert.deepEqual(controller.getState().pendingSessionIds, ids);
+        controller.cancelDictation(ids[0]);
+        assert.equal(controller.getState().pendingCount, 1, 'only the named clip cancelled');
+        second.resolve(Response.json({ success: true, text: 'Second thought.' })); await tick();
+        assert.equal(value, 'Keep: Second thought.');
+        first.resolve(Response.json({ success: true, text: 'First thought.' })); await tick();
+        assert.equal(value, 'Keep: Second thought.', 'cancelled clip never lands late');
+    } finally { controller.stop({ cancelled: true }); }
+}));

@@ -1036,7 +1036,7 @@ export function createSpeechInputController(options = {}) {
     }
     const controller = {
         getState: () => current().getState(),
-        cancelDictation: () => dictation.cancelActive(),
+        cancelDictation: sessionId => dictation.cancelActive(sessionId ?? null),
         setLanguage: value => current().setLanguage(value),
         toggleDictation(settings) {
             if (converseActive) { globalThis.stopConverseSpeech?.('dictation_started'); converse?.stop({ disableConverse: true, cancelled: true }); converseActive = false; }
@@ -1146,8 +1146,16 @@ export function installSpeechInputUI(options = {}) {
 
     // Shared recording-bar presentation state. The controllers own the
     // recording; this layer mirrors transcript/timer/phase into the bar.
-    let dictationSettled = '';
-    let dictationInterim = '';
+    // Bar transcript is per dictation session: an older clip finishing
+    // while a newer one records must not overwrite the newer clip's bar
+    // text (composer ordering is dictationDraft's job, separately).
+    const dictationBarBySession = new Map();
+    let lastDictationSessionId = null;
+    const dictationBarText = sessionId => dictationBarBySession.get(sessionId)
+        || { settled: '', interim: '' };
+    const displayedDictationSessionId = (state = {}) => state.activeSessionId
+        ?? state.pendingSessionIds?.[0] ?? state.sessionId ?? null;
+    let typedWhileTranscribing = false;
     let converseSettled = '';
     let converseInterim = '';
     let dictationFrozenMs = null;
@@ -1173,19 +1181,60 @@ export function installSpeechInputUI(options = {}) {
         deleteButton: document.getElementById('voice-bar-delete'),
         stopButton: document.getElementById('voice-bar-stop'),
         sendButton: document.getElementById('voice-bar-send'),
+        claimFocusFrom: composerShell,
         onDelete: () => handleBarDelete(),
         onStop: () => handleBarStop(),
         onSend: () => handleBarSend()
     });
+
+    // Restore composer focus only when focus is unowned (body), already
+    // in the composer, or still inside the voice bar. Never steal it
+    // from a modal/sidebar/other field, and never yank the cursor to the
+    // end while the user is typing in the composer.
+    function focusComposerIfUnowned() {
+        const active = document.activeElement || null;
+        const barRoot = document.getElementById('voice-recording-bar');
+        const inside = ancestor => Boolean(active && ancestor
+            && (active === ancestor || ancestor.contains?.(active)));
+        if (active && active !== document.body && active !== input
+            && !inside(composerShell) && !inside(barRoot)) return false;
+        try {
+            if (active !== input) input.focus();
+            // Bar-hide may have just restored focus to the composer; only
+            // a user who actually typed during transcription keeps their
+            // cursor position instead of jumping to the end.
+            if (!(active === input && typedWhileTranscribing)
+                && typeof input.setSelectionRange === 'function') {
+                input.setSelectionRange(input.value.length, input.value.length);
+            }
+            typedWhileTranscribing = false;
+        } catch (_) { return false; }
+        return true;
+    }
 
     input.addEventListener('input', event => {
         if (writingTranscript) return;
         delete input.dataset.inputSource;
         const currentVal = input.value;
         const state = controller?.getState?.();
-        if (state?.mode === 'dictation' || state?.transcribing || state?.finishing || state?.submissionPending) {
-            controller.stop({ disableConverse: true, cancelled: true });
+        if (!state?.converseEnabled && state?.mode === 'dictation') {
+            // Composer is hidden while recording, so this is a stray edit:
+            // cancel only the live clip. An older clip still transcribing
+            // alongside it keeps its pending words.
+            controller.cancelDictation(state.activeSessionId ?? state.sessionId);
             input.value = currentVal;
+            dictationDraft.noteExternalEdit(currentVal);
+            syncVoiceBar(controller.getState());
+            return;
+        }
+        if (!state?.converseEnabled
+            && (state?.transcribing || state?.finishing || state?.submissionPending)) {
+            // Typing while a transcript settles must not cancel it: the
+            // typed words become an external-edit slot and the pending
+            // transcript lands alongside them.
+            typedWhileTranscribing = true;
+            dictationDraft.noteExternalEdit(currentVal);
+            return;
         }
         dictationDraft.reset(currentVal);
     });
@@ -1196,8 +1245,7 @@ export function installSpeechInputUI(options = {}) {
             controller.stop({ cancelled: true });
         }
         dictationDraft.reset(input.value || '');
-        dictationSettled = '';
-        dictationInterim = '';
+        dictationBarBySession.clear();
         syncVoiceBar(controller.getState?.() || {});
     };
 
@@ -1243,9 +1291,17 @@ export function installSpeechInputUI(options = {}) {
     }
 
     function updateVoiceBar(view) {
-        document.body?.classList?.toggle('jarvis-dictating', view.mode === 'dictation' && ['starting','recording'].includes(view.phase));
+        const wasDictating = Boolean(document.body?.classList?.contains('jarvis-dictating'));
+        const dictating = view.mode === 'dictation' && ['starting','recording'].includes(view.phase);
+        document.body?.classList?.toggle('jarvis-dictating', dictating);
         lastBarView = { mode: view.mode, at: Date.now(), startedAt: view.startedAt || 0, frozenMs: view.frozenMs ?? null };
         voiceBar.update(view);
+        if (wasDictating && !dictating) {
+            // Composer was display:none while recording, so interim resizes
+            // measured nothing and collapsed it to one clipped line. Now
+            // that it is visible again (transcribing), size it for real.
+            globalThis.autoResizeComposerTextarea?.();
+        }
     }
 
     function hideVoiceBar() {
@@ -1253,8 +1309,7 @@ export function installSpeechInputUI(options = {}) {
         if (!voiceBar?.isVisible()) return;
         voiceBar.hide();
         stopWaveformMonitor();
-        dictationSettled = '';
-        dictationInterim = '';
+        dictationBarBySession.clear();
         converseSettled = '';
         converseInterim = '';
         dictationFrozenMs = null;
@@ -1315,21 +1370,23 @@ export function installSpeechInputUI(options = {}) {
             const phase = dictationActive
                 ? (state.starting && !state.listening ? 'starting' : 'recording')
                 : 'transcribing';
+            const displayedId = displayedDictationSessionId(state);
+            const barText = dictationBarText(displayedId);
             if (phase !== 'transcribing') {
                 dictationFrozenMs = null;
                 dictationFrozenFor = null;
-            } else if (dictationFrozenFor !== state.sessionId) {
-                dictationFrozenFor = state.sessionId;
+            } else if (dictationFrozenFor !== displayedId) {
+                dictationFrozenFor = displayedId;
                 dictationFrozenMs = state.startedAt
                     ? Math.max(0, Date.now() - state.startedAt) : 0;
             }
-            const hasText = Boolean(input.value.trim() || dictationSettled.trim() || dictationInterim.trim());
+            const hasText = Boolean(input.value.trim() || barText.settled.trim() || barText.interim.trim());
             updateVoiceBar({
                 mode: 'dictation', phase,
-                settled: dictationSettled, interim: dictationInterim,
+                settled: barText.settled, interim: barText.interim,
                 // Recorder/Whisper fallback has no interim text: say so
                 // honestly instead of inventing words.
-                placeholder: dictationSettled || dictationInterim || phase === 'transcribing' ? '' : 'Listening…',
+                placeholder: barText.settled || barText.interim || phase === 'transcribing' ? '' : 'Listening…',
                 stateLabel: transientBarLabel || undefined,
                 startedAt: phase === 'transcribing' ? 0 : state.startedAt,
                 frozenMs: phase === 'transcribing' ? dictationFrozenMs : null,
@@ -1344,7 +1401,8 @@ export function installSpeechInputUI(options = {}) {
 
     function handleBarDelete() {
         const state = controller?.getState?.() || {};
-        if (errorView && !state.converseEnabled && state.mode !== 'dictation') {
+        if (errorView && !state.converseEnabled && state.mode !== 'dictation'
+            && !state.transcribing && !state.finishing) {
             clearErrorView();
             hideVoiceBar();
             return;
@@ -1358,9 +1416,11 @@ export function installSpeechInputUI(options = {}) {
             syncVoiceBar(controller.getState());
             return;
         }
-        dictationSettled = '';
-        dictationInterim = '';
-        controller.cancelDictation();
+        // Delete only the clip the bar is showing; an overlapping clip
+        // recording/transcribing alongside it survives.
+        const displayedId = displayedDictationSessionId(state);
+        dictationBarBySession.delete(displayedId);
+        controller.cancelDictation(displayedId);
         syncVoiceBar(controller.getState());
     }
 
@@ -1383,7 +1443,8 @@ export function installSpeechInputUI(options = {}) {
 
     async function sendDictationFromBar() {
         if (dictationSendInFlight) return;
-        if (!input.value.trim() && !dictationSettled.trim() && !dictationInterim.trim()) return;
+        if (!input.value.trim()
+            && ![...dictationBarBySession.values()].some(t => t.settled.trim() || t.interim.trim())) return;
         dictationSendInFlight = true;
         syncVoiceBar(controller.getState());
         try {
@@ -1470,9 +1531,11 @@ export function installSpeechInputUI(options = {}) {
         previewEnabled: options.previewEnabled,
         onAudioLevel: updateConverseOrbLevel,
         onSessionStart({ sessionId }) {
-            dictationSettled = '';
-            dictationInterim = '';
-            dictationSendInFlight = false;
+            // New clip gets its own bar text; overlapping older clips keep
+            // theirs. A send already in flight stays in flight.
+            dictationBarBySession.set(sessionId, { settled: '', interim: '' });
+            lastDictationSessionId = sessionId;
+            typedWhileTranscribing = false;
             dictationFrozenMs = null;
             dictationFrozenFor = null;
             clearErrorView();
@@ -1481,14 +1544,16 @@ export function installSpeechInputUI(options = {}) {
         onCaptureStream(stream) {
             // Dictation meters its capture stream directly; Converse is
             // driven by audio_level RMS so no second analyser competes
-            // with the VAD worklet / recorder fallback.
-            if (stream && !controller?.getState?.()?.converseEnabled) visualizer.start(stream);
-            else if (!stream) stopWaveformMonitor();
-            else visualizer.stop();
+            // with the VAD worklet / recorder fallback. Metering is
+            // decorative: it must never throw into capture start.
+            try {
+                if (stream && !controller?.getState?.()?.converseEnabled) visualizer.start(stream);
+                else if (!stream) stopWaveformMonitor();
+                else visualizer.stop();
+            } catch (_) { /* Waveform only. */ }
         },
         onCancel(ids) {
-            dictationSettled = '';
-            dictationInterim = '';
+            for (const id of ids || []) dictationBarBySession.delete(id);
             const value = dictationDraft.discard(ids, input.value);
             if (value !== input.value) { input.value = value; notifyDraft(); }
         },
@@ -1502,13 +1567,16 @@ export function installSpeechInputUI(options = {}) {
                 visualizer.pulse(0.6);
                 const fullText = dictationDraft.update(state.sessionId, cleaned, input.value);
                 if (fullText === null) return;
-                if (dictationSettled && cleaned.startsWith(dictationSettled)) {
-                    dictationInterim = cleaned.slice(dictationSettled.length).trimStart();
+                const prev = dictationBarText(state.sessionId);
+                if (prev.settled && cleaned.startsWith(prev.settled)) {
+                    dictationBarBySession.set(state.sessionId, {
+                        settled: prev.settled,
+                        interim: cleaned.slice(prev.settled.length).trimStart()
+                    });
                 } else {
                     // Recognition revised settled words: show the whole
                     // cumulative transcript as interim rather than doubling.
-                    dictationSettled = '';
-                    dictationInterim = cleaned;
+                    dictationBarBySession.set(state.sessionId, { settled: '', interim: cleaned });
                 }
                 input.value = fullText;
                 delete input.dataset.inputSource;
@@ -1570,11 +1638,12 @@ export function installSpeechInputUI(options = {}) {
                 // Enterprise VTT Dictation: Words appear in the chatbox, NOT on the chat window!
                 const fullText = dictationDraft.update(event?.sessionId, cleaned, input.value, Boolean(event?.settled));
                 if (fullText === null) return;
-                dictationSettled = cleaned;
-                dictationInterim = '';
+                dictationBarBySession.set(event?.sessionId, { settled: cleaned, interim: '' });
                 input.value = fullText;
                 delete input.dataset.inputSource;
-                if (voiceBar?.isVisible() && voiceBar.getMode() === 'dictation' && !event?.settled) {
+                const displayedId = displayedDictationSessionId(controller.getState());
+                if (voiceBar?.isVisible() && voiceBar.getMode() === 'dictation'
+                    && !event?.settled && event?.sessionId === displayedId) {
                     syncVoiceBar(controller.getState());
                     return;
                 }
@@ -1594,12 +1663,7 @@ export function installSpeechInputUI(options = {}) {
 
                 syncVoiceBar(controller.getState());
                 if (controller.getState().mode === 'idle' && !controller.getState().transcribing) {
-                    try {
-                        input.focus();
-                        if (typeof input.setSelectionRange === 'function') {
-                            input.setSelectionRange(input.value.length, input.value.length);
-                        }
-                    } catch (_) {}
+                    focusComposerIfUnowned();
                 }
             }
         },
@@ -1613,14 +1677,7 @@ export function installSpeechInputUI(options = {}) {
             if ((isDictation || isCleaningUp) && !isConverse) {
                 wasDictationUiActive = true;
             } else if (state.mode === 'idle' && !isConverse) {
-                if (wasDictationUiActive && input && !errorView) {
-                    try {
-                        input.focus();
-                        if (typeof input.setSelectionRange === 'function') {
-                            input.setSelectionRange(input.value.length, input.value.length);
-                        }
-                    } catch (_) {}
-                }
+                if (wasDictationUiActive && input && !errorView) focusComposerIfUnowned();
                 wasDictationUiActive = false;
             }
             if (!isListening && !isProcessing && !state.utteranceActive) {
@@ -1666,7 +1723,7 @@ export function installSpeechInputUI(options = {}) {
             options.onStateChanged?.(state);
             globalThis.updateComposerPlaceholder?.();
         },
-        onError(message) {
+        onError(message, info) {
             globalThis.clearLiveSpeechTranscriptionOnScreen?.();
             const state = controller.getState();
             const stillDictating = state.mode === 'dictation';
@@ -1684,7 +1741,7 @@ export function installSpeechInputUI(options = {}) {
                 errorView = {
                     mode: voiceBar?.isVisible() ? voiceBar.getMode() : lastBarView.mode,
                     message,
-                    settled: dictationSettled || converseSettled,
+                    settled: dictationBarText(info?.sessionId ?? lastDictationSessionId).settled || converseSettled,
                     frozenMs: voiceBar?.isVisible()
                         ? voiceBar.getElapsedMs()
                         : (lastBarView.frozenMs ?? (lastBarView.startedAt ? Math.max(0, Date.now() - lastBarView.startedAt) : 0))
@@ -1742,10 +1799,7 @@ export function installSpeechInputUI(options = {}) {
             const res = await controller.toggleDictation();
             if (input && !controller.getState().transcribing) {
                 try {
-                    input.focus();
-                    if (typeof input.setSelectionRange === 'function') {
-                        input.setSelectionRange(input.value.length, input.value.length);
-                    }
+                    focusComposerIfUnowned();
                     if (typeof input.dispatchEvent === 'function') {
                         const ev = typeof Event === 'function' ? new Event('input', { bubbles: true }) : { type: 'input', bubbles: true };
                         writingTranscript = true;
@@ -1801,14 +1855,42 @@ export function installSpeechInputUI(options = {}) {
         }
     });
     globalThis.addEventListener?.('pagehide', () => controller.stop({ disableConverse: true, cancelled: true }));
+    // Escape belongs to whatever chrome is open (Settings, sidebar,
+    // menus, dialogs, lightbox): that press closes the chrome only and
+    // must not also end voice. Legacy's shortcut handler flags the event
+    // when it closed chrome first; modal focus traps preventDefault.
+    function escapeConsumedByChrome(event) {
+        if (event.defaultPrevented || event.__jarvisEscapeConsumedByChrome) return true;
+        if (event.target?.closest?.('#help-modal, #chat-sidebar-panel, [role="dialog"], [role="alertdialog"]')) return true;
+        if (document.body?.classList?.contains('sidebar-docked')) return true;
+        return Boolean(document.querySelector?.([
+            '#help-modal', '#memory-manager-modal', '#email-modal',
+            '#chat-export-format-picker', '#custom-confirm-modal',
+            '#startup-permissions-modal', '#slash-command-picker',
+            '#chat-delete-dialog-backdrop:not(.hidden)',
+            '#confirm-action-dialog-backdrop:not(.hidden)',
+            '#text-input-dialog-backdrop:not(.hidden)',
+            '#image-lightbox-overlay.is-open',
+            '#chat-sidebar-panel.is-open',
+            '#chat-session-menu:not(.hidden)',
+            '#composer-actions-menu:not(.hidden)',
+            '.assistant-action-menu:not(.hidden)',
+            '.assistant-feedback-popover:not(.hidden)'
+        ].join(',')));
+    }
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
         document.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || escapeConsumedByChrome(event)) return;
             const state = controller.getState();
-            if (event.key === 'Escape' && errorView) {
+            if (errorView && !state.converseEnabled && state.mode !== 'dictation'
+                && !state.transcribing && !state.finishing) {
                 handleBarDelete();
-            } else if (event.key === 'Escape' && (state.mode === 'dictation' || state.converseEnabled || state.transcribing || state.finishing)) {
-                if (state.mode === 'dictation' || state.transcribing || state.finishing) controller.cancelDictation();
-                else if (typeof globalThis.endConverseMode === 'function') globalThis.endConverseMode('escape');
+            } else if (state.mode === 'dictation' || state.transcribing || state.finishing) {
+                // Session-scoped: cancel the displayed clip only.
+                controller.cancelDictation(displayedDictationSessionId(state));
+                syncVoiceBar(controller.getState());
+            } else if (state.converseEnabled) {
+                if (typeof globalThis.endConverseMode === 'function') globalThis.endConverseMode('escape');
                 else controller.stop({ disableConverse: true, cancelled: true });
             }
         });
