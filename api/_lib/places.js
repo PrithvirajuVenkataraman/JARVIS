@@ -17,7 +17,6 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 200;
 
 export const PLACES_EXECUTE_CONFIDENCE = 0.4;
-export const PLACES_SEARCH_CONFIDENCE = 0.4;
 
 /**
  * Category -> OSM tag selectors. Keys are the router's category vocabulary
@@ -43,6 +42,9 @@ export const PLACE_CATEGORY_TAGS = Object.freeze({
     atm: { radiusMeters: 1500, selectors: [['amenity', 'atm|bank']] },
     fuel: { radiusMeters: 5000, selectors: [['amenity', 'fuel|charging_station']] },
     cinema: { radiusMeters: 5000, selectors: [['amenity', 'cinema|theatre']] },
+    haircut: { radiusMeters: 3000, selectors: [['shop', 'hairdresser|beauty']] },
+    dentist: { radiusMeters: 5000, selectors: [['amenity', 'dentist'], ['healthcare', 'dentist']] },
+    grocery: { radiusMeters: 3000, selectors: [['shop', 'supermarket|convenience|greengrocer|grocery']] },
     place_of_worship: { radiusMeters: 5000, selectors: [['amenity', 'place_of_worship']] },
     generic: {
         radiusMeters: 4000,
@@ -67,11 +69,23 @@ const CATEGORY_ALIASES = Object.freeze({
     movie: 'cinema', theatre: 'cinema', theater: 'cinema',
     temple: 'place_of_worship', church: 'place_of_worship', mosque: 'place_of_worship',
     gas: 'fuel', petrol: 'fuel', ev_charging: 'fuel',
+    barber: 'haircut', salon: 'haircut', hairdresser: 'haircut', hair_salon: 'haircut',
+    dental: 'dentist', dental_clinic: 'dentist',
+    groceries: 'grocery', supermarket: 'grocery', grocery_store: 'grocery', convenience_store: 'grocery',
     other: 'generic', place: 'generic', places: 'generic', venue: 'generic'
 });
 
 function cleanText(value, maxLen = 120) {
     return String(value || '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+const COORD_PAIR = /-?\d{1,3}\.\d{3,}\s*[,/ ]\s*-?\d{1,3}\.\d{3,}/g;
+
+/** Area/constraint text must never carry raw coordinates into a web
+ *  search query or the rendered answer. */
+export function stripCoordinateText(value, maxLen = 160) {
+    return cleanText(String(value || '').replace(COORD_PAIR, ' ').replace(/\(\s*\)/g, ' '), maxLen)
+        .replace(/^[,\s]+|[,\s]+$/g, '');
 }
 
 export function normalizePlaceCategory(value) {
@@ -94,14 +108,14 @@ export function sanitizePlaceRequest(raw) {
         : 0;
     const radiusRaw = Number(raw.radiusMeters);
     const constraints = Array.isArray(raw.constraints)
-        ? [...new Set(raw.constraints.map(c => cleanText(c, 40).toLowerCase()).filter(Boolean))].slice(0, 6)
+        ? [...new Set(raw.constraints.map(c => stripCoordinateText(c, 40).toLowerCase()).filter(Boolean))].slice(0, 6)
         : [];
     return {
         isLocalPlaceRequest: raw.isLocalPlaceRequest === true,
         confidence,
         category: normalizePlaceCategory(raw.category),
         constraints,
-        area: cleanText(raw.area, 100),
+        area: stripCoordinateText(raw.area, 100),
         radiusMeters: Number.isFinite(radiusRaw) && radiusRaw > 0
             ? Math.round(Math.min(15000, Math.max(300, radiusRaw)))
             : null,
@@ -118,6 +132,7 @@ export function categoryRadiusMeters(category, requestedRadius) {
 }
 
 export function roundCoord(value, dp = 3) {
+    if (value === null || value === undefined || String(value).trim() === '') return null;
     const n = Number(value);
     if (!Number.isFinite(n)) return null;
     const factor = 10 ** dp;
@@ -194,6 +209,7 @@ function offsetLabel(offsetMinutes) {
  * offsets and political boundaries this cannot see.
  */
 export function approximateTimeZoneFromCoords(latitude, longitude) {
+    if (latitude === null || latitude === undefined || longitude === null || longitude === undefined) return null;
     const lat = Number(latitude);
     const lon = Number(longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
@@ -313,67 +329,87 @@ export function evaluateOpeningHours(openingHours, now = new Date(), options) {
         const requested = typeof options === 'string' ? options : options?.timeZone;
         ({ today, minutes } = zonedDayAndMinutes(now, validateTimeZone(requested) || 'UTC'));
     }
-    let closesAtMinutes = null;
-    let opensAtMinutes = null;
-    let sawApplicableRule = false;
-    let sawAnyRule = false;
+    const order = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'];
+    const yesterday = order[(order.indexOf(today) + 6) % 7];
+    const validDay = d => order.includes(d);
+    // Parse rules first: an explicit "off" for today (e.g. "Su off"
+    // after a generic range) overrides ranges, and an overnight range
+    // that started yesterday still covers the early hours of today
+    // unless today is explicitly off.
+    const rules = [];
     for (const part of raw.split(';')) {
         const rule = part.trim();
         if (!rule) continue;
         const match = rule.match(/^(?:([A-Za-z]{2}(?:\s*[-,]\s*[A-Za-z]{2})*)\s+)?(.+)$/);
         if (!match) continue;
         const [, dayPart, timePart] = match;
-        let applies = true;
+        let days = null; // null = every day
         if (dayPart) {
-            const days = new Set();
+            days = new Set();
+            let bad = false;
             for (const token of dayPart.split(',')) {
-                const range = token.trim().toLowerCase().split('-').map(s => s.trim());
+                const range = token.trim().toLowerCase().split('-').map(x => x.trim());
                 if (range.length === 2) {
-                    const order = ['mo', 'tu', 'we', 'th', 'fr', 'sa', 'su'];
                     let i = order.indexOf(range[0]);
-                    const end = order.indexOf(range[1]);
-                    if (i < 0 || end < 0) { applies = false; break; }
+                    const endIdx = order.indexOf(range[1]);
+                    if (i < 0 || endIdx < 0) { bad = true; break; }
                     while (true) {
                         days.add(order[i]);
-                        if (i === end) break;
+                        if (i === endIdx) break;
                         i = (i + 1) % 7;
                     }
-                } else if (range[0]) {
+                } else if (validDay(range[0])) {
                     days.add(range[0]);
-                }
+                } else { bad = true; break; }
             }
-            applies = days.has(today);
+            if (bad || !days.size) continue; // e.g. "PH off": unparseable, not closed
         }
         const times = String(timePart || '').trim();
         if (/^off$/i.test(times)) {
-            sawAnyRule = true;
-            if (applies) sawApplicableRule = true;
+            rules.push({ days, off: true, ranges: [] });
             continue;
         }
-        const ranges = [...times.matchAll(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g)];
+        const ranges = [...times.matchAll(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g)]
+            .map(([, h1, m1, h2, m2]) => ({
+                start: Number(h1) * 60 + Number(m1),
+                end: Number(h2) * 60 + Number(m2)
+            }))
+            .filter(r => r.start < 24 * 60 && r.end <= 24 * 60
+                && r.start % 60 < 60 && r.end % 60 < 60);
         if (!ranges.length) continue;
-        sawAnyRule = true;
-        if (!applies) continue;
-        sawApplicableRule = true;
-        for (const [, h1, m1, h2, m2] of ranges) {
-            const start = Number(h1) * 60 + Number(m1);
-            let end = Number(h2) * 60 + Number(m2);
+        rules.push({ days, off: false, ranges });
+    }
+    if (!rules.length) return { ...UNKNOWN_HOURS };
+    const appliesOn = (rule, day) => !rule.days || rule.days.has(day);
+    if (rules.some(rule => rule.off && appliesOn(rule, today))) {
+        return { ...UNKNOWN_HOURS, openNow: false };
+    }
+    let closesAtMinutes = null;
+    let opensAtMinutes = null;
+    for (const rule of rules) {
+        if (rule.off) continue;
+        for (const { start, end: rawEnd } of rule.ranges) {
+            let end = rawEnd;
             if (end === 0 && start > 0) end = 24 * 60;
-            const isOpen = end > start
-                ? minutes >= start && minutes < end
-                : minutes >= start || minutes < end; // overnight range
-            if (isOpen) {
-                // Latest closing wins when ranges overlap.
+            const overnight = end <= start;
+            // Today's session.
+            if (appliesOn(rule, today)) {
+                const isOpen = overnight
+                    ? minutes >= start
+                    : minutes >= start && minutes < end;
+                if (isOpen) {
+                    const closes = overnight ? end + 24 * 60 : end;
+                    if (closesAtMinutes === null || closes > closesAtMinutes) closesAtMinutes = closes;
+                } else if (start > minutes && (opensAtMinutes === null || start < opensAtMinutes)) {
+                    opensAtMinutes = start;
+                }
+            }
+            // Yesterday's overnight session spilling into today.
+            if (overnight && appliesOn(rule, yesterday) && minutes < end) {
                 if (closesAtMinutes === null || end > closesAtMinutes) closesAtMinutes = end;
-            } else if (start > minutes && (opensAtMinutes === null || start < opensAtMinutes)) {
-                opensAtMinutes = start;
             }
         }
     }
-    if (!sawAnyRule) return { ...UNKNOWN_HOURS };
-    // A rule set exists; if none applies today the place is closed today,
-    // and if today's ranges did not include now it is closed now.
-    void sawApplicableRule;
     if (closesAtMinutes !== null) {
         const hh = String(Math.floor(closesAtMinutes / 60) % 24).padStart(2, '0');
         const mm = String(closesAtMinutes % 60).padStart(2, '0');
@@ -447,9 +483,12 @@ export function parseOverpassElements(elements, origin, placeRequest = {}, now =
         const tags = el?.tags && typeof el.tags === 'object' ? el.tags : {};
         const name = cleanText(tags.name || tags['name:en'], 120);
         if (!name) continue;
-        const lat = Number(el.lat ?? el.center?.lat);
-        const lon = Number(el.lon ?? el.center?.lon);
-        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const rawLat = el.lat ?? el.center?.lat;
+        const rawLon = el.lon ?? el.center?.lon;
+        if (rawLat === null || rawLat === undefined || rawLon === null || rawLon === undefined) continue;
+        const lat = Number(rawLat);
+        const lon = Number(rawLon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
         const openingHours = cleanText(tags.opening_hours, 120);
         const cuisine = cleanText(String(tags.cuisine || '').replace(/;/g, ', '), 80);
         const kind = cleanText(tags.amenity || tags.tourism || tags.leisure || tags.shop || tags.historic || '', 40).replace(/_/g, ' ');
@@ -531,16 +570,34 @@ const CONSTRAINT_SORT = Object.freeze({
     cheaper: 'price', budget: 'price', affordable: 'price', inexpensive: 'price'
 });
 
+const CONSTRAINT_SYNONYMS = Object.freeze({ veg: 'vegetarian' });
+
 export function constraintMatchScore(place, constraints) {
-    const tokens = constraintTokens(constraints).filter(t => !CONSTRAINT_SORT[t]);
+    const tokens = constraintTokens(constraints)
+        .filter(t => !CONSTRAINT_SORT[t])
+        .map(t => CONSTRAINT_SYNONYMS[t] || t);
     if (!tokens.length) return 0;
     const haystack = place._haystack || `${place.name} ${place.kind || ''} ${place.cuisine || ''}`.toLowerCase();
-    return tokens.filter(t => haystack.includes(t)).length / tokens.length;
+    const words = haystack.split(/[^a-z0-9]+/).filter(Boolean);
+    // Whole-word matching only ("bar" must not match "barbecue"), and a
+    // negated mention is not a match: diet:vegetarian=no, "non
+    // vegetarian" and "no vegetarian" all fail a vegetarian constraint.
+    const matches = token => words.some((word, i) => {
+        const normalized = CONSTRAINT_SYNONYMS[word] || word;
+        if (normalized !== token) return false;
+        const before = words[i - 1] || '';
+        const after = words[i + 1] || '';
+        if (['no', 'non', 'not', 'never'].includes(before)) return false;
+        if (after === 'no' || after === 'false') return false;
+        return true;
+    });
+    return tokens.filter(matches).length / tokens.length;
 }
 
 export function rankPlaces(places, placeRequest = {}) {
     const constraints = placeRequest.constraints || [];
     const sortMode = constraintTokens(constraints).map(t => CONSTRAINT_SORT[t]).find(Boolean) || '';
+    const hasFilterConstraints = constraintTokens(constraints).some(t => !CONSTRAINT_SORT[t]);
     const scored = places.map(place => {
         let score = 0;
         if (Number.isFinite(place.distanceMeters)) score -= place.distanceMeters / 1000;
@@ -551,12 +608,14 @@ export function rankPlaces(places, placeRequest = {}) {
         if (place.website) score += 0.2;
         return { place, score };
     });
-    const hasRatings = scored.some(s => Number(s.place.rating) > 0);
+    const openTier = place => !placeRequest.openNow ? 0
+        : place.openNow === true ? 0 : place.openNow === false ? 2 : 1;
     scored.sort((a, b) => {
-        if (!sortMode && hasRatings) {
-            const ra = Number(a.place.rating) || 0, rb = Number(b.place.rating) || 0;
-            if (rb !== ra) return rb - ra;
-        }
+        // An explicit open-now request outranks rating: a closed
+        // 4.9-star place must not lead an "open now" list, and
+        // unknown hours sit between known-open and known-closed.
+        const tierDiff = openTier(a.place) - openTier(b.place);
+        if (tierDiff) return tierDiff;
         if (sortMode === 'distance') {
             return (a.place.distanceMeters ?? Infinity) - (b.place.distanceMeters ?? Infinity);
         }
@@ -565,13 +624,25 @@ export function rankPlaces(places, placeRequest = {}) {
             const pb = b.place.priceLevel ? b.place.priceLevel.length : 99;
             if (pa !== pb) return pa - pb;
         }
+        // Constraint fit outranks rating too: highest-rated only breaks
+        // ties among places that match what was asked for.
+        if (hasFilterConstraints) {
+            const fitDiff = constraintMatchScore(b.place, constraints)
+                - constraintMatchScore(a.place, constraints);
+            if (fitDiff) return fitDiff;
+        }
+        const ra = Number(a.place.rating) || 0, rb = Number(b.place.rating) || 0;
+        if (rb !== ra) return rb - ra;
         return b.score - a.score
             || (a.place.distanceMeters ?? Infinity) - (b.place.distanceMeters ?? Infinity);
     });
     let ranked = scored.map(s => s.place);
     if (placeRequest.openNow) {
-        const open = ranked.filter(p => p.openNow !== false);
-        if (open.length >= 2) ranked = open;
+        // Drop known-closed places whenever anything open-or-unknown
+        // remains, even a single result; keep them (labelled closed)
+        // only when everything is closed.
+        const notClosed = ranked.filter(p => p.openNow !== false);
+        if (notClosed.length) ranked = notClosed;
     }
     return ranked;
 }
@@ -641,19 +712,20 @@ async function fetchJsonWithTimeout(fetchFn, url, { timeoutMs = 4000, signal, ..
 }
 
 export async function geocodeArea(area, { fetchFn = globalThis.fetch, signal } = {}) {
-    const query = cleanText(area, 100);
+    const query = stripCoordinateText(area, 100);
     if (!query || typeof fetchFn !== 'function') return null;
     const url = `${NOMINATIM_SEARCH_URL}?format=jsonv2&limit=1&q=${encodeURIComponent(query)}`;
     try {
         const data = await fetchJsonWithTimeout(fetchFn, url, { timeoutMs: 4000, signal });
         const hit = Array.isArray(data) ? data[0] : null;
-        const lat = Number(hit?.lat);
-        const lon = Number(hit?.lon);
-        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+        if (hit?.lat === null || hit?.lat === undefined || hit?.lon === null || hit?.lon === undefined) return null;
+        const lat = Number(hit.lat);
+        const lon = Number(hit.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
         return {
             latitude: roundCoord(lat, 3),
             longitude: roundCoord(lon, 3),
-            label: cleanText(hit.display_name, 160) || query,
+            label: stripCoordinateText(hit.display_name, 160) || query,
             source: 'named_area'
         };
     } catch {
@@ -688,7 +760,10 @@ export async function fetchNearbyPlaces({
     timeZoneInfo = null
 } = {}) {
     const request = sanitizePlaceRequest(placeRequest) || placeRequest;
-    if (!origin || !Number.isFinite(origin.latitude) || !Number.isFinite(origin.longitude)
+    if (!origin || origin.latitude === null || origin.latitude === undefined
+        || origin.longitude === null || origin.longitude === undefined
+        || !Number.isFinite(Number(origin.latitude)) || !Number.isFinite(Number(origin.longitude))
+        || Math.abs(Number(origin.latitude)) > 90 || Math.abs(Number(origin.longitude)) > 180
         || typeof fetchFn !== 'function') {
         return { places: [], radiusMeters: 0, widened: false, status: 'unavailable' };
     }
@@ -721,12 +796,22 @@ export async function fetchNearbyPlaces({
             placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now, timeZone: tzInfo.timeZone
         }));
         if (places.length < 3 && radiusMeters < 15000) {
-            widened = true;
-            radiusMeters = Math.min(15000, radiusMeters * 2);
-            const wider = dedupePlaces(await queryOverpass({
-                placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now, timeZone: tzInfo.timeZone
-            }));
-            if (wider.length > places.length) places = wider;
+            const widerRadius = Math.min(15000, radiusMeters * 2);
+            try {
+                const wider = dedupePlaces(await queryOverpass({
+                    placeRequest: request, origin: roundedOrigin, radiusMeters: widerRadius, fetchFn, signal, now, timeZone: tzInfo.timeZone
+                }));
+                // Merge, never discard: a wider query capped at 60
+                // elements (or partially failing) can omit places the
+                // first query already verified.
+                places = dedupePlaces([...places, ...wider]);
+                widened = true;
+                radiusMeters = widerRadius;
+            } catch {
+                // Keep the first query's verified places; a failed
+                // widen retry must not turn results into an error.
+                if (!places.length) throw new Error('places_widen_failed');
+            }
         }
         const value = {
             places: rankPlaces(places, request).slice(0, 12),
@@ -762,7 +847,8 @@ export function sanitizePlacesContext(raw) {
         const name = cleanText(p.name, 120);
         const latitude = roundCoord(p.latitude, 5);
         const longitude = roundCoord(p.longitude, 5);
-        if (!name || latitude === null || longitude === null) return null;
+        if (!name || latitude === null || longitude === null
+            || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
         return {
             id: cleanText(p.id, 80) || name,
             name,
@@ -771,7 +857,7 @@ export function sanitizePlacesContext(raw) {
             cuisine: cleanText(p.cuisine, 80),
             latitude,
             longitude,
-            distanceMeters: Number.isFinite(Number(p.distanceMeters)) ? Math.round(Number(p.distanceMeters)) : null,
+            distanceMeters: p.distanceMeters !== null && p.distanceMeters !== undefined && Number.isFinite(Number(p.distanceMeters)) && Number(p.distanceMeters) >= 0 ? Math.round(Number(p.distanceMeters)) : null,
             address: cleanText(p.address, 160),
             openingHours: cleanText(p.openingHours, 120),
             openNow: typeof p.openNow === 'boolean' ? p.openNow : null,
@@ -782,7 +868,7 @@ export function sanitizePlacesContext(raw) {
             phone: cleanText(p.phone, 40),
             website: safeHttpUrl(p.website),
             priceLevel: cleanText(p.priceLevel, 20),
-            rating: safeHttpUrl(p.ratingSource?.url) && Number.isFinite(Number(p.rating)) && Number(p.rating) > 0 && Number(p.rating) <= 5 ? Number(p.rating) : null,
+            rating: safeHttpUrl(p.ratingSource?.url) && p.rating !== null && p.rating !== undefined && Number.isFinite(Number(p.rating)) && Number(p.rating) > 0 && Number(p.rating) <= 5 ? Number(p.rating) : null,
             ratingSource: p.ratingSource && typeof p.ratingSource === 'object'
                 ? {
                     title: cleanText(p.ratingSource.title, 120),
@@ -799,14 +885,14 @@ export function sanitizePlacesContext(raw) {
     return {
         placeRequest,
         places,
-        areaLabel: cleanText(raw.areaLabel, 160),
-        origin: originLat !== null && originLon !== null
+        areaLabel: stripCoordinateText(raw.areaLabel, 160),
+        origin: originLat !== null && originLon !== null && Math.abs(originLat) <= 90 && Math.abs(originLon) <= 180
             ? { latitude: originLat, longitude: originLon, approximate: raw.origin?.approximate === true }
             : null,
         // Zone the cached open-now verdicts were computed in; validated
         // here and re-resolved against the current client zone on use.
         timeZone: validateTimeZone(raw.timeZone),
-        savedAt: Number.isFinite(Number(raw.savedAt)) ? Number(raw.savedAt) : 0
+        savedAt: raw.savedAt !== null && raw.savedAt !== undefined && Number.isFinite(Number(raw.savedAt)) ? Number(raw.savedAt) : 0
     };
 }
 
@@ -832,7 +918,8 @@ export function applyPlacesFollowUp(previous, placeRequest, { now = new Date(), 
     }
     if (placeRequest.openNow) {
         const open = places.filter(p => p.openNow !== false);
-        if (open.length) places = open;
+        if (!open.length) return null; // all cached places closed: re-query wider
+        places = open;
     }
     return rankPlaces(places, placeRequest).slice(0, 6);
 }
@@ -841,8 +928,7 @@ export function applyPlacesFollowUp(previous, placeRequest, { now = new Date(), 
  * Guardrail decision. Pure: no raw-text inspection.
  *  - web off / low confidence / not a place request -> chat
  *  - high confidence + location or named area (or follow-up cache) -> execute
- *  - high confidence, nowhere to anchor -> needs_location
- *  - medium confidence -> search_only (place-anchored live search)
+ *  - actionable confidence, nowhere to anchor -> needs_location
  */
 export function decidePlacesAction(placeRequest, {
     webOff = false,
@@ -875,7 +961,8 @@ const CATEGORY_LABELS = Object.freeze({
     museum: 'museums', shopping: 'shopping spots', hotel: 'places to stay', gym: 'gyms',
     pharmacy: 'pharmacies', hospital: 'clinics and hospitals', atm: 'ATMs and banks',
     fuel: 'fuel and charging stations', cinema: 'cinemas and theatres',
-    place_of_worship: 'places of worship', generic: 'places'
+    place_of_worship: 'places of worship', haircut: 'hair salons and barbers',
+    dentist: 'dentists', grocery: 'grocery stores', generic: 'places'
 });
 
 export function buildPlacesAnswer({
@@ -889,18 +976,58 @@ export function buildPlacesAnswer({
 } = {}) {
     const shown = places.slice(0, 6).map(publicPlace);
     const label = CATEGORY_LABELS[normalizePlaceCategory(placeRequest.category)] || 'places';
-    const where = areaLabel ? ` near ${areaLabel}` : ' near you';
-    const constraintText = (placeRequest.constraints || []).length
-        ? ` matching ${placeRequest.constraints.join(', ')}`
+    const safeArea = stripCoordinateText(areaLabel, 160);
+    const where = safeArea ? ` near ${safeArea}` : ' near you';
+    const constraints = (placeRequest.constraints || [])
+        .map(c => stripCoordinateText(c, 40)).filter(Boolean);
+    const filterConstraints = constraints.filter(c => !constraintTokens([c]).some(t => CONSTRAINT_SORT[t]));
+    const matchedCount = filterConstraints.length
+        ? places.slice(0, 6).filter(pl => constraintMatchScore(pl, filterConstraints) > 0).length
+        : 0;
+    // Never claim a constraint matched when none of the shown places
+    // actually matches it.
+    const constraintText = filterConstraints.length && matchedCount
+        ? ` matching ${filterConstraints.join(', ')}`
         : '';
+    const sortMode = constraintTokens(constraints).map(t => CONSTRAINT_SORT[t]).find(Boolean) || '';
+    const topIsClosest = shown.length && Number.isFinite(shown[0].distanceMeters)
+        && shown.every(pl => !Number.isFinite(pl.distanceMeters) || shown[0].distanceMeters <= pl.distanceMeters);
+    const topRating = shown.length ? Number(shown[0].rating) || 0 : 0;
+    const topIsHighestRated = topRating > 0
+        && shown.every(pl => topRating >= (Number(pl.rating) || 0));
+    // Copy must describe the ordering rankPlaces actually applied:
+    // open-now tier, then explicit closer/cheaper, then constraint
+    // fit, then rating. "Highest-rated" / "Closest" are only claimed
+    // when the lead place really is that.
+    let orderPhrase = 'best-matching first';
+    let spokenLead = 'Best match is';
+    if (sortMode === 'distance' && topIsClosest) {
+        orderPhrase = 'closest first'; spokenLead = 'Closest is';
+    } else if (sortMode === 'price' && shown.some(pl => pl.priceLevel)) {
+        orderPhrase = 'cheapest first'; spokenLead = 'Cheapest is';
+    } else if (placeRequest.openNow && shown.some(pl => pl.openNow === true)) {
+        orderPhrase = 'open-now options first';
+        spokenLead = shown[0].openNow === true ? 'Open now, first is' : 'Best match is';
+    } else if (filterConstraints.length && matchedCount) {
+        orderPhrase = 'best-matching first'; spokenLead = 'Best match is';
+    } else if (topIsHighestRated) {
+        orderPhrase = 'highest-rated first'; spokenLead = 'Top rated is';
+    } else if (topIsClosest) {
+        orderPhrase = 'closest first'; spokenLead = 'Closest is';
+    }
+    const allClosed = shown.length && shown.every(pl => pl.openNow === false);
     const intro = shown.length
-        ? `Here are ${shown.length} ${label}${where}${constraintText}, ${shown.some(p=>p.rating) ? 'highest-rated first' : 'closest and best-matching first'}.`
-        : `I could not find ${label}${where}${constraintText} in map data right now.`;
+        ? (placeRequest.openNow && allClosed
+            ? `I could not find ${label}${where} that are open now; these are likely closed now, ${orderPhrase}.`
+            : `Here are ${shown.length} ${label}${where}${constraintText}, ${orderPhrase}.`)
+        : `I could not find ${label}${where} in map data right now.`;
     const lines = shown.map((place, i) => {
         const bits = [
             place.cuisine || place.kind,
             place.distanceLabel,
-            place.openNow === true ? 'open now' : place.openNow === false ? 'likely closed now' : '',
+            place.openNow === true ? 'open now'
+                : place.openNow === false ? 'likely closed now'
+                : placeRequest.openNow ? 'opening hours unknown' : '',
             place.openNow === true && place.openTill ? `till ${place.openTill}` : '',
             place.openNow === true && place.alwaysOpen ? 'open 24 hours' : '',
             place.openNow === false && place.opensAt ? `opens ${place.opensAt}` : '',
@@ -909,6 +1036,12 @@ export function buildPlacesAnswer({
         return `${i + 1}. **${place.name}**${bits.length ? ` - ${bits.join(' · ')}` : ''}`;
     });
     const notes = [
+        filterConstraints.length && shown.length && !matchedCount
+            ? `I could not verify ${filterConstraints.join(', ')} for these from map data, so treat that part as unconfirmed.`
+            : '',
+        placeRequest.openNow && shown.some(pl => pl.openNow === null)
+            ? 'Opening hours are unknown for some of these, so I cannot confirm they are open now.'
+            : '',
         approximate ? 'Your location looks approximate, so I searched a wider radius - distances are rough.' : '',
         timeZoneInfo?.source === 'utc_fallback' && shown.length
             ? 'Opening times are checked in UTC because your timezone was unavailable, so "open now" may be off.'
@@ -922,15 +1055,17 @@ export function buildPlacesAnswer({
     const spokenTop = shown.slice(0, 3);
     const spokenSummary = shown.length
         ? `I found ${shown.length} ${label}${where}. `
+            + (placeRequest.openNow && allClosed ? 'None look open now. ' : '')
             + spokenTop.map((place, i) => {
                 const bits = [
                     place.cuisine || place.kind,
                     place.distanceLabel,
                     place.openNow === true
                         ? `open now${place.openTill ? ` till ${place.openTill}` : place.alwaysOpen ? ', 24 hours' : ''}`
-                        : ''
+                        : place.openNow === false ? 'likely closed now'
+                        : placeRequest.openNow ? 'opening hours unknown' : ''
                 ].filter(Boolean).join(', ');
-                const lead = i === 0 ? (shown.some(p=>p.rating) ? 'Top rated is' : 'Closest is') : i === 1 ? 'Then' : 'And';
+                const lead = i === 0 ? spokenLead : i === 1 ? 'Then' : 'And';
                 return `${lead} ${place.name}${bits ? `, ${bits}` : ''}.`;
             }).join(' ')
             + ' The full list with directions is in the chat.'
@@ -960,8 +1095,8 @@ export function buildNeedsLocationAnswer(placeRequest = {}) {
  * Orchestrate one places turn. `searchFn(query)` is the existing live-search
  * pipeline (injected by chat-groq); it runs in parallel with Overpass for
  * reputation/rating enrichment and is the fallback when map data is
- * empty/down or confidence is only medium. Search queries never contain
- * coordinates - only the area label.
+ * empty/down. Search queries never contain coordinates - only the
+ * (coordinate-stripped) area label.
  */
 export async function resolvePlacesTurn({
     placeRequest,
@@ -977,8 +1112,12 @@ export async function resolvePlacesTurn({
     const request = sanitizePlaceRequest(placeRequest);
     const previous = sanitizePlacesContext(previousContext);
     const hasLocation = Boolean(userLocation
+        && userLocation.latitude !== null && userLocation.latitude !== undefined
+        && userLocation.longitude !== null && userLocation.longitude !== undefined
         && Number.isFinite(Number(userLocation.latitude))
-        && Number.isFinite(Number(userLocation.longitude)));
+        && Number.isFinite(Number(userLocation.longitude))
+        && Math.abs(Number(userLocation.latitude)) <= 90
+        && Math.abs(Number(userLocation.longitude)) <= 180);
     const action = decidePlacesAction(request, {
         webOff,
         hasLocation,
@@ -989,8 +1128,8 @@ export async function resolvePlacesTurn({
         return { action, ...buildNeedsLocationAnswer(request), placeRequest: request };
     }
 
-    const areaLabel = request.area || previous?.areaLabel
-        || cleanText(userLocation?.label || [userLocation?.city, userLocation?.state].filter(Boolean).join(', '), 160);
+    const areaLabel = stripCoordinateText(request.area || previous?.areaLabel
+        || userLocation?.label || [userLocation?.city, userLocation?.state].filter(Boolean).join(', '), 160);
     const anchoredQuery = [
         CATEGORY_LABELS[request.category] || 'places',
         ...(request.constraints || []),
@@ -1011,21 +1150,9 @@ export async function resolvePlacesTurn({
         }
     };
 
-    if (action === 'search_only') {
-        const search = await runSearch();
-        return {
-            action,
-            placeRequest: request,
-            places: [],
-            sources: search.sources,
-            ragText: search.ragText,
-            anchoredQuery,
-            disclosure: 'I searched the web for this rather than map data, so treat distances and opening times as unverified.'
-        };
-    }
-
     // Follow-up refinement against cached results first.
-    const previousFresh = previous && (now?.getTime?.() || Date.now()) - Number(previous.savedAt || 0) < 30 * 60 * 1000
+    const previousAgeMs = (now?.getTime?.() || Date.now()) - Number(previous?.savedAt || 0);
+    const previousFresh = previous && previousAgeMs >= 0 && previousAgeMs < 30 * 60 * 1000
         && normalizePlaceCategory(previous.placeRequest?.category) === normalizePlaceCategory(request.category)
         && (!request.area || !previous.areaLabel || request.area.toLowerCase() === previous.areaLabel.toLowerCase());
     if (request.followUpOfPreviousPlaces && previousFresh && previous?.places?.length) {
@@ -1051,11 +1178,15 @@ export async function resolvePlacesTurn({
                 ...answer,
                 placesContext: {
                     placeRequest: request,
-                    places: refined,
+                    // Preserve the full cached set, not just the refined
+                    // subset, so the next refinement ("actually closer")
+                    // still answers from cache instead of re-querying
+                    // and re-triggering web search.
+                    places: previous.places,
                     areaLabel: previous.areaLabel || areaLabel,
                     origin: previous.origin,
                     timeZone: followUpTz.timeZone,
-                    savedAt: Date.now()
+                    savedAt: now?.getTime?.() || Date.now()
                 },
                 fromCache: true
             };
@@ -1100,9 +1231,11 @@ export async function resolvePlacesTurn({
         runSearch()
     ]);
     let places = mapResult.places;
+    let rankedAll = [];
     let disclosure = '';
     if (places.length) {
-        places = rankPlaces(attachRatingEvidence(places, search.sources), request).slice(0, 6);
+        rankedAll = rankPlaces(attachRatingEvidence(places, search.sources), request);
+        places = rankedAll.slice(0, 6);
         if (mapResult.widened) {
             disclosure = `Few results close by, so I widened the search to ${(mapResult.radiusMeters / 1000).toFixed(1)} km.`;
         }
@@ -1131,15 +1264,17 @@ export async function resolvePlacesTurn({
         mapStatus: mapResult.status,
         placesContext: places.length ? {
             placeRequest: request,
-            places,
-            areaLabel: resolvedAreaLabel,
+            // Keep up to 12 ranked places for follow-up refinements
+            // even though only 6 are shown.
+            places: rankedAll.slice(0, 12),
+            areaLabel: stripCoordinateText(resolvedAreaLabel, 160),
             origin: {
                 latitude: roundCoord(origin.latitude, 3),
                 longitude: roundCoord(origin.longitude, 3),
                 approximate: origin.approximate === true
             },
             timeZone: tzInfo.timeZone,
-            savedAt: Date.now()
+            savedAt: now?.getTime?.() || Date.now()
         } : null
     };
 }

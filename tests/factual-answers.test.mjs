@@ -1662,7 +1662,7 @@ test('Location grounding: normalizes device coordinates, rewrites near-me querie
     const directive = buildUserLocationDirective(normalized);
     assert.match(directive, /USER LOCATION CONTEXT/);
     assert.match(directive, /Bengaluru, Karnataka, India/);
-    assert.match(directive, /12\.97161/);
+    assert.doesNotMatch(directive, /12\.97161/, 'exact coordinates must not leak into the model prompt');
 
     const { default: searchHandler } = await import('../api/search.js');
     const { default: chatHandler, __test: chatApi } = await import('../api/chat-groq.js');

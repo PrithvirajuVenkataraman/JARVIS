@@ -29,13 +29,14 @@ export function normalizeUserLocation(raw) {
     const city = cleanLocationField(raw.city || raw.town || '', 80);
     const state = cleanLocationField(raw.state || raw.region || '', 80);
     const country = cleanLocationField(raw.country || '', 80);
-    let label = cleanLocationField(raw.label || raw.place || '', 160);
+    // A label that is just coordinates must never flow into search
+    // queries, router prompts or answers.
+    let label = cleanLocationField(raw.label || raw.place || '', 160)
+        .replace(/-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/g, ' ')
+        .replace(/\s+/g, ' ').replace(/^[,\s]+|[,\s]+$/g, '').trim();
 
     if (!label) {
         label = [...new Set([city, state, country].filter(Boolean))].join(', ');
-    }
-    if (!label && hasValidCoords) {
-        label = `${rawLat.toFixed(4)}, ${rawLon.toFixed(4)}`;
     }
 
     if (!label && !hasValidCoords) return null;
@@ -98,10 +99,11 @@ export function formatSearchPlaceName(userLocation) {
     if (!userLocation) return '';
     if (userLocation.city && userLocation.state) return `${userLocation.city}, ${userLocation.state}`;
     if (userLocation.city && userLocation.country) return `${userLocation.city}, ${userLocation.country}`;
-    if (userLocation.label) return userLocation.label;
-    if (Number.isFinite(userLocation.latitude) && Number.isFinite(userLocation.longitude)) {
-        return `${userLocation.latitude.toFixed(4)}, ${userLocation.longitude.toFixed(4)}`;
+    if (userLocation.label
+        && !/-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/.test(userLocation.label)) {
+        return userLocation.label;
     }
+    // Never put raw coordinates in a web search query.
     return '';
 }
 
@@ -144,9 +146,9 @@ export function applyLocationToSearchQuery(query = '', userLocation = null) {
 export function buildUserLocationDirective(userLocation = null) {
     const loc = normalizeUserLocation(userLocation);
     if (!loc) return '';
-    const coords = (Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude))
-        ? ` (latitude ${loc.latitude.toFixed(5)}, longitude ${loc.longitude.toFixed(5)})`
-        : '';
     const precision = loc.approximate ? ' [approximate network/IP location fallback]' : ' [browser/device location]';
-    return `\nUSER LOCATION CONTEXT: The user's resolved device location is ${loc.label || 'available'}${coords}${precision}. Use this location automatically when answering location-dependent queries (including "near me", "my location", "here", local weather, local news, or nearby services), and never claim that you do not have access to the user's location.`;
+    // No exact coordinates in the model prompt: they leak into answers
+    // and history. The device self-location flow answers coordinates
+    // directly when the user asks for them.
+    return `\nUSER LOCATION CONTEXT: The user's resolved device location is ${loc.label || 'available'}${precision}. Use this location automatically when answering location-dependent queries (including "near me", "here", local weather, local news, or nearby services), and never claim that you do not have access to the user's location. Do not state raw coordinates.`;
 }

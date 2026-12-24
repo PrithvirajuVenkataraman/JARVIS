@@ -4662,7 +4662,7 @@ async function streamChatCompletion(payload, options = {}) {
                 ? donePayload.notableWorks
                 : (pendingEntityPayload?.notableWorks || []);
             pendingEntityPayload = null;
-            if (donePayload.needsDeviceLocation === true) {
+            if (donePayload.needsDeviceLocation === true && !doneResponse && !donePayload.places?.length) {
                 void window.JarvisLocation?.request?.(userMessage);
                 return;
             }
@@ -4699,6 +4699,9 @@ async function streamChatCompletion(payload, options = {}) {
                 sourcePolicy: options?.routeDecision?.sourcePolicy || '',
                 telemetry
             });
+            if (donePayload.needsDeviceLocation === true) {
+                void window.JarvisLocation?.request?.(userMessage);
+            }
             return;
         }
         if (event.event === 'error') {
@@ -5285,7 +5288,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             attachmentSearchPolicy: attachmentSearchPolicy || undefined,
             attachmentSearchDone: attachmentSearchPolicy ? attachmentSearchDone : undefined,
             searchQuery: attachmentSearchQuery || undefined,
-            userLocation: requestOptions?.userLocation || getUserLocationForQuery(requestOptions?.routingMessage || userMessage, { opportunistic: true }),
+            userLocation: requestOptions?.userLocation ? getUserLocationForQuery('', { opportunistic: true, explicitLocation: requestOptions.userLocation }) : getUserLocationForQuery(requestOptions?.routingMessage || userMessage, { opportunistic: true }),
+            placesResumePlaceRequest: requestOptions?.placesResumePlaceRequest || undefined,
             placesContext: globalThis.__jarvisLastPlacesContext || undefined
         };
         requestPayload = await window.JarvisApi.prepareRequestPayload(requestPayload, { signal: controller.signal });
@@ -13414,7 +13418,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         ? `Open now${place.openTill ? ` till ${place.openTill}` : place.alwaysOpen ? ' · 24 hours' : ''}`
                         : place.openNow === false
                             ? `Likely closed now${place.opensAt ? ` · opens ${place.opensAt}` : ''}`
-                            : '',
+                            : 'Opening hours unknown',
                     place.openingHours ? `Hours: ${place.openingHours}` : '',
                     place.rating ? `Rated ${place.rating}/5${place.ratingSource?.domain ? ` (${place.ratingSource.domain})` : ''}` : ''
                 ].filter(Boolean).map(bit => `<span class="place-card-meta">${escapeHtml(bit)}</span>`).join('');
@@ -13467,12 +13471,20 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 chip.addEventListener('click', async () => {
                     chip.disabled = true;
                     chip.textContent = 'Locating…';
-                    const location = await resolveBestEffortUserLocation({ allowPrompt: true }).catch(() => null);
+                    const location = await resolveBestEffortUserLocation({ allowPrompt: true, forceFresh: true }).catch(() => null);
                     if (location) {
-                        globalThis.__jarvisActiveTurnUserLocation = location;
                         const original = String(meta?.userMessage || '').trim();
                         if (original && typeof window.sendTextInput === 'function') {
-                            void window.sendTextInput({ text: original });
+                            // Resume the original turn with the structured
+                            // placeRequest: no duplicate user message, no
+                            // router rerun, location cannot be dropped by
+                            // frontend keyword checks.
+                            void window.sendTextInput({
+                                text: original,
+                                source: 'places_resume',
+                                placesResume: meta?.placeRequest || null,
+                                resumeLocation: location
+                            });
                             chip.textContent = 'Location shared';
                             return;
                         }
@@ -14772,6 +14784,7 @@ async function sendTextInput(submission = {}) {
             }
             if (window.JarvisSpeechInput?.prepareSubmit && !await window.JarvisSpeechInput.prepareSubmit()) return;
             const isConverseSubmission = submission?.source === 'converse';
+            const isPlacesResume = submission?.source === 'places_resume';
             const ownsConverseTurn = () => {
                 if (!isConverseSubmission || submission?.converseTurnToken == null) return true;
                 const state = window.JarvisSpeechInput?.getState?.();
@@ -14852,10 +14865,10 @@ async function sendTextInput(submission = {}) {
                         return;
                     }
 
-                if (window.JarvisUnifiedMemory?.FEATURE_UNIFIED_MEMORY) {
+                if (!isPlacesResume && window.JarvisUnifiedMemory?.FEATURE_UNIFIED_MEMORY) {
                     processUnifiedMemoryTurn(text, inputSource === 'voice' || inputSource === 'vtt');
                 }
-                if (text && typeof JarvisSelfImprovingMemory !== 'undefined' && (typeof isPersonalizationEnabled !== 'function' || isPersonalizationEnabled())) {
+                if (!isPlacesResume && text && typeof JarvisSelfImprovingMemory !== 'undefined' && (typeof isPersonalizationEnabled !== 'function' || isPersonalizationEnabled())) {
                     const lastAssistantTurn = Array.isArray(conversationHistory) && conversationHistory.length
                         ? (conversationHistory[conversationHistory.length - 1]?.ai || '')
                         : '';
@@ -14875,7 +14888,7 @@ async function sendTextInput(submission = {}) {
                 ].filter(Boolean).join('::');
                 const now = Date.now();
                 if (
-                    submission?.isRetry !== true &&
+                    submission?.isRetry !== true && !isPlacesResume &&
                     fingerprint &&
                     fingerprint === lastSubmissionFingerprint &&
                     (now - lastSubmissionTimestamp) < 800
@@ -14967,17 +14980,21 @@ async function sendTextInput(submission = {}) {
                     globalThis.resetSpeechInputCommittedText?.();
                     updateComposerPlaceholder();
                     toggleSendButton();
-                    setLastVisibleUserMessage(displayOutgoingText);
-                    addVisibleInputHistory(displayOutgoingText);
+                    if (!isPlacesResume) {
+                        setLastVisibleUserMessage(displayOutgoingText);
+                        addVisibleInputHistory(displayOutgoingText);
+                    }
                     inputHistoryIndex = -1;
                     clearLiveSpeechTranscriptionOnScreen();
                     autoScrollLocked = false;
                     chatUnreadWhileScrolledUp = false;
-                    addChatMessage(displayOutgoingText, true, null, {
-                        turnId: turn.id,
-                        attachments: attachmentMeta,
-                        promptSnapshot
-                    });
+                    if (!isPlacesResume) {
+                        addChatMessage(displayOutgoingText, true, null, {
+                            turnId: turn.id,
+                            attachments: attachmentMeta,
+                            promptSnapshot
+                        });
+                    }
                     const hasImageFiles = attachmentsForSend.some(a =>
                         /^image\//i.test(a.mimeType || '') ||
                         /\.(jpe?g|pjpeg|png|gif|webp|bmp|dib|tiff?|heic|heif|heics|heifs|avif|avifs|dng|raw|cr[23]|nef|nrw|arw|srf|sr2|raf|rw2|orf|pef|jp2|j2k|jpf|jpx|jpm|pict?|pct|pic|psd|ico|cur|svgz?)$/i.test(a.name || '')
@@ -15516,6 +15533,27 @@ Answer the user directly and conversationally based on the quoted context.`;
                             routing: result?.routing || null,
                             recordContext: false
                         });
+                    } else if (isPlacesResume) {
+                        sendTrace.routeStartedAt = performance.now();
+                        globalThis.__jarvisActiveTurnUserLocation = submission.resumeLocation
+                            ? { ...submission.resumeLocation, __expiresAt: Date.now() + 120000, __turnId: sendTrace.requestId }
+                            : null;
+                        const aiResponse = await askGeminiAI(normalizedOutgoingText, {
+                            stream: true,
+                            displayUserMessage: outgoingText,
+                            routingMessage: normalizedOutgoingText,
+                            userLocation: submission.resumeLocation || undefined,
+                            placesResumePlaceRequest: submission.placesResume || undefined
+                        });
+                        if (aiResponse?.aborted) return;
+                        await publishResolvedModelMessage(outgoingText, aiResponse?.response || aiResponse?.text, {
+                            label: 'Nearby places',
+                            routing: aiResponse?.routing || null,
+                            messageMeta: aiResponse,
+                            existingAssistantMessageId: aiResponse?.assistantMessageId || '',
+                            fastFinalizeStreamed: true
+                        });
+                        sendTrace.routeEndedAt = performance.now();
                     } else {
                         sendTrace.routeStartedAt = performance.now();
                         const isWebForced = getTurnWebMode() === 'force';
@@ -15554,8 +15592,11 @@ Answer the user directly and conversationally based on the quoted context.`;
                         // Self-location vs nearby places is decided semantically
                         // by the server router in processCommand, never by
                         // frontend keyword patterns on any entry path.
-                        globalThis.__jarvisActiveTurnUserLocation = isLocationDependentQueryText(searchSubject)
+                        const activeTurnLocation = isLocationDependentQueryText(searchSubject)
                             ? await resolveBestEffortUserLocation({ allowPrompt: true }).catch(() => null) : null;
+                        globalThis.__jarvisActiveTurnUserLocation = activeTurnLocation
+                            ? { ...activeTurnLocation, __expiresAt: Date.now() + 120000, __turnId: sendTrace.requestId }
+                            : null;
                         const effectiveWebForced = !completionCheck?.completed && isWebForced;
                         const reference = window.JarvisConversation?.resolveReference?.(queryForRoute);
                         if (await handlePendingChatClarification(queryForRoute, submission)) return;
@@ -15681,6 +15722,10 @@ Answer the user directly and conversationally based on the quoted context.`;
                 }
             }
             } finally {
+                if (!globalThis.__jarvisActiveTurnUserLocation?.__turnId
+                    || globalThis.__jarvisActiveTurnUserLocation.__turnId === sendTrace.requestId) {
+                    globalThis.__jarvisActiveTurnUserLocation = null;
+                }
                 if (!enteredInnerFinally && isConverseSubmission && ownsConverseTurn()) {
                     const postSpeechState = window.JarvisSpeechInput?.getState?.() || {};
                     const compShell = document.getElementById('input-bar-inner');
@@ -15812,22 +15857,31 @@ function getUserLocationForQuery(query, options = {}) {
     // location so semantic places intent can be recognised.
     if (options.opportunistic !== true
         && !(typeof isLocationDependentQueryText === 'function' && isLocationDependentQueryText(query))) return undefined;
-    const location = globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || null;
+    let activeTurn = globalThis.__jarvisActiveTurnUserLocation || null;
+    if (activeTurn && Number(activeTurn.__expiresAt || 0) && Number(activeTurn.__expiresAt) <= Date.now()) {
+        // Active-turn location is turn-scoped: never leak a stale
+        // location into a later, unrelated turn.
+        globalThis.__jarvisActiveTurnUserLocation = null;
+        activeTurn = null;
+    }
+    const location = options.explicitLocation || activeTurn || getCachedUserLocationSnapshot() || null;
     if (!location || typeof location !== 'object') return undefined;
+    if (location.latitude === null || location.latitude === undefined
+        || location.longitude === null || location.longitude === undefined) return undefined;
     const lat = Number(location.latitude);
     const lon = Number(location.longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return undefined;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return undefined;
     // Rounded to ~3 decimal places (~100 m) before it leaves the device;
     // the server does not persist it.
     const round3 = value => Math.round(value * 1000) / 1000;
     return {
         latitude: round3(lat),
         longitude: round3(lon),
-        accuracy: Number.isFinite(Number(location.accuracy)) ? Math.round(Number(location.accuracy)) : null,
+        accuracy: location.accuracy !== null && location.accuracy !== undefined && Number.isFinite(Number(location.accuracy)) ? Math.round(Number(location.accuracy)) : null,
         city: location.city || '',
         state: location.state || '',
         country: location.country || '',
-        label: location.label || '',
+        label: /-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/.test(String(location.label || '')) ? '' : (location.label || ''),
         approximate: location.approximate === true,
         source: location.source || 'browser_geolocation'
     };
@@ -15852,15 +15906,17 @@ async function resolveBestEffortUserLocation({ allowPrompt = false, forceFresh =
     }
     if (!allowPrompt && permState !== 'granted') return null;
     const cached = forceFresh ? null : getCachedUserLocationSnapshot();
-    if (cached?.label) return cached;
+    if (cached?.label && !/-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/.test(cached.label)) return cached;
     try {
         const position = cached ? { coords: cached, ipFallback: cached.approximate, ipCity: cached.city, ipRegion: cached.state, ipCountry: cached.country } : await getCurrentPositionAsync({
             enableHighAccuracy: true,
             timeout: Math.max(3000, Number((window.APP_CONFIG || APP_CONFIG)?.timeouts?.geolocationMs || 4500)),
             maximumAge: (window.APP_CONFIG || APP_CONFIG)?.timeouts?.geolocationCacheMs || 300000
         });
-        const lat = Number(position?.coords?.latitude);
-        const lon = Number(position?.coords?.longitude);
+        if (position?.coords?.latitude === null || position?.coords?.latitude === undefined
+            || position?.coords?.longitude === null || position?.coords?.longitude === undefined) return null;
+        const lat = Number(position.coords.latitude);
+        const lon = Number(position.coords.longitude);
         if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
 
         let city = String(position?.ipCity || '').trim();
@@ -15889,9 +15945,8 @@ async function resolveBestEffortUserLocation({ allowPrompt = false, forceFresh =
             } catch (_) {}
         }
 
-        if (!label) {
-            label = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
-        }
+        // No coordinate label fallback: labels flow into search
+        // queries and answers, where raw coordinates must not leak.
         const resolved = {
             latitude: lat,
             longitude: lon,
@@ -26441,8 +26496,11 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
         }
 
         function buildDynamicLocationSuiteHtml(data = {}) {
-            const lat = Number(data.latitude ?? 0);
-            const lon = Number(data.longitude ?? 0);
+            const hasCoords = data.latitude !== null && data.latitude !== undefined
+                && data.longitude !== null && data.longitude !== undefined
+                && Number.isFinite(Number(data.latitude)) && Number.isFinite(Number(data.longitude));
+            const lat = hasCoords ? Number(data.latitude) : null;
+            const lon = hasCoords ? Number(data.longitude) : null;
             const addr = data.address || {};
             const weather = data.weather || null;
             const aqi = data.aqi || null;
@@ -26457,7 +26515,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
             const postcode = addr.postcode || '';
             const exactAddress = data.exactAddress || [neighborhood, city, state, country].filter(Boolean).join(', ');
 
-            const mapsUrl = `https://maps.google.com/?q=${lat},${lon}`;
+            const mapsUrl = hasCoords ? `https://maps.google.com/?q=${lat},${lon}` : '';
             const directionsBaseUrl = 'https://www.google.com/maps/dir/?api=1&destination=';
 
             const locationTitleParts = [neighborhood, city, state, country].filter(Boolean);
@@ -26488,11 +26546,11 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                 weather ? `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">Atmosphere</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:#cbd5e1;">💧 ${weather.humidity}% Humidity &nbsp;·&nbsp; 💨 ${weather.windSpeedKmH} km/h Wind</td></tr>` : '',
                 (aqi && aqi.aqi !== null) ? `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">Air Quality (AQI)</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:${aqi.color};">${aqi.icon ? `${aqi.icon} ` : ''}AQI ${aqi.aqi} · ${escapeHtml(aqi.label)}${aqi.pm2_5 != null ? ` &nbsp;·&nbsp; PM2.5: ${aqi.pm2_5} µg/m³` : ''}</td></tr>` : '',
                 isApproximate ? `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">Position Source</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:#facc15;">Approximate Network IP Geolocation</td></tr>` : '',
-                `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">GPS Coordinates</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:#f1f5f9;"><code style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:12px; background:rgba(255,255,255,0.06); padding:2px 6px; border-radius:4px;">${lat.toFixed(6)}, ${lon.toFixed(6)}</code></td></tr>`
+                hasCoords ? `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">GPS Coordinates</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:#f1f5f9;"><code style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:12px; background:rgba(255,255,255,0.06); padding:2px 6px; border-radius:4px;">${lat.toFixed(6)}, ${lon.toFixed(6)}</code></td></tr>` : ''
             ].filter(Boolean).join('');
 
             function renderAmenitySection(title, icon, searchType, items = []) {
-                const searchUrl = `https://www.google.com/maps/search/${encodeURIComponent(searchType)}/@${lat},${lon},15z`;
+                const searchUrl = hasCoords ? `https://www.google.com/maps/search/${encodeURIComponent(searchType)}/@${lat},${lon},15z` : '#';
                 let itemsHtml = '';
                 if (items.length > 0) {
                     itemsHtml = items.map(item => `
@@ -26561,14 +26619,11 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                             <span>🗺️ Open in Google Maps</span>
                             <span style="font-size:10px;">↗</span>
                         </a>
-                        <a href="${directionsBaseUrl}${lat},${lon}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
+                        <a href="${hasCoords ? `${directionsBaseUrl}${lat},${lon}` : '#'}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
                             <span>🧭 Get Directions</span>
                         </a>
-                        <a href="https://maps.apple.com/?ll=${lat},${lon}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
+                        <a href="${hasCoords ? `https://maps.apple.com/?ll=${lat},${lon}` : '#'}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
                             <span>Apple Maps</span>
-                        </a>
-                        <a href="https://www.openstreetmap.org/?mlat=${lat.toFixed(6)}&amp;mlon=${lon.toFixed(6)}#map=16/${lat.toFixed(6)}/${lon.toFixed(6)}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
-                            <span>OpenStreetMap</span>
                         </a>
                     </div>
                     <div class="loc-map-footer" style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; font-size:12px; color:#94a3b8; flex-wrap:wrap; gap:8px;">
@@ -31346,7 +31401,12 @@ function normalizeHistoryUserMessage(userMessage) {
 }
 
 function normalizeHistoryAssistantMessage(aiResponse) {
-    return String(aiResponse || '').replace(/\r\n/g, '\n').trim();
+    // Exact self-location coordinates are shown live but never
+    // persisted into history/context.
+    return String(aiResponse || '').replace(/\r\n/g, '\n')
+        .replace(/Latitude\s+-?\d+\.\d+,\s*Longitude\s+-?\d+\.\d+/gi, 'Coordinates withheld from history')
+        .replace(/GPS Coordinates[^\n]*/gi, 'GPS Coordinates withheld from history')
+        .trim();
 }
 
 function sanitizeConversationHistoryRecords(historyItems) {

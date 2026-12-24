@@ -99,7 +99,7 @@ test('coordinates obtained during permission setup are reused even when reverse 
     assert.equal(gpsCalls, 0);
     assert.equal(nameCalls, 1);
     assert.equal(resolved.latitude, location.latitude);
-    assert.equal(resolved.label, '12.9716, 77.5946');
+    assert.equal(resolved.label, '', 'labels must never be raw coordinates');
 });
 
 test('location cache cannot bypass a disabled or denied location permission', async () => {

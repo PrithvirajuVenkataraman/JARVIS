@@ -41,7 +41,9 @@ export function mapWeatherCode(code) {
 }
 
 export async function fetchLiveWeatherForCoords(lat, lon, fetchFn = globalThis.fetch) {
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    if (lat === null || lat === undefined || lon === null || lon === undefined
+        || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) return null;
+    lat = Number(lat); lon = Number(lon);
     try {
         const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m`;
         const res = await fetchFn(url, { signal: AbortSignal.timeout(3500) });
@@ -73,7 +75,9 @@ export function mapAqi(aqi) {
 }
 
 export async function fetchLiveAirQualityForCoords(lat, lon, fetchFn = globalThis.fetch) {
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    if (lat === null || lat === undefined || lon === null || lon === undefined
+        || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) return null;
+    lat = Number(lat); lon = Number(lon);
     try {
         const url = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=us_aqi,pm10,pm2_5`;
         const res = await fetchFn(url, { signal: AbortSignal.timeout(3500) });
@@ -95,7 +99,8 @@ export async function fetchLiveAirQualityForCoords(lat, lon, fetchFn = globalThi
 }
 
 export async function fetchNearbyAmenities(lat, lon, radiusMeters = 3000, fetchFn = globalThis.fetch) {
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    if (lat === null || lat === undefined || lon === null || lon === undefined
+        || !Number.isFinite(Number(lat)) || !Number.isFinite(Number(lon))) {
         return { atms: [], hospitals: [], police: [], gasStations: [] };
     }
 
@@ -252,9 +257,9 @@ export async function fetchApproximateLocationByIp(fetchFn = globalThis.fetch) {
         });
         if (res.ok) {
             const data = await res.json();
-            const lat = Number(data.latitude);
-            const lon = Number(data.longitude);
-            if (Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0)) {
+            const lat = data.latitude === null || data.latitude === undefined ? NaN : Number(data.latitude);
+            const lon = data.longitude === null || data.longitude === undefined ? NaN : Number(data.longitude);
+            if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0)) {
                 return {
                     latitude: lat,
                     longitude: lon,
@@ -278,9 +283,9 @@ export async function fetchApproximateLocationByIp(fetchFn = globalThis.fetch) {
         if (res.ok) {
             const data = await res.json();
             if (data && data.success !== false) {
-                const lat = Number(data.latitude);
-                const lon = Number(data.longitude);
-                if (Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0)) {
+                const lat = data.latitude === null || data.latitude === undefined ? NaN : Number(data.latitude);
+                const lon = data.longitude === null || data.longitude === undefined ? NaN : Number(data.longitude);
+                if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0)) {
                     return {
                         latitude: lat,
                         longitude: lon,
@@ -310,8 +315,12 @@ export function escapeHtmlText(str) {
 }
 
 export function buildDynamicLocationSuiteHtml(data = {}) {
-    const lat = Number(data.latitude ?? 0);
-    const lon = Number(data.longitude ?? 0);
+    const hasCoords = data.latitude !== null && data.latitude !== undefined
+        && data.longitude !== null && data.longitude !== undefined
+        && Number.isFinite(Number(data.latitude)) && Number.isFinite(Number(data.longitude))
+        && Math.abs(Number(data.latitude)) <= 90 && Math.abs(Number(data.longitude)) <= 180;
+    const lat = hasCoords ? Number(data.latitude) : null;
+    const lon = hasCoords ? Number(data.longitude) : null;
     const addr = data.address || {};
     const weather = data.weather || null;
     const aqi = data.aqi || null;
@@ -328,7 +337,7 @@ export function buildDynamicLocationSuiteHtml(data = {}) {
     const regionText = [state, country].filter(Boolean).join(', ');
     const exactAddress = data.exactAddress || [neighborhood, city, state, country].filter(Boolean).join(', ');
 
-    const mapsUrl = `https://maps.google.com/?q=${lat},${lon}`;
+    const mapsUrl = hasCoords ? `https://maps.google.com/?q=${lat},${lon}` : '';
     const directionsBaseUrl = 'https://www.google.com/maps/dir/?api=1&destination=';
 
     // 1. Brief & Concise Modern UI for "Where Am I"
@@ -387,11 +396,11 @@ export function buildDynamicLocationSuiteHtml(data = {}) {
         weather ? `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">Atmosphere</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:#cbd5e1;">💧 ${weather.humidity}% Humidity &nbsp;·&nbsp; 💨 ${weather.windSpeedKmH} km/h Wind</td></tr>` : '',
         (aqi && aqi.aqi !== null) ? `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">Air Quality (AQI)</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:${aqi.color};">${aqi.icon ? `${aqi.icon} ` : ''}AQI ${aqi.aqi} · ${escapeHtmlText(aqi.label)}${aqi.pm2_5 != null ? ` &nbsp;·&nbsp; PM2.5: ${aqi.pm2_5} µg/m³` : ''}</td></tr>` : '',
         isApproximate ? `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">Position Source</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:#facc15;">Approximate Network IP Geolocation</td></tr>` : '',
-        `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">GPS Coordinates</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:#f1f5f9;"><code style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:12px; background:rgba(255,255,255,0.06); padding:2px 6px; border-radius:4px;">${lat.toFixed(6)}, ${lon.toFixed(6)}</code></td></tr>`
+        hasCoords ? `<tr><td class="loc-meta-label" style="padding:6px 10px; color:#94a3b8; font-size:12px; font-weight:500; width:32%; min-width:110px;">GPS Coordinates</td><td class="loc-meta-value" style="padding:6px 10px; font-weight:600; font-size:12.5px; color:#f1f5f9;"><code style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace; font-size:12px; background:rgba(255,255,255,0.06); padding:2px 6px; border-radius:4px;">${lat.toFixed(6)}, ${lon.toFixed(6)}</code></td></tr>` : ''
     ].filter(Boolean).join('');
 
     function renderAmenitySection(title, icon, searchType, items = []) {
-        const searchUrl = `https://www.google.com/maps/search/${encodeURIComponent(searchType)}/@${lat},${lon},15z`;
+        const searchUrl = hasCoords ? `https://www.google.com/maps/search/${encodeURIComponent(searchType)}/@${lat},${lon},15z` : '#';
         let itemsHtml = '';
 
         if (items.length > 0) {
@@ -467,14 +476,11 @@ export function buildDynamicLocationSuiteHtml(data = {}) {
                     <span>🗺️ Open in Google Maps</span>
                     <span style="font-size:10px;">↗</span>
                 </a>
-                <a href="${directionsBaseUrl}${lat},${lon}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
+                <a href="${hasCoords ? `${directionsBaseUrl}${lat},${lon}` : '#'}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
                     <span>🧭 Get Directions</span>
                 </a>
-                <a href="https://maps.apple.com/?ll=${lat},${lon}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
+                <a href="${hasCoords ? `https://maps.apple.com/?ll=${lat},${lon}` : '#'}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
                     <span>Apple Maps</span>
-                </a>
-                <a href="https://www.openstreetmap.org/?mlat=${lat.toFixed(6)}&amp;mlon=${lon.toFixed(6)}#map=16/${lat.toFixed(6)}/${lon.toFixed(6)}" target="_blank" rel="noopener noreferrer" style="color:#94a3b8; text-decoration:none; font-weight:500; display:inline-flex; align-items:center; gap:5px;">
-                    <span>OpenStreetMap</span>
                 </a>
             </div>
             <div class="loc-map-footer" style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; font-size:12px; color:#94a3b8; flex-wrap:wrap; gap:8px;">

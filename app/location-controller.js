@@ -13,7 +13,7 @@ export function getDevicePosition(nav = navigator, signal) {
         const finish = (callback, value) => { if (settled) return; settled = true; signal?.removeEventListener('abort', cancel); callback(value); };
         const cancel = () => finish(reject, aborted());
         signal?.addEventListener('abort', cancel, { once: true });
-        nav.geolocation.getCurrentPosition(value => finish(resolve, value), error => finish(reject, error), { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 });
+        nav.geolocation.getCurrentPosition(value => finish(resolve, value), error => finish(reject, error), { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 });
     });
 }
 
@@ -132,7 +132,9 @@ export async function request(query = '') {
         const host = document.createElement('div'); host.className = 'location-reply';
         for (const line of text.split('\n')) { const paragraph = document.createElement('p'); paragraph.textContent = line; host.append(paragraph); }
         window.addChatMessage?.(host.outerHTML, false, false);
-        window.saveToHistory?.(query || 'Where am I?', text);
+        // Exact coordinates are shown live only; history/context keep
+        // the place name, never the coordinate pair.
+        window.saveToHistory?.(query || 'Where am I?', value.place || 'Location shared');
     } catch (error) {
         if (controller.signal.aborted || active !== controller) return;
         const text = error?.permissionDenied

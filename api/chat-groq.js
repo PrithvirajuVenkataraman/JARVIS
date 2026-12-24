@@ -21,7 +21,7 @@ import { asksForLyricist, includesSongCredit, classifyWorkAttribution, parseWork
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
-import { decidePlacesAction, resolvePlacesTurn, sanitizePlacesContext } from './_lib/places.js';
+import { decidePlacesAction, resolvePlacesTurn, sanitizePlaceRequest, sanitizePlacesContext } from './_lib/places.js';
 import { planAndRunMcpToolsForQuery } from './_lib/mcp-tools.js';
 import { isPublicWebUrl, fetchPublicPage } from './_lib/public-web-url.js';
 import { computePrefixCacheFingerprint, getOrCreateGeminiCachedContent, invalidateGeminiCachedContent, isExplicitGeminiCacheEnabled } from './_lib/prompt-cache.js';
@@ -910,7 +910,7 @@ async function getCrawl4AiHelper() {
    ========================================================================== */
 export default withRequestLifecycle(handler);
 async function handler(req, res) {
- if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => sendJson(publicAnswer(completionMetadata(withClarificationResolution(res, payload)))); }
+ if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => sendJson(publicAnswer(completionMetadata(withPlacesPayload(res, withClarificationResolution(res, payload))))); }
 
         try {
             const guard = applyApiSecurity(req, res, {
@@ -1231,7 +1231,24 @@ async function handler(req, res) {
             // other probe result is discarded so existing behaviour for
             // those turns is unchanged. No keyword matching is involved.
             const routerProbeOnly = skipVoiceLlmRouter || conversationalTurn || modelFirst;
-            let llmRoute = (!resolvedOfficeholder && !officeCareer && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && !(routerProbeOnly && userWebOff) && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
+            const probeRestore = { conversationalTurn, modelFirst, skipExternalEnrichment,
+                webMode: preferences.webMode, isWebForced: preferences.isWebForced };
+            // "Use my location" chip resume: the structured placeRequest
+            // from the needs-location turn is reused directly - no
+            // duplicate user turn and no router rerun.
+            const placesResumeRequest = sanitizePlaceRequest(req.body?.placesResumePlaceRequest);
+            const hasValidUserCoords = Boolean(userLocation
+                && userLocation.latitude !== null && userLocation.longitude !== null
+                && Number.isFinite(userLocation.latitude) && Number.isFinite(userLocation.longitude));
+            const isPlacesResume = Boolean(placesResumeRequest?.isLocalPlaceRequest
+                && placesResumeRequest.confidence >= 0.4 && !userWebOff && hasValidUserCoords
+                && !hasAttachmentContent && !hasRequestImages && !isInternalSummary);
+            let llmRoute = isPlacesResume
+                ? { source: 'places_resume', intent: 'nearby places', intents: ['nearby places'],
+                    strategy: 'live_web', requiredTools: ['nearby_places'], retrievalRequired: true,
+                    placeRequest: placesResumeRequest,
+                    selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 } }
+                : (!resolvedOfficeholder && !officeCareer && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && !(routerProbeOnly && userWebOff) && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(applyLocationToSearchQuery(routingMessage || sanitizedMessage, userLocation).query, {
                     context,
                     attachments: grounding?.attachments,
@@ -1257,16 +1274,33 @@ async function handler(req, res) {
             if (llmRoute && hasAttachmentContent && !attachmentSearchPolicy?.includeAttachmentText) {
                 llmRoute = { ...llmRoute, searchQueries: [], queryInterpretation: '', standaloneQuery: '' };
             }
+            const selfLocationConf = llmRoute?.selfLocationRequest?.isSelfLocationRequest
+                ? Number(llmRoute.selfLocationRequest.confidence) || 0 : 0;
+            const placeConf = llmRoute?.placeRequest?.isLocalPlaceRequest
+                ? Number(llmRoute.placeRequest.confidence) || 0 : 0;
+            const selfLocationWins = selfLocationConf >= 0.7 && selfLocationConf > placeConf;
+            const selfLocationAlso = selfLocationConf >= 0.7 && placeConf >= selfLocationConf;
             const placesAction = attachmentSearchPolicy && !attachmentSearchPolicy.search
                 ? 'chat'
-                : llmRoute?.source === 'llm_router'
+                : (llmRoute?.source === 'llm_router' || llmRoute?.source === 'places_resume')
+                    && llmRoute?.strategy !== 'clarify' && !selfLocationWins
                 ? decidePlacesAction(llmRoute.placeRequest, {
                     webOff: userWebOff,
-                    hasLocation: Boolean(userLocation && Number.isFinite(userLocation.latitude) && Number.isFinite(userLocation.longitude)),
+                    hasLocation: hasValidUserCoords,
                     hasPrevious: Boolean(sanitizePlacesContext(req.body?.placesContext)?.places?.length)
                 })
                 : 'chat';
-            if (routerProbeOnly && placesAction === 'chat' && !llmRoute?.selfLocationRequest?.isSelfLocationRequest) {
+            const multiIntentPlaces = placesAction !== 'chat' && Boolean(
+                (Array.isArray(llmRoute?.intents) && llmRoute.intents.length > 1)
+                || (Array.isArray(llmRoute?.requiredTools)
+                    && llmRoute.requiredTools.some(t => !['nearby_places', 'web_search', 'verify'].includes(t)))
+                || selfLocationAlso);
+            if (routerProbeOnly && placesAction === 'chat'
+                && !(selfLocationConf >= 0.7 && llmRoute?.strategy !== 'clarify')) {
+                // Probe leak guard: a conversational/model-first/voice
+                // turn only acts on a places or confident self-location
+                // decision; every other probe field (clarify, search
+                // queries, strategy) is discarded.
                 llmRoute = null;
             } else if (placesAction !== 'chat') {
                 preferences.webMode = hadForcedWebMode ? 'force' : 'auto';
@@ -1275,10 +1309,10 @@ async function handler(req, res) {
                 modelFirst = false;
                 skipExternalEnrichment = false;
             }
-            if (placesAction === 'chat' && llmRoute?.selfLocationRequest?.isSelfLocationRequest
-                && llmRoute.selfLocationRequest.confidence >= 0.7 && !hasAttachmentContent && !hasRequestImages && !isInternalSummary) {
+            if (placesAction === 'chat' && selfLocationConf >= 0.7 && llmRoute?.strategy !== 'clarify'
+                && !hasAttachmentContent && !hasRequestImages && !isInternalSummary) {
                 const payload = { success: true, requestId, response: '', spokenSummary: '', needsDeviceLocation: true,
-                    intent: 'self_location', provider: 'device_location', modelUsed: 'semantic_router',
+                    intent: 'self_location', provider: 'device_location', modelUsed: '',
                     completionStatus: 'complete', routing: { strategy: 'device', reason: 'self_location', confidence: llmRoute.selfLocationRequest.confidence } };
                 if (req.body?.stream === true) {
                     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1326,13 +1360,15 @@ async function handler(req, res) {
                 }
             }
             // Semantic nearby-places execution (router-decided, see
-            // api/_lib/places.js). High confidence + location/named area
-            // runs Overpass + anchored live search in parallel; medium
-            // confidence is place-anchored search only; high confidence
-            // with nowhere to anchor asks for an area (needsLocation chip
-            // in chat, spoken question in Converse - no mid-voice dialog).
+            // api/_lib/places.js). Actionable confidence + location/named
+            // area runs map lookup + anchored live search (ratings) in
+            // parallel; nowhere to anchor asks for an area (needsLocation
+            // chip in chat, spoken question in Converse).
+            let placesHandled = false;
             if (placesAction !== 'chat' && llmRoute?.placeRequest && !hasAttachmentContent && !isAttachmentGrounding && !hasRequestImages && !isInternalSummary && !needsContextClarification) {
-                const streamingPlaces = req.body?.stream === true;
+                // Multi-intent turns keep the normal pipeline for the
+                // other intent(s); do not pre-send SSE headers here.
+                const streamingPlaces = req.body?.stream === true && !multiIntentPlaces;
                 if (streamingPlaces) {
                     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
                     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1383,6 +1419,7 @@ async function handler(req, res) {
                         places: placesResult.places || [],
                         placesTimeZone: placesResult.timeZoneInfo || null,
                         needsLocation: placesResult.needsLocation === true,
+                        needsDeviceLocation: selfLocationAlso,
                         placeRequest: placesResult.placeRequest || llmRoute.placeRequest,
                         placesContext: placesResult.placesContext || null,
                         sources: placesResult.sources || [],
@@ -1390,20 +1427,49 @@ async function handler(req, res) {
                         provider: 'nearby_places',
                         modelUsed: '',
                         completionStatus: 'complete',
-                        verified: Boolean(placesResult.places?.length || placesResult.sources?.length),
-                        sourceType: placesResult.places?.length || placesResult.sources?.length ? 'verified' : 'model',
+                        // Map-data names are grounded, not "verified":
+                        // rating sources do not verify the whole list.
+                        verified: false,
+                        verificationScope: 'none',
+                        sourceType: placesResult.places?.length ? 'map_data' : 'model',
                         routing: { strategy: 'search', reason: 'nearby_places', action: placesResult.action, confidence: llmRoute.placeRequest.confidence }
                     };
-                    if (res.destroyed || res.writableEnded) return;
-                    if (streamingPlaces) {
+                    placesHandled = true;
+                    if (multiIntentPlaces) {
+                        // Stash the verified places section and continue
+                        // the pipeline for the remaining intent(s); the
+                        // merge happens in withPlacesPayload.
+                        res.jarvisPlacesPayload = payload;
+                        llmRoute = { ...llmRoute,
+                            requiredTools: (llmRoute.requiredTools || []).filter(t => t !== 'nearby_places'),
+                            strategy: llmRoute.searchQueries?.length ? 'hybrid_live_llm' : 'direct_chat',
+                            retrievalRequired: Boolean(llmRoute.searchQueries?.length) };
+                        const placesNote = '\n\nThe nearby-places part of this request has already been answered separately from verified map data and will be shown first. Answer only the remaining part(s) of the request; do not repeat or invent a places list.';
+                        contextBlock = `${contextBlock || ''}${placesNote}`;
+                        effectiveMessage += placesNote;
+                        request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage, contextDirective);
+                    } else if (res.destroyed || res.writableEnded) return;
+                    else if (streamingPlaces) {
                         if (payload.sources.length) writeSse(res, 'sources', { sources: payload.sources });
                         // No delta: chat renders the done response + cards,
                         // Converse speaks spokenSummary (top 3, no URLs).
                         writeSse(res, 'done', payload);
                         return res.end();
+                    } else if (!multiIntentPlaces) {
+                        return res.status(200).json(publicAnswer(completionMetadata(payload)));
                     }
-                    return res.status(200).json(publicAnswer(completionMetadata(payload)));
                 }
+            }
+            if ((routerProbeOnly || isPlacesResume) && !placesHandled && llmRoute) {
+                // Places execution did not produce an answer: restore the
+                // pre-probe turn shape so probe fields cannot leak into
+                // a conversational/model-first/voice answer.
+                llmRoute = null;
+                conversationalTurn = probeRestore.conversationalTurn;
+                modelFirst = probeRestore.modelFirst;
+                skipExternalEnrichment = probeRestore.skipExternalEnrichment;
+                preferences.webMode = probeRestore.webMode;
+                preferences.isWebForced = probeRestore.isWebForced;
             }
             setRequestTokenProfile({ complexity: req.body?.forceReasoning === true || req.body?.tier === 'deep' ? 'deep' : llmRoute?.complexity || 'standard', responseRequirements: llmRoute?.responseRequirements, responseLength: preferences?.responseLength });
             const skipStaticProfileForLiveLlm = Boolean(llmRoute?.source === 'llm_router' && (llmRoute.evidenceRequired || llmRoute.retrievalRequired || llmRoute.strategy === 'live_web' || llmRoute.strategy === 'hybrid_live_llm'));
@@ -2316,6 +2382,32 @@ async function handler(req, res) {
             /\b(?:instructions?|steps?|guide|code|script|recipe|how to|method|plan|help me|show me)\b/.test(text);
     }
 
+    // Multi-intent turns: the verified places section is stashed and
+    // merged into the final answer for the remaining intent(s), so
+    // neither part is dropped and place cards still render.
+    function withPlacesPayload(res, payload) {
+        const placesPayload = res.jarvisPlacesPayload;
+        if (!placesPayload || !payload?.success || typeof payload.response !== 'string'
+            || payload.intent === 'clarify' || payload.places?.length) return payload;
+        res.jarvisPlacesPayload = null;
+        const seen = new Set((payload.sources || []).map(src => src?.url).filter(Boolean));
+        const sources = [...(payload.sources || []),
+            ...(placesPayload.sources || []).filter(src => !src?.url || !seen.has(src.url))];
+        return {
+            ...payload,
+            response: `${placesPayload.response}\n\n${payload.response}`,
+            spokenSummary: [placesPayload.spokenSummary, payload.spokenSummary || payload.response]
+                .filter(Boolean).join(' '),
+            places: placesPayload.places || [],
+            placesTimeZone: placesPayload.placesTimeZone || null,
+            needsLocation: placesPayload.needsLocation === true,
+            needsDeviceLocation: placesPayload.needsDeviceLocation === true,
+            placeRequest: placesPayload.placeRequest,
+            placesContext: placesPayload.placesContext || null,
+            sources
+        };
+    }
+
     function withClarificationResolution(res, payload) {
         return res.jarvisClarificationResolution && payload?.success === true && payload?.response && !payload.guardrailBlocked
             ? { ...payload, clarificationResolution: res.jarvisClarificationResolution } : payload;
@@ -2439,7 +2531,7 @@ async function handler(req, res) {
             }
             return;
         }
-        if (eventName !== 'delta') payload = publicAnswer(eventName === 'done' ? completionMetadata(withClarificationResolution(res, payload)) : payload);
+        if (eventName !== 'delta') payload = publicAnswer(eventName === 'done' ? completionMetadata(withPlacesPayload(res, withClarificationResolution(res, payload))) : payload);
         else payload = normalizeReplyPayload(payload);
 
         if (typeof res?.write === 'function') {

@@ -1536,7 +1536,7 @@ assert.ok(htmlCard.includes('AQI 42 · Good'));
 assert.ok(htmlCard.includes('Air Quality (AQI)'));
 assert.equal(htmlCard.includes('Nearby Essential Services'), false, 'Must NOT contain amenities grid by default for where am I');
 assert.ok(htmlCard.includes('location-radar-card') || htmlCard.includes('location-suite-card'));
-assert.ok(htmlCard.includes('openstreetmap.org') || htmlCard.includes('location-radar-card'));
+assert.equal(htmlCard.includes('OpenStreetMap'), false, 'no OpenStreetMap tag');
 assert.ok(htmlCard.includes('Exact Pin:') || htmlCard.includes('GPS Pin:'));
 assert.ok(htmlCard.includes('Open in Google Maps'));
 assert.ok(htmlCard.includes('Get Directions'));
@@ -1553,7 +1553,7 @@ const cardWithAmenities = buildDynamicLocationSuiteHtml({
 });
 assert.ok(cardWithAmenities.includes('Nearby Essential Services'), 'Must contain amenities when showAmenities: true');
 
-console.log('  [PASS] 4.1 Streamlined dynamic location suite HTML rendered with AI summary, weather, AQI, area table, and OpenStreetMap pin (no amenities clutter)');
+console.log('  [PASS] 4.1 Streamlined dynamic location suite HTML rendered with AI summary, weather, AQI, and area table (no amenities clutter)');
 
 console.log('\n================================================================');
 console.log('=== All Dynamic Location Suite Tests PASSED ===');

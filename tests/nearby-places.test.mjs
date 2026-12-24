@@ -432,3 +432,224 @@ test('rating: hotel class is not a rating; distant rating not attached', () => {
     assert.equal(places[0].rating, undefined);
     assert.equal(places[1].rating, undefined);
 });
+
+test('batch4: category vocabulary haircut/dentist/grocery', async () => {
+    const { normalizePlaceCategory, buildOverpassQuery } = await import('../api/_lib/places.js');
+    assert.equal(normalizePlaceCategory('haircut'), 'haircut');
+    assert.equal(normalizePlaceCategory('barber'), 'haircut');
+    assert.equal(normalizePlaceCategory('dentist'), 'dentist');
+    assert.equal(normalizePlaceCategory('dental clinic'), 'dentist');
+    assert.equal(normalizePlaceCategory('grocery'), 'grocery');
+    assert.equal(normalizePlaceCategory('supermarket'), 'grocery');
+    assert.match(buildOverpassQuery('haircut', 1, 2, 1000), /hairdresser/);
+    assert.match(buildOverpassQuery('dentist', 1, 2, 1000), /dentist/);
+    assert.match(buildOverpassQuery('grocery', 1, 2, 1000), /supermarket/);
+    assert.match(buildRouterSystemPrompt(), /haircut\|dentist\|grocery/);
+});
+
+test('batch4: 0.41 places does not suppress 0.99 self-location; clarify not overwritten', () => {
+    const selfWins = validateRoutingDecision(routerDecision(
+        { isLocalPlaceRequest: true, confidence: 0.41, category: 'restaurant', constraints: [], area: '' },
+        { selfLocationRequest: { isSelfLocationRequest: true, confidence: 0.99 } }
+    ), 'where am I', {});
+    assert.equal(selfWins.decision.selfLocationRequest.confidence, 0.99);
+    assert.ok(!selfWins.decision.requiredTools.includes('nearby_places'));
+
+    const clarify = validateRoutingDecision(routerDecision(
+        { isLocalPlaceRequest: true, confidence: 0.95, category: 'restaurant', constraints: [], area: '' },
+        { strategy: 'clarify', clarification: 'Which area?' }
+    ), 'food?', {});
+    assert.equal(clarify.decision.strategy, 'clarify');
+    assert.equal(clarify.decision.clarification, 'Which area?');
+});
+
+test('batch4: vegetarian=no is not a match; intro does not claim zero matches', async () => {
+    const { constraintMatchScore } = await import('../api/_lib/places.js');
+    const places = parseOverpassElements([
+        { type: 'node', id: 1, lat: 12.9725, lon: 77.5955, tags: { name: 'Meat Place', amenity: 'restaurant', 'diet:vegetarian': 'no' } },
+        { type: 'node', id: 2, lat: 12.973, lon: 77.596, tags: { name: 'Non Vegetarian House', amenity: 'restaurant' } },
+        { type: 'node', id: 3, lat: 12.974, lon: 77.597, tags: { name: 'Green Place', amenity: 'restaurant', 'diet:vegetarian': 'yes' } }
+    ], ORIGIN, { category: 'restaurant' }, NOW);
+    assert.equal(constraintMatchScore(places[0], ['vegetarian']), 0);
+    assert.equal(constraintMatchScore(places[1], ['vegetarian']), 0);
+    assert.equal(constraintMatchScore(places[2], ['vegetarian']), 1);
+    const answer = buildPlacesAnswer({
+        places: [places[0]],
+        placeRequest: { category: 'restaurant', constraints: ['vegetarian'] },
+        areaLabel: 'Bengaluru'
+    });
+    assert.doesNotMatch(answer.response, /matching vegetarian/);
+    assert.match(answer.response, /could not verify vegetarian/);
+});
+
+test('batch4: rating sort yields to open-now and constraints; copy and spoken lead agree', () => {
+    const base = { kind: 'restaurant', cuisine: '', distanceMeters: 500, priceLevel: '', website: '' };
+    const closedTop = { ...base, id: 'a', name: 'Closed Top', rating: 4.9, openNow: false, _haystack: 'closed top restaurant' };
+    const openLower = { ...base, id: 'b', name: 'Open Lower', rating: 4.1, openNow: true, _haystack: 'open lower restaurant vegetarian' };
+    const unknown = { ...base, id: 'c', name: 'Unknown Hours', rating: 4.8, openNow: null, _haystack: 'unknown hours restaurant' };
+    const ranked = rankPlaces([closedTop, unknown, openLower], { category: 'restaurant', constraints: [], openNow: true });
+    assert.deepEqual(ranked.map(p => p.name), ['Open Lower', 'Unknown Hours'], 'closed dropped, unknown after open');
+    const answer = buildPlacesAnswer({ places: ranked, placeRequest: { category: 'restaurant', constraints: [], openNow: true }, areaLabel: 'Bengaluru' });
+    assert.match(answer.response, /open-now options first/);
+    assert.match(answer.response, /opening hours unknown/);
+    assert.match(answer.spokenSummary, /Open now, first is Open Lower/);
+    assert.doesNotMatch(answer.spokenSummary, /Top rated is|Closest is/);
+
+    const vegRanked = rankPlaces([closedTop, openLower], { category: 'restaurant', constraints: ['vegetarian'] });
+    assert.equal(vegRanked[0].name, 'Open Lower', 'constraint fit beats rating');
+    const closer = buildPlacesAnswer({
+        places: rankPlaces([{ ...openLower, distanceMeters: 100 }, { ...closedTop, openNow: true, distanceMeters: 900 }],
+            { category: 'restaurant', constraints: ['closer'] }),
+        placeRequest: { category: 'restaurant', constraints: ['closer'] },
+        areaLabel: 'Bengaluru'
+    });
+    assert.match(closer.response, /closest first/);
+    assert.match(closer.spokenSummary, /Closest is Open Lower/);
+});
+
+test('batch4: open-now all closed is labelled; follow-up all closed re-queries', () => {
+    const closed = [{ id: 'a', name: 'Shut', kind: 'cafe', cuisine: '', distanceMeters: 100, openNow: false, rating: null, _haystack: 'shut cafe' }];
+    const answer = buildPlacesAnswer({ places: closed, placeRequest: { category: 'cafe', constraints: [], openNow: true }, areaLabel: 'Bengaluru' });
+    assert.match(answer.response, /could not find cafés near Bengaluru that are open now/);
+    assert.match(answer.spokenSummary, /None look open now/);
+    const previous = sanitizePlacesContext({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'cafe', constraints: [], area: '' },
+        places: closed.map(p => ({ ...p, latitude: 12.97, longitude: 77.59, openingHours: 'Mo-Su 09:00-10:00' })),
+        savedAt: NOW.getTime()
+    });
+    assert.equal(applyPlacesFollowUp(previous, sanitizePlaceRequest({
+        isLocalPlaceRequest: true, confidence: 0.9, category: 'cafe', constraints: [], openNow: true, followUpOfPreviousPlaces: true
+    }), { now: NOW, timeZone: 'Asia/Kolkata' }), null);
+});
+
+test('batch4: widen retry merges and keeps first results on widen failure', async () => {
+    clearPlacesCache();
+    const request = { isLocalPlaceRequest: true, confidence: 0.9, category: 'coffee', constraints: [], area: '' };
+    let calls = 0;
+    const merged = await fetchNearbyPlaces({
+        placeRequest: request, origin: ORIGIN, now: NOW,
+        fetchFn: async () => {
+            calls++;
+            const elements = calls === 1
+                ? [{ type: 'node', id: 1, lat: 12.9725, lon: 77.5955, tags: { name: 'First Only', amenity: 'cafe' } }]
+                : [{ type: 'node', id: 2, lat: 12.98, lon: 77.60, tags: { name: 'Wider Only', amenity: 'cafe' } }];
+            return { ok: true, json: async () => ({ elements }) };
+        }
+    });
+    assert.deepEqual(merged.places.map(p => p.name).sort(), ['First Only', 'Wider Only']);
+
+    clearPlacesCache();
+    calls = 0;
+    const kept = await fetchNearbyPlaces({
+        placeRequest: request, origin: ORIGIN, now: NOW,
+        fetchFn: async () => {
+            calls++;
+            if (calls === 2) throw new Error('widen down');
+            return { ok: true, json: async () => ({ elements: [{ type: 'node', id: 1, lat: 12.9725, lon: 77.5955, tags: { name: 'First Only', amenity: 'cafe' } }] }) };
+        }
+    });
+    assert.equal(kept.status, 'ok');
+    assert.equal(kept.places[0].name, 'First Only');
+    assert.equal(kept.widened, false);
+});
+
+test('batch4: opening hours overnight spill and Sunday off', async () => {
+    const { evaluateOpeningHours } = await import('../api/_lib/places.js');
+    const sundayEarly = new Date('2026-12-27T01:00:00'); // Sunday (24th is Thursday)
+    assert.equal(evaluateOpeningHours('Sa 18:00-02:00', sundayEarly).openNow, true);
+    assert.equal(evaluateOpeningHours('Sa 18:00-02:00; Su off', sundayEarly).openNow, false);
+    assert.equal(evaluateOpeningHours('Mo-Su 09:00-22:00; Su off', new Date('2026-12-27T13:00:00')).openNow, false);
+    assert.equal(evaluateOpeningHours('PH off', sundayEarly).openNow, null);
+    assert.equal(evaluateOpeningHours('18:00-02:00', new Date('2026-12-24T23:00:00')).openTill, '2:00 am');
+});
+
+test('batch4: coordinates never leak into search query or answer; null coords are not 0,0', async () => {
+    clearPlacesCache();
+    let searched = '';
+    const result = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: '' },
+        userLocation: { latitude: 12.972, longitude: 77.595, label: '12.9720, 77.5950' },
+        fetchFn: async () => ({ ok: true, json: async () => overpassFixture() }),
+        searchFn: async q => { searched = q; return { sources: [], ragText: '' }; },
+        now: NOW
+    });
+    assert.doesNotMatch(searched, /12\.97|77\.59/);
+    assert.doesNotMatch(result.response, /12\.9720|77\.5950/);
+    assert.doesNotMatch(result.spokenSummary, /12\.97|77\.59/);
+
+    const nullOrigin = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: '' },
+        userLocation: { latitude: null, longitude: null, label: '' },
+        fetchFn: async () => { throw new Error('must not fetch 0,0'); },
+        searchFn: async () => ({ sources: [], ragText: '' }),
+        now: NOW
+    });
+    assert.equal(nullOrigin.action, 'needs_location');
+    const ctx = sanitizePlacesContext({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'cafe', constraints: [], area: '' },
+        places: [{ name: 'Nowhere', latitude: null, longitude: null, distanceMeters: null }],
+        origin: { latitude: null, longitude: null },
+        areaLabel: '12.9720, 77.5950',
+        savedAt: NOW.getTime()
+    });
+    assert.deepEqual(ctx.places, []);
+    assert.equal(ctx.origin, null);
+    assert.equal(ctx.areaLabel, '');
+});
+
+test('batch4: follow-up preserves full cache and does not re-trigger search', async () => {
+    const previous = sanitizePlacesContext({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: [], area: '' },
+        areaLabel: 'Bengaluru',
+        origin: ORIGIN,
+        places: parseOverpassElements(overpassFixture().elements, ORIGIN, { category: 'restaurant' }, NOW),
+        savedAt: NOW.getTime()
+    });
+    const first = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['vegetarian'], area: '', followUpOfPreviousPlaces: true },
+        userLocation: null, previousContext: previous,
+        fetchFn: async () => { throw new Error('must not fetch'); },
+        searchFn: async () => { throw new Error('must not search'); },
+        now: NOW
+    });
+    assert.equal(first.fromCache, true);
+    assert.ok(first.placesContext.places.length > first.places.length
+        || first.placesContext.places.length === previous.places.length,
+        'full cached set preserved for the next refinement');
+    const second = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['closer'], area: '', followUpOfPreviousPlaces: true },
+        userLocation: null, previousContext: first.placesContext,
+        fetchFn: async () => { throw new Error('must not fetch'); },
+        searchFn: async () => { throw new Error('must not search'); },
+        now: NOW
+    });
+    assert.equal(second.fromCache, true);
+
+    // Router validation: cached follow-up does not force retrieval.
+    const checked = validateRoutingDecision(routerDecision(
+        { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['cheaper'], area: '', followUpOfPreviousPlaces: true }
+    ), 'cheaper', { placesContext: previous });
+    assert.equal(checked.decision.retrievalRequired, false);
+});
+
+test('batch4: chat/legacy wiring - probe leak, multi-intent, verified, resume, TTL, history', async () => {
+    const chat = await readFile(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(chat, /search_only|modelUsed: 'semantic_router'/);
+    assert.match(chat, /multiIntentPlaces/);
+    assert.match(chat, /withPlacesPayload/);
+    assert.match(chat, /placesResumePlaceRequest/);
+    assert.match(chat, /verified: false,\s*\n\s*verificationScope: 'none',\s*\n\s*sourceType: placesResult\.places/);
+    assert.match(chat, /routerProbeOnly && placesAction === 'chat'/);
+    assert.match(chat, /selfLocationWins/);
+
+    const legacy = await readFile(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    assert.match(legacy, /source: 'places_resume'/);
+    assert.match(legacy, /__expiresAt: Date\.now\(\) \+ 120000/);
+    assert.doesNotMatch(legacy, /label = `\$\{lat\.toFixed\(4\)\}, \$\{lon\.toFixed\(4\)\}`/);
+    assert.doesNotMatch(legacy, /<span>OpenStreetMap<\/span>/);
+
+    const controller = await readFile(new URL('../app/location-controller.js', import.meta.url), 'utf8');
+    assert.match(controller, /maximumAge: 0/);
+    assert.match(controller, /saveToHistory\?\.\(query \|\| 'Where am I\?', value\.place/);
+    assert.doesNotMatch(controller, /saveToHistory\?\.\(query \|\| 'Where am I\?', text\)/);
+});

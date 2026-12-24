@@ -66,7 +66,7 @@ test('location uses one device fix and one name lookup; failure retains coordina
     let calls = 0, options;
     const nav = { geolocation: { getCurrentPosition: (success, _error, opts) => { options = opts; success({ coords: { latitude: 12.97, longitude: 77.59, accuracy: 20 } }); } } };
     const value = await resolveDeviceLocation({ nav, reverseUrl: 'https://example.test/reverse', fetchFn: async () => { calls++; throw new Error('Offline'); } });
-    assert.equal(calls, 1); assert.equal(options.maximumAge, 30000);
+    assert.equal(calls, 1); assert.equal(options.maximumAge, 0, "self-location always takes a fresh fix, never a cached one");
     assert.equal(formatLocation(value), 'Location name unavailable.\nLatitude 12.97000, Longitude 77.59000');
     await assert.rejects(resolveDeviceLocation({ nav: { geolocation: { getCurrentPosition: (_ok, fail) => fail({ code: 1 }) } }, fetchFn: () => { throw new Error('No network call expected'); } }));
 });
