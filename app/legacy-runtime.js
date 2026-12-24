@@ -5820,6 +5820,9 @@ async function handleNameCorrection(text) {
         let memoryStore = AppState.user.memory;
         let inputHistory = [];
         let inputHistoryIndex = -1;
+        // Draft stashed when ArrowUp first leaves the composer for
+        // history, restored by ArrowDown past the newest entry.
+        let inputHistoryDraft = '';
         let lastSubmissionFingerprint = '';
         let lastSubmissionTimestamp = 0;
         let lastAssistantPromptFingerprint = '';
@@ -7184,16 +7187,25 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
                 event.preventDefault();
                 if (event.key === 'ArrowUp') {
+                    if (inputHistoryIndex === -1) {
+                        // Preserve the in-progress draft: browsing history
+                        // must not destroy what the user was typing.
+                        inputHistoryDraft = input.value;
+                    }
                     if (inputHistoryIndex < inputHistory.length - 1) {
                         inputHistoryIndex++;
                     }
                 } else if (event.key === 'ArrowDown') {
                     if (inputHistoryIndex > 0) {
                         inputHistoryIndex--;
-                    } else {
+                    } else if (inputHistoryIndex === 0) {
                         inputHistoryIndex = -1;
-                        input.value = '';
+                        input.value = inputHistoryDraft;
+                        inputHistoryDraft = '';
+                        autoResizeComposerTextarea();
                         toggleSendButton();
+                        return;
+                    } else {
                         return;
                     }
                 }
@@ -14985,6 +14997,7 @@ async function sendTextInput(submission = {}) {
                         addVisibleInputHistory(displayOutgoingText);
                     }
                     inputHistoryIndex = -1;
+                    inputHistoryDraft = '';
                     clearLiveSpeechTranscriptionOnScreen();
                     autoScrollLocked = false;
                     chatUnreadWhileScrolledUp = false;

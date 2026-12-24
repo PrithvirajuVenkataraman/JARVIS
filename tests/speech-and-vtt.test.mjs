@@ -15,6 +15,7 @@ import {
     detectSpokenLanguage,
     detectLanguageSwitchCommand,
     cleanSpeechFillers,
+    cleanPostStopTranscript,
     mergeTranscriptSegment,
     installSpeechInputUI,
     evaluateTurnCompleteness,
@@ -2468,4 +2469,47 @@ test('cleanSpeechFillers preserves tech dots, numeric ranges, and normal "rest" 
     assert.equal(cleanSpeechFillers('compare 2024 - 2026 growth using a rest api'), 'Compare 2024 - 2026 growth using a REST API');
     assert.equal(mergeTranscriptSegment('tell me the price of bitcoin', 'tell me that price of bitcoin today'), 'tell me that price of bitcoin today');
     assert.equal(mergeTranscriptSegment('First thought.', 'Second thought.'), 'First thought. Second thought.');
+});
+
+test('batch6: intentional repetition survives transcript cleanup, stutters still dedupe', () => {
+    assert.equal(cleanSpeechFillers('No no no'), 'No no no');
+    assert.equal(cleanSpeechFillers('no no no do not do that'), 'No no no do not do that');
+    assert.equal(cleanSpeechFillers('No, no, no, do not do that'), 'No, no, no, do not do that');
+    assert.equal(cleanSpeechFillers('No, no'), 'No, no');
+    assert.equal(cleanSpeechFillers('very very very good'), 'Very very very good');
+    assert.equal(cleanSpeechFillers('wait wait wait'), 'Wait wait wait');
+    assert.equal(cleanPostStopTranscript('No no no'), 'No no no');
+    assert.equal(cleanPostStopTranscript('no no no no'), 'No no no no');
+    // Plain doubles are still stutters, and phrase repeats still collapse.
+    assert.equal(cleanSpeechFillers('the the algorithm is is optimal'), 'The algorithm is optimal');
+    assert.equal(cleanSpeechFillers('I like that i like that'), 'I like that');
+});
+
+test('batch6: literal punctuation words stay words, dictated punctuation still converts', () => {
+    assert.equal(cleanSpeechFillers('the period is over'), 'The period is over');
+    assert.equal(cleanSpeechFillers('period is over'), 'Period is over');
+    assert.equal(cleanSpeechFillers('this comma is misplaced'), 'This comma is misplaced');
+    assert.equal(cleanSpeechFillers('a comma splice is wrong'), 'A comma splice is wrong');
+    assert.equal(cleanSpeechFillers('a new line of products'), 'A new line of products');
+    assert.equal(cleanSpeechFillers('add a question mark'), 'Add a question mark');
+    assert.equal(cleanSpeechFillers('the colon is part of the body'), 'The colon is part of the body');
+    assert.equal(cleanSpeechFillers('a dash of salt'), 'A dash of salt');
+    assert.equal(cleanSpeechFillers('the grace period ends tomorrow'), 'The grace period ends tomorrow');
+    // Dictated punctuation is unchanged.
+    assert.equal(cleanSpeechFillers('hello period'), 'Hello.');
+    assert.equal(cleanSpeechFillers('hello comma this is a test period'), 'Hello, this is a test.');
+    assert.equal(cleanSpeechFillers('what is this question mark'), 'What is this?');
+    assert.equal(cleanSpeechFillers('note colon use this'), 'Note: Use this');
+    assert.equal(cleanSpeechFillers('high hyphen quality audio'), 'High-quality audio');
+    assert.equal(cleanSpeechFillers('hello comma this is an API test period new line how does AI work question mark'),
+        'Hello, this is an API test.\nHow does AI work?');
+});
+
+test('batch6: composer ArrowUp history browsing preserves the current draft', () => {
+    const legacy = fs.readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    assert.match(legacy, /let inputHistoryDraft = '';/);
+    assert.match(legacy, /if \(inputHistoryIndex === -1\) \{\s*\/\/ Preserve the in-progress draft[\s\S]*?inputHistoryDraft = input\.value;/);
+    assert.match(legacy, /input\.value = inputHistoryDraft;/);
+    assert.doesNotMatch(legacy, /inputHistoryIndex = -1;\s*input\.value = '';\s*toggleSendButton\(\);\s*return;/,
+        'ArrowDown past the newest entry restores the draft instead of clearing it');
 });

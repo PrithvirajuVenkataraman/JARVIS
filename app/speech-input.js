@@ -73,6 +73,67 @@ export function evaluateTurnCompleteness(transcript = '', options = {}) {
     };
 }
 
+// Spoken punctuation is only punctuation when it is used as punctuation.
+// "the period is over", "a comma splice", "a new line of products" and
+// "a dash of salt" mention the word itself: a determiner/possessive (or
+// a noun modifier like "grace") before it, or a copula right after it,
+// marks the literal noun use, so the word is kept. Dictated punctuation
+// ("hello period", "hello comma this is...") has neither marker.
+const LITERAL_PUNCT_PREV_WORDS = new Set([
+    // Demonstratives (this/that) are excluded: they often end the clause
+    // being punctuated ("what is this question mark"); literal uses of
+    // them ("this comma is misplaced") are caught by the copula after.
+    'the', 'a', 'an', 'each', 'every',
+    'any', 'no', 'my', 'your', 'his', 'her', 'its', 'our', 'their', 'one',
+    'first', 'second', 'third', 'last', 'next', 'grace', 'time', 'trial',
+    'waiting', 'notice', 'billing', 'pay', 'school', 'class', 'cooling',
+    'probation', 'transition', 'adjustment', 'historical', 'modern'
+]);
+const LITERAL_PUNCT_NEXT_WORDS = new Set([
+    'is', 'was', 'are', 'were', 'seems', 'looks', 'splice', 'pain'
+]);
+
+function replaceSpokenPunctuation(text, pattern, replacement) {
+    return text.replace(pattern, (match, ...rest) => {
+        const offset = rest.at(-2);
+        const whole = rest.at(-1);
+        const prevWord = (whole.slice(0, offset).match(/([\p{L}\p{N}'’]+)[^\p{L}\p{N}'’]*$/u)?.[1] || '').toLowerCase();
+        const nextWord = (whole.slice(offset + match.length).match(/^[^\p{L}\p{N}'’]*([\p{L}\p{N}'’]+)/u)?.[1] || '').toLowerCase();
+        if (LITERAL_PUNCT_PREV_WORDS.has(prevWord) || LITERAL_PUNCT_NEXT_WORDS.has(nextWord)) {
+            return match;
+        }
+        return replacement;
+    });
+}
+
+// Intentional repetition ("No no no", "very very very good", "No, no")
+// is emphasis, not a stutter. Shield it behind a placeholder while the
+// stutter/phrase dedupe runs, then restore it verbatim. A plain double
+// ("the the", "I I") is still deduped as before.
+function protectIntentionalRepetition(text) {
+    const saved = [];
+    const protect = match => {
+        saved.push(match);
+        return `zxqjarvisrepeat${saved.length - 1}zxq`;
+    };
+    let out = String(text || '')
+        .replace(/\b([\p{L}\p{N}'’]+)(?:[,\s]+\1\b){2,}/giu, protect)
+        .replace(/\b(no|yes|yeah|wait|stop|please|never|now|go|help|okay|ok)(,\s+\1\b)+/giu, protect);
+    return {
+        text: out,
+        restore(value) {
+            return String(value || '').replace(/zxqjarvisrepeat(\d+)zxq/gi, (match, index) => {
+                const original = saved[Number(index)] ?? match;
+                // Sentence capitalisation may have capitalised the
+                // placeholder; carry that onto the restored words.
+                return /^[A-Z]/.test(match) && /^[a-z]/.test(original)
+                    ? original.charAt(0).toUpperCase() + original.slice(1)
+                    : original;
+            });
+        }
+    };
+}
+
 export function cleanSpeechFillers(text = '', options = {}) {
     const preserveSteering = options?.preserveSteering === true;
     let s = String(text || '').replace(/^[ \t]+|[ \t]+$/g, '');
@@ -91,16 +152,17 @@ export function cleanSpeechFillers(text = '', options = {}) {
     s = s.replace(/^(?:thank\s+you\s+for\s+watching|thanks\s+for\s+watching|subtitles\s+by\s+[^\n]+|amara\.org|silence|blank[_\s]audio)[\.\s]*$/gi, '');
     if (!s.trim() || !/[\p{L}\p{N}]/u.test(s)) return '';
 
-    // 0. Spoken Punctuation & Line Breaks (Enterprise Dictation)
-    s = s.replace(/\b(?:new line|newline)\b/gi, '\n');
-    s = s.replace(/\b(?:new paragraph)\b/gi, '\n\n');
-    s = s.replace(/\b(?:full stop|period)\b/gi, '.');
-    s = s.replace(/\b(?:comma)\b/gi, ',');
-    s = s.replace(/\b(?:question mark)\b/gi, '?');
-    s = s.replace(/\b(?:exclamation mark|exclamation point)\b/gi, '!');
-    s = s.replace(/\b(?:colon)\b(?!\s*\d)/gi, ':');
-    s = s.replace(/\b(?:semicolon)\b/gi, ';');
-    s = s.replace(/\b(?:hyphen|dash)\b/gi, '-');
+    // 0. Spoken Punctuation & Line Breaks (Enterprise Dictation), keeping
+    // literal mentions ("the period is over") as words.
+    s = replaceSpokenPunctuation(s, /\b(?:new line|newline)\b/gi, '\n');
+    s = replaceSpokenPunctuation(s, /\b(?:new paragraph)\b/gi, '\n\n');
+    s = replaceSpokenPunctuation(s, /\b(?:full stop|period)\b/gi, '.');
+    s = replaceSpokenPunctuation(s, /\b(?:comma)\b/gi, ',');
+    s = replaceSpokenPunctuation(s, /\b(?:question mark)\b/gi, '?');
+    s = replaceSpokenPunctuation(s, /\b(?:exclamation mark|exclamation point)\b/gi, '!');
+    s = replaceSpokenPunctuation(s, /\b(?:colon)\b(?!\s*\d)/gi, ':');
+    s = replaceSpokenPunctuation(s, /\b(?:semicolon)\b/gi, ';');
+    s = replaceSpokenPunctuation(s, /\b(?:hyphen|dash)\b/gi, '-');
 
     // 1. Remove verbal fillers & hesitations (e.g. "um", "uh", "umm", "uhh", "uhm", "er", "erm", "ah", "ahh", "hmm", "hm", "mhm", "uh-huh")
     s = s.replace(/\b(?:uh-huh|uh-oh)\b/gi, '');
@@ -127,7 +189,10 @@ export function cleanSpeechFillers(text = '', options = {}) {
     s = s.replace(midFillers, ' ');
     s = s.replace(trailingFillers, '');
 
-    // 3. Remove speech stutter / immediate duplicate words & phrases (e.g. "the the", "I like that i like that")
+    // 3. Remove speech stutter / immediate duplicate words & phrases (e.g. "the the", "I like that i like that"),
+    // shielding intentional repetition ("No no no") from the dedupe.
+    const repetition = protectIntentionalRepetition(s);
+    s = repetition.text;
     for (let pass = 0; pass < 2; pass++) {
         s = s.replace(/\b([a-zA-Z0-9'’]+(?:\s+[a-zA-Z0-9'’]+){0,6})[,\s]+\1\b/gi, '$1');
     }
@@ -202,7 +267,7 @@ export function cleanSpeechFillers(text = '', options = {}) {
         return '';
     }
 
-    return s;
+    return repetition.restore(s);
 }
 
 function normalizeVttWord(word) {
@@ -276,8 +341,9 @@ export function mergeTranscriptSegment(base = '', incoming = '') {
 export function cleanPostStopTranscript(text = '', options = {}) {
     let s = cleanSpeechFillers(text, options);
     if (!s) return '';
-    s = s.replace(/\b([\p{L}\p{N}']+(?:\s+[\p{L}\p{N}']+){1,24})\b(?:\s*[,.;!?]?\s+)\1\b/giu, '$1');
-    return cleanSpeechFillers(s, options);
+    const repetition = protectIntentionalRepetition(s);
+    s = repetition.text.replace(/\b([\p{L}\p{N}']+(?:\s+[\p{L}\p{N}']+){1,24})\b(?:\s*[,.;!?]?\s+)\1\b/giu, '$1');
+    return cleanSpeechFillers(repetition.restore(s), options);
 }
 
 export function isGenuineSpeech(text = '') {
