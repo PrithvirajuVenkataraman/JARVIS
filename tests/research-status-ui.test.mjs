@@ -28,9 +28,9 @@ test('phase sequence: Searching → Reading live sources → answer', () => {
     assert.equal(researchPhaseLabel(state), 'Reading live sources…');
     const steps = researchPhaseSteps(state);
     assert.equal(steps.filter(step => step.status === 'active').length, 1, 'exactly one active label');
-    assert.deepEqual(steps.map(step => step.status), ['complete', 'active']);
+    assert.deepEqual(steps.map(step => step.status), ['active'], 'previous label disappears');
     state = reduceResearchPhase(state, { stage: 'synthesizing', message: 'Checking the requested facts…' });
-    assert.equal(researchPhaseLabel(state), 'Reading live sources…', 'synthesis stays in reading step');
+    assert.equal(researchPhaseLabel(state), 'Synthesizing…');
     assert.equal(state.detail, 'Checking the requested facts…');
     state = reduceResearchPhase(state, { type: 'token' });
     assert.equal(state.phase, 'answering');
@@ -47,7 +47,7 @@ test('round-2 researching never regresses the main label', () => {
         { stage: 'reading' }
     ]);
     assert.equal(state.phase, 'synthesizing');
-    assert.equal(researchPhaseLabel(state), 'Reading live sources…');
+    assert.equal(researchPhaseLabel(state), 'Synthesizing…');
     assert.equal(state.detail, 'Searching for the missing details…', 'detail line only');
 });
 
@@ -83,7 +83,9 @@ test('DOM wiring: one component, blinker suppressed, placeholders become favicon
     assert.match(runtime, /__jarvisResearchStatusActive/, 'blinker suppression flag');
     assert.match(runtime, /phaseHeaderHtml\('Searching…'\)/, 'placeholder phase label');
     assert.match(runtime, /'Reading live sources…'/, 'reading phase label');
-    assert.match(runtime, /✓ Searching/, 'completed step check');
+    assert.ok(!runtime.includes('✓ Searching'), 'completed step label gone');
+    assert.match(runtime, /Synthesizing…/, 'synthesizing label');
+    assert.match(runtime, /insertBefore\(bar, textEl\.nextSibling\)/, 'sources below answer');
     assert.match(runtime, /aria-live="polite"/, 'aria-live header');
     assert.ok(!runtime.includes('Searching live sources...'), 'old stacked label gone');
     assert.ok(!runtime.includes('Reading ${sources.length} source'), 'old dossier label gone');

@@ -13633,10 +13633,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 bar.setAttribute('aria-label', 'Research Sources');
                 const thinkingCard = bubble.querySelector('.thinking-process-card');
                 const textEl = bubble.querySelector('.assistant-message-text');
-                if (thinkingCard && thinkingCard.nextSibling) {
+                if (textEl) {
+                    bubble.insertBefore(bar, textEl.nextSibling);
+                } else if (thinkingCard && thinkingCard.nextSibling) {
                     bubble.insertBefore(bar, thinkingCard.nextSibling);
-                } else if (textEl) {
-                    bubble.insertBefore(bar, textEl);
                 } else {
                     bubble.insertBefore(bar, bubble.firstChild);
                 }
@@ -13664,11 +13664,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const phaseDetail = String(renderOptions?.phase?.detail || renderOptions?.detail || '').trim();
             if (phaseName) bar.dataset.researchPhase = phaseName;
             const phaseHeaderHtml = activeLabel => {
-                const completedStep = ['reading', 'synthesizing'].includes(phaseName)
-                    ? '<span class="research-phase-complete" aria-hidden="true">✓ Searching</span>' : '';
-                const detailHtml = phaseDetail && phaseDetail !== activeLabel
-                    ? `<span class="research-phase-detail">${escapeHtml(phaseDetail)}</span>` : '';
-                return `<div class="research-status-header" aria-live="polite">${completedStep}<span class="research-status-pulse"></span><span class="research-phase-active">${escapeHtml(activeLabel)}</span>${detailHtml}</div>`;
+                return `<div class="research-status-header" aria-live="polite"><span class="research-status-pulse"></span><span class="research-phase-active">${escapeHtml(activeLabel)}</span></div>`;
             };
 
             if (logosOnly && !hasSources) {
@@ -13695,7 +13691,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     ? `${sources.length} Source${sources.length === 1 ? '' : 's'} Consulted`
                     : phaseName === 'searching'
                         ? 'Searching…'
-                        : 'Reading live sources…';
+                        : phaseName === 'synthesizing'
+                            ? 'Synthesizing…'
+                            : 'Reading live sources…';
                 const signature = 'logos:' + phaseName + ':' + phaseDetail + ':' + visibleSources.map((s) => String(s?.domain || s?.url || '').trim().toLowerCase()).join('|') + ':' + overflowLogoCount;
                 bar.classList.add('is-logos-only');
                 if (bar.dataset.renderSignature === signature) return;

@@ -1,6 +1,6 @@
 /**
  * Sequential live-search status phases (Perplexity-style):
- *   Searching… → Reading live sources… → answer (Sources Consulted)
+ *   Searching… → Reading live sources… → Synthesizing… → answer, sources below
  *
  * The research engine already emits stage searching|researching|reading|
  * synthesizing in order within a round, but rounds repeat
@@ -30,9 +30,7 @@ const PHASE_RANK = Object.freeze({
 export const RESEARCH_PHASE_LABELS = Object.freeze({
     searching: 'Searching…',
     reading: 'Reading live sources…',
-    // Synthesis is part of the reading step from the user's point of view:
-    // three visible steps only (Searching → Reading → answer).
-    synthesizing: 'Reading live sources…',
+    synthesizing: 'Synthesizing…',
     answering: '',
     done: '',
     no_sources: 'No live sources found',
@@ -109,17 +107,8 @@ export function researchPhaseLabel(state) {
     return RESEARCH_PHASE_LABELS[state.phase] || '';
 }
 
-/** Exactly one active label; completed phases render as muted checks. */
+/** Exactly one label at a time: each phase replaces the previous. */
 export function researchPhaseSteps(state) {
-    if (!state?.phase) return [];
-    const steps = [];
-    if (state.rank >= PHASE_RANK.reading) {
-        steps.push({ key: 'searching', label: 'Searching', status: 'complete' });
-    }
-    if (state.phase === 'searching') {
-        steps.push({ key: 'searching', label: RESEARCH_PHASE_LABELS.searching, status: 'active' });
-    } else if (state.phase === 'reading' || state.phase === 'synthesizing') {
-        steps.push({ key: 'reading', label: RESEARCH_PHASE_LABELS.reading, status: 'active' });
-    }
-    return steps;
+    const label = researchPhaseLabel(state);
+    return label ? [{ key: state.phase, label, status: 'active' }] : [];
 }
