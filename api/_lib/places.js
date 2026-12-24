@@ -782,7 +782,7 @@ export function sanitizePlacesContext(raw) {
             phone: cleanText(p.phone, 40),
             website: safeHttpUrl(p.website),
             priceLevel: cleanText(p.priceLevel, 20),
-            rating: Number.isFinite(Number(p.rating)) && Number(p.rating) > 0 && Number(p.rating) <= 5 ? Number(p.rating) : null,
+            rating: safeHttpUrl(p.ratingSource?.url) && Number.isFinite(Number(p.rating)) && Number(p.rating) > 0 && Number(p.rating) <= 5 ? Number(p.rating) : null,
             ratingSource: p.ratingSource && typeof p.ratingSource === 'object'
                 ? {
                     title: cleanText(p.ratingSource.title, 120),
