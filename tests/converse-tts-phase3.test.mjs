@@ -270,6 +270,10 @@ test('Worklet adapts barge-in threshold dynamically using instantaneous tts-refe
     // During a QUIET AI pause (ttsRefRms = 0.002), the exact same user voice (0.045) DOES break through cleanly!
     proc.sent.length = 0;
     proc.port.onmessage({ data: { type: 'tts-reference', active: true, rms: 0.002 } });
+    // Near-field confirm needs 18 near frames (360ms) in TTS monitoring:
+    // candidate hold first, cancel only once confirmed near.
     feedFrames(proc, 260, 0.045 * Math.SQRT2);
+    assert.equal(proc.sent.filter(m => m.type === 'speech-start').length, 0, 'Candidate must hold before confirming');
+    feedFrames(proc, 160, 0.045 * Math.SQRT2);
     assert.equal(proc.sent.filter(m => m.type === 'speech-start').length, 1, 'User interjection during quiet AI pause must break through');
 });

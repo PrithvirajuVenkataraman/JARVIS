@@ -11326,7 +11326,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         const VOICE_PREFS_KEY = 'jarvis_voice_prefs_v1';
         function getVoicePreferences() {
-            const defaults = { voiceURI: '', rate: 1.0, pauseSensitivity: 'balanced', soundEffects: true };
+            const defaults = { voiceURI: '', rate: 1.0, pauseSensitivity: 'balanced', soundEffects: true, nearFieldMode: 'balanced' };
             try {
                 const raw = localStorage.getItem(VOICE_PREFS_KEY);
                 if (!raw) return defaults;
@@ -11337,7 +11337,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     voiceURI: typeof parsed?.voiceURI === 'string' ? parsed.voiceURI : '',
                     rate: Number.isFinite(rate) && rate >= 0.7 && rate <= 1.6 ? rate : 1.0,
                     pauseSensitivity: pause,
-                    soundEffects: parsed?.soundEffects !== false
+                    soundEffects: parsed?.soundEffects !== false,
+                    nearFieldMode: (parsed?.nearFieldMode === 'strict' || parsed?.nearFieldMode === 'off') ? parsed.nearFieldMode : 'balanced'
                 };
             } catch {
                 return defaults;
@@ -11358,6 +11359,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             if (key === 'soundEffects') {
                 next.soundEffects = Boolean(value);
+            }
+            if (key === 'nearFieldMode') {
+                next.nearFieldMode = (value === 'strict' || value === 'off') ? value : 'balanced';
+                window.JarvisSpeechInput?.setConverseVadConfig?.({ nearFieldMode: next.nearFieldMode });
             }
             try {
                 localStorage.setItem(VOICE_PREFS_KEY, JSON.stringify(next));

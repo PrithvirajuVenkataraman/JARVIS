@@ -1,8 +1,8 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
 import { createDictationController, createDictationDraft } from './dictation-session.js';
 import { createDictationWaveform } from './dictation-waveform.js';
-import { createConverseController } from './converse-controller.js?v=2.4.3';
-import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.3';
+import { createConverseController } from './converse-controller.js?v=2.4.4';
+import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.4';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -737,10 +737,18 @@ export function createSpeechInputController(options = {}) {
         } catch { /* fallback to default */ }
         return conversePauseMsForSensitivity('balanced');
     }
+    function readSavedNearFieldMode() {
+        try {
+            const raw = globalThis.localStorage?.getItem('jarvis_voice_prefs_v1');
+            const parsed = raw ? JSON.parse(raw) : null;
+            return parsed?.nearFieldMode === 'strict' || parsed?.nearFieldMode === 'off'
+                ? parsed.nearFieldMode : 'balanced';
+        } catch { return 'balanced'; }
+    }
     function getConverseController() {
         converse ||= createConverseController({
             ...options,
-            vad: { ...(options.vad || {}), endOfSpeechSilenceMs: readSavedPauseMs() },
+            vad: { ...(options.vad || {}), endOfSpeechSilenceMs: readSavedPauseMs(), nearFieldMode: options.vad?.nearFieldMode || readSavedNearFieldMode() },
             cleanTranscript: text => cleanPostStopTranscript(text, { preserveSteering: true }),
             evaluateTurnCompleteness,
             isGenuineSpeech,

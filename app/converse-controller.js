@@ -1,6 +1,10 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
-import { blobToBase64, encodePcm16ToWav, CONVERSE_VAD_DEFAULTS } from './converse-audio-pipeline.js?v=2.4.3';
-import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.3';
+import {
+    blobToBase64, encodePcm16ToWav, CONVERSE_VAD_DEFAULTS,
+    normalizeNearFieldMode, nearFieldGateForState, updateLearnedUserLevel,
+    decideBargeInCandidate, echoTokenOverlap
+} from './converse-audio-pipeline.js?v=2.4.4';
+import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.4';
 
 const DEFAULT_STT_TIMEOUT_MS = 18000;
 const MAX_SEGMENTS_PER_TURN = 3;
@@ -92,6 +96,14 @@ export function createConverseController(options = {}) {
     let previewStartedAt = 0;
     let resumeRetryTimer = null;
     let resumeRetryAttempt = 0;
+    // Near-field background-voices filter state (session-only learning).
+    let nearFieldMode = normalizeNearFieldMode(options.vad?.nearFieldMode);
+    let learnedUserLevelRms = 0;
+    let lastUserTurnAt = 0;
+    let lastStreamKey = null;
+    let pendingLearnSample = null;
+    let candidate = null;
+    let candidateSnapshotSeq = 1000000;
     const evaluateCompleteness = typeof options.evaluateTurnCompleteness === 'function' ? options.evaluateTurnCompleteness : null;
 
     function clearPendingFragment() {
@@ -113,6 +125,197 @@ export function createConverseController(options = {}) {
         return evaluateCompleteness ? evaluateCompleteness(wordsOnly)?.isComplete !== true : true;
     }
 
+
+    function nearFieldMarginBoostDb() {
+        // Stale calibration (no user turn for 10+ min: phone may have
+        // moved) widens the margin by 3dB until the next submitted turn.
+        return lastUserTurnAt > 0 && Date.now() - lastUserTurnAt > 10 * 60 * 1000 ? 3 : 0;
+    }
+
+    function pushNearFieldConfig() {
+        audioSession.updateVadConfig?.({
+            nearFieldMode,
+            userLevelRms: learnedUserLevelRms,
+            nearFieldMarginBoostDb: nearFieldMarginBoostDb()
+        });
+    }
+
+    function listeningNearGate() {
+        return nearFieldGateForState('listening', {
+            nearFieldMode,
+            userLevelRms: learnedUserLevelRms,
+            nearFieldMarginBoostDb: nearFieldMarginBoostDb()
+        });
+    }
+
+    function clearCandidate() {
+        if (!candidate) return;
+        if (candidate.partialTimer) clearTimeout(candidate.partialTimer);
+        if (candidate.deadlineTimer) clearTimeout(candidate.deadlineTimer);
+        if (candidate.abort) { try { candidate.abort.abort('candidate_cleared'); } catch { /* ignored */ } }
+        candidate = null;
+    }
+
+    function restoreDuck(info = {}) {
+        if (!tentativeSoftPaused) return;
+        tentativeSoftPaused = false;
+        if (typeof options.onTentativeInterruptCancelled === 'function') options.onTentativeInterruptCancelled(info);
+        else globalThis.resumeSoftPausedConverseSpeech?.(info);
+    }
+
+    function rejectCandidateHold(reason, stats = {}) {
+        const held = candidate;
+        clearCandidate();
+        callbacks.onTelemetry({
+            event: 'barge_candidate_decision', decision: 'reject', reason,
+            candidateState: held?.state || stats.candidateState || '',
+            voicedRmsP70: stats.voicedRmsP70 || held?.stats?.voicedRmsP70 || 0,
+            voicedRmsP90: stats.voicedRmsP90 || held?.stats?.voicedRmsP90 || 0,
+            nearFrames: stats.nearFrames ?? held?.stats?.nearFrames ?? 0,
+            userLevelRms: learnedUserLevelRms, nearFieldMode
+        });
+        // Discard the candidate audio + suppress same-level far voices;
+        // generation/TTS were only ducked, never cancelled.
+        audioSession.discardCandidate?.({
+            suppressGateRms: (stats.voicedRmsP90 || held?.stats?.voicedRmsP90 || 0) * 1.9,
+            suppressMs: 15000
+        });
+        restoreDuck({ reason });
+    }
+
+    function confirmCandidateHold(reason, stats = {}) {
+        if (!candidate) return false;
+        candidate.confirmedPending = true;
+        if (candidate.deadlineTimer) { clearTimeout(candidate.deadlineTimer); candidate.deadlineTimer = null; }
+        if (candidate.partialTimer) { clearTimeout(candidate.partialTimer); candidate.partialTimer = null; }
+        callbacks.onTelemetry({
+            event: 'barge_candidate_decision', decision: 'confirm', reason,
+            candidateState: candidate.state,
+            voicedRmsP70: stats.voicedRmsP70 || candidate.stats?.voicedRmsP70 || 0,
+            voicedRmsP90: stats.voicedRmsP90 || candidate.stats?.voicedRmsP90 || 0,
+            nearFrames: stats.nearFrames ?? candidate.stats?.nearFrames ?? 0,
+            userLevelRms: learnedUserLevelRms, nearFieldMode
+        });
+        // Worklet/fallback promotes the held utterance; its speech-start
+        // performs the actual interruption cancel, as before.
+        return Boolean(audioSession.confirmCandidate?.());
+    }
+
+    function beginCandidateHold(info = {}) {
+        if (nearFieldMode === 'off' || candidate || capturingInterruption || sttTranscribing) return;
+        if (!monitoringInterruption) return;
+        candidate = {
+            state: info.candidateState || (monitoringInterruptible ? 'tts' : 'thinking'),
+            stats: info,
+            startedAt: performance.now(),
+            confirmedPending: false,
+            partialTimer: null,
+            deadlineTimer: null,
+            abort: null,
+            snapshotSeq: 0
+        };
+        callbacks.onTelemetry({
+            event: 'barge_candidate_hold',
+            candidateState: candidate.state,
+            voicedRmsP70: info.voicedRmsP70 || 0,
+            voicedRmsP90: info.voicedRmsP90 || 0,
+            nearFrames: info.nearFrames || 0,
+            userLevelRms: learnedUserLevelRms, nearFieldMode
+        });
+        // Ambiguous level gets one preview partial; deadline is fail-safe
+        // reject/resume so generation is never held hostage.
+        candidate.partialTimer = setTimeout(() => {
+            if (!candidate || candidate.confirmedPending) return;
+            candidate.snapshotSeq = ++candidateSnapshotSeq;
+            const requested = audioSession.requestUtteranceSnapshot?.(candidate.snapshotSeq);
+            if (!requested) {
+                // MediaRecorder fallback has no snapshot: level/deadline only.
+                const verdict = decideBargeInCandidate({
+                    nearFieldMode, state: candidate.state,
+                    userLevelRms: learnedUserLevelRms,
+                    candidateP90: candidate.stats?.voicedRmsP90 || 0
+                });
+                if (verdict.decision === 'confirm') confirmCandidateHold(verdict.reason);
+                else if (verdict.decision === 'reject') rejectCandidateHold(verdict.reason);
+            }
+        }, Math.max(10, Number(options.candidatePartialMs ?? 700)));
+        candidate.deadlineTimer = setTimeout(() => {
+            if (candidate && !candidate.confirmedPending) rejectCandidateHold('deadline');
+        }, Math.max(50, Number(options.candidateDeadlineMs ?? 1600)));
+    }
+
+    async function handleCandidateSnapshot(snapshot) {
+        if (!candidate || candidate.confirmedPending) return;
+        const held = candidate;
+        const stats = { ...held.stats, ...snapshot };
+        held.stats = stats;
+        const levelVerdict = decideBargeInCandidate({
+            nearFieldMode, state: held.state,
+            userLevelRms: learnedUserLevelRms,
+            candidateP90: snapshot.voicedRmsP90 || 0
+        });
+        if (levelVerdict.decision === 'confirm') { confirmCandidateHold(levelVerdict.reason, stats); return; }
+        if (levelVerdict.decision === 'reject') { rejectCandidateHold(levelVerdict.reason, stats); return; }
+        if (!snapshot?.pcm16) return; // hold to deadline
+        const reqController = new AbortController();
+        held.abort = reqController;
+        const timer = setTimeout(() => reqController.abort('candidate_partial_timeout'), previewConfig.fetchTimeoutMs);
+        try {
+            const encoded = encodePcm16ToWav(snapshot.pcm16, snapshot.sampleRate || 16000);
+            const base64Audio = await blobToBase64(encoded.blob);
+            if (!base64Audio || reqController.signal.aborted || candidate !== held) return;
+            const res = await fetchImpl('/api/stt', {
+                method: 'POST',
+                signal: reqController.signal,
+                headers: { 'Content-Type': 'application/json' },
+                body: serializeRequestPayload({
+                    audioBase64: base64Audio, mimeType: 'audio/wav', language,
+                    filterHallucinations: true,
+                    model: options.model || 'whisper-large-v3-turbo'
+                })
+            });
+            if (candidate !== held || held.confirmedPending) return;
+            if (res.status === 429) { previewDisabled = true; return; }
+            const data = await res.json().catch(() => ({}));
+            if (candidate !== held || held.confirmedPending || !res.ok || !data?.success) return;
+            const rawText = String(data.text || '');
+            // Backchannel check on the RAW transcript, before filler
+            // stripping removes mhm/hmm and hides it.
+            const cleaned = cleanTranscript(rawText);
+            const spokenText = typeof options.getActiveSpokenText === 'function'
+                ? options.getActiveSpokenText()
+                : (globalThis.getActiveSpokenText?.() || '');
+            const verdict = decideBargeInCandidate({
+                nearFieldMode, state: held.state,
+                userLevelRms: learnedUserLevelRms,
+                candidateP90: snapshot.voicedRmsP90 || 0,
+                transcript: rawText,
+                intelligible: Boolean(cleaned && hasSpeechContent(cleaned)),
+                backchannelOnly: isBackchannelOnlyTranscript(rawText),
+                echoOverlap: echoTokenOverlap(rawText, spokenText)
+            });
+            if (verdict.decision === 'confirm') confirmCandidateHold(verdict.reason, stats);
+            else if (verdict.decision === 'reject') rejectCandidateHold(verdict.reason, stats);
+        } catch {
+            // Partial failure holds to the deadline fail-safe.
+        } finally {
+            clearTimeout(timer);
+            if (held.abort === reqController) held.abort = null;
+        }
+    }
+
+    function learnFromSubmittedTurn(sample) {
+        lastUserTurnAt = Date.now();
+        if (!sample || nearFieldMode === 'off') { pushNearFieldConfig(); return; }
+        const result = updateLearnedUserLevel(learnedUserLevelRms, sample.voicedRmsP70, { voicedMs: sample.voicedMs });
+        if (result.accepted) learnedUserLevelRms = result.level;
+        callbacks.onTelemetry({
+            event: 'user_level_learn', accepted: result.accepted, reason: result.reason,
+            userLevelRms: learnedUserLevelRms, sampleP70: sample.voicedRmsP70 || 0
+        });
+        pushNearFieldConfig();
+    }
+
     const postTtsEchoSuppressionMs = Number(
         options.vad?.postTtsEchoSuppressionMs ?? CONVERSE_VAD_DEFAULTS.postTtsEchoSuppressionMs
     );
@@ -126,8 +329,16 @@ export function createConverseController(options = {}) {
         navigatorRef: options.navigatorRef,
         forceRecorderFallback: options.forceRecorderFallback,
         frameStallMs: options.frameStallMs,
-        vad: options.vad,
+        vad: { ...(options.vad || {}), nearFieldMode, userLevelRms: 0 },
         onStreamChanged: stream => {
+            const key = stream ? (stream.id || stream.getAudioTracks?.()[0]?.id || 'stream') : null;
+            if (lastStreamKey && key && key !== lastStreamKey) {
+                // New mic/device: learned level no longer applies.
+                learnedUserLevelRms = 0;
+                lastUserTurnAt = 0;
+                pushNearFieldConfig();
+            }
+            if (key) lastStreamKey = key;
             callbacks.onCaptureStream(stream);
         },
         onSpeechTentative: info => {
@@ -135,17 +346,34 @@ export function createConverseController(options = {}) {
             tentativeSoftPaused = true;
             if (typeof options.onTentativeInterrupt === 'function') options.onTentativeInterrupt(info);
             else globalThis.softPauseConverseSpeech?.(info);
+            beginCandidateHold(info);
             callbacks.onTelemetry({ event: 'speech_tentative', ...info });
         },
         onSpeechTentativeCancelled: info => {
-            if (!tentativeSoftPaused) return;
-            tentativeSoftPaused = false;
-            if (typeof options.onTentativeInterruptCancelled === 'function') options.onTentativeInterruptCancelled(info);
-            else globalThis.resumeSoftPausedConverseSpeech?.(info);
+            restoreDuck(info);
             callbacks.onTelemetry({ event: 'speech_tentative_cancelled', ...info });
+        },
+        onSpeechCandidate: info => {
+            if (!converseEnabled || muted || recovering) return;
+            beginCandidateHold(info);
+        },
+        onSpeechCandidateRejected: info => {
+            const held = candidate;
+            clearCandidate();
+            callbacks.onTelemetry({
+                event: 'barge_candidate_decision', decision: 'reject',
+                reason: info?.reason || 'candidate_rejected',
+                candidateState: info?.candidateState || held?.state || '',
+                voicedRmsP70: info?.voicedRmsP70 || 0,
+                voicedRmsP90: info?.voicedRmsP90 || 0,
+                nearFrames: info?.nearFrames || 0,
+                userLevelRms: learnedUserLevelRms, nearFieldMode
+            });
+            restoreDuck(info);
         },
         onSpeechStart: info => {
             if (!converseEnabled || muted || recovering) return;
+            clearCandidate();
             continuationInProgress = true;
             if (monitoringInterruption && !sttTranscribing) {
                 tentativeSoftPaused = false;
@@ -183,6 +411,7 @@ export function createConverseController(options = {}) {
             }
         },
         onSpeechRejected: info => {
+            clearCandidate();
             continuationInProgress = false;
             stopPreviewRequests();
             callbacks.onInterim(pendingFragment || '', getState());
@@ -198,6 +427,7 @@ export function createConverseController(options = {}) {
         },
         onRecoveryRequired: info => {
             if (!converseEnabled) return;
+            clearCandidate();
             recovering = true;
             stopPreviewRequests();
             callbacks.onInterim('', getState());
@@ -315,6 +545,9 @@ export function createConverseController(options = {}) {
             interruptible: Boolean(converseEnabled && processing),
             monitoringInterruption,
             capturingInterruption,
+            nearFieldMode,
+            userLevelRms: learnedUserLevelRms,
+            candidateHold: Boolean(candidate),
             sessionId: localSessionSeq,
             turnToken: localTurnSeq,
             language,
@@ -340,6 +573,7 @@ export function createConverseController(options = {}) {
 
     function openListeningGate({ echoSuppressionMs = 0 } = {}) {
         if (!converseEnabled || muted || recovering) return false;
+        pushNearFieldConfig();
         if (capturingInterruption) return true;
         if (sttTranscribing || isAssistantBusyOrSpeaking()) return false;
         const now = Date.now();
@@ -421,7 +655,17 @@ export function createConverseController(options = {}) {
     }
 
     async function handleUtteranceSnapshot(snapshot) {
+        if (candidate && snapshot?.requestId === candidate.snapshotSeq) {
+            await handleCandidateSnapshot(snapshot);
+            return;
+        }
         if (!previewActive || previewDisabled || !converseEnabled || muted || recovering) return;
+        if (nearFieldMode !== 'off' && Number(snapshot?.voicedRmsP70) > 0
+            && Number(snapshot.voicedRmsP70) < listeningNearGate() / 2) {
+            // Far voice never renders as the user's live bubble.
+            callbacks.onTelemetry({ event: 'preview_far_gated', voicedRmsP70: snapshot.voicedRmsP70 });
+            return;
+        }
         if (!snapshot?.pcm16 || snapshot.requestId !== previewSeq) return;
         if (Number(snapshot.durationMs) > previewConfig.maxMs) {
             stopPreviewRequests();
@@ -630,6 +874,22 @@ export function createConverseController(options = {}) {
         if (!converseEnabled || muted || recovering) return;
         if (sttTranscribing || (!capturingInterruption && isAssistantBusyOrSpeaking())) return;
         if (!segment?.blob || segment.blob.size === 0) return;
+        const segmentP70 = Number(segment.voicedRmsP70) || 0;
+        if (nearFieldMode !== 'off' && !capturingInterruption && segmentP70 > 0
+            && segmentP70 < listeningNearGate() / 2) {
+            // Far-voice segment: drop before STT/submit, resume silently.
+            // A held pending fragment is NOT merged with TV audio.
+            callbacks.onTelemetry({
+                event: 'far_segment_dropped', voicedRmsP70: segmentP70,
+                voicedRmsP90: segment.voicedRmsP90 || 0, userLevelRms: learnedUserLevelRms
+            });
+            callbacks.onInterim(pendingFragment || '', getState());
+            if (!pendingFragment && converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
+                transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'far_segment_dropped' } });
+                openListeningGate();
+            }
+            return;
+        }
 
         const mySession = localSessionSeq;
         const myTurn = ++localTurnSeq;
@@ -649,11 +909,25 @@ export function createConverseController(options = {}) {
         try {
             let result = await transcribeSegment(segment.blob, segment.mimeType || 'audio/wav', mySession, myTurn);
             const transcripts = result.ok ? [cleanTranscript(result.text)] : [];
+            const rawTranscripts = result.ok ? [String(result.text || '')] : [];
+            let learnSample = segmentP70 > 0
+                ? { voicedRmsP70: segmentP70, voicedMs: Number(segment.voicedMs) || 0 } : null;
             for (let index = 1; index < MAX_SEGMENTS_PER_TURN && result.ok && mySession === localSessionSeq && myTurn === localTurnSeq; index++) {
                 const next = await nextBufferedSegment();
                 if (!next || mySession !== localSessionSeq || myTurn !== localTurnSeq) break;
+                const nextP70 = Number(next.voicedRmsP70) || 0;
+                if (nearFieldMode !== 'off' && nextP70 > 0 && nextP70 < listeningNearGate() / 2) {
+                    callbacks.onTelemetry({ event: 'far_segment_dropped', voicedRmsP70: nextP70, buffered: true });
+                    continue;
+                }
                 result = await transcribeSegment(next.blob, next.mimeType || 'audio/wav', mySession, myTurn);
-                if (result.ok) transcripts.push(cleanTranscript(result.text));
+                if (result.ok) {
+                    transcripts.push(cleanTranscript(result.text));
+                    rawTranscripts.push(String(result.text || ''));
+                    if (nextP70 > 0 && Number(next.voicedMs) > (learnSample?.voicedMs || 0)) {
+                        learnSample = { voicedRmsP70: nextP70, voicedMs: Number(next.voicedMs) || 0 };
+                    }
+                }
             }
             if (!converseEnabled || muted || recovering || mySession !== localSessionSeq || myTurn !== localTurnSeq || result.aborted) {
                 return;
@@ -707,6 +981,8 @@ export function createConverseController(options = {}) {
                     settled: true,
                     sttLatencyMs: result.latencyMs
                 });
+                learnFromSubmittedTurn(learnSample || pendingLearnSample);
+                pendingLearnSample = null;
                 if (converseEnabled && mySession === localSessionSeq && myTurn === localTurnSeq
                     && !muted && !recovering && !sttTranscribing && !isAssistantBusyOrSpeaking()
                     && !audioSession.isGateOpen()) {
@@ -717,6 +993,21 @@ export function createConverseController(options = {}) {
             const hadPendingFragment = Boolean(pendingFragment);
             const cleaned = transcripts.filter(text => text && hasSpeechContent(text)).reduce((merged, text) =>
                 merged ? `${merged.replace(/[,\u2026]+$/u, '').trimEnd()} ${text}` : text, '');
+            const rawCombined = rawTranscripts.join(' ').trim();
+            if (wasInterruptionTurn && !hadPendingFragment && isBackchannelOnlyTranscript(rawCombined)) {
+                // Raw check before filler stripping hid mhm/hmm: resume the
+                // interrupted reply, never learn from a backchannel.
+                const resumed = typeof options.onBackchannelResume === 'function'
+                    ? Boolean(options.onBackchannelResume(rawCombined))
+                    : Boolean(globalThis.resumeInterruptedConverseSpeech?.());
+                if (resumed) {
+                    callbacks.onInterim('', getState());
+                    lastErrorMessage = '';
+                    callbacks.onTelemetry({ event: 'backchannel_resumed' });
+                    emitState();
+                    return;
+                }
+            }
             if (!cleaned || !hasSpeechContent(cleaned)) {
                 if (hadPendingFragment) {
                     const flushed = pendingFragment;
@@ -740,6 +1031,7 @@ export function createConverseController(options = {}) {
             if (!hadPendingFragment && continuationGraceMs > 0 && shouldHoldHumanPause(combined)
                 && converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                 pendingFragment = combined;
+                pendingLearnSample = learnSample;
                 callbacks.onInterim(combined, getState());
                 lastErrorMessage = '';
                 transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'awaiting_continuation' } });
@@ -909,6 +1201,7 @@ export function createConverseController(options = {}) {
 
     function monitorForInterruption({ interruptible = ttsActive, refreshEcho = false, echoSuppressionMs = null } = {}) {
         if (!converseEnabled || muted || recovering || sttTranscribing || capturingInterruption) return;
+        pushNearFieldConfig();
         const nextInterruptible = Boolean(interruptible);
         if (!refreshEcho && monitoringInterruption && monitoringInterruptible === nextInterruptible && audioSession.isGateOpen()) return;
         monitoringInterruption = true;
@@ -1029,6 +1322,7 @@ export function createConverseController(options = {}) {
 
         clearPendingFragment();
         clearResumeRetry();
+        clearCandidate();
         stopPreviewRequests();
         callbacks.onInterim('', getState());
         if (tentativeSoftPaused) {
@@ -1056,6 +1350,10 @@ export function createConverseController(options = {}) {
 
         localSessionSeq += 1;
         localTurnSeq += 1;
+        learnedUserLevelRms = 0;
+        lastUserTurnAt = 0;
+        lastStreamKey = null;
+        pendingLearnSample = null;
         monitoringInterruption = false;
         capturingInterruption = false;
         clearCooldownTimer();
@@ -1077,7 +1375,18 @@ export function createConverseController(options = {}) {
     }
 
     function setVadConfig(partial = {}) {
-        return audioSession.updateVadConfig?.(partial) || null;
+        if (partial?.nearFieldMode !== undefined) {
+            nearFieldMode = normalizeNearFieldMode(partial.nearFieldMode);
+        }
+        const result = audioSession.updateVadConfig?.({
+            ...partial,
+            nearFieldMode,
+            userLevelRms: learnedUserLevelRms,
+            nearFieldMarginBoostDb: nearFieldMarginBoostDb()
+        }) || null;
+        callbacks.onTelemetry({ event: 'near_field_config', nearFieldMode, userLevelRms: learnedUserLevelRms });
+        emitState();
+        return result;
     }
 
     function setTtsReference(info = {}) {

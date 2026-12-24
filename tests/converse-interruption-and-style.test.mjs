@@ -105,7 +105,7 @@ test('worklet confirms sustained interruption, rejects clicks, and preserves ope
     assert.ok(segments[0].pcm16.some(sample => sample !== 0));
 });
 
-test('Converse cancels before STT, preserves capture across cleanup, and submits steering in the same session', async () => {
+test('Converse holds candidate without cancelling, cancels only on confirmed speech-start before STT, and submits steering', async () => {
     const machine = createInteractionStateMachine();
     const order = [], submissions = [];
     let node, acquisitions = 0, controller, failStt = false;
@@ -140,6 +140,9 @@ test('Converse cancels before STT, preserves capture across cleanup, and submits
         const session = controller.getState().sessionId;
         for (let turn = 0; turn < 2; turn++) {
             machine.transition('SPEAKING'); controller.pauseForSpeech();
+            node.port.onmessage({ data: { type: 'speech-candidate', candidateState: 'tts', voicedRmsP90: 0.03, nearFrames: 3 } });
+            assert.equal(controller.getState().candidateHold, true);
+            assert.equal(order.filter(item => item === 'cancel').length, turn, 'candidate hold must not cancel generation');
             node.port.onmessage({ data: { type: 'speech-start' } });
             assert.equal(controller.getState().capturingInterruption, true);
             assert.equal(order.at(-1), 'cancel');

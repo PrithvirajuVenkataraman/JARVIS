@@ -3,7 +3,7 @@ import {
     createMediaRecorderFallback,
     encodePcm16ToWav,
     validateSpeechSegment
-} from './converse-audio-pipeline.js?v=2.4.3';
+} from './converse-audio-pipeline.js?v=2.4.4';
 
 /**
  * Dedicated Persistent Audio Session Manager for JARVIS Converse Mode.
@@ -11,7 +11,7 @@ import {
  * across all turns until Converse Mode is disabled or the page unloads.
  */
 export function createConverseAudioSession(options = {}) {
-    const workletUrl = options.workletUrl || '/converse-vad-worklet.js?v=2.4.3';
+    const workletUrl = options.workletUrl || '/converse-vad-worklet.js?v=2.4.4';
     const acquireMicrophone = options.acquireMicrophone || (async () => {
         try {
             return await navigator.mediaDevices.getUserMedia({
@@ -34,6 +34,8 @@ export function createConverseAudioSession(options = {}) {
     const onSpeechStart = options.onSpeechStart || (() => {});
     const onSpeechTentative = options.onSpeechTentative || (() => {});
     const onSpeechTentativeCancelled = options.onSpeechTentativeCancelled || (() => {});
+    const onSpeechCandidate = options.onSpeechCandidate || (() => {});
+    const onSpeechCandidateRejected = options.onSpeechCandidateRejected || (() => {});
     const onSpeechSegment = options.onSpeechSegment || (() => {});
     const onSpeechRejected = options.onSpeechRejected || (() => {});
     const onTelemetry = options.onTelemetry || (() => {});
@@ -188,6 +190,19 @@ export function createConverseAudioSession(options = {}) {
         clearTrackListeners();
         if (!stream) return;
         const tracks = stream.getAudioTracks ? stream.getAudioTracks() : [];
+        try {
+            const settings = tracks[0]?.getSettings?.();
+            if (settings) {
+                onTelemetry({
+                    event: 'track_settings',
+                    echoCancellation: settings.echoCancellation,
+                    noiseSuppression: settings.noiseSuppression,
+                    autoGainControl: settings.autoGainControl,
+                    sampleRate: settings.sampleRate,
+                    channelCount: settings.channelCount
+                });
+            }
+        } catch { /* ignored */ }
         for (const track of tracks) {
             const onEnded = () => {
                 if (!active || mediaStream !== stream) return;
@@ -319,7 +334,13 @@ export function createConverseAudioSession(options = {}) {
                 durationMs: encoded.durationMs,
                 voicedMs: validation.voicedMs,
                 peak: validation.peak,
-                rms: validation.rms
+                rms: validation.rms,
+                voicedRmsP70: segment.voicedRmsP70,
+                voicedRmsP90: segment.voicedRmsP90,
+                nearFrames: segment.nearFrames,
+                candidateState: segment.candidateState,
+                userLevelRms: segment.userLevelRms,
+                nearFieldMode: segment.nearFieldMode
             });
             return;
         }
@@ -328,7 +349,13 @@ export function createConverseAudioSession(options = {}) {
             blob: payloadBlob,
             mimeType,
             durationMs: validation.durationMs,
-            voicedMs: validation.voicedMs
+            voicedMs: validation.voicedMs,
+            voicedRmsP70: segment.voicedRmsP70,
+            voicedRmsP90: segment.voicedRmsP90,
+            nearFrames: segment.nearFrames,
+            candidateState: segment.candidateState,
+            userLevelRms: segment.userLevelRms,
+            nearFieldMode: segment.nearFieldMode
         });
     }
 
@@ -392,9 +419,13 @@ export function createConverseAudioSession(options = {}) {
                         framesProcessed = msg.framesProcessed || framesProcessed + 1;
                         onTelemetry(msg);
                     } else if (msg.type === 'speech-tentative') {
-                        if (gateOpen && interruptible) onSpeechTentative(msg);
+                        if (gateOpen && (interruptible || bargeIn)) onSpeechTentative(msg);
                     } else if (msg.type === 'speech-tentative-cancelled') {
                         if (gateOpen) onSpeechTentativeCancelled(msg);
+                    } else if (msg.type === 'speech-candidate') {
+                        if (gateOpen) onSpeechCandidate(msg);
+                    } else if (msg.type === 'speech-candidate-rejected') {
+                        if (gateOpen) onSpeechCandidateRejected(msg);
                     } else if (msg.type === 'speech-start') {
                         if (gateOpen) onSpeechStart(msg);
                     } else if (msg.type === 'utterance-snapshot') {
@@ -431,6 +462,18 @@ export function createConverseAudioSession(options = {}) {
             MediaRecorder: options.MediaRecorder,
             onSpeechStart: info => {
                 if (active && expectedToken === sessionToken && gateOpen) onSpeechStart(info);
+            },
+            onSpeechTentative: info => {
+                if (active && expectedToken === sessionToken && gateOpen && (interruptible || bargeIn)) onSpeechTentative(info);
+            },
+            onSpeechTentativeCancelled: info => {
+                if (active && expectedToken === sessionToken && gateOpen) onSpeechTentativeCancelled(info);
+            },
+            onSpeechCandidate: info => {
+                if (active && expectedToken === sessionToken && gateOpen) onSpeechCandidate(info);
+            },
+            onSpeechCandidateRejected: info => {
+                if (active && expectedToken === sessionToken && gateOpen) onSpeechCandidateRejected(info);
             },
             onSpeechRejected: info => {
                 if (active && expectedToken === sessionToken && gateOpen) onSpeechRejected(info);
@@ -760,16 +803,59 @@ export function createConverseAudioSession(options = {}) {
         if (Number.isFinite(partial.postTtsEchoSuppressionMs)) {
             vadConfig.postTtsEchoSuppressionMs = Math.max(0, Math.min(1000, Number(partial.postTtsEchoSuppressionMs)));
         }
+        if (partial.nearFieldMode === 'balanced' || partial.nearFieldMode === 'strict' || partial.nearFieldMode === 'off') {
+            vadConfig.nearFieldMode = partial.nearFieldMode;
+        }
+        if (Number.isFinite(partial.userLevelRms)) {
+            vadConfig.userLevelRms = Math.max(0, Math.min(0.35, Number(partial.userLevelRms)));
+        }
+        if (Number.isFinite(partial.nearFieldMarginBoostDb)) {
+            vadConfig.nearFieldMarginBoostDb = Math.max(0, Math.min(12, Number(partial.nearFieldMarginBoostDb)));
+        }
         if (pipelineMode === 'worklet' && workletNode) {
             try {
                 workletNode.port.postMessage({
                     type: 'config',
                     endOfSpeechSilenceMs: vadConfig.endOfSpeechSilenceMs,
-                    postTtsEchoSuppressionMs: vadConfig.postTtsEchoSuppressionMs
+                    postTtsEchoSuppressionMs: vadConfig.postTtsEchoSuppressionMs,
+                    nearFieldMode: vadConfig.nearFieldMode,
+                    userLevelRms: vadConfig.userLevelRms,
+                    nearFieldMarginBoostDb: vadConfig.nearFieldMarginBoostDb
                 });
             } catch { /* ignored */ }
         }
+        // MediaRecorder fallback reads vadConfig live via getVadConfig.
         return { ...vadConfig };
+    }
+
+    function discardCandidate(msg = {}) {
+        if (pipelineMode === 'mediarecorder' && recorderFallback?.discardCandidate) {
+            return recorderFallback.discardCandidate(msg);
+        }
+        if (pipelineMode === 'worklet' && workletNode) {
+            try {
+                workletNode.port.postMessage({
+                    type: 'discard-utterance',
+                    suppressGateRms: Number(msg.suppressGateRms) || 0,
+                    suppressMs: Number(msg.suppressMs) || 15000
+                });
+                return true;
+            } catch { return false; }
+        }
+        return false;
+    }
+
+    function confirmCandidate() {
+        if (pipelineMode === 'mediarecorder' && recorderFallback?.confirmCandidate) {
+            return recorderFallback.confirmCandidate();
+        }
+        if (pipelineMode === 'worklet' && workletNode) {
+            try {
+                workletNode.port.postMessage({ type: 'confirm-candidate' });
+                return true;
+            } catch { return false; }
+        }
+        return false;
     }
 
     function requestUtteranceSnapshot(requestId = 0) {
@@ -786,6 +872,8 @@ export function createConverseAudioSession(options = {}) {
         activateFromGesture,
         setGate,
         setTtsReference,
+        discardCandidate,
+        confirmCandidate,
         requestUtteranceSnapshot,
         getPipelineMode: () => pipelineMode,
         flushSpeech,

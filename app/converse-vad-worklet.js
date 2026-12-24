@@ -28,6 +28,13 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.ttsInterruptSpeechFrames = Math.max(this.interruptSpeechFrames, Math.ceil(Number(opts.ttsInterruptSpeechMs ?? 450) / FRAME_MS));
         this.interruptible = opts.interruptible === true;
         this.bargeIn = opts.bargeIn === true || opts.bargeIn === 'thinking';
+        // Near-field background-voices filter (TV / far people are real
+        // speech; only level vs the learned user voice discriminates).
+        this.nearFieldMode = opts.nearFieldMode === 'strict' || opts.nearFieldMode === 'off' ? opts.nearFieldMode : 'balanced';
+        this.userLevelRms = Math.max(0, Number(opts.userLevelRms) || 0);
+        this.nearFieldMarginBoostDb = Math.max(0, Number(opts.nearFieldMarginBoostDb) || 0);
+        this.suppressionGateRms = 0;
+        this.suppressionFramesRemaining = 0;
 
         this.onsetThresholdMin = Number(opts.onsetThresholdMin ?? 0.0085);
         this.continueThresholdMin = Number(opts.continueThresholdMin ?? 0.0055);
@@ -62,6 +69,15 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.silenceFrames = 0;
         this.utteranceEnergySum = 0;
         this.utterancePeak = 0;
+        this.tentativeNearFrames = 0;
+        this.tentativeLoudFrames = 0;
+        this.tentativeGapFrames = 0;
+        this.nearWindow = [];
+        this.candidateNotified = false;
+        this.candidateState = 'listening';
+        // Log-bin histogram of voiced-frame RMS for p70/p90 level stats.
+        this.histBins = new Uint32Array(48);
+        this.histCount = 0;
 
         // Adaptive noise floor
         this.noiseFloorRms = 0.003;
@@ -124,6 +140,17 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 if (Number.isFinite(msg.onsetThresholdMin)) {
                     this.onsetThresholdMin = msg.onsetThresholdMin;
                 }
+                if (msg.nearFieldMode === 'balanced' || msg.nearFieldMode === 'strict' || msg.nearFieldMode === 'off') {
+                    this.nearFieldMode = msg.nearFieldMode;
+                }
+                if (Number.isFinite(msg.userLevelRms)) this.userLevelRms = Math.max(0, msg.userLevelRms);
+                if (Number.isFinite(msg.nearFieldMarginBoostDb)) {
+                    this.nearFieldMarginBoostDb = Math.max(0, msg.nearFieldMarginBoostDb);
+                }
+            } else if (msg.type === 'discard-utterance') {
+                this.discardCandidate(msg);
+            } else if (msg.type === 'confirm-candidate') {
+                if (this.vadState === 'tentative') this.promoteToSpeaking();
             } else if (msg.type === 'snapshot') {
                 this.postUtteranceSnapshot(msg.requestId);
             } else if (msg.type === 'flush') {
@@ -165,6 +192,15 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.silenceFrames = 0;
         this.utteranceEnergySum = 0;
         this.utterancePeak = 0;
+        this.tentativeNearFrames = 0;
+        this.tentativeLoudFrames = 0;
+        this.tentativeGapFrames = 0;
+        this.nearWindow = [];
+        this.candidateNotified = false;
+        this.candidateState = 'listening';
+        // Log-bin histogram of voiced-frame RMS for p70/p90 level stats.
+        this.histBins = new Uint32Array(48);
+        this.histCount = 0;
         if (!this.gateOpen) {
             this.preSpeechFilled = 0;
             this.preSpeechWriteIdx = 0;
@@ -172,6 +208,83 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         if (notifyCancelled && hadPendingSpeech) {
             this.port.postMessage({ type: 'speech-cancelled' });
         }
+    }
+
+
+    stateName() {
+        return this.interruptible ? 'tts' : (this.bargeIn ? 'thinking' : 'listening');
+    }
+
+    nearGateFor(state, existingThreshold, echoOffset = 0) {
+        if (this.nearFieldMode === 'off') return existingThreshold;
+        const tables = {
+            balanced: { listening: [0.016, 14], thinking: [0.024, 11], tts: [0.028, 10] },
+            strict: { listening: [0.024, 10], thinking: [0.034, 8], tts: [0.040, 7] }
+        };
+        const [floor, margin] = tables[this.nearFieldMode][state] || tables[this.nearFieldMode].listening;
+        const learned = this.userLevelRms > 0
+            ? this.userLevelRms / Math.pow(10, (margin + this.nearFieldMarginBoostDb) / 20) : 0;
+        return Math.max(floor, learned, existingThreshold) + (state === 'tts' ? echoOffset : 0);
+    }
+
+    histAdd(rms) {
+        if (!(rms > 0)) return;
+        const logMin = Math.log(0.002);
+        const logStep = (Math.log(0.5) - logMin) / 48;
+        const idx = Math.max(0, Math.min(47, Math.floor((Math.log(Math.max(0.002, rms)) - logMin) / logStep)));
+        this.histBins[idx] += 1;
+        this.histCount += 1;
+    }
+
+    histPercentile(p) {
+        if (!this.histCount) return 0;
+        const logMin = Math.log(0.002);
+        const logStep = (Math.log(0.5) - logMin) / 48;
+        const target = Math.max(1, Math.ceil(p * this.histCount));
+        let seen = 0;
+        for (let i = 0; i < 48; i++) {
+            seen += this.histBins[i];
+            if (seen >= target) return Math.exp(logMin + (i + 0.5) * logStep);
+        }
+        return 0.5;
+    }
+
+    levelStats() {
+        return {
+            voicedRmsP70: this.histPercentile(0.7),
+            voicedRmsP90: this.histPercentile(0.9),
+            nearFrames: this.tentativeNearFrames,
+            loudFrames: this.tentativeLoudFrames,
+            candidateState: this.candidateState,
+            userLevelRms: this.userLevelRms,
+            nearFieldMode: this.nearFieldMode
+        };
+    }
+
+    discardCandidate(msg = {}) {
+        const stats = this.levelStats();
+        if (Number.isFinite(msg.suppressGateRms) && msg.suppressGateRms > 0) {
+            this.suppressionGateRms = Math.max(this.suppressionGateRms, msg.suppressGateRms);
+            this.suppressionFramesRemaining = Math.max(this.suppressionFramesRemaining,
+                Math.round((Number(msg.suppressMs) || 15000) / FRAME_MS));
+        }
+        const wasNotified = this.tentativeNotified || this.candidateNotified;
+        this.resetUtteranceState(false);
+        if (wasNotified) this.port.postMessage({ type: 'speech-tentative-cancelled', ...stats });
+    }
+
+    rejectCandidate(reason) {
+        const stats = this.levelStats();
+        const wasNotified = this.tentativeNotified || this.candidateNotified;
+        if (this.nearFieldMode !== 'off' && (reason === 'far_voice' || reason === 'candidate_deadline')) {
+            // Far-voice suppression: same-level TV cannot re-duck/retry for
+            // ~15s; the near user (louder) still clears p90 + 6dB.
+            this.suppressionGateRms = Math.max(this.suppressionGateRms, stats.voicedRmsP90 * 1.9);
+            this.suppressionFramesRemaining = Math.max(this.suppressionFramesRemaining, Math.round(15000 / FRAME_MS));
+        }
+        this.resetUtteranceState(false);
+        this.port.postMessage({ type: 'speech-candidate-rejected', reason, ...stats });
+        if (wasNotified) this.port.postMessage({ type: 'speech-tentative-cancelled', reason, ...stats });
     }
 
     pushPreSpeechFrame(int16Frame) {
@@ -195,15 +308,18 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         }
         this.utteranceVoicedFrames = this.tentativeVoicedFrames;
         this.silenceFrames = 0;
+        const stats = this.levelStats();
         this.tentativeFrames.length = 0;
         this.tentativeVoicedFrames = 0;
         this.tentativeTotalFrames = 0;
         this.tentativeNotified = false;
+        this.candidateNotified = false;
         this.vadState = 'speaking';
         this.preSpeechFilled = 0;
         this.port.postMessage({
             type: 'speech-start',
-            noiseFloor: this.noiseFloorRms
+            noiseFloor: this.noiseFloorRms,
+            ...stats
         });
     }
 
@@ -211,22 +327,26 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
     // disturbing VAD state or the eventual commit: frames are copied into
     // a fresh buffer (transferred), utteranceFrames stay untouched.
     postUtteranceSnapshot(requestId = 0) {
-        if (this.vadState !== 'speaking' || this.utteranceFrames.length === 0) {
-            this.port.postMessage({ type: 'utterance-snapshot', requestId, pcm16: null, durationMs: 0, voicedMs: 0 });
+        const frames = this.vadState === 'speaking' ? this.utteranceFrames
+            : (this.vadState === 'tentative' ? this.tentativeFrames : []);
+        if (!frames.length) {
+            this.port.postMessage({ type: 'utterance-snapshot', requestId, pcm16: null, durationMs: 0, voicedMs: 0, ...this.levelStats() });
             return;
         }
-        const frameCount = this.utteranceFrames.length;
+        const frameCount = frames.length;
         const pcm16 = new Int16Array(frameCount * this.samplesPerFrame);
         for (let i = 0; i < frameCount; i++) {
-            pcm16.set(this.utteranceFrames[i], i * this.samplesPerFrame);
+            pcm16.set(frames[i], i * this.samplesPerFrame);
         }
+        const voicedFrames = this.vadState === 'speaking' ? this.utteranceVoicedFrames : this.tentativeVoicedFrames;
         this.port.postMessage({
             type: 'utterance-snapshot',
             requestId,
             pcm16,
             sampleRate: this.targetSampleRate,
             durationMs: frameCount * FRAME_MS,
-            voicedMs: this.utteranceVoicedFrames * FRAME_MS
+            voicedMs: voicedFrames * FRAME_MS,
+            ...this.levelStats()
         }, [pcm16.buffer]);
     }
 
@@ -237,6 +357,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         const voicedMs = voicedFrames * FRAME_MS;
         const meanRms = frameCount > 0 ? this.utteranceEnergySum / frameCount : 0;
         const peak = this.utterancePeak;
+        const stats = this.levelStats();
 
         if (voicedFrames < this.minSpeechFrames || frameCount === 0 || peak < 0.008) {
             this.resetUtteranceState(false);
@@ -264,6 +385,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             voicedMs,
             meanRms,
             peak,
+            ...stats,
             noiseFloor: this.noiseFloorRms,
             reason
         }, [pcm16.buffer]);
@@ -338,37 +460,57 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
 
         let onsetThreshold;
         let continueThreshold;
+        let echoOffset = 0;
         if (this.interruptible && this.ttsRefActive) {
             const baseOnset = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025);
             const baseContinue = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015);
-            const refOffset = Math.min(0.14, this.ttsRefRms * 0.45);
-            onsetThreshold = Math.max(baseOnset * 1.25, baseOnset + refOffset);
-            continueThreshold = Math.max(baseContinue * 1.25, baseContinue + refOffset * 0.75);
+            echoOffset = Math.min(0.14, this.ttsRefRms * 0.45);
+            onsetThreshold = Math.max(baseOnset * 1.25, baseOnset + echoOffset);
+            continueThreshold = Math.max(baseContinue * 1.25, baseContinue + echoOffset * 0.75);
         } else {
             const thresholdScale = this.interruptible ? 2.1 : (this.bargeIn ? 1.65 : 1);
             onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025) * thresholdScale;
             continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015) * thresholdScale;
         }
-        // While TTS reference audio is audibly active, require ~450ms
-        // sustained voice (vs 200ms) so iPhone speaker echo cannot
-        // self-interrupt. During a quiet TTS pause there is little echo to
-        // reject, so genuine interjection keeps the faster threshold.
+        const state = this.stateName();
+        const nearGate = this.nearGateFor(state, onsetThreshold, echoOffset);
+        if (this.nearFieldMode !== 'off') {
+            // Continue hysteresis at nearGate x 0.65: brief level dips in
+            // near speech do not drop the utterance, far level cannot
+            // sustain it either.
+            continueThreshold = Math.max(continueThreshold, Math.min(onsetThreshold, nearGate * 0.65));
+        }
+        if (this.suppressionFramesRemaining > 0) this.suppressionFramesRemaining--;
+        const suppressionGate = this.suppressionFramesRemaining > 0 ? this.suppressionGateRms : 0;
+        // Listening onset is the near gate itself. In thinking/TTS the
+        // legacy onset opens a *candidate* (duck/hold only); confirmation
+        // requires sustained near frames, so far TV never cancels.
+        const entryThreshold = this.nearFieldMode === 'off'
+            ? onsetThreshold
+            : Math.max(state === 'listening' ? nearGate : onsetThreshold, state === 'listening' ? 0 : suppressionGate);
         const requiredOnsetFrames = (this.interruptible && this.ttsRefActive && this.ttsRefRms > 0.01)
             ? this.ttsInterruptSpeechFrames
             : (this.interruptible || this.bargeIn) ? this.interruptSpeechFrames : this.minOnsetFrames;
-        // Reject ultra-high static clicks/hiss bursts or flat DC (<3 or >150 ZC per 20ms @ 16kHz -> <75Hz or >3750Hz pure hiss)
         const plausibleSpeechZcr = zeroCrossings >= 2 && zeroCrossings <= 155;
-
-        const isOnsetVoiced = rms >= onsetThreshold && plausibleSpeechZcr;
+        const isOnsetVoiced = rms >= entryThreshold && plausibleSpeechZcr;
         const isContinueVoiced = rms >= continueThreshold && (zeroCrossings >= 2 || rms >= onsetThreshold);
+        const isNearFrame = this.nearFieldMode === 'off'
+            ? isContinueVoiced
+            : (rms >= nearGate && plausibleSpeechZcr);
+        const loudThreshold = this.userLevelRms > 0 ? this.userLevelRms * 0.7 : nearGate * 2.2;
+        const isLoudFrame = rms >= loudThreshold && plausibleSpeechZcr;
 
         if (this.vadState === 'idle') {
-            // Track adaptive noise floor smoothly while listening; prevent TTS bleed from raising noiseFloorRms
             if (!isOnsetVoiced) {
                 if (this.interruptible) {
                     if (rms < this.noiseFloorRms) {
                         this.noiseFloorRms += 0.05 * (rms - this.noiseFloorRms);
                     }
+                } else if (rms >= onsetThreshold && rms > this.noiseFloorRms) {
+                    // Speech-level audio blocked by the near/suppression
+                    // gate must not be learned as the noise floor, or the
+                    // next near utterance can never clear onset.
+                    this.noiseWarmupFrames++;
                 } else if (this.noiseWarmupFrames < 8) {
                     this.noiseWarmupFrames++;
                     this.noiseFloorRms = this.noiseFloorRms * 0.7 + rms * 0.3;
@@ -380,10 +522,17 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 this.pushPreSpeechFrame(frameInt16);
             } else {
                 this.vadState = 'tentative';
+                this.candidateState = state;
                 this.tentativeFrames.length = 0;
                 this.tentativeFrames.push(new Int16Array(frameInt16));
                 this.tentativeVoicedFrames = 1;
                 this.tentativeTotalFrames = 1;
+                this.tentativeNearFrames = isNearFrame ? 1 : 0;
+                this.tentativeLoudFrames = isLoudFrame ? 1 : 0;
+                this.tentativeGapFrames = 0;
+                this.nearWindow = [isNearFrame];
+                this.histBins.fill(0); this.histCount = 0;
+                this.histAdd(rms);
                 this.utteranceEnergySum = rms;
                 this.utterancePeak = peak;
             }
@@ -392,42 +541,84 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             this.tentativeTotalFrames++;
             this.utteranceEnergySum += rms;
             if (peak > this.utterancePeak) this.utterancePeak = peak;
-
-            if (isContinueVoiced || isOnsetVoiced) {
+            const voiced = isContinueVoiced || isOnsetVoiced;
+            if (voiced) {
                 this.tentativeVoicedFrames++;
+                this.tentativeGapFrames = 0;
+                this.histAdd(rms);
+            } else {
+                this.tentativeGapFrames++;
+            }
+            if (isNearFrame) this.tentativeNearFrames++;
+            if (isLoudFrame) this.tentativeLoudFrames++;
+            this.nearWindow.push(isNearFrame);
+            if (this.nearWindow.length > 25) this.nearWindow.shift();
+            const nearInWindow = this.nearWindow.filter(Boolean).length;
+            const nearIn8 = this.nearWindow.slice(-8).filter(Boolean).length;
+            const candState = this.candidateState;
+
+            let confirmed;
+            if (this.nearFieldMode === 'off') {
+                confirmed = this.tentativeVoicedFrames >= requiredOnsetFrames;
+            } else if (candState === 'listening') {
+                confirmed = nearIn8 >= 4;
+            } else if (candState === 'thinking') {
+                confirmed = this.tentativeLoudFrames >= 8 || nearInWindow >= 15;
+            } else {
+                confirmed = this.tentativeLoudFrames >= 10 || this.tentativeNearFrames >= 18;
+                if (this.ttsRefActive && this.ttsRefRms > 0.01) {
+                    // Keep the 450ms loud-reference echo rule as a floor.
+                    confirmed = confirmed && this.tentativeVoicedFrames >= this.ttsInterruptSpeechFrames;
+                }
             }
 
-            if (this.tentativeVoicedFrames >= requiredOnsetFrames) {
-                this.promoteToSpeaking();
-            } else if (this.interruptible && !this.tentativeNotified && this.tentativeVoicedFrames >= this.minOnsetFrames) {
+            const tentativeAt = candState === 'tts' ? 3 : (candState === 'thinking' ? 6 : Infinity);
+            if (!confirmed && candState !== 'listening' && !this.candidateNotified
+                && this.tentativeVoicedFrames >= tentativeAt) {
+                this.candidateNotified = true;
                 this.tentativeNotified = true;
-                this.port.postMessage({
-                    type: 'speech-tentative',
-                    rms,
-                    noiseFloor: this.noiseFloorRms
-                });
-            } else if (this.tentativeTotalFrames >= Math.max(7, requiredOnsetFrames + 4)) {
-                // Transient click / keyboard tap / cough <60ms rejected cleanly
-                if (this.tentativeNotified) {
-                    this.port.postMessage({ type: 'speech-tentative-cancelled' });
+                const info = { rms, noiseFloor: this.noiseFloorRms, nearGate, ...this.levelStats() };
+                this.port.postMessage({ type: 'speech-tentative', ...info });
+                this.port.postMessage({ type: 'speech-candidate', ...info });
+            }
+
+            if (confirmed) {
+                this.promoteToSpeaking();
+            } else if (this.nearFieldMode !== 'off' && candState !== 'listening'
+                && this.tentativeTotalFrames >= 20 && this.tentativeNearFrames < 3) {
+                this.rejectCandidate('far_voice');
+            } else if (this.nearFieldMode !== 'off' && candState !== 'listening'
+                && this.tentativeTotalFrames >= 75) {
+                this.rejectCandidate('candidate_deadline');
+            } else if (this.tentativeGapFrames >= 6 && this.tentativeVoicedFrames >= 2) {
+                // Burst ended unconfirmed (click/cough/short far phrase):
+                // restore duck, generation was never cancelled.
+                if (candState !== 'listening') this.rejectCandidate('candidate_ended');
+                else {
+                    for (let i = 0; i < this.tentativeFrames.length; i++) this.pushPreSpeechFrame(this.tentativeFrames[i]);
+                    this.resetUtteranceState(false);
                 }
-                for (let i = 0; i < this.tentativeFrames.length; i++) {
-                    this.pushPreSpeechFrame(this.tentativeFrames[i]);
-                }
+            } else if (this.nearFieldMode === 'off'
+                && this.tentativeTotalFrames >= Math.max(7, requiredOnsetFrames + 4)) {
+                if (this.tentativeNotified) this.port.postMessage({ type: 'speech-tentative-cancelled' });
+                for (let i = 0; i < this.tentativeFrames.length; i++) this.pushPreSpeechFrame(this.tentativeFrames[i]);
+                this.resetUtteranceState(false);
+            } else if (candState === 'listening' && this.tentativeTotalFrames >= 25) {
+                for (let i = 0; i < this.tentativeFrames.length; i++) this.pushPreSpeechFrame(this.tentativeFrames[i]);
                 this.resetUtteranceState(false);
             }
         } else if (this.vadState === 'speaking') {
             this.utteranceFrames.push(new Int16Array(frameInt16));
             this.utteranceEnergySum += rms;
             if (peak > this.utterancePeak) this.utterancePeak = peak;
-
             if (isContinueVoiced) {
                 this.utteranceVoicedFrames++;
                 this.silenceFrames = 0;
+                this.histAdd(rms);
+                if (isNearFrame) this.tentativeNearFrames++;
             } else {
                 this.silenceFrames++;
             }
-
             if (this.utteranceFrames.length >= this.maxUtteranceFrames) {
                 this.commitUtterance('max_duration');
             } else if (this.silenceFrames >= this.endSilenceFrames) {

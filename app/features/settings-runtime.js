@@ -236,7 +236,7 @@ function showHelpModal() {
                 (localStorage.getItem('jarvis_byok_gemini_sealed') || localStorage.getItem('jarvis_byok_gemini') || localStorage.getItem('gemini_api_key'))
             );
 
-            const voicePrefs = (typeof getVoicePreferences === 'function' ? getVoicePreferences() : { voiceURI: '', rate: 1.0, pauseSensitivity: 'balanced', soundEffects: true });
+            const voicePrefs = (typeof getVoicePreferences === 'function' ? getVoicePreferences() : { voiceURI: '', rate: 1.0, pauseSensitivity: 'balanced', soundEffects: true, nearFieldMode: 'balanced' });
             modal.innerHTML = `
                 <div class="help-modal-enhanced">
                     <!-- Main Settings View -->
@@ -376,6 +376,29 @@ function showHelpModal() {
                                             <option value="fast" ${voicePrefs.pauseSensitivity === 'fast' ? 'selected' : ''}>Fast (0.4s)</option>
                                             <option value="balanced" ${voicePrefs.pauseSensitivity === 'balanced' ? 'selected' : ''}>Balanced (0.5s)</option>
                                             <option value="patient" ${voicePrefs.pauseSensitivity === 'patient' ? 'selected' : ''}>Patient (1.0s)</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div class="settings-row">
+                                    <div class="settings-row-left">
+                                        <div class="settings-icon-badge settings-icon-emerald" aria-hidden="true">
+                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+                                                <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                                                <line x1="12" y1="19" x2="12" y2="22"></line>
+                                            </svg>
+                                        </div>
+                                        <div class="settings-row-text">
+                                            <label id="settings-near-field-label" for="settings-near-field" class="settings-row-title cursor-pointer">Background Voices</label>
+                                            <p class="settings-row-desc">Ignore TV and far-away voices in Voice mode</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <select id="settings-near-field" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('nearFieldMode', this.value) })} aria-labelledby="settings-near-field-label">
+                                            <option value="balanced" ${(voicePrefs.nearFieldMode || 'balanced') === 'balanced' ? 'selected' : ''}>Balanced</option>
+                                            <option value="strict" ${voicePrefs.nearFieldMode === 'strict' ? 'selected' : ''}>Strict</option>
+                                            <option value="off" ${voicePrefs.nearFieldMode === 'off' ? 'selected' : ''}>Off</option>
                                         </select>
                                     </div>
                                 </div>
