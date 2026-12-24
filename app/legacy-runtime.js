@@ -15356,12 +15356,9 @@ Answer the user directly and conversationally based on the quoted context.`;
                             sendTrace.routeEndedAt = performance.now();
                             return;
                         }
-                        // Keep a direct device-location request local even when phrased as a lookup.
-                        if (isCurrentLocationIntentText(searchSubject)) {
-                            await handleCurrentLocationRequest(searchSubject);
-                            sendTrace.routeEndedAt = performance.now();
-                            return;
-                        }
+                        // Self-location vs nearby places is decided semantically
+                        // by the server router in processCommand, never by
+                        // frontend keyword patterns on any entry path.
                         globalThis.__jarvisActiveTurnUserLocation = isLocationDependentQueryText(searchSubject)
                             ? await resolveBestEffortUserLocation({ allowPrompt: true }).catch(() => null) : null;
                         const effectiveWebForced = !completionCheck?.completed && isWebForced;

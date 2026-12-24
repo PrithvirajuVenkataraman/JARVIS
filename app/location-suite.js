@@ -184,6 +184,9 @@ export function isCurrentLocationIntent(text) {
         return false;
     }
 
+    if (/\b(?:find|show|get)\s+me\s+(?:a|an|some|somewhere)\b/i.test(t)) return false;
+    if (/\bwhere\s+am\s+i\s+(?:going|eating|staying|working|heading)\b/i.test(t)) return false;
+
     // A location used as the reference for another question is not a request for coordinates.
     if (/\b(?:near|around|close\s+to|based\s+on|using|from|in|at|for)\s+(?:(?:my|our)\s+(?:(?:current|exact)\s+)?(?:location|position|coordinates?|area|city|town)|current\s+location|where\s+i(?:'m|\s+am))\b/i.test(t)) {
         return false;

@@ -11,10 +11,12 @@ import { isCurrentLocationIntent } from '../app/location-suite.js';
 const location = { latitude: 12.9716, longitude: 77.5946, city: 'Bengaluru', state: 'Karnataka', country: 'India' };
 
 test('questions using the current location continue to the API rather than becoming coordinate-only replies', () => {
-    for (const query of ['Coffee shops around my location', 'Local news for my current location', 'Weather near my location', 'Hey Jarvis can you show me some good restaurants nearby', 'Show me hotels nearby']) {
+    for (const query of ['Coffee shops around my location', 'Local news for my current location', 'Weather near my location', 'Hey Jarvis can you show me some good restaurants nearby', 'Show me hotels nearby', 'find me a pharmacy', 'find me somewhere quiet to work', 'where am I going to eat tonight?']) {
         assert.equal(isCurrentLocationIntent(query), false, query);
     }
     assert.equal(isCurrentLocationIntent('Where am I?'), true);
+    const runtime = readFileSync('app/legacy-runtime.js', 'utf8');
+    assert.ok(!runtime.includes('isCurrentLocationIntentText(searchSubject)'), 'no frontend regex hijack in sendTextInput');
     assert.equal(isCurrentLocationIntent('What is my current location?'), true);
 });
 
