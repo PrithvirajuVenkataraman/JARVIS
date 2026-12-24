@@ -843,7 +843,7 @@ test('live web search renders animated circular source logos continuously and ho
     await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
     await expect(page.locator('.research-source-logo-orb.is-placeholder svg.research-source-logo-svg')).toHaveCount(5);
     await expect(page.locator('.research-source-logo-orb').first()).toBeVisible();
-    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoWave');
+    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoPopIn');
     await expect(page.locator('.research-source-card')).toHaveCount(0);
 
     // Stage 1b: As soon as readingUrls stream in during SEARCHING, real domain favicon logos replace placeholder icons before sources/done arrive
@@ -932,7 +932,7 @@ test('bounded live research renders animated circular source logos through SEARC
     await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
     await expect(page.locator('.research-source-logos-strip.is-animating').first()).toBeVisible();
     await expect(page.locator('.research-source-logo-orb.is-placeholder svg.research-source-logo-svg')).toHaveCount(5);
-    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoWave');
+    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoPopIn');
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-reading')));
     await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=developer.mozilla.org"]').first()).toBeVisible({ timeout: 2000 });
     await expect(page.locator('.research-source-card')).toHaveCount(0);

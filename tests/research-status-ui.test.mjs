@@ -99,3 +99,9 @@ test('DOM wiring: one component, blinker suppressed, placeholders become favicon
     assert.match(bounded, /research-status\.mjs\?v=2\.4\.2/, 'status module versioned');
     assert.match(bounded, /research-stream\.mjs\?v=2\.4\.2/, 'stream module versioned');
 });
+
+test('label lifecycle guards wired', () => {
+    assert.match(runtime, /late status never repaints over answer/);
+    assert.match(runtime, /Synthesizing label disappears the moment answer starts/);
+    assert.match(runtime, /Same-phase detail update must not discard a held next phase/);
+});

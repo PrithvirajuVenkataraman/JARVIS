@@ -4441,7 +4441,7 @@ async function streamChatCompletion(payload, options = {}) {
         if (event.event === 'status') {
             resetIdleTimer();
             const nextState = event.data?.state || 'THINKING';
-            if (firstDeltaLogged && nextState === 'SEARCHING') return;
+            if (firstDeltaLogged && (nextState === 'SEARCHING' || event.data?.stage)) return; // late status never repaints over answer
             let label = event.data?.label || (nextState === 'SEARCHING' ? 'SEARCHING' : 'Thinking...');
             if (/\banalyz/i.test(label)) label = 'Thinking...';
             window.JarvisInteractionState?.transition?.(['ANALYZING', 'VERIFYING'].includes(nextState) ? 'THINKING' : nextState); if (event.data) updateThinkingSearchTrace(event.data);
@@ -4539,6 +4539,11 @@ async function streamChatCompletion(payload, options = {}) {
                 });
                 hideThinkingIndicator();
                 window.__jarvisResearchStatusActive = false;
+                // Synthesizing label disappears the moment answer starts.
+                const _rid = ensureStreamMessage();
+                const _adv = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
+                if (typeof _adv === 'function') _adv(_rid, { type: 'token' }, phase =>
+                    renderResearchSourcesBar(_rid, options?.sources || [], false, { logosOnly: true, consultedLogos: true, phase }));
                 latencyTrace.firstDeltaAt = performance.now();
                 logLatencyTrace('chat_first_delta', {
                     requestId: latencyTrace.requestId || '',
@@ -13556,6 +13561,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             const next = reducer(entry.state, event || {});
             const commit = state => {
+                if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
                 entry.state = state;
                 entry.shownAt = Date.now();
                 entry.pending = null;
@@ -13568,7 +13574,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
                 return state;
             };
-            if (next === entry.state) { apply?.(entry.state); return entry.state; }
+            if (next === entry.state) { if (!entry.pending) apply?.(entry.state); return entry.state; }
+            // Same-phase detail update must not discard a held next phase.
+            if (entry.pending && next.phase === entry.state.phase) return entry.state;
             const immediate = !entry.state.phase
                 || next.phase === entry.state.phase
                 || ['answering', 'done', 'no_sources', 'error'].includes(next.phase);
