@@ -303,7 +303,7 @@ function isCurrentLocationIntentText(text) {
     if (/\b(?:in\s+(?:the|this|my)\s+(?:code|document|file|function|class|book|script|loop|thread|game|project|repo|git|array|database))\b/i.test(t)) {
         return false;
     }
-    if (/\b(?:nearest|closest|directions\s+to|how\s+to\s+get\s+to|navigate\s+to|hotels?\s+near|restaurants?\s+near)\b/i.test(t)) {
+    if (/\b(?:nearest|closest|directions\s+to|how\s+to\s+get\s+to|navigate\s+to|hotels?\s+near|restaurants?\s+near|nearby|near\s+me|around\s+me|restaurants?|hotels?|caf[eé]s?|places?\s+to\s+(?:eat|stay|visit))\b/i.test(t)) {
         return false;
     }
     if (/\b(?:weather|forecast|temperature|humidity)\s+(?:in|at|for|around)\s+[a-z]+/i.test(t)) {

@@ -175,7 +175,7 @@ export function isCurrentLocationIntent(text) {
     }
 
     // 2. Guard against directions, navigation, or finding 3rd-party amenities/places
-    if (/\b(?:nearest|closest|directions\s+to|how\s+to\s+get\s+to|navigate\s+to|hotels?\s+near|restaurants?\s+near)\b/i.test(t)) {
+    if (/\b(?:nearest|closest|directions\s+to|how\s+to\s+get\s+to|navigate\s+to|hotels?\s+near|restaurants?\s+near|nearby|near\s+me|around\s+me|restaurants?|hotels?|caf[eé]s?|places?\s+to\s+(?:eat|stay|visit))\b/i.test(t)) {
         return false;
     }
 
