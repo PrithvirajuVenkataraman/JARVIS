@@ -337,7 +337,7 @@ export function createConverseController(options = {}) {
                 headers: { 'Content-Type': 'application/json' },
                 body: serializeRequestPayload({
                     audioBase64: base64Audio, mimeType: 'audio/wav', language,
-                    filterHallucinations: true,
+                    filterHallucinations: true, partial: 'candidate',
                     model: options.model || 'whisper-large-v3-turbo'
                 })
             });
@@ -910,7 +910,7 @@ export function createConverseController(options = {}) {
                         audioBase64: base64Audio,
                         mimeType: 'audio/wav',
                         language,
-                        filterHallucinations: true,
+                        filterHallucinations: true, partial: 'preview',
                         model: options.model || 'whisper-large-v3-turbo'
                     })
                 });

@@ -246,6 +246,8 @@ body:not(.dark) .voice-recording-bar {
 #voice-bar-delete:hover:not(:disabled) { color:#f87171; }
 body:not(.dark) #voice-bar-delete:hover:not(:disabled) { color:#dc2626; }
 .voice-bar-send { background:var(--voice-accent); color:var(--voice-on-accent); }
+.voice-bar-send svg, .voice-bar-send svg * { stroke:var(--voice-on-accent); }
+.voice-bar-send:disabled svg, .voice-bar-send:disabled svg * { stroke:var(--voice-muted); }
 .voice-bar-send:hover:not(:disabled) { background:var(--voice-accent); filter:brightness(1.12); }
 .voice-bar-send:disabled { background:var(--voice-raised); color:var(--voice-muted); opacity:.6; }
 .voice-bar-timer {

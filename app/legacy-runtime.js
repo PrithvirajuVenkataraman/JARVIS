@@ -178,9 +178,12 @@ function isPublicFactSearchEnabled() {
 }
 
 function isFactSearchEnabled(query) {
+    // An explicit one-turn search command ("use web search for X") wins
+    // even when the persistent Web mode is off; freshness alone does not.
+    if (query && isExplicitWebSearchRequest(query)) return true;
     // Strictly separate Normal LLM from Live Web Search when Web Search is OFF
     if (getTurnWebMode() === 'off') return false;
-    if (query && (isExplicitWebSearchRequest(query) || isStrictLatestQuery(query))) return true;
+    if (query && isStrictLatestQuery(query)) return true;
     return isLiveRetrievalEnabled() || isPublicFactSearchEnabled();
 }
 
@@ -5244,7 +5247,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             attachmentSearchPolicy: attachmentSearchPolicy || undefined,
             attachmentSearchDone: attachmentSearchPolicy ? attachmentSearchDone : undefined,
             searchQuery: attachmentSearchQuery || undefined,
-            userLocation: requestOptions?.userLocation || getUserLocationForQuery(requestOptions?.routingMessage || userMessage),
+            userLocation: requestOptions?.userLocation || getUserLocationForQuery(requestOptions?.routingMessage || userMessage, { opportunistic: true }),
             placesContext: globalThis.__jarvisLastPlacesContext || undefined
         };
         requestPayload = await window.JarvisApi.prepareRequestPayload(requestPayload, { signal: controller.signal });
@@ -7793,6 +7796,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         function isConverseSpeechActive() {
+            // A reply held for the unlock gesture is not speaking: listening
+            // must reopen so the next turn is never blocked by stalled TTS.
+            if (streamingConverseSpeech?.awaitingSpeechUnlock
+                && !streamingConverseSpeech.isPlaying
+                && !activeConverseSpeechUtterance
+                && !globalThis.JarvisConverseTts?.isPlaying?.()) return false;
             return Boolean(streamingConverseSpeech?.active) ||
                 Boolean(activeConverseSpeechRun) ||
                 Boolean(activeConverseSpeechUtterance) ||
@@ -12551,6 +12560,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         return true;
                     };
                     showConverseSpeechUnlockPrompt();
+                    window.JarvisInteractionState?.transition?.('IDLE');
+                    setConverseUiState('listening', 'speech_unlock_held');
+                    window.JarvisSpeechInput?.resumeListening?.({ reason: 'speech_unlock_held' });
                     return;
                 }
                 streamingConverseSpeech.spokenSegments.push(nextSegment);
@@ -12591,6 +12603,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     return true;
                 };
                 showConverseSpeechUnlockPrompt();
+                window.JarvisInteractionState?.transition?.('IDLE');
+                setConverseUiState('listening', 'speech_unlock_held');
+                window.JarvisSpeechInput?.resumeListening?.({ reason: 'speech_unlock_held' });
             };
             startWatchdog = setTimeout(handleStartTimeout, (utterance.voice && utterance.voice.localService === false) ? 1800 : 1400);
 
@@ -15567,14 +15582,18 @@ function getCachedUserLocationSnapshot() {
     return { ...cached };
 }
 
-function getUserLocationForQuery(query) {
+function getUserLocationForQuery(query, options = {}) {
     // The frontend cannot know semantic intent before the server router
     // runs, so a previously granted, still-cached location is sent
     // opportunistically (coarse) with the request. No permission prompt
     // is triggered here; prompting only happens from the explicit
     // "Use my location" chip after a high-confidence places decision.
     // Self-contained on purpose: tests extract this function standalone.
-    void query;
+    // Search-endpoint calls only carry coordinates for location-dependent
+    // queries; the chat/router path opts into opportunistic coarse
+    // location so semantic places intent can be recognised.
+    if (options.opportunistic !== true
+        && !(typeof isLocationDependentQueryText === 'function' && isLocationDependentQueryText(query))) return undefined;
     const location = globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || null;
     if (!location || typeof location !== 'object') return undefined;
     const lat = Number(location.latitude);

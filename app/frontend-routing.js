@@ -2048,6 +2048,23 @@ export function decideFrontendRoute(text, context = {}) {
         return res;
     }
 
+    // Current officeholders and their career follow-ups share the verified
+    // research path in Auto too; deferring them to plain chat would answer
+    // a mutable fact (or its follow-up) from model memory.
+    if (!isWebOff && (parseCurrentOfficeholderQuery(raw)
+        || (parsePersonCareerFollowup(raw) && (threadKey || context.contextResolution)))) {
+        const res = {
+            ...base,
+            route: 'live_required',
+            reason: 'officeholder_verified_research',
+            risk: 'medium_risk',
+            requiresSources: true,
+            sourcePolicy: 'required'
+        };
+        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
+        return res;
+    }
+
     if (context.deferSemanticRoutingToBackend === true) {
         const res = {
             ...base,

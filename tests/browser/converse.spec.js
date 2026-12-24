@@ -202,10 +202,14 @@ for (const disableWorklet of [false, true]) {
         const chatPayloads = [];
         let sttCount = 0;
         const question = 'Explain sorting algorithms in simple terms';
-        await page.route('**/api/stt', route => route.fulfill({
-            status: 200, contentType: 'application/json',
-            body: JSON.stringify({ success: true, text: ++sttCount === 1 ? question : 'Actually focus on cheaper options instead' })
-        }));
+        await page.route('**/api/stt', route => {
+            // Live-preview partials don't count as final transcriptions;
+            // candidate partials preview the next final text for barge-in.
+            const partial = route.request().postDataJSON()?.partial;
+            const finalIndex = partial ? sttCount + 1 : ++sttCount;
+            const text = partial === 'preview' ? '' : (finalIndex === 1 ? question : 'Actually focus on cheaper options instead');
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, text }) });
+        });
         await page.route('**/api/chat-groq', async route => {
             if (route.request().method() !== 'POST') return route.continue();
             chatPayloads.push(route.request().postDataJSON());
@@ -268,7 +272,12 @@ test('spoken steering cancels generation and submits the new request without a m
     await setupBrowserConverseFixture(page);
     const payloads = [];
     let sttCount = 0;
-    await page.route('**/api/stt', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, text: ++sttCount === 1 ? 'Explain the stop fixture in detail' : 'Explain a different topic instead' }) }));
+    await page.route('**/api/stt', route => {
+        const partial = route.request().postDataJSON()?.partial;
+        const finalIndex = partial ? sttCount + 1 : ++sttCount;
+        const text = partial === 'preview' ? '' : (finalIndex === 1 ? 'Explain the stop fixture in detail' : 'Explain a different topic instead');
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, text }) });
+    });
     await page.route('**/api/chat-groq', async route => {
         if (route.request().method() === 'POST') payloads.push(route.request().postDataJSON());
         await route.continue();
@@ -312,6 +321,7 @@ test('Converse Mode sustains 10 hands-free turns with single AudioContext/MediaS
     const sttRequests = [];
     await page.route('**/api/stt', async route => {
         const body = route.request().postDataJSON();
+        if (body.partial) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, text: '' }) });
         const rawBytes = Buffer.from(body.audioBase64, 'base64');
         sttRequests.push({
             mimeType: body.mimeType,
@@ -437,6 +447,7 @@ test('Converse keeps the second speech segment while the first is transcribing',
     let releaseFirst;
     const firstPending = new Promise(resolve => { releaseFirst = resolve; });
     await page.route('**/api/stt', async route => {
+        if (route.request().postDataJSON()?.partial) return route.fulfill({ json: { success: true, text: '' } });
         const index = ++transcriptions;
         if (index === 1) await firstPending;
         await route.fulfill({ json: { success: true, text: index === 1 ? 'Jarvis,' : 'how are you doing today?' } });

@@ -160,10 +160,11 @@ for (const webMode of ['auto', 'force']) {
         await expect(page.locator('.assistant-message-text').last()).toContainText('taught at a public school');
         expect(requests).toHaveLength(2);
         const [first, second] = requests;
-        expect(first.path).toBe(webMode === 'force' ? 'search' : 'chat-groq');
+        // Current-officeholder questions are live-required in Auto too, so both
+        // modes take the verified research (search) path with context retained.
+        expect(first.path).toBe('search');
         expect(second.path).toBe(first.path);
         expect(second.body.query || second.body.message).toBe(followup);
         expect(JSON.stringify(second.body.context)).toContain('A. Mira Vale is the Mayor');
-        if (webMode === 'auto') expect(second.body.webMode).toBe('auto');
     });
 }
