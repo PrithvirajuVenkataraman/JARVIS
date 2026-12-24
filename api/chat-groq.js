@@ -1180,7 +1180,7 @@ async function handler(req, res) {
             const hasPreloadedHybridEvidence = Array.isArray(req.body?.sources) && req.body.sources.length > 0; // client flag alone never trusted
             const hasRequestImages = Array.isArray(images) && images.length > 0;
             const ungroundedChat = !hadForcedWebMode && !pendingClarification && !isInternalSummary && !isAttachmentGrounding
-                && !hasRequestImages && !hasPreloadedHybridEvidence && !req.body?.ragText;
+                && !hasRequestImages && !hasPreloadedHybridEvidence && !req.body?.hybridLiveGrounded && !req.body?.ragText;
             const hasMultiTurnPronounFollowUp = !isVoiceConverse && preferences.webMode === 'auto'
                 && Array.isArray(request.value.context) && request.value.context.some(t => t?.role === 'assistant')
                 && scoreChatIntent(String(sanitizedMessage || '').toLowerCase(), 'pronominal_reference') >= 0.20
@@ -1521,7 +1521,7 @@ async function handler(req, res) {
                 grounded: isAttachmentGrounding || hasAttachmentContent || Boolean(images?.length),
                 internal: isInternalSummary,
                 referenceStatus: shouldResume || resolution?.action === 'topic_change' ? '' : reference?.status,
-                hybridLiveGrounded: hasPreloadedHybridEvidence || Boolean(mcpToolPlan?.satisfiesQueryWithoutScrape),
+                hybridLiveGrounded: Boolean(req.body?.hybridLiveGrounded) || hasPreloadedHybridEvidence || Boolean(mcpToolPlan?.satisfiesQueryWithoutScrape),
                 precomputedRoute: llmRoute,
                 officeCareer
             });
