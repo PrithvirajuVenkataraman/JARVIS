@@ -266,11 +266,24 @@ export function findSourceById(sources, id) {
     if (!Array.isArray(sources) || !sources.length || id === null || id === undefined) return null;
     const cleanId = String(id).trim().replace(/^[f#]/i, '');
     const numId = Number(cleanId);
-    return sources.find(s => String(s.id) === String(id) || String(s.id) === cleanId || s.id === numId)
-        || (!isNaN(numId) && numId >= 1 && numId <= sources.length ? sources[numId - 1] : null);
+    const exact = sources.find(s => s && s.id !== null && s.id !== undefined
+        && (String(s.id) === String(id) || String(s.id) === cleanId || s.id === numId));
+    if (exact) return exact;
+    // P1-06: never index-fallback to a different article. Positional
+    // binding is only legitimate for a legacy list where NO source
+    // carries an id; once ids exist, an unknown id is unknown.
+    const anyIds = sources.some(s => s && s.id !== null && s.id !== undefined && String(s.id).trim() !== '');
+    if (!anyIds && !isNaN(numId) && numId >= 1 && numId <= sources.length) return sources[numId - 1];
+    return null;
+}
+
+export function renderUnknownCitation(id) {
+    return `<sup class="citation-unknown" title="Source [${escapeHtml(String(id))}] unavailable">[${escapeHtml(String(id))}]</sup>`;
 }
 
 export function renderSourceLogoBadge(source, id) {
+    // Unknown citation: plain, unlinked — never a guessed article (P1-06).
+    if (!source || !source.url) return renderUnknownCitation(id);
     let domain = source?.domain;
     if (!domain && source?.url) {
         try { domain = new URL(source.url).hostname.replace(/^www\./i, ''); } catch { domain = 'web'; }
@@ -646,39 +659,34 @@ export function renderMarkdown(rawText = '', options = {}) {
     };
 
     html = formatInlineEmphasis(html);
-    html = html.replace(/\[\^(\d+)\]\((https?:\/\/[^)]+)\)/g, (match, id, url) => {
+    const citationBadge = (id, embeddedUrl = '') => {
         const source = findSourceById(sources, id);
-        if (source) {
-            return renderSourceLogoBadge(source, id);
+        if (source) return renderSourceLogoBadge(source, id);
+        // An embedded URL is the author's own link only when no source
+        // list exists to bind the id; with a list, unknown stays plain.
+        if (embeddedUrl && !sources.length) {
+            return `<a href="${embeddedUrl}" target="_blank" rel="noopener noreferrer" class="citation-badge" title="Source [${id}]"><sup>[${id}]</sup></a>`;
         }
-        return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="citation-badge" title="Source [${id}]"><sup>[${id}]</sup></a>`;
-    });
-    html = html.replace(/\[\^(\d+)\]/g, (match, id) => {
-        const source = findSourceById(sources, id);
-        return renderSourceLogoBadge(source, id);
-    });
-    html = html.replace(/\[\[(\d+)\]\]\((https?:\/\/[^)]+)\)/g, (match, id, url) => {
-        const source = findSourceById(sources, id) || { id, url };
-        return renderSourceLogoBadge(source, id);
-    });
-    html = html.replace(/\[(\d+)\]\((https?:\/\/[^)]+)\)/g, (match, id, url) => {
-        const source = findSourceById(sources, id) || { id, url };
-        return renderSourceLogoBadge(source, id);
-    });
+        if (options.streaming && !sources.length) {
+            // Sources may still be in flight while streaming.
+            return `<span class="citation-source-logo citation-pending" data-source-id="${id}"><sup>[${id}]</sup></span>`;
+        }
+        return renderUnknownCitation(id);
+    };
+    html = html.replace(/\[\^(\d+)\]\((https?:\/\/[^)]+)\)/g, (match, id, url) => citationBadge(id, url));
+    html = html.replace(/\[\^(\d+)\]/g, (match, id) => citationBadge(id));
+    html = html.replace(/\[\[(\d+)\]\]\((https?:\/\/[^)]+)\)/g, (match, id, url) => citationBadge(id, url));
+    html = html.replace(/\[(\d+)\]\((https?:\/\/[^)]+)\)/g, (match, id, url) => citationBadge(id, url));
     html = html.replace(/(?<![[\w`]|<sup>)(?:\[|【)((?:f?\d+)(?:\s*,\s*f?\d+)*)(?:\]|】)(?![\](]|<\/sup>)/g, (match, idsStr) => {
         const ids = [...new Set(idsStr.split(',').map(s => s.trim()).filter(Boolean))];
-        return ids.map(id => {
-            const source = findSourceById(sources, id);
-            return renderSourceLogoBadge(source, id);
-        }).join('');
+        return ids.map(id => citationBadge(id)).join('');
     });
     html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, (match, linkText, url) => {
         const trimmedText = String(linkText || '').trim();
         const citeMatch = trimmedText.match(/^\[?(?:f?\d+)\]?$/);
         if (citeMatch) {
             const id = trimmedText.replace(/[[\]f#]/gi, '');
-            const source = findSourceById(sources, id) || { id, url };
-            return renderSourceLogoBadge(source, id);
+            return citationBadge(id, url);
         }
         const player = options.streaming ? '' : renderVideoPreviewButton(url);
         return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="assistant-link">${linkText}</a>${player}`;

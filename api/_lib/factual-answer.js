@@ -2,6 +2,10 @@ import { classifyQueryIntent, classifySemanticWebRoute } from './intent-separato
 import { isSettledHistoricalExplainerQuery, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { hasPresupposedPastParticipant } from './llm-router.js';
 import { currentRequestSignal } from './request-lifecycle.js';
+import { isStrictSourceOnlyRequest } from './source-policy.js';
+import { validateClaimBindings } from './claim-validator.js';
+import { wantsRecentSearchNews, searchPublicationTime } from './live-search-answer.js';
+export { isStrictSourceOnlyRequest };
 
 // Select the evidence contract before generation, rather than trusting the
 // model's confidence after it has already published an answer.
@@ -9,6 +13,8 @@ export function isHybridLiveAndReasoningQuery(message = '', { grounded = false, 
     if (grounded) return false;
     const raw = String(message || '').trim();
     if (!raw || /^\/verify\b/i.test(raw) || /^verify\s+this\s*:/i.test(raw)) return false;
+    // Source-only phrasing is strict evidence policy, never hybrid (P1-03).
+    if (isStrictSourceOnlyRequest(raw)) return false;
 
     const asksPureVerification = /\b(?:fact[- ]?check|is (?:that|this|it) true|are you sure|made (?:that|it) up|hallucinat\w*)\b/i.test(raw);
     if (asksPureVerification) return false;
@@ -29,8 +35,17 @@ export function isHybridLiveAndReasoningQuery(message = '', { grounded = false, 
     return Boolean(hasGenerativeOrAnalyticalTask && hasLiveOrExternalNeed);
 }
 
-export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}, webMode = '', grounded = false, internal = false, referenceStatus = '', hybridLiveGrounded = false, precomputedRoute = null, officeCareer = false } = {}) {
+export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}, webMode = '', grounded = false, internal = false, referenceStatus = '', hybridLiveGrounded = false, precomputedRoute = null, officeCareer = false, strictNoFallback = false, sourceOnly = false } = {}) {
     if (grounded) return { mode: 'supplied_material', required: false };
+    // P1-03: source-only/verified-only phrasing (or the semantic router's
+    // strict signal) applies the research path's strict policy in every
+    // lane — it must not be downgraded to hybrid/model knowledge.
+    if (!internal && intent !== 'chat_title'
+        && isStrictSourceOnlyRequest(message, { strictNoFallback, sourceOnly, precomputedRoute })) {
+        return webMode === 'off'
+            ? { mode: 'evidence_unavailable', required: true, strict: true }
+            : { mode: 'retrieved_passages', required: true, strict: true, semanticBucket: 'LIVE_ONLY' };
+    }
     if (hybridLiveGrounded) return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
     if (internal || intent === 'chat_title') return { mode: 'conversation', required: false };
     // Settled historical/overview explainers are model knowledge in Auto;
@@ -101,7 +116,84 @@ export async function factualAnswer(message, { context = [], preferences = {}, s
     // model-knowledge fallback in the research engine.
     const effectiveStrictNoFallback = strictNoFallback === true
         || preferences?.webMode === 'force'
-        || preferences?.isWebForced === true;
+        || preferences?.isWebForced === true
+        || isStrictSourceOnlyRequest(message, { precomputedRoute });
     const result = await run(message, { context, preferences, selectedModel: preferences.selectedModel, customGroqKey, customGeminiKey, signal, onEvent, precomputedRoute, originalTask, timeZone, userLocation, skipCache, forceLive, strictNoFallback: effectiveStrictNoFallback, maxModelCalls: 4 });
     return { ...result, response: result.content, intent: 'factual_answer', provider: 'public_sources', sourceBased: Boolean(result.facts?.length), verificationScope: 'retrieved_passages', modelUsed: result.research?.modelAttempts?.findLast(attempt => attempt.outcome === 'success')?.model };
+}
+
+const HYBRID_UNVERIFIED_LABEL = '*Not verified against fresh cited sources: treat the dates and figures below as unconfirmed.*';
+
+/**
+ * Hybrid-path citation policy (P1-03): the same strict source/date/
+ * citation rules as the research path. For "latest/recent" requests and
+ * tables, every checkable claim (table row, bullet, sentence cluster)
+ * must carry an inline citation to a source that supports it, and for
+ * latest requests that source must have a published date within the
+ * recency window. Uncited or stale-cited table rows/bullets are
+ * filtered out; failing prose is labelled, never presented as verified.
+ */
+export function enforceHybridCitationPolicy(text, { message = '', sources = [], now = Date.now() } = {}) {
+    const body = String(text || '');
+    const list = (Array.isArray(sources) ? sources : []).filter(s => s && (s.id ?? s.sourceId) != null);
+    const recent = wantsRecentSearchNews(message);
+    const hasTableRows = /^\s*\|.*\|\s*$/m.test(body);
+    if (!body.trim() || !list.length || (!recent && !hasTableRows)) {
+        return { text: body, ok: true, removed: 0, labelled: false, reasons: [] };
+    }
+    const freshIds = recent
+        ? list.filter(s => { const t = searchPublicationTime(s); return t && t <= now && now - t <= 60 * 86400000; })
+            .map(s => Number(s.id ?? s.sourceId))
+        : null;
+    const facts = list.map(s => ({
+        sourceId: Number(s.id ?? s.sourceId),
+        value: `${s.title || ''} ${s.extract || s.fullArticleText || s.snippet || s.description || s.text || ''}`,
+        quote: ''
+    }));
+    const validate = candidate => validateClaimBindings(candidate, facts, message, {
+        sources: list, requireCitations: true, freshSourceIds: freshIds
+    });
+    const initial = validate(body);
+    if (initial.ok) return { text: body, ok: true, removed: 0, labelled: false, reasons: [] };
+
+    // Filter failing table rows / bullets; keep everything else.
+    const lines = body.split('\n');
+    let removed = 0;
+    let sawTableHeader = false;
+    const kept = lines.filter(line => {
+        const trimmed = line.trim();
+        const isTableRow = /^\|.*\|$/.test(trimmed);
+        const isSeparator = /^\|?[\s:|-]+\|?$/.test(trimmed) && trimmed.includes('-');
+        if (isSeparator) { sawTableHeader = true; return true; }
+        if (isTableRow && !sawTableHeader) return true; // header labels
+        if (isTableRow || /^(?:[-*•+]|\d+[.)])\s+/.test(trimmed)) {
+            // A lone row would be read as a table header; give it one.
+            const candidate = isTableRow ? `| Claim |\n|---|\n${line}` : line;
+            if (!validate(candidate).ok) { removed += 1; return false; }
+        }
+        return true;
+    });
+    if (removed > 0) {
+        const filtered = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+        const separatorIndex = kept.findIndex(line => /^\|?[\s:|-]+\|?$/.test(line.trim()) && line.includes('-'));
+        const dataRowsLeft = separatorIndex >= 0
+            ? kept.slice(separatorIndex + 1).some(line => /^\s*\|.*\|\s*$/.test(line))
+            : kept.some(line => /^\s*\|.*\|\s*$/.test(line));
+        if (filtered && validate(filtered).ok && (!hasTableRows || dataRowsLeft)) {
+            return {
+                text: `${filtered}\n\n*${removed} row${removed === 1 ? '' : 's'} without a fresh supporting citation ${removed === 1 ? 'was' : 'were'} omitted.*`,
+                ok: false, removed, labelled: true, reasons: initial.reasons
+            };
+        }
+        if (filtered && !hasTableRows && validate(filtered).ok) {
+            return { text: filtered, ok: false, removed, labelled: true, reasons: initial.reasons };
+        }
+    }
+    if (body.includes(HYBRID_UNVERIFIED_LABEL)) {
+        return { text: body, ok: false, removed, labelled: true, reasons: initial.reasons };
+    }
+    return {
+        text: `${HYBRID_UNVERIFIED_LABEL}\n\n${body.trim()}`,
+        ok: false, removed, labelled: true, reasons: initial.reasons
+    };
 }

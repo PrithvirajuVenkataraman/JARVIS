@@ -81,6 +81,9 @@ export async function callLLM(prompt, isVision = false) {
 
 function formatApiErrorMessage(status, code, message) {
     if (status === 413) return PAYLOAD_TOO_LARGE_MESSAGE;
+    if (status === 401 && code === 'access_required') {
+        return 'This deployment requires an access token. Enter the JARVIS_ACCESS_TOKEN configured on the server, or save it in Settings → Personal API Keys → Access Token.';
+    }
     if (status === 403 && code === 'origin_not_allowed') {
         return 'This deployment is blocking same-origin API calls. Add the site URL to CORS_ALLOWED_ORIGINS or allow same-origin requests.';
     }

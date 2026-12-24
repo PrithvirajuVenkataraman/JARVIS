@@ -15,6 +15,10 @@ export const RESEARCH_LIMITS = Object.freeze({
     MAX_QUERIES: 6,
     MAX_PAGES: 10,
     MAX_SOURCES: 8,
+    // Hard cap on sources returned/persisted with an answer. Server and
+    // client must agree so citation [9]+ never loses its source on
+    // save/restore (P1-06); cited sources are kept first within the cap.
+    MAX_ANSWER_SOURCES: 24,
     MAX_CONCURRENCY: 3,
     MAX_MODEL_CALLS: 4
 });

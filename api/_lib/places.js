@@ -140,19 +140,181 @@ export function formatDistanceLabel(meters) {
 }
 
 const DAY_CODES = ['su', 'mo', 'tu', 'we', 'th', 'fr', 'sa'];
+const WEEKDAY_TO_CODE = Object.freeze({
+    Sun: 'su', Mon: 'mo', Tue: 'tu', Wed: 'we', Thu: 'th', Fri: 'fr', Sat: 'sa'
+});
 
 /**
- * Best-effort open-now from an OSM opening_hours string. Supports "24/7",
+ * Validate a client-supplied IANA timezone. Returns the canonical zone
+ * name Intl resolves it to, or '' for anything junk/unsupported. The
+ * shape check runs first so values with spaces, quotes or other
+ * injection-flavoured characters never reach Intl at all.
+ */
+export function validateTimeZone(value) {
+    const raw = String(value || '').trim();
+    if (!raw || raw.length > 64) return '';
+    if (!/^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/.test(raw)) return '';
+    try {
+        return new Intl.DateTimeFormat('en-US', { timeZone: raw }).resolvedOptions().timeZone || '';
+    } catch {
+        return '';
+    }
+}
+
+/** UTC offset (minutes east of UTC) of `timeZone` at instant `now`. */
+export function timeZoneOffsetMinutes(now, timeZone) {
+    const zone = validateTimeZone(timeZone);
+    if (!zone) return 0;
+    const parts = Object.fromEntries(
+        new Intl.DateTimeFormat('en-US', {
+            timeZone: zone, hourCycle: 'h23',
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit'
+        }).formatToParts(now).map(p => [p.type, p.value])
+    );
+    const asUtc = Date.UTC(
+        Number(parts.year), Number(parts.month) - 1, Number(parts.day),
+        Number(parts.hour) % 24, Number(parts.minute), Number(parts.second)
+    );
+    return Math.round((asUtc - Math.floor(now.getTime() / 1000) * 1000) / 60000);
+}
+
+function offsetLabel(offsetMinutes) {
+    const sign = offsetMinutes < 0 ? '-' : '+';
+    const abs = Math.abs(offsetMinutes);
+    const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+    const mm = String(abs % 60).padStart(2, '0');
+    return `UTC${sign}${hh}:${mm}`;
+}
+
+/**
+ * Coarse timezone estimate from coordinates alone (longitude / 15,
+ * whole hours) as an Etc/GMT zone. Free and dependency-free; labelled
+ * approximate wherever it is used because real zones have half-hour
+ * offsets and political boundaries this cannot see.
+ */
+export function approximateTimeZoneFromCoords(latitude, longitude) {
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+        return null;
+    }
+    const offsetHours = Math.min(14, Math.max(-12, Math.round(lon / 15)));
+    return {
+        // Etc/GMT signs are inverted by definition: Etc/GMT-5 is UTC+05.
+        timeZone: offsetHours === 0 ? 'UTC' : `Etc/GMT${offsetHours > 0 ? '-' : '+'}${Math.abs(offsetHours)}`,
+        offsetMinutes: offsetHours * 60,
+        label: offsetLabel(offsetHours * 60)
+    };
+}
+
+/**
+ * Decide which timezone opening hours are evaluated in. Priority:
+ *  1. A named area in a clearly different timezone than the client
+ *     (offset differs by >1h) uses the area's approximate zone, since
+ *     opening hours are local to the place, not the asker. A nearby
+ *     named area keeps the client's precise zone.
+ *  2. The client's validated IANA zone.
+ *  3. A coordinates-derived approximate zone.
+ *  4. UTC, explicitly labelled as a fallback.
+ * Returns { timeZone, source, approximate, label }.
+ */
+export function resolvePlacesTimeZone({
+    timeZone = '',
+    origin = null,
+    areaOrigin = null,
+    now = new Date()
+} = {}) {
+    const clientZone = validateTimeZone(timeZone);
+    const areaApprox = areaOrigin
+        ? approximateTimeZoneFromCoords(areaOrigin.latitude, areaOrigin.longitude)
+        : null;
+    if (areaApprox) {
+        const clientOffset = clientZone ? timeZoneOffsetMinutes(now, clientZone) : null;
+        if (clientOffset === null || Math.abs(clientOffset - areaApprox.offsetMinutes) > 60) {
+            return {
+                timeZone: areaApprox.timeZone,
+                source: 'area_approx',
+                approximate: true,
+                label: areaApprox.label
+            };
+        }
+        return { timeZone: clientZone, source: 'client', approximate: false, label: clientZone };
+    }
+    if (clientZone) {
+        return { timeZone: clientZone, source: 'client', approximate: false, label: clientZone };
+    }
+    const coordsApprox = origin
+        ? approximateTimeZoneFromCoords(origin.latitude, origin.longitude)
+        : null;
+    if (coordsApprox) {
+        return {
+            timeZone: coordsApprox.timeZone,
+            source: 'coords_approx',
+            approximate: true,
+            label: coordsApprox.label
+        };
+    }
+    return { timeZone: 'UTC', source: 'utc_fallback', approximate: true, label: 'UTC' };
+}
+
+function zonedDayAndMinutes(now, timeZone) {
+    const parts = Object.fromEntries(
+        new Intl.DateTimeFormat('en-US', {
+            timeZone, hourCycle: 'h23',
+            weekday: 'short', hour: '2-digit', minute: '2-digit'
+        }).formatToParts(now).map(p => [p.type, p.value])
+    );
+    return {
+        today: WEEKDAY_TO_CODE[parts.weekday] || DAY_CODES[now.getUTCDay()],
+        minutes: (Number(parts.hour) % 24) * 60 + Number(parts.minute)
+    };
+}
+
+/** "23:00" -> "11:00 pm"; minutes may be 1440 (midnight close). */
+export function formatClockLabel(minutes) {
+    if (!Number.isFinite(minutes)) return '';
+    const total = ((Math.round(minutes) % 1440) + 1440) % 1440;
+    const hour24 = Math.floor(total / 60);
+    const minute = String(total % 60).padStart(2, '0');
+    const suffix = hour24 < 12 ? 'am' : 'pm';
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    return `${hour12}:${minute} ${suffix}`;
+}
+
+const UNKNOWN_HOURS = Object.freeze({
+    openNow: null, alwaysOpen: false,
+    closesAtMinutes: null, closesAt: '', openTill: '',
+    opensAtMinutes: null, opensAt: ''
+});
+
+/**
+ * Best-effort open-now from an OSM opening_hours string, evaluated in
+ * `options.timeZone` (a validated IANA zone; invalid/absent in an
+ * options object means UTC, never the server's zone). Omitting options
+ * entirely keeps the legacy server-local behaviour for direct callers;
+ * the places turn always passes a resolved zone. Supports "24/7",
  * plain ranges ("09:00-22:00"), day-prefixed rules ("Mo-Fr 09:00-22:00;
  * Sa 10:00-14:00"), overnight ranges and "off". Anything unparseable
- * returns null (unknown) rather than guessing.
+ * returns openNow null (unknown) rather than guessing. When open, the
+ * closing time is reported (closesAt "23:00", openTill "11:00 pm") in
+ * the same local zone; when closed, today's next opening if known.
  */
-export function parseOpeningHoursOpenNow(openingHours, now = new Date()) {
+export function evaluateOpeningHours(openingHours, now = new Date(), options) {
     const raw = String(openingHours || '').trim();
-    if (!raw) return null;
-    if (/^24\/7$/i.test(raw)) return true;
-    const today = DAY_CODES[now.getDay()];
-    const minutes = now.getHours() * 60 + now.getMinutes();
+    if (!raw) return { ...UNKNOWN_HOURS };
+    if (/^24\/7$/i.test(raw)) return { ...UNKNOWN_HOURS, openNow: true, alwaysOpen: true };
+    let today;
+    let minutes;
+    if (options === undefined) {
+        today = DAY_CODES[now.getDay()];
+        minutes = now.getHours() * 60 + now.getMinutes();
+    } else {
+        const requested = typeof options === 'string' ? options : options?.timeZone;
+        ({ today, minutes } = zonedDayAndMinutes(now, validateTimeZone(requested) || 'UTC'));
+    }
+    let closesAtMinutes = null;
+    let opensAtMinutes = null;
     let sawApplicableRule = false;
     let sawAnyRule = false;
     for (const part of raw.split(';')) {
@@ -197,18 +359,53 @@ export function parseOpeningHoursOpenNow(openingHours, now = new Date()) {
             const start = Number(h1) * 60 + Number(m1);
             let end = Number(h2) * 60 + Number(m2);
             if (end === 0 && start > 0) end = 24 * 60;
-            if (end > start) {
-                if (minutes >= start && minutes < end) return true;
-            } else if (minutes >= start || minutes < end) {
-                return true; // overnight range
+            const isOpen = end > start
+                ? minutes >= start && minutes < end
+                : minutes >= start || minutes < end; // overnight range
+            if (isOpen) {
+                // Latest closing wins when ranges overlap.
+                if (closesAtMinutes === null || end > closesAtMinutes) closesAtMinutes = end;
+            } else if (start > minutes && (opensAtMinutes === null || start < opensAtMinutes)) {
+                opensAtMinutes = start;
             }
         }
     }
-    if (!sawAnyRule) return null;
+    if (!sawAnyRule) return { ...UNKNOWN_HOURS };
     // A rule set exists; if none applies today the place is closed today,
     // and if today's ranges did not include now it is closed now.
     void sawApplicableRule;
-    return false;
+    if (closesAtMinutes !== null) {
+        const hh = String(Math.floor(closesAtMinutes / 60) % 24).padStart(2, '0');
+        const mm = String(closesAtMinutes % 60).padStart(2, '0');
+        return {
+            ...UNKNOWN_HOURS,
+            openNow: true,
+            closesAtMinutes,
+            closesAt: `${hh}:${mm}`,
+            openTill: formatClockLabel(closesAtMinutes)
+        };
+    }
+    return {
+        ...UNKNOWN_HOURS,
+        openNow: false,
+        opensAtMinutes,
+        opensAt: opensAtMinutes === null ? '' : formatClockLabel(opensAtMinutes)
+    };
+}
+
+export function parseOpeningHoursOpenNow(openingHours, now = new Date(), options) {
+    return evaluateOpeningHours(openingHours, now, options).openNow;
+}
+
+/** Stamp a place with open-now fields evaluated in the given zone. */
+function applyOpeningHours(place, now, options) {
+    const evaluated = evaluateOpeningHours(place.openingHours, now, options);
+    place.openNow = evaluated.openNow;
+    place.alwaysOpen = evaluated.alwaysOpen;
+    place.closesAt = evaluated.closesAt;
+    place.openTill = evaluated.openTill;
+    place.opensAt = evaluated.opensAt;
+    return place;
 }
 
 export function buildOverpassQuery(category, lat, lon, radiusMeters) {
@@ -244,7 +441,7 @@ function safeHttpUrl(value) {
     }
 }
 
-export function parseOverpassElements(elements, origin, placeRequest = {}, now = new Date()) {
+export function parseOverpassElements(elements, origin, placeRequest = {}, now = new Date(), options) {
     const places = [];
     for (const el of Array.isArray(elements) ? elements : []) {
         const tags = el?.tags && typeof el.tags === 'object' ? el.tags : {};
@@ -273,7 +470,16 @@ export function parseOverpassElements(elements, origin, placeRequest = {}, now =
             distanceMeters: origin ? haversineMeters(origin.latitude, origin.longitude, lat, lon) : null,
             address: placeAddress(tags),
             openingHours,
-            openNow: parseOpeningHoursOpenNow(openingHours, now),
+            ...(() => {
+                const evaluated = evaluateOpeningHours(openingHours, now, options);
+                return {
+                    openNow: evaluated.openNow,
+                    alwaysOpen: evaluated.alwaysOpen,
+                    closesAt: evaluated.closesAt,
+                    openTill: evaluated.openTill,
+                    opensAt: evaluated.opensAt
+                };
+            })(),
             phone: cleanText(tags.phone || tags['contact:phone'], 40),
             website: safeHttpUrl(tags.website || tags['contact:website'] || tags.url),
             priceLevel: cleanText(tags.price_range || tags['price:level'], 20),
@@ -298,6 +504,10 @@ export function dedupePlaces(places) {
             Object.assign(dup, {
                 openingHours: dup.openingHours || place.openingHours,
                 openNow: dup.openNow ?? place.openNow,
+                alwaysOpen: dup.alwaysOpen || place.alwaysOpen || false,
+                closesAt: dup.closesAt || place.closesAt || '',
+                openTill: dup.openTill || place.openTill || '',
+                opensAt: dup.opensAt || place.opensAt || '',
                 address: dup.address || place.address,
                 website: dup.website || place.website,
                 phone: dup.phone || place.phone,
@@ -441,7 +651,7 @@ export async function geocodeArea(area, { fetchFn = globalThis.fetch, signal } =
     }
 }
 
-async function queryOverpass({ placeRequest, origin, radiusMeters, fetchFn, signal, now }) {
+async function queryOverpass({ placeRequest, origin, radiusMeters, fetchFn, signal, now, timeZone }) {
     const query = buildOverpassQuery(placeRequest.category, origin.latitude, origin.longitude, radiusMeters);
     const data = await fetchJsonWithTimeout(fetchFn, OVERPASS_URL, {
         timeoutMs: 4000,
@@ -450,7 +660,7 @@ async function queryOverpass({ placeRequest, origin, radiusMeters, fetchFn, sign
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: `data=${encodeURIComponent(query)}`
     });
-    return parseOverpassElements(data?.elements, origin, placeRequest, now);
+    return parseOverpassElements(data?.elements, origin, placeRequest, now, { timeZone });
 }
 
 /**
@@ -463,7 +673,9 @@ export async function fetchNearbyPlaces({
     fetchFn = globalThis.fetch,
     signal,
     now = new Date(),
-    useCache = true
+    useCache = true,
+    timeZone = '',
+    timeZoneInfo = null
 } = {}) {
     const request = sanitizePlaceRequest(placeRequest) || placeRequest;
     if (!origin || !Number.isFinite(origin.latitude) || !Number.isFinite(origin.longitude)
@@ -476,24 +688,33 @@ export async function fetchNearbyPlaces({
     };
     let radiusMeters = categoryRadiusMeters(request.category, request.radiusMeters);
     if (origin.approximate) radiusMeters = Math.min(15000, Math.round(radiusMeters * 2));
-    const cacheKey = `${roundedOrigin.latitude},${roundedOrigin.longitude}|${request.category}|${radiusMeters}`;
+    // Opening hours are evaluated in the resolved local zone, never the
+    // server's. The zone is part of the cache key so one user's zone
+    // cannot leak open-now verdicts into another's results.
+    const tzInfo = timeZoneInfo?.timeZone
+        ? { ...timeZoneInfo, timeZone: validateTimeZone(timeZoneInfo.timeZone) || 'UTC' }
+        : resolvePlacesTimeZone({ timeZone, origin: roundedOrigin, now });
+    const cacheKey = `${roundedOrigin.latitude},${roundedOrigin.longitude}|${request.category}|${radiusMeters}|${tzInfo.timeZone}`;
     if (useCache) {
         const hit = placesCache.get(cacheKey);
         if (hit && hit.expiresAt > Date.now()) {
-            return { ...hit.value, places: hit.value.places.map(p => ({ ...p })), cached: true };
+            // Re-evaluate open-now at the current instant: a cached
+            // verdict can cross a closing time within the cache TTL.
+            const places = hit.value.places.map(p => applyOpeningHours({ ...p }, now, { timeZone: tzInfo.timeZone }));
+            return { ...hit.value, places, timeZoneInfo: tzInfo, cached: true };
         }
         if (hit) placesCache.delete(cacheKey);
     }
     let widened = false;
     try {
         let places = dedupePlaces(await queryOverpass({
-            placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now
+            placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now, timeZone: tzInfo.timeZone
         }));
         if (places.length < 3 && radiusMeters < 15000) {
             widened = true;
             radiusMeters = Math.min(15000, radiusMeters * 2);
             const wider = dedupePlaces(await queryOverpass({
-                placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now
+                placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now, timeZone: tzInfo.timeZone
             }));
             if (wider.length > places.length) places = wider;
         }
@@ -501,7 +722,8 @@ export async function fetchNearbyPlaces({
             places: rankPlaces(places, request).slice(0, 12),
             radiusMeters,
             widened,
-            status: places.length ? 'ok' : 'empty'
+            status: places.length ? 'ok' : 'empty',
+            timeZoneInfo: tzInfo
         };
         if (useCache) {
             if (placesCache.size >= MAX_CACHE_ENTRIES) {
@@ -543,6 +765,10 @@ export function sanitizePlacesContext(raw) {
             address: cleanText(p.address, 160),
             openingHours: cleanText(p.openingHours, 120),
             openNow: typeof p.openNow === 'boolean' ? p.openNow : null,
+            alwaysOpen: p.alwaysOpen === true,
+            closesAt: cleanText(p.closesAt, 8),
+            openTill: cleanText(p.openTill, 16),
+            opensAt: cleanText(p.opensAt, 16),
             phone: cleanText(p.phone, 40),
             website: safeHttpUrl(p.website),
             priceLevel: cleanText(p.priceLevel, 20),
@@ -567,6 +793,9 @@ export function sanitizePlacesContext(raw) {
         origin: originLat !== null && originLon !== null
             ? { latitude: originLat, longitude: originLon, approximate: raw.origin?.approximate === true }
             : null,
+        // Zone the cached open-now verdicts were computed in; validated
+        // here and re-resolved against the current client zone on use.
+        timeZone: validateTimeZone(raw.timeZone),
         savedAt: Number.isFinite(Number(raw.savedAt)) ? Number(raw.savedAt) : Date.now()
     };
 }
@@ -576,11 +805,15 @@ export function sanitizePlacesContext(raw) {
  * Returns null when the cached set cannot satisfy the refinement and a
  * fresh query is needed.
  */
-export function applyPlacesFollowUp(previous, placeRequest) {
+export function applyPlacesFollowUp(previous, placeRequest, { now = new Date(), timeZone = '' } = {}) {
     if (!previous?.places?.length) return null;
     const constraints = placeRequest.constraints || [];
     const filterTokens = constraintTokens(constraints).filter(t => !CONSTRAINT_SORT[t]);
-    let places = previous.places.map(p => ({ ...p }));
+    // Cached open-now verdicts go stale and may have been computed in a
+    // different zone; re-evaluate from opening_hours when a zone is given.
+    let places = previous.places.map(p => (timeZone
+        ? applyOpeningHours({ ...p }, now, { timeZone })
+        : { ...p }));
     if (filterTokens.length) {
         const matched = places.filter(p => constraintMatchScore(p, constraints) > 0);
         if (matched.length >= 2) places = matched;
@@ -642,7 +875,8 @@ export function buildPlacesAnswer({
     areaLabel = '',
     approximate = false,
     disclosure = '',
-    sources = []
+    sources = [],
+    timeZoneInfo = null
 } = {}) {
     const shown = places.slice(0, 6).map(publicPlace);
     const label = CATEGORY_LABELS[normalizePlaceCategory(placeRequest.category)] || 'places';
@@ -658,12 +892,21 @@ export function buildPlacesAnswer({
             place.cuisine || place.kind,
             place.distanceLabel,
             place.openNow === true ? 'open now' : place.openNow === false ? 'likely closed now' : '',
+            place.openNow === true && place.openTill ? `till ${place.openTill}` : '',
+            place.openNow === true && place.alwaysOpen ? 'open 24 hours' : '',
+            place.openNow === false && place.opensAt ? `opens ${place.opensAt}` : '',
             place.rating ? `rated ${place.rating}/5${place.ratingSource?.domain ? ` (${place.ratingSource.domain})` : ''}` : ''
         ].filter(Boolean);
         return `${i + 1}. **${place.name}**${bits.length ? ` - ${bits.join(' · ')}` : ''}`;
     });
     const notes = [
         approximate ? 'Your location looks approximate, so I searched a wider radius - distances are rough.' : '',
+        timeZoneInfo?.source === 'utc_fallback' && shown.length
+            ? 'Opening times are checked in UTC because your timezone was unavailable, so "open now" may be off.'
+            : '',
+        timeZoneInfo?.approximate && timeZoneInfo?.source !== 'utc_fallback' && shown.length
+            ? `Opening times use an approximate local timezone (${timeZoneInfo.label}) estimated from the search area.`
+            : '',
         disclosure
     ].filter(Boolean);
     const response = [intro, ...lines, ...notes].join('\n');
@@ -674,7 +917,9 @@ export function buildPlacesAnswer({
                 const bits = [
                     place.cuisine || place.kind,
                     place.distanceLabel,
-                    place.openNow === true ? 'open now' : ''
+                    place.openNow === true
+                        ? `open now${place.openTill ? ` till ${place.openTill}` : place.alwaysOpen ? ', 24 hours' : ''}`
+                        : ''
                 ].filter(Boolean).join(', ');
                 const lead = i === 0 ? 'Closest is' : i === 1 ? 'Then' : 'And';
                 return `${lead} ${place.name}${bits ? `, ${bits}` : ''}.`;
@@ -685,7 +930,8 @@ export function buildPlacesAnswer({
         response,
         spokenSummary,
         places: shown,
-        sources: Array.isArray(sources) ? sources : []
+        sources: Array.isArray(sources) ? sources : [],
+        timeZoneInfo: timeZoneInfo || null
     };
 }
 
@@ -716,7 +962,8 @@ export async function resolvePlacesTurn({
     fetchFn = globalThis.fetch,
     searchFn = null,
     signal,
-    now = new Date()
+    now = new Date(),
+    timeZone = ''
 } = {}) {
     const request = sanitizePlaceRequest(placeRequest);
     const previous = sanitizePlacesContext(previousContext);
@@ -769,13 +1016,21 @@ export async function resolvePlacesTurn({
 
     // Follow-up refinement against cached results first.
     if (request.followUpOfPreviousPlaces && previous?.places?.length) {
-        const refined = applyPlacesFollowUp(previous, request);
+        // Prefer the current client zone; fall back to the zone the
+        // cached results were computed in, then the cached origin.
+        const followUpTz = resolvePlacesTimeZone({
+            timeZone: validateTimeZone(timeZone) || previous.timeZone || '',
+            origin: previous.origin,
+            now
+        });
+        const refined = applyPlacesFollowUp(previous, request, { now, timeZone: followUpTz.timeZone });
         if (refined?.length) {
             const answer = buildPlacesAnswer({
                 places: refined,
                 placeRequest: request,
                 areaLabel: previous.areaLabel || areaLabel,
-                approximate: Boolean(previous.origin?.approximate)
+                approximate: Boolean(previous.origin?.approximate),
+                timeZoneInfo: followUpTz
             });
             return {
                 action,
@@ -786,6 +1041,7 @@ export async function resolvePlacesTurn({
                     places: refined,
                     areaLabel: previous.areaLabel || areaLabel,
                     origin: previous.origin,
+                    timeZone: followUpTz.timeZone,
                     savedAt: Date.now()
                 },
                 fromCache: true
@@ -797,11 +1053,13 @@ export async function resolvePlacesTurn({
 
     // Named area wins over device location and never prompts.
     let origin = null;
+    let areaOrigin = null;
     let resolvedAreaLabel = areaLabel;
     if (request.area) {
         const geocoded = await geocodeArea(request.area, { fetchFn, signal });
         if (geocoded) {
             origin = geocoded;
+            areaOrigin = geocoded;
             resolvedAreaLabel = request.area;
         }
     }
@@ -818,8 +1076,9 @@ export async function resolvePlacesTurn({
         return { action: 'needs_location', ...buildNeedsLocationAnswer(request), placeRequest: request };
     }
 
+    const tzInfo = resolvePlacesTimeZone({ timeZone, origin, areaOrigin, now });
     const [mapResult, search] = await Promise.all([
-        fetchNearbyPlaces({ placeRequest: request, origin, fetchFn, signal, now }),
+        fetchNearbyPlaces({ placeRequest: request, origin, fetchFn, signal, now, timeZoneInfo: tzInfo }),
         runSearch()
     ]);
     let places = mapResult.places;
@@ -840,7 +1099,8 @@ export async function resolvePlacesTurn({
         areaLabel: resolvedAreaLabel,
         approximate: origin.approximate === true,
         disclosure: places.length ? disclosure : '',
-        sources: search.sources
+        sources: search.sources,
+        timeZoneInfo: tzInfo
     });
     return {
         action,
@@ -860,6 +1120,7 @@ export async function resolvePlacesTurn({
                 longitude: roundCoord(origin.longitude, 3),
                 approximate: origin.approximate === true
             },
+            timeZone: tzInfo.timeZone,
             savedAt: Date.now()
         } : null
     };

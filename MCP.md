@@ -2,6 +2,8 @@
 
 JARVIS exposes 11 tools through `tools/list` and `tools/call` on `POST /api/search`. Nine remote MCP servers provide read-only data. The public APIs below are separate sources reached through `integration_lookup`.
 
+Authentication: when `JARVIS_ACCESS_TOKEN` is set on the server, MCP requests must present it (`x-jarvis-access-token` header or `Authorization: Bearer <token>`), or the separate `JARVIS_MCP_TOKEN` if configured — the MCP token unlocks MCP requests only. With neither set, MCP is open and diagnostics warns that the deployment is unprotected.
+
 ## Remote MCP servers
 
 | Name | Tool or provider ID | What it does |

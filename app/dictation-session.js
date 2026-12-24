@@ -1,18 +1,78 @@
 // A recording owns its recognizer, recorder, timers and transcript until it settles.
 // Stopping capture and cancelling transcription are deliberately separate operations.
+
+export const DICTATION_MAX_DURATION_MS = 15 * 60 * 1000;
+export const DICTATION_CAP_WARN_BEFORE_MS = 60 * 1000;
+
+function dictationLimitLabel(maxDurationMs) {
+    return maxDurationMs >= 60000
+        ? `${Math.max(1, Math.round(maxDurationMs / 60000))}-minute`
+        : `${Math.max(1, Math.round(maxDurationMs / 1000))}-second`;
+}
+
+export function dictationCapWarningMessage(maxDurationMs = DICTATION_MAX_DURATION_MS) {
+    return `Dictation will stop at the ${dictationLimitLabel(maxDurationMs)} limit soon. Your words so far are saved.`;
+}
+
+export function dictationCapReachedMessage(maxDurationMs = DICTATION_MAX_DURATION_MS) {
+    return `Dictation stopped at the ${dictationLimitLabel(maxDurationMs)} limit. Your words are saved — tap the microphone to continue.`;
+}
+
+function normalizeRestartWord(word) {
+    return String(word || '').toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+}
+
+/**
+ * Native-recognition restart handoff: a restarted recognizer often
+ * re-emits the last few words (sometimes with one revised word) before
+ * continuing. Drop only that overlap — never lose new words, never
+ * duplicate the re-emitted tail.
+ */
+export function mergeRestartTranscript(base = '', incoming = '') {
+    const b = String(base || '').trim();
+    const inc = String(incoming || '').trim();
+    if (!b) return inc;
+    if (!inc) return b;
+    const bWords = b.split(/\s+/);
+    const incWords = inc.split(/\s+/);
+    const bNorm = bWords.map(normalizeRestartWord);
+    const incNorm = incWords.map(normalizeRestartWord);
+    if (incNorm.length >= bNorm.length && bNorm.every((w, i) => w && w === incNorm[i])) {
+        const tail = incWords.slice(bWords.length).join(' ');
+        return tail ? `${b} ${tail}` : b;
+    }
+    if (bNorm.length >= incNorm.length && incNorm.every((w, i) => w && w === bNorm[i])) return b;
+    const maxOverlap = Math.min(bNorm.length, incNorm.length);
+    for (let k = maxOverlap; k >= 1; k--) {
+        if (bNorm.slice(-k).every((w, j) => w && w === incNorm[j])) {
+            const tail = incWords.slice(k).join(' ');
+            return tail ? `${b} ${tail}` : b;
+        }
+    }
+    // One revised word inside the overlap (e.g. "...to the store" ->
+    // "to the shop tomorrow"): the restart transcript replaces the
+    // overlapped span instead of duplicating "to the".
+    for (let k = Math.min(12, maxOverlap); k >= 3; k--) {
+        const suffix = bNorm.slice(-k);
+        if (!suffix[0] || suffix[0] !== incNorm[0]) continue;
+        const matches = suffix.filter((w, j) => w && w === incNorm[j]).length;
+        if (matches >= k - 1) {
+            return [...bWords.slice(0, -k), ...incWords].join(' ');
+        }
+    }
+    return `${b} ${inc}`;
+}
+
 export function createDictationController(options) {
     const { Recognition, createRecorder, formatTranscript, normalizeLanguage, acquireMicrophone } = options;
     const mergeTranscript = typeof options.mergeTranscript === 'function'
         ? options.mergeTranscript
-        : (base = '', incoming = '') => {
-            const b = String(base || '').trim();
-            const inc = String(incoming || '').trim();
-            if (!b) return inc;
-            if (!inc) return b;
-            if (b.toLowerCase() === inc.toLowerCase() || b.toLowerCase().endsWith(inc.toLowerCase())) return b;
-            if (inc.toLowerCase().startsWith(b.toLowerCase())) return inc;
-            return `${b} ${inc}`.trim();
-        };
+        : mergeRestartTranscript;
+    const maxDurationMs = Math.max(100, Number(options.dictationMaxDurationMs) || DICTATION_MAX_DURATION_MS);
+    const capWarnBeforeMs = Math.max(0, Math.min(
+        Number(options.dictationCapWarnBeforeMs ?? DICTATION_CAP_WARN_BEFORE_MS),
+        Math.floor(maxDurationMs / 2)
+    ));
     const sessions = new Map();
     let nextId = 0, active = null, externallyProcessing = false;
     let pendingSubmission = null;
@@ -36,13 +96,17 @@ export function createDictationController(options) {
             // Recording-bar facts: total timer origin and whether interim
             // text can exist (native) or only a final transcript (recorder).
             startedAt: active?.startedAt ?? pending[0]?.startedAt ?? 0,
-            captureMode: active?.captureMode ?? pending[0]?.captureMode ?? 'idle'
+            captureMode: active?.captureMode ?? pending[0]?.captureMode ?? 'idle',
+            segmentCount: active?.segmentCount ?? pending[0]?.segmentCount ?? 0,
+            capWarning: active?.capWarning || '',
+            maxDurationMs
         };
     }
     const emitState = () => options.onState?.(getState());
     const live = s => sessions.get(s.id) === s && !s.done;
     function clearTimers(s) {
         clearTimeout(s.finishTimer); clearTimeout(s.inactivityTimer); clearTimeout(s.restartTimer);
+        clearTimeout(s.capWarnTimer); clearTimeout(s.capTimer);
     }
     function observeStream(s, stream) {
         s.unwatch?.();
@@ -117,11 +181,13 @@ export function createDictationController(options) {
             : error.code === 'transcription_timeout' ? 'Voice transcription timed out. Please try again.'
             : error.code === 'microphone_unavailable' ? 'No working microphone was found.'
             : error.code === 'unsupported_format' ? 'This browser could not start an audio recording. Try voice typing in another browser.'
+            : error.code === 'segment_failed' ? 'Part of that dictation could not be transcribed. Your earlier words are saved — tap the microphone to continue or retry the missing part.'
             : error.code === 'unsupported' ? 'Voice input is unavailable in this browser.'
             : 'Voice transcription is temporarily unavailable. Please try again or type your message.';
     }
-    function watchRecorderCompletion(s) {
-        if (s.finishTimer) return;
+    function watchRecorderCompletion(s, force = false) {
+        if (s.finishTimer && !force) return;
+        if (force) clearTimeout(s.finishTimer);
         // Cover the recorder's final chunk and FileReader as well as the upload.
         s.finishTimer = setTimeout(() => {
             if (!live(s) || !s.stopped) return;
@@ -138,6 +204,36 @@ export function createDictationController(options) {
         s.recorder = createRecorder({
             transcriptionTimeoutMs: options.transcriptionTimeoutMs,
             monitorConverse: false,
+            fetch: options.fetch,
+            segmentMs: options.dictationSegmentMs,
+            segmentBytes: options.dictationSegmentBytes,
+            maxTotalBytes: options.dictationMaxTotalBytes,
+            segmentRetryDelayMs: options.dictationSegmentRetryDelayMs,
+            // Duration cap is owned here so native + recorder share UX.
+            maxDurationMs: null,
+            onPartialTranscript(text, info = {}) {
+                if (!live(s)) return;
+                // Completed segments append in order while recording
+                // continues: composer + recording bar keep updating and
+                // the session timer (startedAt) never resets.
+                s.recordedText = String(text || '');
+                s.segmentCount = Number(info.segmentCount) || s.segmentCount || 0;
+                publish(s);
+                if (s.stopped) watchRecorderCompletion(s, true);
+                emitState();
+            },
+            onCapWarning(message) {
+                if (!live(s)) return;
+                s.capWarning = String(message || '');
+                options.onNotice?.(s.capWarning, { sessionId: s.id, kind: 'cap_warning' });
+                emitState();
+            },
+            onCapReached(message) {
+                if (!live(s)) return;
+                s.capWarning = String(message || '');
+                options.onNotice?.(s.capWarning, { sessionId: s.id, kind: 'cap_reached' });
+                emitState();
+            },
             onCaptureStream(stream) { observeStream(s, stream); },
             onState(state) {
                 if (!live(s)) return;
@@ -159,7 +255,16 @@ export function createDictationController(options) {
                 s.recordedText = text;
                 settle(s);
             },
-            onError(error) { fail(s, recorderError(error)); }
+            onError(error) {
+                // Partial failure: completed segments are already in
+                // recordedText/composer; settle preserves them, then the
+                // error explains how to continue. Never lose the whole
+                // dictation because one segment failed.
+                if (error?.partialText && String(error.partialText).length > String(s.recordedText || '').length) {
+                    s.recordedText = String(error.partialText);
+                }
+                fail(s, recorderError(error));
+            }
         });
         const stream = s.stream;
         s.stream = null; // The recorder now owns and releases this stream.
@@ -300,7 +405,26 @@ export function createDictationController(options) {
         if (globalThis.window?.isSecureContext === false && !['localhost', '127.0.0.1'].includes(globalThis.window.location?.hostname)) {
             options.onError?.('Microphone access requires HTTPS or localhost.'); return false;
         }
-        const s = { id: ++nextId, phase: 'starting', stopped: false, done: false, startedAt: Date.now(), captureMode: 'starting', language, results: [], nativeText: '', earlierText: '', recordedText: '', lastFinal: '', nativeRestarts: 0 };
+        const s = { id: ++nextId, phase: 'starting', stopped: false, done: false, startedAt: Date.now(), captureMode: 'starting', language, results: [], nativeText: '', earlierText: '', recordedText: '', lastFinal: '', nativeRestarts: 0, segmentCount: 0, capWarning: '' };
+        // Duration cap with warning before the hard stop, for both the
+        // native recognizer and the segmented recorder path. Stopping
+        // gracefully preserves every word recognized so far.
+        if (capWarnBeforeMs > 0 && maxDurationMs > capWarnBeforeMs) {
+            s.capWarnTimer = setTimeout(() => {
+                if (!live(s) || s.stopped || active !== s) return;
+                s.capWarning = dictationCapWarningMessage(maxDurationMs);
+                options.onNotice?.(s.capWarning, { sessionId: s.id, kind: 'cap_warning' });
+                emitState();
+            }, maxDurationMs - capWarnBeforeMs);
+            s.capWarnTimer?.unref?.();
+        }
+        s.capTimer = setTimeout(() => {
+            if (!live(s) || s.stopped || active !== s) return;
+            s.capWarning = dictationCapReachedMessage(maxDurationMs);
+            options.onNotice?.(s.capWarning, { sessionId: s.id, kind: 'cap_reached' });
+            stop();
+        }, maxDurationMs);
+        s.capTimer?.unref?.();
         s.finished = new Promise(resolve => { s.resolve = resolve; });
         const draining = [...sessions.values()].filter(previous => previous.recognition && previous.stopped);
         sessions.set(s.id, s); active = s;

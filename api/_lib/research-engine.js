@@ -18,6 +18,10 @@ import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrat
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
 import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime } from './live-search-answer.js';
+import { validateClaimBindings } from './claim-validator.js';
+import { isStrictSourceOnlyRequest } from './source-policy.js';
+import { sourceDateLabel } from './hybrid-reranker.js';
+export { isStrictSourceOnlyRequest };
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
 
 // Effective per-query provider budget. RESEARCH_LIMITS.PROVIDER_MS (3500ms in
@@ -524,6 +528,11 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
             if (!allowedPercents.has(pct)) return false;
         }
     }
+    // P1-04: entity/name-token + per-sentence claim↔cited-source binding.
+    // Invented names, or citations pointing at sources that do not support
+    // the sentence's key tokens, fail here and fall back to the extractive
+    // verified-facts rendering; such prose is never labelled verified.
+    if (!validateClaimBindings(prose, facts, question, { sources: options.sources || [] }).ok) return false;
     const isNarrow = options.answerScope === 'narrow_fact';
     const wantsBrevity = options.wantsBrevity === true;
     const factChars = (facts || []).reduce((sum, f) => sum + String(f?.value || '').length, 0);
@@ -561,7 +570,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', sou
     const groups = [...bySource].sort(([a], [b]) => (searchPublicationTime(sourceById.get(Number(b))) || 0) - (searchPublicationTime(sourceById.get(Number(a))) || 0));
     const items = groups.slice(0, 5).map(([id, values]) => {
         const source = sourceById.get(Number(id));
-        const date = source?.date || source?.publishedAt || source?.pubDate || source?.publishedDate;
+        const date = source ? sourceDateLabel(source) : '';
         return `- ${values.map(text => `${text} [${id}]`).join(' ')}${date ? ` (${date})` : ''}`;
     });
     const lead = groups.length ? `${groups[0][1][0]} [${groups[0][0]}]` : '';
@@ -641,17 +650,6 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
 }
 
 export const MODEL_KNOWLEDGE_FALLBACK_LABEL = "I couldn't verify this from live sources, so here's what I know:";
-
-// Explicit source-only / verified-only requests stay fail-closed (A8).
-// forceLive is NOT strict: it forces a live retrieval attempt (and cache
-// bypass); once that attempt has genuinely failed, a clearly labelled
-// model-knowledge answer is still allowed.
-export function isStrictSourceOnlyRequest(query = '', options = {}) {
-    if (options?.strictNoFallback === true || options?.sourceOnly === true
-        || options?.verifiedOnly === true || options?.requireSources === true) return true;
-    const text = String(query || '');
-    return /\bsource[- ]only\b|\bverified[- ]only\b|\bonly\s+(?:verified|source[- ]backed|cited)\b|\b(?:verified|source[- ]backed)\s+(?:sources?|answers?|information)\s+only\b|\bdo\s+not\s+answer\s+(?:without|unless)\b[^.]*\b(?:sources?|verif\w*|evidence|citations?)\b|\bonly\s+answer\s+if\b[^.]*\b(?:verif\w*|sources?)\b|\bno\s+sources?,?\s+no\s+answer\b|\bif\s+you\s+can(?:not|'t)\s+verify\b[^.]*\b(?:do\s+not|don't|say\s+so)\b/i.test(text);
-}
 
 export function researchFallback(_query, sources, gaps = []) {
     const target = formatPublicResearchGaps(gaps) || 'the requested information';
@@ -902,13 +900,21 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const eligible = selectAnswerSources(plan.query, [...sources.values()], { now: start });
         const ranked = rankResearchEvidence(plan, eligible, RESEARCH_LIMITS.MAX_SOURCES);
         const selected = ranked.map(source => ({ ...source, id: sourceIds.get(researchUrlDedupKey(source.url) || source.url) }));
-        // Ensure every cited fact's source is included even if it was ranked outside MAX_SOURCES
-        for (const fact of validation?.facts || []) {
-            const cited = eligible.find(source => source.id === fact.sourceId);
-            if (cited && !selected.some(source => source.id === cited.id)) selected.unshift(cited);
-        }
-        // Apply cap AFTER adding cited sources so they are never dropped
-        return selected.slice(0, RESEARCH_LIMITS.MAX_SOURCES + (validation?.facts?.length || 0));
+        // Cited sources first, then ranked fill, under the same
+        // MAX_ANSWER_SOURCES cap the client persists (P1-06): a citation
+        // in the answer always resolves to its own source after
+        // save/restore, and truncation is consistent server/client.
+        const citedIds = [...new Set((validation?.facts || []).map(fact => fact.sourceId))];
+        const cited = citedIds
+            .map(id => eligible.find(source => source.id === id) || selected.find(source => source.id === id))
+            .filter(Boolean);
+        const rest = selected.filter(source => !cited.some(c => c.id === source.id));
+        const combined = [...selected, ...cited.filter(c => !selected.some(source => source.id === c.id))];
+        // Only reorder (cited first) when the cap would otherwise drop a
+        // cited source; normally ranked order is preserved.
+        return combined.length <= RESEARCH_LIMITS.MAX_ANSWER_SOURCES
+            ? combined
+            : [...cited, ...rest].slice(0, RESEARCH_LIMITS.MAX_ANSWER_SOURCES);
     };
     const searchKey = value => clean(value).normalize('NFKC').toLowerCase().replace(/[?!.]+$/u, '').trim();
     const unsearchedQueries = values => {

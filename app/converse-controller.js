@@ -16,6 +16,21 @@ export function isBackchannelOnlyTranscript(text = '') {
     return BACKCHANNEL_ONLY_RE.test(trimmed);
 }
 
+/**
+ * Adaptive preview spacing: first partial at ~0.8s, then ~1.2s growing
+ * smoothly to ~2.5s for long utterances, so a 10s utterance costs about
+ * 7 partial STT calls instead of one every second (or worse, overlapping).
+ */
+export function previewIntervalForElapsedMs(elapsedMs = 0, config = {}) {
+    const base = Math.max(20, Number(config.intervalMs ?? 1200));
+    const long = Math.max(base, Number(config.longIntervalMs ?? 2500));
+    const longAfter = Math.max(1000, Number(config.longAfterMs ?? 10000));
+    const elapsed = Math.max(0, Number(elapsedMs) || 0);
+    const growthStart = Math.min(3000, longAfter / 2);
+    const progress = Math.max(0, Math.min(1, (elapsed - growthStart) / Math.max(1, longAfter - growthStart)));
+    return Math.round(base + (long - base) * progress);
+}
+
 export function parseRetryAfterMs(headerValue, fallbackMs = 2500) {
     const raw = String(headerValue ?? '').trim();
     if (!raw) return fallbackMs;
@@ -87,20 +102,32 @@ export function createConverseController(options = {}) {
     // partials from worklet snapshots while the user is speaking.
     const previewConfig = {
         enabled: options.previewEnabled !== false,
-        firstMs: Math.max(100, Number(options.previewFirstMs ?? 800)),
-        intervalMs: Math.max(200, Number(options.previewIntervalMs ?? 1200)),
-        longIntervalMs: Math.max(200, Number(options.previewLongIntervalMs ?? 2000)),
-        longAfterMs: Math.max(1000, Number(options.previewLongAfterMs ?? 10000)),
-        maxMs: Math.max(2000, Number(options.previewMaxMs ?? 20000)),
-        fetchTimeoutMs: Math.max(1000, Number(options.previewFetchTimeoutMs ?? 6000))
+        firstMs: Math.max(10, Number(options.previewFirstMs ?? 800)),
+        intervalMs: Math.max(20, Number(options.previewIntervalMs ?? 1200)),
+        longIntervalMs: Math.max(20, Number(options.previewLongIntervalMs ?? 2500)),
+        longAfterMs: Math.max(200, Number(options.previewLongAfterMs ?? 10000)),
+        // Align with the 60s utterance cap; spacing growth bounds the cost.
+        maxMs: Math.max(500, Number(options.previewMaxMs ?? 60000)),
+        fetchTimeoutMs: Math.max(50, Number(options.previewFetchTimeoutMs ?? 6000)),
+        // 429 cooldown with automatic recovery (never until reload).
+        cooldownMs: Math.max(10, Number(options.previewCooldownMs ?? 60000))
     };
-    let previewDisabled = false;
+    let previewCooldownUntil = 0;
     let previewUtteranceId = 0;
     let previewSeq = 0;
     let previewTimer = null;
-    let previewAbort = null;
+    let previewSnapshotWaitTimer = null;
     let previewActive = false;
     let previewStartedAt = 0;
+    let previewLastRequestAt = 0;
+    let previewSnapshotDue = false;
+    let previewQueuedSnapshot = null;
+    // Single in-flight gate shared by preview + barge-candidate partials:
+    // { kind, controller, promise } — partials never overlap.
+    let partialInFlight = null;
+    let previewPartialCount = 0;
+    let preview429Count = 0;
+    let pendingVoiceTiming = null;
     let resumeRetryTimer = null;
     let resumeRetryAttempt = 0;
     // Near-field background-voices filter state (session-only learning).
@@ -248,7 +275,11 @@ export function createConverseController(options = {}) {
         candidate.partialTimer = setTimeout(() => {
             if (!candidate || candidate.confirmedPending) return;
             candidate.snapshotSeq = ++candidateSnapshotSeq;
-            const requested = audioSession.requestUtteranceSnapshot?.(candidate.snapshotSeq);
+            // Candidate partials respect preview-disable / 429 cooldown:
+            // fall back to level/deadline decision only.
+            const requested = isPreviewBlocked()
+                ? false
+                : audioSession.requestUtteranceSnapshot?.(candidate.snapshotSeq);
             if (!requested) {
                 // MediaRecorder fallback has no snapshot: level/deadline only.
                 const verdict = decideBargeInCandidate({
@@ -278,8 +309,23 @@ export function createConverseController(options = {}) {
         if (levelVerdict.decision === 'confirm') { confirmCandidateHold(levelVerdict.reason, stats); return; }
         if (levelVerdict.decision === 'reject') { rejectCandidateHold(levelVerdict.reason, stats); return; }
         if (!snapshot?.pcm16) return; // hold to deadline
+        if (isPreviewBlocked()) return; // hold to deadline, no partial spend
+        // Supersede an in-flight preview partial (candidate decision is
+        // urgent) and wait for it to settle so partials never overlap.
+        if (partialInFlight?.kind === 'preview') {
+            try { partialInFlight.controller.abort('preview_superseded_by_candidate'); } catch { /* ignored */ }
+            await Promise.race([
+                partialInFlight.promise?.catch(() => {}) || Promise.resolve(),
+                new Promise(resolve => setTimeout(resolve, 900))
+            ]);
+            if (!candidate || candidate !== held || held.confirmedPending) return;
+        } else if (partialInFlight) {
+            return; // another candidate partial already owns the gate
+        }
         const reqController = new AbortController();
         held.abort = reqController;
+        const gateEntry = { kind: 'candidate', controller: reqController, promise: null };
+        partialInFlight = gateEntry;
         const timer = setTimeout(() => reqController.abort('candidate_partial_timeout'), previewConfig.fetchTimeoutMs);
         try {
             const encoded = encodePcm16ToWav(snapshot.pcm16, snapshot.sampleRate || 16000);
@@ -295,8 +341,8 @@ export function createConverseController(options = {}) {
                     model: options.model || 'whisper-large-v3-turbo'
                 })
             });
+            if (res.status === 429) { notePreview429(res); return; }
             if (candidate !== held || held.confirmedPending) return;
-            if (res.status === 429) { previewDisabled = true; return; }
             const data = await res.json().catch(() => ({}));
             if (candidate !== held || held.confirmedPending || !res.ok || !data?.success) return;
             const rawText = String(data.text || '');
@@ -322,6 +368,8 @@ export function createConverseController(options = {}) {
         } finally {
             clearTimeout(timer);
             if (held.abort === reqController) held.abort = null;
+            if (partialInFlight === gateEntry) partialInFlight = null;
+            drainQueuedPreview();
         }
     }
 
@@ -426,8 +474,22 @@ export function createConverseController(options = {}) {
         onSpeechSegment: segment => {
             freezeUtteranceClock();
             continuationInProgress = false;
+            const endpointAtPerf = performance.now();
+            const endpointWaitMs = Math.max(0, Number(options.vad?.endOfSpeechSilenceMs)
+                || CONVERSE_VAD_DEFAULTS.endOfSpeechSilenceMs || 0);
+            pendingVoiceTiming = {
+                endpointAtPerf,
+                // Speech end precedes the endpoint by the silence wait.
+                speechEndedAtPerf: endpointAtPerf - endpointWaitMs,
+                endpointWaitMs,
+                previewPartialCount,
+                preview429Count
+            };
             stopPreviewRequests();
-            callbacks.onTelemetry({ event: 'endpoint', durationMs: segment?.durationMs || 0 });
+            callbacks.onTelemetry({
+                event: 'endpoint', durationMs: segment?.durationMs || 0,
+                voicedMs: segment?.voicedMs || 0, endpointWaitMs
+            });
             if (sttTranscribing) {
                 if (segment?.blob?.size && bufferedSegments.length < MAX_SEGMENTS_PER_TURN - 1) bufferedSegments.push(segment);
                 notifyContinuation?.();
@@ -595,6 +657,10 @@ export function createConverseController(options = {}) {
             audioHealth: health,
             lastResumptionLatencyMs,
             lastSttLatencyMs,
+            previewPartialCount,
+            preview429Count,
+            previewInFlight: Boolean(partialInFlight),
+            previewCooldownUntil,
             lastErrorMessage
         };
     }
@@ -644,47 +710,108 @@ export function createConverseController(options = {}) {
     }
 
 
+    function isPreviewBlocked() {
+        return !previewConfig.enabled || Date.now() < previewCooldownUntil;
+    }
+
+    function notePreview429(res) {
+        preview429Count += 1;
+        let retryAfterMs = 0;
+        try {
+            const raw = res?.headers?.get?.('retry-after');
+            const seconds = Number(raw);
+            if (Number.isFinite(seconds) && seconds > 0) retryAfterMs = seconds * 1000;
+        } catch { /* ignored */ }
+        const cooldownMs = Math.min(300000, Math.max(previewConfig.cooldownMs, retryAfterMs));
+        previewCooldownUntil = Date.now() + cooldownMs;
+        previewQueuedSnapshot = null;
+        previewSnapshotDue = false;
+        clearPreviewTimer();
+        callbacks.onTelemetry({ event: 'preview_429', cooldownMs, preview429Count });
+        // Automatic recovery: if this utterance is somehow still active
+        // when the cooldown lapses, scheduling resumes on its own. The
+        // next utterance also recovers because the check is time-based.
+        if (previewActive) schedulePreviewSnapshot(cooldownMs + 10);
+    }
+
     function clearPreviewTimer() {
         if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
+        if (previewSnapshotWaitTimer) { clearTimeout(previewSnapshotWaitTimer); previewSnapshotWaitTimer = null; }
     }
 
     function stopPreviewRequests() {
         previewActive = false;
         previewSeq += 1;
+        previewQueuedSnapshot = null;
+        previewSnapshotDue = false;
         clearPreviewTimer();
-        if (previewAbort) {
-            try { previewAbort.abort('preview_stopped'); } catch { /* ignored */ }
-            previewAbort = null;
+        if (partialInFlight?.kind === 'preview') {
+            try { partialInFlight.controller.abort('preview_stopped'); } catch { /* ignored */ }
         }
     }
 
     function schedulePreviewSnapshot(delayMs) {
         clearPreviewTimer();
-        if (!previewActive || previewDisabled) return;
+        if (!previewActive) return;
+        const blockedForMs = previewCooldownUntil - Date.now();
+        const waitMs = Math.max(0, delayMs, blockedForMs > 0 ? blockedForMs + 10 : 0);
         previewTimer = setTimeout(() => {
             previewTimer = null;
-            if (!previewActive || previewDisabled || !converseEnabled || muted || recovering) return;
+            if (!previewActive || !converseEnabled || muted || recovering) return;
+            if (isPreviewBlocked()) { schedulePreviewSnapshot(previewCooldownUntil - Date.now() + 10); return; }
             if (performance.now() - previewStartedAt > previewConfig.maxMs) {
                 stopPreviewRequests();
                 return;
             }
-            previewSeq += 1;
-            const requested = audioSession.requestUtteranceSnapshot?.(previewSeq);
-            if (!requested) {
-                // No PCM snapshot source (MediaRecorder fallback): the
-                // Listening bubble stays, final transcript replaces it.
-                stopPreviewRequests();
+            if (partialInFlight) {
+                // Latest-snapshot-only queue: remember that a fresh
+                // snapshot is due; it is taken when the gate frees, so
+                // no stale PCM and no overlapping request.
+                previewSnapshotDue = true;
                 return;
             }
-            const elapsed = performance.now() - previewStartedAt;
-            schedulePreviewSnapshot(elapsed > previewConfig.longAfterMs
-                ? previewConfig.longIntervalMs : previewConfig.intervalMs);
-        }, delayMs);
+            requestPreviewSnapshot();
+        }, waitMs);
+    }
+
+    function requestPreviewSnapshot() {
+        if (!previewActive || isPreviewBlocked() || partialInFlight) return false;
+        previewSeq += 1;
+        const requested = audioSession.requestUtteranceSnapshot?.(previewSeq);
+        if (!requested) {
+            // No PCM snapshot source (MediaRecorder fallback): the
+            // Listening bubble stays, final transcript replaces it.
+            stopPreviewRequests();
+            return false;
+        }
+        // If the snapshot never arrives, keep the cadence instead of
+        // stalling preview for the rest of the utterance.
+        if (previewSnapshotWaitTimer) clearTimeout(previewSnapshotWaitTimer);
+        previewSnapshotWaitTimer = setTimeout(() => {
+            previewSnapshotWaitTimer = null;
+            if (previewActive && !partialInFlight) {
+                schedulePreviewSnapshot(previewIntervalForElapsedMs(
+                    performance.now() - previewStartedAt, previewConfig));
+            }
+        }, Math.max(500, previewConfig.fetchTimeoutMs));
+        return true;
     }
 
     function startPreviewUtterance() {
         stopPreviewRequests();
-        if (!previewConfig.enabled || previewDisabled || !converseEnabled || muted || recovering) return;
+        previewPartialCount = 0;
+        preview429Count = 0;
+        if (isPreviewBlocked() || !converseEnabled || muted || recovering) {
+            // Still mark active during cooldown so recovery can resume
+            // mid-utterance; no requests are made while blocked.
+            if (previewConfig.enabled && converseEnabled && !muted && !recovering) {
+                previewUtteranceId += 1;
+                previewActive = true;
+                previewStartedAt = performance.now();
+                schedulePreviewSnapshot(previewConfig.firstMs);
+            }
+            return;
+        }
         previewUtteranceId += 1;
         previewActive = true;
         previewStartedAt = performance.now();
@@ -696,80 +823,138 @@ export function createConverseController(options = {}) {
         schedulePreviewSnapshot(previewConfig.firstMs);
     }
 
+    function drainQueuedPreview() {
+        if (!previewActive || partialInFlight || isPreviewBlocked()
+            || !converseEnabled || muted || recovering) return;
+        if (previewQueuedSnapshot) {
+            const snapshot = previewQueuedSnapshot;
+            previewQueuedSnapshot = null;
+            // Respect minimum spacing between partial request starts.
+            const elapsed = performance.now() - previewStartedAt;
+            const spacing = previewIntervalForElapsedMs(elapsed, previewConfig);
+            const sinceLast = performance.now() - previewLastRequestAt;
+            if (previewLastRequestAt && sinceLast < spacing) {
+                previewQueuedSnapshot = snapshot;
+                schedulePreviewSnapshot(spacing - sinceLast);
+                // Timer path requests a fresh snapshot instead; drop the
+                // queued PCM so only the latest snapshot is ever sent.
+                previewQueuedSnapshot = null;
+                previewSnapshotDue = true;
+                return;
+            }
+            void runPreviewSnapshot(snapshot);
+            return;
+        }
+        if (previewSnapshotDue) {
+            previewSnapshotDue = false;
+            requestPreviewSnapshot();
+        }
+    }
+
     async function handleUtteranceSnapshot(snapshot) {
         if (candidate && snapshot?.requestId === candidate.snapshotSeq) {
             await handleCandidateSnapshot(snapshot);
             return;
         }
-        if (!previewActive || previewDisabled || !converseEnabled || muted || recovering) return;
+        if (previewSnapshotWaitTimer) { clearTimeout(previewSnapshotWaitTimer); previewSnapshotWaitTimer = null; }
+        if (!previewActive || !converseEnabled || muted || recovering) return;
+        if (isPreviewBlocked()) return;
         if (nearFieldMode !== 'off' && Number(snapshot?.voicedRmsP70) > 0
             && Number(snapshot.voicedRmsP70) < listeningNearGate() / 2) {
-            // Far voice never renders as the user's live bubble.
+            // Far voice never renders as the user's live bubble and never
+            // spends a partial STT call.
             callbacks.onTelemetry({ event: 'preview_far_gated', voicedRmsP70: snapshot.voicedRmsP70 });
+            schedulePreviewSnapshot(previewIntervalForElapsedMs(
+                performance.now() - previewStartedAt, previewConfig));
             return;
         }
-        if (!snapshot?.pcm16 || snapshot.requestId !== previewSeq) return;
+        if (!snapshot?.pcm16 || snapshot.requestId !== previewSeq) {
+            if (previewActive) {
+                schedulePreviewSnapshot(previewIntervalForElapsedMs(
+                    performance.now() - previewStartedAt, previewConfig));
+            }
+            return;
+        }
         if (Number(snapshot.durationMs) > previewConfig.maxMs) {
             stopPreviewRequests();
             return;
         }
+        if (partialInFlight) {
+            // Latest snapshot only: replace any older queued snapshot.
+            previewQueuedSnapshot = snapshot;
+            return;
+        }
+        await runPreviewSnapshot(snapshot);
+    }
+
+    async function runPreviewSnapshot(snapshot) {
         const myUtterance = previewUtteranceId;
         const mySeq = snapshot.requestId;
         const mySession = localSessionSeq;
-        // Supersede any in-flight partial: only the newest snapshot counts.
-        if (previewAbort) {
-            try { previewAbort.abort('preview_superseded'); } catch { /* ignored */ }
-        }
         const reqController = new AbortController();
-        previewAbort = reqController;
+        const gateEntry = { kind: 'preview', controller: reqController, promise: null };
+        partialInFlight = gateEntry;
+        previewLastRequestAt = performance.now();
         const timer = setTimeout(() => reqController.abort('preview_timeout'), previewConfig.fetchTimeoutMs);
         const startedAt = performance.now();
-        try {
-            const encoded = encodePcm16ToWav(snapshot.pcm16, snapshot.sampleRate || 16000);
-            const base64Audio = await blobToBase64(encoded.blob);
-            if (!base64Audio || reqController.signal.aborted) return;
-            const res = await fetchImpl('/api/stt', {
-                method: 'POST',
-                signal: reqController.signal,
-                headers: { 'Content-Type': 'application/json' },
-                body: serializeRequestPayload({
-                    audioBase64: base64Audio,
-                    mimeType: 'audio/wav',
-                    language,
-                    filterHallucinations: true,
-                    model: options.model || 'whisper-large-v3-turbo'
-                })
-            });
-            if (res.status === 429) {
-                // Preview must never starve real turns: disable it for the
-                // session, silently. Final transcription is unaffected.
-                previewDisabled = true;
-                stopPreviewRequests();
-                callbacks.onTelemetry({ event: 'preview_disabled', reason: 'rate_limited' });
-                return;
+        const run = (async () => {
+            try {
+                const encoded = encodePcm16ToWav(snapshot.pcm16, snapshot.sampleRate || 16000);
+                const base64Audio = await blobToBase64(encoded.blob);
+                if (!base64Audio || reqController.signal.aborted) return;
+                const res = await fetchImpl('/api/stt', {
+                    method: 'POST',
+                    signal: reqController.signal,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: serializeRequestPayload({
+                        audioBase64: base64Audio,
+                        mimeType: 'audio/wav',
+                        language,
+                        filterHallucinations: true,
+                        model: options.model || 'whisper-large-v3-turbo'
+                    })
+                });
+                if (res.status === 429) {
+                    // Preview must never starve real turns: cool down and
+                    // recover automatically. Final transcription unaffected.
+                    notePreview429(res);
+                    return;
+                }
+                const data = await res.json().catch(() => ({}));
+                const stale = myUtterance !== previewUtteranceId || mySeq !== previewSeq
+                    || mySession !== localSessionSeq || !previewActive || sttTranscribing
+                    || !converseEnabled || muted || recovering;
+                if (stale || !res.ok || !data?.success) return;
+                const cleaned = cleanTranscript(String(data.text || ''));
+                if (!cleaned || !hasSpeechContent(cleaned)) return;
+                const display = pendingFragment
+                    ? `${pendingFragment.replace(/[,…]+$/u, '').trimEnd()} ${cleaned}`
+                    : cleaned;
+                previewPartialCount += 1;
+                callbacks.onInterim(display, getState());
+                callbacks.onTelemetry({
+                    event: 'preview_partial',
+                    latencyMs: Math.round(performance.now() - startedAt),
+                    durationMs: Number(snapshot.durationMs) || 0,
+                    previewPartialCount
+                });
+            } catch {
+                // Partial failures are silent by design.
+            } finally {
+                clearTimeout(timer);
+                if (partialInFlight === gateEntry) partialInFlight = null;
+                if (previewActive && !isPreviewBlocked()) {
+                    if (previewQueuedSnapshot || previewSnapshotDue) {
+                        drainQueuedPreview();
+                    } else {
+                        schedulePreviewSnapshot(previewIntervalForElapsedMs(
+                            performance.now() - previewStartedAt, previewConfig));
+                    }
+                }
             }
-            const data = await res.json().catch(() => ({}));
-            const stale = myUtterance !== previewUtteranceId || mySeq !== previewSeq
-                || mySession !== localSessionSeq || !previewActive || sttTranscribing
-                || !converseEnabled || muted || recovering;
-            if (stale || !res.ok || !data?.success) return;
-            const cleaned = cleanTranscript(String(data.text || ''));
-            if (!cleaned || !hasSpeechContent(cleaned)) return;
-            const display = pendingFragment
-                ? `${pendingFragment.replace(/[,\u2026]+$/u, '').trimEnd()} ${cleaned}`
-                : cleaned;
-            callbacks.onInterim(display, getState());
-            callbacks.onTelemetry({
-                event: 'preview_partial',
-                latencyMs: Math.round(performance.now() - startedAt),
-                durationMs: Number(snapshot.durationMs) || 0
-            });
-        } catch {
-            // Partial failures are silent by design.
-        } finally {
-            clearTimeout(timer);
-            if (previewAbort === reqController) previewAbort = null;
-        }
+        })();
+        gateEntry.promise = run;
+        await run;
     }
 
     function abortPendingStt(reason = 'cancelled') {
@@ -1027,7 +1212,11 @@ export function createConverseController(options = {}) {
                     autoSubmit: true,
                     converseEnabled: true,
                     settled: true,
-                    sttLatencyMs: result.latencyMs
+                    sttLatencyMs: result.latencyMs,
+                    voiceTelemetry: {
+                        ...(pendingVoiceTiming || {}),
+                        sttMs: result.latencyMs || lastSttLatencyMs || 0
+                    }
                 });
                 learnFromSubmittedTurn(learnSample || pendingLearnSample);
                 pendingLearnSample = null;

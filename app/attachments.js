@@ -923,6 +923,10 @@ function readByokHeaders() {
         if (llamaKey) {
             headers['x-llamacloud-api-key'] = llamaKey;
         }
+        // The fetch interceptor attaches this automatically, but the XHR
+        // upload path below bypasses fetch, so include it explicitly.
+        const accessToken = String(localStorage.getItem('jarvis_access_token') || '').trim();
+        if (accessToken) headers['x-jarvis-access-token'] = accessToken;
     } catch (_) {}
     return headers;
 }
@@ -1007,7 +1011,7 @@ async function uploadMultipartFormData(attachment, formData, signal) {
         } catch (err) {
             if (err?.name === 'AbortError' || signal?.aborted) throw err;
             attempt += 1;
-            if (attempt >= MAX_ATTEMPTS || err?.status === 400 || err?.status === 413 || err?.status === 415) {
+            if (attempt >= MAX_ATTEMPTS || err?.status === 400 || err?.status === 401 || err?.status === 413 || err?.status === 415) {
                 throw err;
             }
             const backoff = Math.round((600 * (2 ** attempt)) + (Math.random() * 450));

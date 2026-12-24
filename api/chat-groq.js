@@ -1,6 +1,6 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
 import { GEMMA_CHAT_MODELS, getModelKnowledgeCutoff, isGoogleChatModel } from '../app/model-capabilities.js';
-import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isPossibleWorkTitle, parseCurrentOfficeholderQuery, requiresTurnSearch, resolveConverseWebMode } from '../app/frontend-routing.js';
+import { buildAttachmentSearchQuery, classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isPossibleWorkTitle, parseCurrentOfficeholderQuery, requiresTurnSearch, resolveAttachmentSearchPolicy, resolveConverseWebMode } from '../app/frontend-routing.js';
 import { resolveCareerFollowup } from './_lib/research-engine.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
@@ -13,7 +13,10 @@ import { publicAnswer, createAnswerFilter } from './_lib/answer-visibility.js';
 import { normalizeReplyPayload } from '../app/reply-style.js';
 import { readStreamChunk, releaseStreamReader } from '../app/stream-reader.js';
 import { normalizeUserInstructions, userPreferenceDirective, conversationalVoiceDirective, contextReferenceDirective, bindServerConversation, bindAnswerConversation } from './_lib/answer-preferences.js';
-import { answerEvidencePolicy, factualAnswer } from './_lib/factual-answer.js';
+import { answerEvidencePolicy, factualAnswer, enforceHybridCitationPolicy } from './_lib/factual-answer.js';
+import { selectAnswerSources } from './_lib/live-search-answer.js';
+import { annotateDateOrigin } from './_lib/hybrid-reranker.js';
+import { isStrictSourceOnlyRequest } from './_lib/source-policy.js';
 import { asksForLyricist, includesSongCredit, classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './_lib/work-attribution.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
@@ -1058,11 +1061,56 @@ async function handler(req, res) {
 
             preferences.webMode = preferences.webMode || String(req.body?.webMode || '').trim().toLowerCase();
             preferences.isWebForced = Boolean(preferences.isWebForced || req.body?.isWebForced || req.body?.webMode === 'force' || preferences.webMode === 'force');
-            const lookupIntent = classifyLookupIntent(sanitizedMessage);
-            const currentOfficeholder = parseCurrentOfficeholderQuery(sanitizedMessage);
-            const officeholderCandidate = isOfficeholderIntentCandidate(sanitizedMessage);
+            // Attachment search policy (frontend-routing.js, shared with
+            // the client; recomputed here, never trusted from the body):
+            // an explicit opt-out suppresses search entirely in every
+            // mode, an explicit search request searches in Auto, a normal
+            // attachment question does not search, and attachment/OCR text
+            // may enter a search query only on an explicit file-vs-web
+            // request. The policy is evaluated on the user's question,
+            // not on the grounded message blob that embeds file text.
+            const hasAttachmentContent = !['verify_answer', 'answer_transform', 'chat_title'].includes(intent)
+                && (isAttachmentGroundingPayload(grounding, intent)
+                    || (Array.isArray(images) && images.length > 0)
+                    || Boolean(String(grounding?.selectedText || '').trim()));
+            const rawAttachmentQuestion = hasAttachmentContent
+                ? String(req.body?.routingMessage || grounding?.originalRequest || req.body?.displayUserMessage || sanitizedMessage).trim()
+                : '';
+            const attachmentUserQuestion = rawAttachmentQuestion && isDlpActive
+                ? scanDlp(rawAttachmentQuestion, { maskPii, redactCredentials: true }).sanitizedText
+                : rawAttachmentQuestion;
+            const attachmentSearchPolicy = hasAttachmentContent
+                ? resolveAttachmentSearchPolicy(attachmentUserQuestion, {
+                    webMode: preferences.isWebForced ? 'force' : (preferences.webMode || 'auto')
+                })
+                : null;
+            const attachmentSearchDone = Boolean(hasAttachmentContent && (
+                req.body?.attachmentSearchDone === true
+                || req.body?.liveSourcesEmpty === true
+                || (Array.isArray(req.body?.sources) && req.body.sources.length > 0)
+            ));
+            const attachmentSearchQuery = attachmentSearchPolicy?.search && !attachmentSearchDone
+                ? buildAttachmentSearchQuery(
+                    attachmentUserQuestion,
+                    grounding?.selectedText || grounding?.sourceAnswer || '',
+                    { policy: attachmentSearchPolicy }
+                )
+                : '';
+            const lookupProbe = hasAttachmentContent ? attachmentUserQuestion : sanitizedMessage;
+            const lookupIntent = classifyLookupIntent(lookupProbe);
+            const currentOfficeholder = parseCurrentOfficeholderQuery(lookupProbe);
+            const officeholderCandidate = isOfficeholderIntentCandidate(lookupProbe);
             const lookupDisallowed = lookupIntent === 'assistant' || lookupIntent === 'offline';
-            if (lookupDisallowed || preferences.webMode === 'off') {
+            if (attachmentSearchPolicy) {
+                // Search only with a policy-approved query (or sources the
+                // client already retrieved under the same policy); a
+                // generic attachment prompt has no searchable subject of
+                // its own and must not fall back to attachment text.
+                const canSearch = attachmentSearchPolicy.search && (attachmentSearchQuery || attachmentSearchDone
+                    || (attachmentSearchPolicy.includeAttachmentText && Array.isArray(images) && images.length > 0));
+                preferences.webMode = canSearch ? 'force' : 'off';
+                preferences.isWebForced = Boolean(canSearch);
+            } else if (lookupDisallowed || preferences.webMode === 'off') {
                 preferences.webMode = 'off';
                 preferences.isWebForced = false;
             } else if (intent !== 'chat_title' && requiresTurnSearch(sanitizedMessage, preferences.webMode, lookupIntent)) {
@@ -1071,7 +1119,7 @@ async function handler(req, res) {
             }
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
-            const personCareer = resolveCareerFollowup(sanitizedMessage, context);
+            const personCareer = resolveCareerFollowup(lookupProbe, context);
             const userLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
             const locationDirective = buildUserLocationDirective(userLocation);
             // Hard web-off (user toggle or explicit opt-out) vs derived off
@@ -1084,7 +1132,7 @@ async function handler(req, res) {
                 if (!preferences.isWebForced && (preferences.webMode === 'off' || req.body?.webMode === 'off')) {
                     preferences.webMode = 'off';
                 } else {
-                    preferences.webMode = resolveConverseWebMode(sanitizedMessage, preferences.isWebForced ? 'force' : preferences.webMode);
+                    preferences.webMode = attachmentSearchPolicy ? preferences.webMode : resolveConverseWebMode(sanitizedMessage, preferences.isWebForced ? 'force' : preferences.webMode);
                 }
                 preferences.isWebForced = preferences.webMode === 'force';
             }
@@ -1094,8 +1142,8 @@ async function handler(req, res) {
             request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage, contextDirective);
             const isAttachmentGrounding = isAttachmentGroundingPayload(grounding, intent);
             const clientRoutingProbe = String(req.body?.routingMessage || req.body?.displayUserMessage || '').trim();
-            let routingMessage = isAttachmentGrounding
-                ? String(grounding?.originalRequest || sanitizedMessage || 'Analyze the attached file(s).').trim()
+            let routingMessage = hasAttachmentContent
+                ? (attachmentUserQuestion || 'Analyze the attached file(s).')
                 : (clientRoutingProbe || effectiveMessage);
             let contextBlock = buildCompactedContextBlock(context, {
                 rollingSummary: req.body?.rollingSummary || null,
@@ -1137,8 +1185,12 @@ async function handler(req, res) {
                 && Array.isArray(request.value.context) && request.value.context.some(t => t?.role === 'assistant')
                 && scoreChatIntent(String(sanitizedMessage || '').toLowerCase(), 'pronominal_reference') >= 0.20
                 && !/\b(?:what did i (?:say|tell you)|how are you|who am i)\b/i.test(sanitizedMessage);
-            let conversationalTurn = ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp && !officeholderCandidate));
-            let modelFirst = ungroundedChat && preferences.webMode === 'auto' && !currentOfficeholder && !officeCareer
+            // P1-03: source-only phrasing never takes a model-first or
+            // conversational shortcut (attachment turns keep their own
+            // search policy, which is evaluated separately).
+            const strictSourceOnly = !hasAttachmentContent && isStrictSourceOnlyRequest(sanitizedMessage);
+            let conversationalTurn = !strictSourceOnly && ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp && !officeholderCandidate));
+            let modelFirst = !strictSourceOnly && ungroundedChat && preferences.webMode === 'auto' && !currentOfficeholder && !officeCareer
                 && (!officeholderCandidate || hasHistoricalOfficeholderScope(sanitizedMessage)) && (lookupIntent === 'factual' || hasMultiTurnPronounFollowUp);
             const explicitLyricist = asksForLyricist(sanitizedMessage);
             const explicitMusic = explicitLyricist || /\b(?:song|soundtrack|lyrics|paattu|paadal)\b|பாடல்|பாட்டு/iu.test(sanitizedMessage);
@@ -1202,7 +1254,12 @@ async function handler(req, res) {
                     pendingClarification, clarificationChoice
                 })
                 : null;
-            const placesAction = llmRoute?.source === 'llm_router'
+            if (llmRoute && hasAttachmentContent && !attachmentSearchPolicy?.includeAttachmentText) {
+                llmRoute = { ...llmRoute, searchQueries: [], queryInterpretation: '', standaloneQuery: '' };
+            }
+            const placesAction = attachmentSearchPolicy && !attachmentSearchPolicy.search
+                ? 'chat'
+                : llmRoute?.source === 'llm_router'
                 ? decidePlacesAction(llmRoute.placeRequest, {
                     webOff: userWebOff,
                     hasLocation: Boolean(userLocation && Number.isFinite(userLocation.latitude) && Number.isFinite(userLocation.longitude)),
@@ -1227,7 +1284,7 @@ async function handler(req, res) {
                     : resolution?.action === 'reject' ? { clarification: 'What name or distinguishing detail should I use?', clarificationOptions: [] } : llmRoute;
                 const pending = resolution?.action === 'reject' ? { ...pendingClarification, candidates: [] } : pendingClarification;
                 const clarification = await buildClarification({ route, original: sanitizedMessage, pending, history: [...context, ...(request.value.retrievedTurns || [])],
-                    webAllowed: preferences.webMode !== 'off' && dlpScanResult?.decision !== 'MASK' && isEnvFlagEnabled('LIVE_RETRIEVAL_ENABLED', false),
+                    webAllowed: preferences.webMode !== 'off' && (!hasAttachmentContent || attachmentSearchPolicy?.includeAttachmentText) && dlpScanResult?.decision !== 'MASK' && isEnvFlagEnabled('LIVE_RETRIEVAL_ENABLED', false),
                     retainAttachments: isAttachmentGrounding || hasRequestImages, signal: currentRequestSignal() });
                 if (clarification && !currentRequestSignal()?.aborted) return sendChatClarification(res, req.body?.stream, requestId, clarification);
             }
@@ -1260,7 +1317,7 @@ async function handler(req, res) {
             // confidence is place-anchored search only; high confidence
             // with nowhere to anchor asks for an area (needsLocation chip
             // in chat, spoken question in Converse - no mid-voice dialog).
-            if (placesAction !== 'chat' && llmRoute?.placeRequest && !isAttachmentGrounding && !hasRequestImages && !isInternalSummary && !needsContextClarification) {
+            if (placesAction !== 'chat' && llmRoute?.placeRequest && !hasAttachmentContent && !isAttachmentGrounding && !hasRequestImages && !isInternalSummary && !needsContextClarification) {
                 const streamingPlaces = req.body?.stream === true;
                 if (streamingPlaces) {
                     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -1289,7 +1346,11 @@ async function handler(req, res) {
                     previousContext: req.body?.placesContext,
                     webOff: userWebOff,
                     signal: currentRequestSignal(),
-                    searchFn: placesSearchFn
+                    searchFn: placesSearchFn,
+                    // Client IANA zone (Intl resolvedOptions) so open-now
+                    // is evaluated in the user's local time, not server UTC.
+                    // places.js validates it and falls back safely.
+                    timeZone: req.body?.timeZone
                 }).catch(() => null);
                 if (placesResult && placesResult.action !== 'chat') {
                     let responseText = placesResult.response || '';
@@ -1339,6 +1400,7 @@ async function handler(req, res) {
                         response: responseText,
                         spokenSummary,
                         places: placesResult.places || [],
+                        placesTimeZone: placesResult.timeZoneInfo || null,
                         needsLocation: placesResult.needsLocation === true,
                         placeRequest: placesResult.placeRequest || llmRoute.placeRequest,
                         placesContext: placesResult.placesContext || null,
@@ -1418,7 +1480,7 @@ async function handler(req, res) {
                 }
                 // Handled below via unified planAndRunMcpToolsForQuery for both routed & fallback turns.
             }
-            const mcpToolPlan = (!isInternalSummary && intent !== 'chat_title' && !hasRequestImages && !isAttachmentGrounding && !needsContextClarification)
+            const mcpToolPlan = (!isInternalSummary && intent !== 'chat_title' && !hasRequestImages && !isAttachmentGrounding && !hasAttachmentContent && !needsContextClarification)
                 ? await planAndRunMcpToolsForQuery({
                     message: sanitizedMessage,
                     routingMessage: applyLocationToSearchQuery(routingMessage, userLocation).query,
@@ -1475,7 +1537,7 @@ async function handler(req, res) {
                 intent,
                 route: routeDecision,
                 webMode: preferences.webMode,
-                grounded: isAttachmentGrounding || Boolean(images?.length),
+                grounded: isAttachmentGrounding || hasAttachmentContent || Boolean(images?.length),
                 internal: isInternalSummary,
                 referenceStatus: shouldResume || resolution?.action === 'topic_change' ? '' : reference?.status,
                 hybridLiveGrounded: hasPreloadedHybridEvidence || Boolean(mcpToolPlan?.satisfiesQueryWithoutScrape),
@@ -1635,6 +1697,11 @@ async function handler(req, res) {
                     voiceMode: isVoiceConverse,
                     lookupIntent,
                     skipExternalEnrichment,
+                    attachmentSearchPolicy,
+                    attachmentSearchQuery,
+                    attachmentSearchDone,
+                    attachmentUserQuestion,
+                    hasAttachmentContent,
                     userLocation,
                     customGroqKey,
                     customGeminiKey
@@ -1668,25 +1735,37 @@ async function handler(req, res) {
 
             // Route path: live_first can pre-load web context before the first model call.
             let preloadedLiveRag = { ragText: '', sources: [] };
-            if (Array.isArray(req.body?.sources) && req.body.sources.length > 0) {
+            // Sources retrieved against an opt-out / no-search policy are
+            // not used, and a client-completed attachment search is never
+            // repeated server-side.
+            const preloadedSourcesAllowed = !attachmentSearchPolicy || attachmentSearchPolicy.search;
+            if (preloadedSourcesAllowed && Array.isArray(req.body?.sources) && req.body.sources.length > 0) {
                 preloadedLiveRag = {
                     sources: req.body.sources,
                     ragText: req.body.ragText || req.body.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n')
                 };
-            } else if (Array.isArray(grounding?.sources) && grounding.sources.length > 0) {
+            } else if (preloadedSourcesAllowed && Array.isArray(grounding?.sources) && grounding.sources.length > 0) {
                 preloadedLiveRag = {
                     sources: grounding.sources,
                     ragText: grounding.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n')
                 };
-            } else if (Array.isArray(mcpToolPlan?.sources) && mcpToolPlan.sources.length > 0) {
+            } else if (preloadedSourcesAllowed && Array.isArray(mcpToolPlan?.sources) && mcpToolPlan.sources.length > 0) {
                 preloadedLiveRag = {
                     sources: mcpToolPlan.sources,
                     ragText: mcpToolPlan.ragText || mcpToolPlan.contextNote || ''
                 };
-            } else if (preferences?.webMode !== 'off' && (preferences?.isWebForced === true || (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding) || (userLocation && isLocationDependentQuery(routingMessage) && !isAttachmentGrounding))) {
+            } else if (!attachmentSearchDone && preferences?.webMode !== 'off' && (preferences?.isWebForced === true || (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding) || (userLocation && isLocationDependentQuery(routingMessage) && !isAttachmentGrounding))) {
                 const searchStart = Date.now();
-                const mediaQuery = await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey });
-                const locSearchTarget = applyLocationToSearchQuery(mediaQuery || effectiveMessage, userLocation).query;
+                // Attachment turns search with the policy-approved query
+                // only (user text, plus attachment text solely on an
+                // explicit file-vs-web request; OCR is extracted for the
+                // query only in that case too).
+                const mediaQuery = hasAttachmentContent
+                    ? (attachmentSearchPolicy.includeAttachmentText && !String(grounding?.selectedText || '').trim() && hasRequestImages
+                        ? await buildMediaAwareSearchQuery(attachmentUserQuestion, grounding, images, { customGroqKey, customGeminiKey, attachmentSearchPolicy })
+                        : attachmentSearchQuery)
+                    : await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey });
+                const locSearchTarget = applyLocationToSearchQuery(mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), userLocation).query;
                 const locRoutingTarget = applyLocationToSearchQuery(routingMessage, userLocation).query;
                 const isParallelHybridPreload = Boolean(evidencePolicy?.hybrid || routeDecision?.semanticBucket === 'PARALLEL_HYBRID');
                 preloadedLiveRag = isParallelHybridPreload
@@ -1697,14 +1776,14 @@ async function handler(req, res) {
                         grounding,
                         images,
                         req,
-                        context,
-                        precomputedQueries: routeDecision?.llmRoute?.searchQueries,
+                        context: hasAttachmentContent ? [] : context,
+                        precomputedQueries: hasAttachmentContent ? [locSearchTarget].filter(Boolean) : routeDecision?.llmRoute?.searchQueries,
                         selectedModel: preferences?.selectedModel || null,
                         customGroqKey,
                         customGeminiKey,
                         mediaQuery: isAttachmentGrounding || hasRequestImages ? locSearchTarget || mediaQuery : ''
                     })
-                    : await buildLiveRagContext(locSearchTarget || mediaQuery || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries);
+                    : await buildLiveRagContext(locSearchTarget || mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), req, hasAttachmentContent ? [] : context, hasAttachmentContent ? [locSearchTarget].filter(Boolean) : routeDecision?.llmRoute?.searchQueries);
                 timing.searchMs = Date.now() - searchStart;
             }
 
@@ -1827,9 +1906,9 @@ async function handler(req, res) {
             let selectedPass = firstPass;
             let continuationInput = { prompt: firstPrompt, images: imagesToPass, options: firstModelOptions };
             let liveRag = preloadedLiveRag;
-            const escalation = (isAttachmentGrounding || preferences?.webMode === 'off'
+            const escalation = (isAttachmentGrounding || hasAttachmentContent || preferences?.webMode === 'off'
                 || (preferences?.webMode === 'auto' && lookupIntent !== 'factual'))
-                ? { escalate: false, reason: isAttachmentGrounding ? 'attachment_grounded_direct' : 'web_off' }
+                ? { escalate: false, reason: (isAttachmentGrounding || hasAttachmentContent) ? 'attachment_grounded_direct' : 'web_off' }
                 : resolveRouteEscalation(routeDecision, routingMessage, firstPass.parsedResponse?.response || '', {
                     strictMode: isStrictSinglePassRouter(),
                     webMode: preferences?.webMode
@@ -2009,6 +2088,16 @@ async function handler(req, res) {
             }
 
             if (finalParsed && typeof finalParsed.response === 'string') {
+                if (!isAttachmentGrounding && Array.isArray(liveRag.sources) && liveRag.sources.length) {
+                    const enforced = enforceHybridCitationPolicy(finalParsed.response, {
+                        message: routingMessage,
+                        sources: liveRag.sources.map((source, index) => ({ ...source, id: source.id ?? source.sourceNumber ?? index + 1 }))
+                    });
+                    if (enforced.text !== finalParsed.response) {
+                        finalParsed = { ...finalParsed, response: enforced.text };
+                        if (typeof finalParsed.text === 'string') finalParsed.text = enforced.text;
+                    }
+                }
                 if (checkSongCredits && includesSongCredit(finalParsed.response)) {
                     if (verifySong) return await verifySong();
                     finalParsed.response = unverifiedSongCredit;
@@ -2557,7 +2646,11 @@ async function handler(req, res) {
         let liveRag = { ragText: '', sources: [] };
         const hasStreamImagesInput = Array.isArray(images) && images.length > 0;
         const isWebForcedForStream = options?.webMode === 'force' || Boolean(options?.isWebForced);
-        const requiresLiveRetrievalBeforeStream = options?.webMode !== 'off' && (
+        const streamAttachmentPolicy = options?.attachmentSearchPolicy || null;
+        const requiresLiveRetrievalBeforeStream = options?.webMode !== 'off' && !options?.attachmentSearchDone
+            && (!streamAttachmentPolicy || (streamAttachmentPolicy.search
+                && (options?.attachmentSearchQuery
+                    || (streamAttachmentPolicy.includeAttachmentText && hasStreamImagesInput)))) && (
             isWebForcedForStream ||
             (!isAttachmentGroundingPayload(grounding, intent) && !hasStreamImagesInput && (
                 routeDecision.strategy === 'search' ||
@@ -2571,7 +2664,7 @@ async function handler(req, res) {
                 ))
             ))
         );
-        if (Array.isArray(options?.sources) && options.sources.length > 0) {
+        if ((!streamAttachmentPolicy || streamAttachmentPolicy.search) && Array.isArray(options?.sources) && options.sources.length > 0) {
             const rawRag = options.ragText || options.sources.map((s, idx) => `[${s.id || idx + 1}] ${s.title || ''}: ${s.fullArticleText || s.extract || s.snippet || s.text || s.description || ''} (${s.url || ''})`).join('\n\n');
             liveRag = {
                 sources: options.sources,
@@ -2588,10 +2681,14 @@ async function handler(req, res) {
         } else if (requiresLiveRetrievalBeforeStream) {
             const searchStartedAt = Date.now();
             writeSse(res, 'status', { state: 'SEARCHING', label: 'Searching...' });
-            const mediaQuery = (hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent))
-                ? await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey })
-                : effectiveMessage;
-            const streamSearchTarget = applyLocationToSearchQuery(mediaQuery || effectiveMessage, userLocation).query;
+            const mediaQuery = options?.hasAttachmentContent
+                ? (streamAttachmentPolicy?.includeAttachmentText && !String(grounding?.selectedText || '').trim() && hasStreamImagesInput
+                    ? await buildMediaAwareSearchQuery(options?.attachmentUserQuestion || '', grounding, images, { customGroqKey, customGeminiKey, attachmentSearchPolicy: streamAttachmentPolicy })
+                    : (options?.attachmentSearchQuery || ''))
+                : (hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent))
+                    ? await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey })
+                    : effectiveMessage;
+            const streamSearchTarget = applyLocationToSearchQuery(mediaQuery || (options?.hasAttachmentContent ? '' : effectiveMessage), userLocation).query;
             const streamRoutingTarget = applyLocationToSearchQuery(options?.routingMessage || effectiveMessage, userLocation).query;
             const useParallelHybrid = Boolean(options?.hybridLiveGrounded || options?.routeDecision?.semanticBucket === 'PARALLEL_HYBRID');
             liveRag = useParallelHybrid
@@ -2602,14 +2699,14 @@ async function handler(req, res) {
                     grounding,
                     images,
                     req,
-                    context,
-                    precomputedQueries: options?.routeDecision?.llmRoute?.searchQueries,
+                    context: options?.hasAttachmentContent ? [] : context,
+                    precomputedQueries: options?.hasAttachmentContent ? [streamSearchTarget].filter(Boolean) : options?.routeDecision?.llmRoute?.searchQueries,
                     selectedModel,
                     customGroqKey,
                     customGeminiKey,
                     mediaQuery: hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent) ? streamSearchTarget || mediaQuery : ''
                 })
-                : await buildLiveRagContext(streamSearchTarget || mediaQuery || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries);
+                : await buildLiveRagContext(streamSearchTarget || mediaQuery || (options?.hasAttachmentContent ? '' : effectiveMessage), req, options?.hasAttachmentContent ? [] : context, options?.hasAttachmentContent ? [streamSearchTarget].filter(Boolean) : options?.routeDecision?.llmRoute?.searchQueries);
             timing.searchMs = Date.now() - searchStartedAt;
             if (Array.isArray(liveRag.sources) && liveRag.sources.length > 0) {
                 writeSse(res, 'sources', { sources: liveRag.sources });
@@ -2902,6 +2999,12 @@ async function handler(req, res) {
                 } catch (_) {}
             }
 
+            if (typeof finalText === 'string' && finalText && Array.isArray(liveRag.sources) && liveRag.sources.length) {
+                finalText = enforceHybridCitationPolicy(finalText, {
+                    message: options?.routingMessage || effectiveMessage,
+                    sources: liveRag.sources.map((source, index) => ({ ...source, id: source.id ?? source.sourceNumber ?? index + 1 }))
+                }).text;
+            }
             if (typeof finalText === 'string' && finalText) {
                 const outGuard = inspectOutputSafety(finalText);
                 if (outGuard.modified) {
@@ -5204,6 +5307,18 @@ async function handler(req, res) {
 
     async function buildMediaAwareSearchQuery(baseMessage = '', groundingObj = null, mediaImages = [], keyOpts = {}) {
         const cleanMsg = String(baseMessage || '').trim();
+        // Fail closed: attachment/OCR text may enter a search query only
+        // when the attachment search policy explicitly allows it
+        // (file-vs-web request). Callers pass the user's question as
+        // baseMessage, never the grounded message blob.
+        if (keyOpts?.attachmentSearchPolicy && !keyOpts.attachmentSearchPolicy.includeAttachmentText) {
+            return buildAttachmentSearchQuery(cleanMsg, '', { policy: keyOpts.attachmentSearchPolicy });
+        }
+        if (!keyOpts?.attachmentSearchPolicy && (groundingObj?.selectedText || (Array.isArray(mediaImages) && mediaImages.length > 0))) {
+            // No policy was supplied for attachment content: do not guess
+            // from a possibly grounded message blob.
+            return '';
+        }
         let mediaText = String(groundingObj?.selectedText || '')
             .replace(/^\s*===[\s\S]*?===\s*/gm, ' ')
             .replace(/\[Attached[^\]]+\]/gi, ' ')
@@ -5270,6 +5385,10 @@ async function handler(req, res) {
                     sourceType: String(result?.sourceType || '').trim(),
                     sourceLabel: String(result?.sourceLabel || result?.source || result?.domain || getHost(url)).trim(),
                     date: String(result?.date || '').trim(),
+                    dateOrigin: result?.dateOrigin || undefined,
+                    dateLabel: String(result?.dateLabel || '').trim(),
+                    publishedDate: String(result?.publishedDate || '').trim(),
+                    snippet: String(result?.snippet || result?.description || '').trim(),
                     freshness: String(result?.freshness || '').trim(),
                     evidenceLevel: String(result?.evidenceLevel || '').trim(),
                     pageFetched: Boolean(result?.pageFetched),
@@ -5281,7 +5400,21 @@ async function handler(req, res) {
             }
         }
 
-        const sources = rankLiveSources(message, allResults).filter(isAnswerEvidenceSource).slice(0, 8);
+        const ranked = rankLiveSources(message, allResults).filter(isAnswerEvidenceSource);
+        ranked.forEach(item => annotateDateOrigin(item));
+        // P1-03: hybrid applies the research path's strict source/date
+        // policy — for latest/recent requests only sources with a
+        // published date inside the recency window qualify; inferred or
+        // event dates never make a stale page "latest".
+        const eligibleUrls = new Set(selectAnswerSources(message, ranked).map(item => item.url));
+        const eligible = ranked.filter(item => eligibleUrls.has(item.url));
+        // If nothing qualifies as fresh, keep the ranked sources as
+        // labelled background only: they must not be presented or cited
+        // as "latest" (post-generation enforcement labels/removes such
+        // claims), but dropping all evidence would be worse.
+        const noFreshSources = eligible.length === 0 && ranked.length > 0;
+        const sources = (eligible.length ? eligible : ranked).slice(0, 8);
+        if (noFreshSources) sources.forEach(item => { item.staleForLatest = true; });
         if (!sources.length) return { ragText: '', sources: [] };
 
         // Deep Scrape Top 2-3 unique URLs concurrently for full paragraph synthesis (skip for simple leadership queries)
@@ -5298,6 +5431,7 @@ async function handler(req, res) {
         }
 
         sources.forEach((item, index) => {
+            item.id = index + 1;
             item.sourceNumber = index + 1;
             item.domain = item.domain || getHost(item.url);
             item.favicon = `/api/favicon?domain=${encodeURIComponent(item.domain)}`;
@@ -5312,6 +5446,7 @@ async function handler(req, res) {
             `When answering questions about who currently holds an office, political leadership, titles, or active roles, verify the incumbent against the current year and prioritize the latest news sources over older historical pages.`,
             '',
             '=== VERIFIED REAL-TIME WEB SOURCES ===',
+            ...(noFreshSources ? ['NOTE: No source with a published date inside the recency window qualified. The sources below are background only: do not present or cite them as latest/recent, and say plainly that fresh verification was unavailable.'] : []),
             ...sources.map((item, index) => {
                 const infoboxCandidate = item.infobox?.government_head || item.infobox?.after_election || item.infobox?.incumbent || item.infobox?.chief_minister || item.infobox?.prime_minister || item.infobox?.president || item.infobox?.governor || item.infobox?.mayor || item.infobox?.ceo || item.infobox?.leader;
                 const cleanCandidate = typeof infoboxCandidate === 'string'
@@ -5326,14 +5461,14 @@ async function handler(req, res) {
                     `Domain: ${item.domain}`,
                     infoboxText,
                     item.extract ? `Full Extract: ${item.extract}` : (item.description ? `Summary: ${item.description}` : ''),
-                    item.date ? `Date: ${item.date}` : ''
+                    (item.dateLabel || item.date) ? `Date: ${item.dateLabel || item.date}` : ''
                 ].filter(Boolean).join('\n');
             }),
             '',
             '=== SYNTHESIS DIRECTIVE ===',
             'Synthesize a comprehensive, fact-grounded answer based strictly on the verified sources above.',
             'CRITICAL INCUMBENCY INSTRUCTION: When answering who currently holds an office, political leadership position, or title, state the current incumbent who took office most recently (or in the current year) and clarify any recent transition. Do NOT state a predecessor or former leader as the current holder.',
-            'Present all verified facts and statistics in clean, natural prose. Do not emit bracket citations like [1], [2] or phrases like "found in [1]" in the body text; verified sources are tracked and displayed separately.'
+            'Present all verified facts and statistics in clean, natural prose with inline bracket citations like [1], [2] bound to the source that supports each claim. Every table row and every latest/recent claim must carry its citation; never cite a stale or undated source as latest, and label inferred/event dates honestly instead of presenting them as publication dates.'
         ].join('\n\n');
 
         return { ragText, sources };
@@ -5358,7 +5493,7 @@ async function handler(req, res) {
             `User query: ${String(message || '').trim().slice(0, 500)}`,
             '1. Synthesize ONE cohesive, natural, directly structured answer integrating verified live web evidence with useful conceptual/background depth.',
             '2. STRICT CONFLICT RESOLUTION: If any detail in the LLM background draft (dates, vital status, leadership/officeholders, versions, statistics, pricing, or recent events) conflicts with or looks older than LIVE WEB EVIDENCE, LIVE WEB EVIDENCE strictly wins — never repeat the outdated claim.',
-            "3. Use uncontested conceptual or historical background from the draft only where live evidence is silent; never emit meta-commentary about drafts vs. search or emit bracket citations like [1] unless explicitly requested.\n4. When live evidence documents a company/organization's funding rounds, total funds raised, investors, valuation, or IPO/acquisition status, include those verified figures directly; when it documents a person's personal life, personal works, or recent controversies/disputes, include those verified details concisely without speculation."
+            "3. Use uncontested conceptual or historical background from the draft only where live evidence is silent; never emit meta-commentary about drafts vs. search. Cite live-evidence claims inline like [1], [2]: every table row and every latest/recent claim must carry a citation to a fresh source that supports it; uncited or stale-cited rows will be removed.\n4. When live evidence documents a company/organization's funding rounds, total funds raised, investors, valuation, or IPO/acquisition status, include those verified figures directly; when it documents a person's personal life, personal works, or recent controversies/disputes, include those verified details concisely without speculation."
         ].join('\n'));
         return sections.join('\n\n');
     }
@@ -5772,8 +5907,12 @@ async function handler(req, res) {
                 if (fallback) body = fallback;
             }
         }
-        // Final cleanup: strip bracket citations and any remaining meta-talk prefixes
-        body = stripInlineCitationMarkers(body);
+        // Final cleanup: strip bracket citations and any remaining meta-talk
+        // prefixes — except tables / explicit source requests, where inline
+        // citations are the evidence binding and must survive (P1-03).
+        const keepCitations = /^\s*\|.*\|\s*$/m.test(body)
+            || /\b(?:table|citations?|sources?)\b/i.test(message);
+        if (!keepCitations) body = stripInlineCitationMarkers(body);
         body = stripMetaTalkPrefixes(body);
 
         const userAsksForSources = scoreChatIntent(message, 'asks_sources') >= 0.25;
@@ -7038,6 +7177,7 @@ ${userPreferenceDirective(preferences)}${savedMemoryDirective}`;
 export const __test = {
         isRawToolCallJson,
         buildGroundedUserMessage,
+        buildMediaAwareSearchQuery,
         buildServerSystemPrompt,
         composeFinalPrompt,
         classifyRoutingDecision,

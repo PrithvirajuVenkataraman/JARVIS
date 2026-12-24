@@ -4253,7 +4253,9 @@ function logLatencyTrace(eventName, details = {}) {
         } else {
             window.JarvisObservability?.trackEvent?.(eventName, details);
         }
-        console.debug('[JARVIS latency]', eventName, details);
+        if (globalThis.__jarvisVoiceDebug === true || globalThis.JarvisVoiceTelemetry?.isDebug?.()) {
+            console.debug('[JARVIS latency]', eventName, details);
+        }
     } catch (_) {}
 }
 
@@ -5110,7 +5112,46 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         }
 
         const baseTurnWebMode = getTurnWebMode();
-        const requestWebMode = requestOptions?.skipLiveSearch ? 'off' : (isRecallRequest && baseTurnWebMode !== 'force' ? 'off' : baseTurnWebMode);
+        // Attachment search policy (single source of truth in
+        // frontend-routing.js): any turn carrying attachment/OCR/document
+        // grounding is gated here, whatever the caller asked for, so an
+        // explicit opt-out suppresses search entirely and attachment text
+        // reaches a search provider only on an explicit file-vs-web
+        // request. Attachment text still goes to the LLM via grounding.
+        const attachmentRouting = window.JarvisFrontendRouting;
+        const groundingKind = String(requestOptions?.grounding?.kind || '').toLowerCase();
+        const hasAttachmentGrounding = Boolean(requestOptions?.grounding && (
+            ['attachment', 'image', 'vision', 'selection', 'multimodal'].includes(groundingKind)
+            || String(requestOptions.grounding.selectedText || '').trim()
+            || (Array.isArray(requestOptions?.images) && requestOptions.images.length > 0)
+        ));
+        const attachmentUserQuestion = String(
+            requestOptions?.routingMessage
+            || (['attachment', 'image', 'vision', 'multimodal'].includes(groundingKind)
+                ? requestOptions?.grounding?.originalRequest
+                : '')
+            || requestOptions?.displayUserMessage
+            || normalizedUserMessage
+        ).trim();
+        const attachmentSearchPolicy = hasAttachmentGrounding && attachmentRouting?.resolveAttachmentSearchPolicy
+            ? (requestOptions?.attachmentSearchPolicy
+                || attachmentRouting.resolveAttachmentSearchPolicy(attachmentUserQuestion, { webMode: baseTurnWebMode }))
+            : null;
+        const attachmentSearchDone = requestOptions?.attachmentSearchDone === true
+            || (Array.isArray(requestOptions?.sources) && requestOptions.sources.length > 0)
+            || requestOptions?.liveSourcesEmpty === true;
+        const attachmentSearchQuery = attachmentSearchPolicy?.search && !attachmentSearchDone
+            ? String(requestOptions?.searchQuery
+                || attachmentRouting.buildAttachmentSearchQuery?.(
+                    attachmentUserQuestion,
+                    requestOptions?.grounding?.selectedText || requestOptions?.grounding?.sourceAnswer || '',
+                    { policy: attachmentSearchPolicy }
+                )
+                || '').trim()
+            : '';
+        const requestWebMode = attachmentSearchPolicy
+            ? (attachmentSearchPolicy.search && (attachmentSearchQuery || attachmentSearchDone) ? 'force' : 'off')
+            : requestOptions?.skipLiveSearch ? 'off' : (isRecallRequest && baseTurnWebMode !== 'force' ? 'off' : baseTurnWebMode);
         requestPayload = {
             message: effectiveMessage,
             context: engineContext,
@@ -5197,6 +5238,12 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             liveSourcesEmpty: Boolean(requestOptions?.liveSourcesEmpty),
             routingMessage: String(requestOptions?.routingMessage || requestOptions?.displayUserMessage || '').trim() || undefined,
             displayUserMessage: String(requestOptions?.displayUserMessage || '').trim() || undefined,
+            // Server recomputes this policy from the user question; these
+            // fields carry the client decision + the only query that may
+            // be sent to a search provider for this attachment turn.
+            attachmentSearchPolicy: attachmentSearchPolicy || undefined,
+            attachmentSearchDone: attachmentSearchPolicy ? attachmentSearchDone : undefined,
+            searchQuery: attachmentSearchQuery || undefined,
             userLocation: requestOptions?.userLocation || getUserLocationForQuery(requestOptions?.routingMessage || userMessage),
             placesContext: globalThis.__jarvisLastPlacesContext || undefined
         };
@@ -6701,16 +6748,46 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 alert('Diagnostics export unavailable.');
                 return;
             }
-            const jsonStr = window.JarvisObservability.exportLocalDiagnostics();
+            let jsonStr = window.JarvisObservability.exportLocalDiagnostics();
+            try {
+                // Voice timings/counts only (sanitized in voice-telemetry.js).
+                const parsed = JSON.parse(jsonStr);
+                const voice = globalThis.JarvisVoiceTelemetry?.exportDiagnostics?.();
+                if (voice) parsed.voiceTelemetry = JSON.parse(voice);
+                jsonStr = JSON.stringify(parsed, null, 2);
+            } catch (_) {}
             const blob = new Blob([jsonStr], { type: 'application/json' });
             triggerBlobDownload(blob, `jarvis-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`);
         }
+
+        function exportVoiceDiagnostics() {
+            try {
+                const jsonStr = globalThis.JarvisVoiceTelemetry?.exportDiagnostics?.();
+                if (!jsonStr) { alert('Voice diagnostics unavailable.'); return; }
+                const blob = new Blob([jsonStr], { type: 'application/json' });
+                triggerBlobDownload(blob, `jarvis-voice-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`);
+            } catch (_) {}
+        }
+
+        async function copyVoiceDiagnostics() {
+            try {
+                const jsonStr = globalThis.JarvisVoiceTelemetry?.exportDiagnostics?.();
+                if (!jsonStr) { alert('Voice diagnostics unavailable.'); return; }
+                await navigator.clipboard.writeText(jsonStr);
+                showTemporaryMessage?.('Voice diagnostics copied (timings only, no transcript).');
+            } catch (_) {
+                showTemporaryMessage?.('Could not copy voice diagnostics. Use Download instead.');
+            }
+        }
+        globalThis.exportVoiceDiagnostics = exportVoiceDiagnostics;
+        globalThis.copyVoiceDiagnostics = copyVoiceDiagnostics;
 
         function clearComplianceDiagnosticsLog() {
             if (confirm('Are you sure you want to clear your local diagnostics audit log? This cannot be undone.')) {
                 if (window.JarvisObservability?.clearLocalDiagnostics) {
                     window.JarvisObservability.clearLocalDiagnostics();
                 }
+                try { globalThis.JarvisVoiceTelemetry?.clear?.(); } catch (_) {}
                 renderComplianceSettingsView();
             }
         }
@@ -6865,6 +6942,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const hasActiveKeys = Boolean(sealedGroq || legacyGroq || sealedGemini || legacyGemini);
             updateByokTierBadge(hasActiveKeys);
             updateByokStatusBadge();
+            window.JarvisAccessToken?.syncSettingsUi?.();
         }
 
         function updateByokTierBadge(hasCustomKeys) {
@@ -7800,6 +7878,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     };
                 }
             }
+            if (streamingConverseSpeech?.active && streamingConverseSpeech.telemetry
+                && reason !== 'interrupted') {
+                try {
+                    streamingConverseSpeech.telemetry.finish?.(
+                        reason === 'new_stream' ? 'superseded' : 'interrupted');
+                } catch (_) {}
+            }
             if (streamingConverseSpeech) {
                 if (streamingConverseSpeech._keepAlive) {
                     clearInterval(streamingConverseSpeech._keepAlive);
@@ -8728,6 +8813,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 : null;
             if (telemetry) {
                 telemetry.mark('requestSent');
+                try {
+                    const voice = options?.voiceTelemetry;
+                    if (voice && typeof voice === 'object') {
+                        if (Number.isFinite(Number(voice.speechEndedAtPerf))) telemetry.mark('speechEnd', Number(voice.speechEndedAtPerf));
+                        if (Number.isFinite(Number(voice.endpointAtPerf))) telemetry.mark('endpoint', Number(voice.endpointAtPerf));
+                        telemetry.setMetric?.('endpointWaitMs', voice.endpointWaitMs);
+                        telemetry.setMetric?.('sttMs', voice.sttMs);
+                        telemetry.count?.('previewPartialCount', Number(voice.previewPartialCount) || 0);
+                        telemetry.count?.('preview429Count', Number(voice.preview429Count) || 0);
+                    }
+                } catch (_) {}
             }
             const record = {
                 id: turnId,
@@ -10281,6 +10377,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             try {
                 const result = await askGeminiAI(customInstruction, {
                     intent: `selection_${normalizedAction}`,
+                    routingMessage: customInstruction,
                     grounding: {
                         selectedText: selected,
                         sourceAnswer: selectionHelperState.fullMessageText,
@@ -11713,6 +11810,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (turnTelemetry) {
                     turnTelemetry.recordMilestone('audiblePlayback');
                     turnTelemetry.recordMilestone('firstSpokenWord');
+                    turnTelemetry.mark?.('firstTtsAudio');
                     logLatencyTrace('speech_audible_playback', turnTelemetry.getMetrics?.() || {});
                 }
             };
@@ -12268,6 +12366,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const neuralQueue = streamingConverseSpeech;
                 const neuralLang = window.JarvisSpeechInput?.getState?.()?.language || 'en-US';
                 const segments = neuralQueue.queue.splice(0);
+                neuralQueue.telemetry?.mark?.('ttsSynthStart');
                 logLatencyTrace('converse_tts_enqueue', { segments: segments.length, provider: 'neural' });
                 neuralQueue.isPlaying = true;
                 window.JarvisSpeechInput?.pauseForSpeech?.();
@@ -12343,7 +12442,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (streamingConverseSpeech.completed) {
                     if (streamingConverseSpeech.telemetry) {
                         streamingConverseSpeech.telemetry.mark('turnCompleted');
-                        logLatencyTrace('voice_turn_telemetry', streamingConverseSpeech.telemetry.getMetrics?.() || {});
+                        const metrics = streamingConverseSpeech.telemetry.finish?.('completed')
+                            || streamingConverseSpeech.telemetry.getMetrics?.() || {};
+                        logLatencyTrace('voice_turn_telemetry', metrics);
                     }
                     if (streamingConverseSpeech._keepAlive) {
                         clearInterval(streamingConverseSpeech._keepAlive);
@@ -12390,7 +12491,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
 
             if (streamingConverseSpeech.telemetry) {
-                streamingConverseSpeech.telemetry.mark('firstTtsAudio');
+                // Synthesis/dispatch start; first audio is marked on utterance start.
+                streamingConverseSpeech.telemetry.mark('ttsSynthStart');
             }
 
             const speechQueue = streamingConverseSpeech;
@@ -13225,7 +13327,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const metaBits = [
                     place.cuisine || place.kind,
                     place.distanceLabel,
-                    place.openNow === true ? 'Open now' : place.openNow === false ? 'Likely closed now' : '',
+                    place.openNow === true
+                        ? `Open now${place.openTill ? ` till ${place.openTill}` : place.alwaysOpen ? ' · 24 hours' : ''}`
+                        : place.openNow === false
+                            ? `Likely closed now${place.opensAt ? ` · opens ${place.opensAt}` : ''}`
+                            : '',
                     place.openingHours ? `Hours: ${place.openingHours}` : '',
                     place.rating ? `Rated ${place.rating}/5${place.ratingSource?.domain ? ` (${place.ratingSource.domain})` : ''}` : ''
                 ].filter(Boolean).map(bit => `<span class="place-card-meta">${escapeHtml(bit)}</span>`).join('');
@@ -14602,6 +14708,7 @@ async function sendTextInput(submission = {}) {
                 // user's words: valid references such as "that" must stay intact.
                 const normalizedOutgoingText = outgoingTextToSend || displayOutgoingText;
                 const turn = createConversationTurn(displayOutgoingText, normalizedOutgoingText, inputSource, {
+                    voiceTelemetry: submission?.voiceTelemetry || null,
                     sourceContext: {
                         transcriptId: String(submission?.transcriptId || ''),
                         recognitionSessionId: Number(submission?.recognitionSessionId) || null,
@@ -14710,11 +14817,40 @@ async function sendTextInput(submission = {}) {
                                 effectiveOutgoingText
                             );
                             if (notebookResult) {
+                                const dataRouting = window.JarvisFrontendRouting;
+                                const dataSearchPolicy = dataRouting?.resolveAttachmentSearchPolicy
+                                    ? dataRouting.resolveAttachmentSearchPolicy(effectiveOutgoingText, {
+                                        webMode: typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode,
+                                        forceWebSearch: submission?.forceWebSearch === true
+                                    })
+                                    : { search: false, includeAttachmentText: false };
+                                let dataSearchContext = '';
+                                let dataSearchSources = [];
+                                if (dataSearchPolicy.search && typeof fetchLiveSearchJson === 'function') {
+                                    // File-derived output never enters the query:
+                                    // no attachment text is passed, even file-vs-web,
+                                    // because the notebook output is not the file text.
+                                    const dataQuery = dataRouting.buildAttachmentSearchQuery(effectiveOutgoingText, '', { policy: dataSearchPolicy });
+                                    if (dataQuery) {
+                                        const dataSearchRes = await fetchLiveSearchJson(dataQuery, { maxResults: 6, answer: false, mode: 'rag', timeoutMs: 9000 }).catch(() => null);
+                                        if (Array.isArray(dataSearchRes?.results) && dataSearchRes.results.length) {
+                                            dataSearchSources = dataSearchRes.results;
+                                            dataSearchContext = `\n\nVerified Live Web Sources:\n${dataSearchRes.results.slice(0, 6).map((r, idx) => `[${idx + 1}] ${r.title || ''}: ${r.fullArticleText || r.snippet || r.description || ''} (${r.url || ''})`).join('\n\n')}`;
+                                        }
+                                    }
+                                }
                                 // Stream concise final answer from AI using Python output as context (no raw code exposed)
-                                const answerResult = await askGeminiAI(notebookResult.answerContextPrompt, {
+                                const answerResult = await askGeminiAI(`${notebookResult.answerContextPrompt}${dataSearchContext}`, {
                                     intent: 'general_chat',
                                     timeoutMs: 30000,
-                                    stream: true
+                                    stream: true,
+                                    routingMessage: effectiveOutgoingText,
+                                    displayUserMessage: displayOutgoingText,
+                                    skipLiveSearch: true,
+                                    sources: dataSearchSources.length ? dataSearchSources : undefined,
+                                    ragText: dataSearchContext || undefined,
+                                    hybridLiveGrounded: dataSearchSources.length > 0,
+                                    liveSourcesEmpty: Boolean(dataSearchPolicy.search && dataSearchSources.length === 0)
                                 });
                                 if (answerResult?.aborted) return;
                                 let finalAnswer = String(answerResult?.response || answerResult?.text || '').trim();
@@ -14818,19 +14954,33 @@ async function sendTextInput(submission = {}) {
 
                         let webSearchContext = '';
                         let liveSearchSources = [];
-                        const userOptedWebSearch = Boolean(
-                            submission?.forceWebSearch === true ||
-                            (typeof getWebSearchMode === 'function' ? getWebSearchMode() === 'force' : _composerWebMode === 'force')
-                        );
-                        // Keep Live Web Search strictly separate: only search when user has Web Search ON
-                        const needsLiveVerification = Boolean(userOptedWebSearch);
-                        if (needsLiveVerification && typeof fetchLiveSearchJson === 'function') {
-                            let mediaSnippet = String(attachmentContext?.combinedText || '')
-                                .replace(/^\[Attached [^\]]+\]\s*/gi, '')
-                                .replace(/\s+/g, ' ')
-                                .trim();
-                            // If attached media is an image without extracted OCR text yet, extract quick visual/OCR context for search
-                            if (!mediaSnippet && hasImageAttachments) {
+                        // Attachment search policy (frontend-routing.js is the
+                        // single source of truth): an explicit opt-out
+                        // suppresses search entirely in every mode, Force
+                        // included; an explicit search request searches in
+                        // Auto too; a normal attachment question does not
+                        // search. The query is built from the user's text
+                        // only — attachment/OCR text is included only on an
+                        // explicit file-vs-web request. If the policy module
+                        // is unavailable, fail closed and do not search.
+                        const attachmentRouting = window.JarvisFrontendRouting;
+                        const attachmentSearchPolicy = attachmentRouting?.resolveAttachmentSearchPolicy
+                            ? attachmentRouting.resolveAttachmentSearchPolicy(attachmentRequest, {
+                                webMode: typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode,
+                                forceWebSearch: submission?.forceWebSearch === true
+                            })
+                            : { search: false, includeAttachmentText: false, optOut: false, reason: 'policy_unavailable' };
+                        const userOptedWebSearch = attachmentSearchPolicy.search === true;
+                        if (userOptedWebSearch && typeof fetchLiveSearchJson === 'function') {
+                            let mediaSnippet = attachmentSearchPolicy.includeAttachmentText
+                                ? String(attachmentContext?.combinedText || '')
+                                    .replace(/^\[Attached [^\]]+\]\s*/gi, '')
+                                    .replace(/\s+/g, ' ')
+                                    .trim()
+                                : '';
+                            // OCR extraction for search is attachment-derived
+                            // content: only on an explicit file-vs-web request.
+                            if (attachmentSearchPolicy.includeAttachmentText && !mediaSnippet && hasImageAttachments) {
                                 const firstImg = attachmentContext.grounding.images.find(img => img?.base64 && !/^application\/pdf$/i.test(String(img.mimeType || '')));
                                 if (firstImg) {
                                     try {
@@ -14859,16 +15009,13 @@ async function sendTextInput(submission = {}) {
                                     } catch (_) {}
                                 }
                             }
-                            const baseQuery = String(attachmentRequest || '').trim();
-                            const isGenericMediaPrompt = !baseQuery || baseQuery.length < 4 || /^(please analyze the attached file\(s\)\.?|what is this\??|who is this\??|check this|analyze this|search this|find this|verify this|read this)$/i.test(baseQuery);
-                            let searchQuery = baseQuery;
-                            if (mediaSnippet) {
-                                searchQuery = isGenericMediaPrompt
-                                    ? mediaSnippet.slice(0, 180)
-                                    : `${baseQuery} ${mediaSnippet.slice(0, 140)}`.slice(0, 240).trim();
-                            }
+                            const searchQuery = attachmentRouting.buildAttachmentSearchQuery(
+                                attachmentRequest,
+                                mediaSnippet,
+                                { policy: attachmentSearchPolicy }
+                            );
                             if (searchQuery) {
-                                showThinkingIndicator('Searching live web with media context...');
+                                showThinkingIndicator('Searching live web...');
                                 window.JarvisInteractionState?.transition?.('SEARCHING', {
                                     requestId: sendTrace.requestId,
                                     turnId: turn.id,
@@ -14888,7 +15035,7 @@ async function sendTextInput(submission = {}) {
                                     if (Array.isArray(searchRes?.results) && searchRes.results.length) {
                                         liveSearchSources = searchRes.results;
                                         const snippets = searchRes.results.slice(0, 6).map((r, idx) => `[${idx + 1}] ${r.title || ''}: ${r.fullArticleText || r.snippet || r.description || ''} (${r.url || ''})`).join('\n\n');
-                                        webSearchContext = `Verified Live Web Sources (retrieved using attached media context):\n${snippets}\nSynthesize insights combining both the attached media/document and retrieved web sources cleanly without fabricated statistics or URLs.`;
+                                        webSearchContext = `Verified Live Web Sources:\n${snippets}\nSynthesize insights combining both the attached media/document and retrieved web sources cleanly without fabricated statistics or URLs.`;
                                     }
                                 } catch (_) {}
                             }
@@ -14983,7 +15130,12 @@ async function sendTextInput(submission = {}) {
                             hybridLiveGrounded: Boolean(userOptedWebSearch && liveSearchSources.length > 0),
                             liveSourcesEmpty: Boolean(userOptedWebSearch && liveSearchSources.length === 0),
                             webMode: userOptedWebSearch ? 'force' : 'off',
-                            skipLiveSearch: !userOptedWebSearch,
+                            // Search decision already made + executed above
+                            // under the attachment policy; the server must
+                            // not search again (or with attachment text).
+                            skipLiveSearch: true,
+                            attachmentSearchPolicy,
+                            attachmentSearchDone: true,
                             routingMessage: attachmentRequest,
                             displayUserMessage: displayOutgoingText,
                             clarification: getPendingChatClarification(),
@@ -15030,7 +15182,9 @@ async function sendTextInput(submission = {}) {
                                     hybridLiveGrounded: Boolean(userOptedWebSearch && liveSearchSources.length > 0),
                                     liveSourcesEmpty: Boolean(userOptedWebSearch && liveSearchSources.length === 0),
                                     webMode: userOptedWebSearch ? 'force' : 'off',
-                                    skipLiveSearch: !userOptedWebSearch,
+                                    skipLiveSearch: true,
+                                    attachmentSearchPolicy,
+                                    attachmentSearchDone: true,
                                     routingMessage: attachmentRequest,
                                     displayUserMessage: displayOutgoingText,
                                     clarification: getPendingChatClarification(),
@@ -15113,6 +15267,8 @@ User question: ${normalizedOutgoingText}
 Answer the user directly and conversationally based on the quoted context.`;
                         const result = await askGeminiAI(normalizedOutgoingText, {
                             intent: 'selection_custom',
+                            routingMessage: normalizedOutgoingText,
+                            displayUserMessage: outgoingText,
                             grounding: {
                                 ...selectionGrounding,
                                 customInstruction: quoteInstruction
@@ -15767,6 +15923,7 @@ async function fetchLiveSearchJson(query, options = {}) {
                 dateFilter: options.dateFilter || undefined,
                 allowDeepCrawl: options.allowDeepCrawl !== undefined ? Boolean(options.allowDeepCrawl) : true,
                 skipAutoDeepCrawl: Boolean(options.skipAutoDeepCrawl),
+                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                 userLocation: options.userLocation || getUserLocationForQuery(query),
                 timeoutMs: searchTimeout
             })
@@ -22208,6 +22365,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     voiceMode: Boolean(activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled),
                     webMode: isWebForced ? 'force' : 'auto',
                     isWebForced,
+                    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                     userLocation: getUserLocationForQuery(query)
                 }, {
                     signal,
@@ -27734,7 +27892,7 @@ function normalizeChatSession(raw) {
                 ...(item.qualityId ? { qualityId: item.qualityId, quality: window.JarvisQuality?.metadata?.(item.quality) } : {}),
                 answerStatus: ['complete', 'partial', 'unavailable', 'clarification'].includes(item?.answerStatus) ? item.answerStatus : '',
                 verified: item?.answerStatus === 'complete' && item?.verified === true,
-                sources: Array.isArray(item?.sources) ? item.sources.slice(0, 8) : [],
+                sources: Array.isArray(item?.sources) ? item.sources.slice(0, 24) : [], // MAX_ANSWER_SOURCES: full cited list survives restore
                 attachments: Array.isArray(item?.attachments)
                     ? item.attachments.map(att => ({
                         name: String(att?.name || 'attachment'),
@@ -28146,8 +28304,9 @@ function compactChatSessionForStorage(session, options = {}) {
                 ...(item?.completionStatus ? { completionStatus: item.completionStatus } : {}),
                 ...window.JarvisClarification?.clarificationMetadata(item),
                 verified: item?.answerStatus === 'complete' && item?.verified === true,
-                sources: (Array.isArray(item?.sources) ? item.sources : []).slice(0, 8).map(source => ({
-                    id: source.id, title: source.title, url: source.url, domain: source.domain
+                sources: (Array.isArray(item?.sources) ? item.sources : []).slice(0, 24).map(source => ({
+                    id: source.id, title: source.title, url: source.url, domain: source.domain,
+                    date: source.date, dateOrigin: source.dateOrigin, dateLabel: source.dateLabel
                 })),
                 attachments: Array.isArray(item?.attachments)
                     ? item.attachments.map(att => ({
@@ -28986,7 +29145,7 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
     const researchMeta = ['complete', 'partial', 'unavailable', 'clarification'].includes(extra?.answerStatus) ? {
         answerStatus: extra.answerStatus,
         verified: extra.answerStatus === 'complete' && extra.verified === true,
-        sources: Array.isArray(extra.sources) ? extra.sources.slice(0, 8) : []
+        sources: Array.isArray(extra.sources) ? extra.sources.slice(0, 24) : [] // MAX_ANSWER_SOURCES (P1-06)
     } : {};
 
     // Deduplication: if the last message in the session matches this role and turn, update it instead of adding a duplicate

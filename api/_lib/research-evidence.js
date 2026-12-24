@@ -1,7 +1,7 @@
 import { extractRegistrableDomain } from '../../app/search/corroboration.mjs';
 import { computeBM25Scores } from './bm25.js';
 import { classifyDomainTrustTier } from './domain-trust-registry.js';
-import { parseDocumentDate, extractQueryDateIntent } from './hybrid-reranker.js';
+import { parseDocumentDateWithOrigin, publishedDocumentTime, sourceDateLabel, extractQueryDateIntent } from './hybrid-reranker.js';
 import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMatch } from './query-spelling.js';
 import { asksForLyricist, classifyWorkAttribution, lyricistEvidence } from './work-attribution.js';
 import { normalizeOfficeholderRole, officeholderRoleNames, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
@@ -133,7 +133,7 @@ function supportsCurrentOfficeholder(value, quote, source, officeholder) {
     const ownEntity = titleText === normalizedText(normalizeResearchAliases(jurisdiction));
     const infobox = String(source.infobox?.key_people || source.infobox?.incumbent || source.infobox?.government_head || '');
     if (ownEntity && source.sourceType === 'encyclopedia' && infobox && new RegExp(`\\b${name}\\s*\\(\\s*(?:chair(?:man|person|woman)\\s+(?:and|&)\\s+)?${title}\\s*\\)`, 'u').test(normalizedText(infobox)) && roles.test(text)) return true;
-    const date = parseDocumentDate({ ...source, snippet: '', description: '', title: '' });
+    const date = publishedDocumentTime({ ...source, snippet: '', description: '', title: '' });
     const fresh = date && date <= Date.now() && (Date.now() - date) <= 180 * 86400000;
     if (date && !fresh) return false;
     const governmentProfile = /\.(?:gov|nic)(?:\.[a-z]{2})?$/iu.test(source.domain || new URL(source.url).hostname) && roles.test(titleText);
@@ -362,8 +362,13 @@ export function normalizeEvidence(source, query) {
         || (Array.isArray(source.qualitySignals) && source.qualitySignals.includes('free_public_api'));
     const pageRead = source.pageFetched === true || source.deepCrawled === true || source.isScraped === true || isStructuredApi;
     const body = pageRead ? (article || (isStructuredApi ? snippet : '')) : '';
+    const dateInfo = parseDocumentDateWithOrigin(source);
     return {
         ...source, url, domain, publisherDomain: source.publisherDomain || extractRegistrableDomain(domain),
+        dateOrigin: dateInfo.origin || source.dateOrigin || undefined,
+        dateMs: dateInfo.ms || source.dateMs || undefined,
+        dateLabel: dateInfo.ms ? sourceDateLabel({ ...source, dateOrigin: dateInfo.origin }) : (source.dateLabel || ''),
+        publishedMs: dateInfo.origin === 'published' ? dateInfo.ms : undefined,
         snippet, description: snippet, fullArticleText: body, extract: body,
         evidenceLevel: isStructuredApi ? (source.evidenceLevel || 'structured_claim') : source.evidenceLevel,
         evidenceKind: body ? (isStructuredApi ? 'structured' : 'article') : source.evidenceLevel === 'structured_claim' ? 'structured' : 'snippet',
@@ -396,13 +401,15 @@ export function rankResearchEvidence(plan, sources, limit = 8, options = {}) {
     const isPastQuery = dateIntent.type === 'historical' || /\b(1[0-8]\d{2}|19\d{2}|20(?:0\d|1\d|2[0-3]))\b/.test(plan.query);
     const comparisonEntities = comparisonParts(plan.query).entities;
     const hasFreshCandidate = sources.some(s => {
-        const ts = parseDocumentDate(s, nowMs);
+        const ts = publishedDocumentTime(s, nowMs);
         return Boolean(ts && (nowMs - ts) <= 180 * 86400000);
     });
     const ranked = sources.map((s, i) => {
         const trust = classifyDomainTrustTier(s.domain, s.url);
-        const published = parseDocumentDate(s, nowMs);
-        const ageDays = published ? Math.max(0, (nowMs - published) / 86400000) : null;
+        const published = publishedDocumentTime(s, nowMs); // freshness from published dates only (P1-05)
+        const inferredMs = !published ? parseDocumentDateWithOrigin(s, nowMs).ms : null;
+        const ageDays = published ? Math.max(0, (nowMs - published) / 86400000)
+            : (inferredMs && nowMs - inferredMs > 180 * 86400000 ? (nowMs - inferredMs) / 86400000 : null);
         const recencyDecay = published ? Math.exp(-ageDays / 45) : 0;
         const freshness = dated ? recencyDecay * 0.55 : (!isPastQuery ? recencyDecay * 0.32 : 0);
         const stalenessPenalty = (!isPastQuery && hasFreshCandidate && ageDays !== null && ageDays > 540)

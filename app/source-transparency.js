@@ -14,7 +14,7 @@ function extractSources(text) {
         .split('\n')
         .map(line => line.trim())
         .filter(line => line && !/^sources?:\s*$/i.test(line))
-        .slice(0, 8)
+        .slice(0, 24) // MAX_ANSWER_SOURCES (P1-06)
         .map(parseSourceLine)
         .filter(Boolean);
 }
@@ -52,13 +52,16 @@ function normalizeSourceItems(items = []) {
             const url = String(item.url || '').trim();
             const title = String(item.title || item.sourceLabel || item.domain || '').trim() || domainFromUrl(url) || 'Source';
             return {
+                id: item.id,
                 title,
                 url,
-                domain: String(item.domain || domainFromUrl(url) || '').trim()
+                domain: String(item.domain || domainFromUrl(url) || '').trim(),
+                dateLabel: String(item.dateLabel || '').trim(),
+                dateOrigin: item.dateOrigin
             };
         })
         .filter(item => item && (item.title || item.url))
-        .slice(0, 8);
+        .slice(0, 24); // MAX_ANSWER_SOURCES (P1-06)
 }
 
 export function splitAnswerAndSources(text) {
@@ -103,10 +106,11 @@ export function buildSourceTransparencyHtml(meta = {}, text = '') {
         ? `<ul class="source-transparency-list">${sources.map(item => {
             const label = escapeHtml(item.title || item.domain || 'Source');
             const domain = item.domain ? `<span class="source-transparency-domain">${escapeHtml(item.domain)}</span>` : '';
+            const dateLabel = item.dateLabel ? `<span class="source-transparency-date">${escapeHtml(item.dateLabel)}</span>` : '';
             if (item.url && /^https?:\/\//i.test(item.url)) {
-                return `<li><a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${label}</a>${domain}</li>`;
+                return `<li><a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${label}</a>${domain}${dateLabel}</li>`;
             }
-            return `<li><span>${label}</span>${domain}</li>`;
+            return `<li><span>${label}</span>${domain}${dateLabel}</li>`;
         }).join('')}</ul>`
         : '';
 

@@ -2,7 +2,7 @@ import { withRequestLifecycle, fetchWithLifecycle as fetch } from './_lib/reques
 export const config = { maxDuration: 60 };
 
 import { createHash } from 'node:crypto';
-import { applyApiSecurity, unsealSecret } from './_lib/security.js';
+import { applyApiSecurity, isMcpRequestBody, unsealSecret } from './_lib/security.js';
 import { classifyFreeLiveIntent, routeMessage } from './_lib/latest/router.js';
 import { routeWithLlm, isLlmRouterEnabled } from './_lib/llm-router.js';
 import { searchItems } from './_lib/latest/latest-cache.js';
@@ -16,7 +16,7 @@ import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rer
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants } from './_lib/query-spelling.js';
 import { buildCacheKey, getCachedRAGEntry, setCachedRAGEntry } from './_lib/distributed-cache.js';
-import { hybridRerank, parseDocumentDate, computeTemporalScore, extractQueryDateIntent, formatDocumentDate } from './_lib/hybrid-reranker.js';
+import { hybridRerank, parseDocumentDate, parseDocumentDateWithOrigin, publishedDocumentTime, annotateDateOrigin, computeTemporalScore, extractQueryDateIntent, formatDocumentDate } from './_lib/hybrid-reranker.js';
 import { buildParentChildChunks } from './_lib/parent-child-chunker.js';
 import { computeRagTriadEvaluation } from './_lib/rag-triad-evaluator.js';
 import { cleanSnippetText, decodeHtmlEntities } from './_lib/snippet-sanitizer.js';
@@ -497,7 +497,7 @@ export async function searchResearchSources(query, options = {}) {
         if (!options.disablePaidSearch && getSerperApiKey()) {
             generalProviders.push(['serper', searchSerper]);
         }
-        if (!options.disablePaidSearch && getExaApiKey()) {
+        if (!options.disablePaidSearch && shouldIncludeExaProvider()) {
             generalProviders.push(['exa', searchExa]);
         }
         if (!options.disablePaidSearch && isJinaReaderEnabled() && getJinaApiKey()) {
@@ -768,7 +768,10 @@ async function handler(req, res) {
         methods: ['POST'],
         routeKey: 'search',
         maxBodyBytes: 10 * 1024 * 1024,
-        rateLimit: { max: 60, windowMs: 60 * 1000 }
+        rateLimit: { max: 60, windowMs: 60 * 1000 },
+        // MCP protocol requests multiplexed onto this route may present
+        // JARVIS_MCP_TOKEN instead of the owner access token.
+        allowMcpToken: isMcpRequestBody(req.body)
     });
     if (guard.handled) return;
 
@@ -1725,7 +1728,7 @@ export async function searchPublicSources(query, options = {}) {
     // path, bounded by the same stage budget (A6).
     const keyedProviders = [];
     if (!options.disablePaidSearch && getSerperApiKey()) keyedProviders.push(['serper', searchSerper]);
-    if (!options.disablePaidSearch && getExaApiKey()) keyedProviders.push(['exa', searchExa]);
+    if (!options.disablePaidSearch && shouldIncludeExaProvider()) keyedProviders.push(['exa', searchExa]);
     if (!options.disablePaidSearch && isJinaReaderEnabled() && getJinaApiKey()) keyedProviders.push(['jina_search', searchJina]);
     if (!options.disablePaidSearch && isTinyFishEnabled() && getTinyFishApiKey()) keyedProviders.push(['tinyfish_search', searchTinyFish]);
     if (tracker) tracker.startProvider('keyed_search');
@@ -2510,8 +2513,17 @@ export async function searchSerper(query, options = {}) {
 }
 
 export async function searchExa(query, options = {}) {
-    const apiKey = getExaApiKey();
-    if (!apiKey) return [];
+    // Credential/host pairing is strict: the Exa key goes only to
+    // api.exa.ai, the gateway token only to the configured gateway URL.
+    // A gateway token without a gateway URL disables the provider with
+    // a diagnostic and no request (never a fallback to api.exa.ai).
+    const config = resolveExaSearchConfig();
+    if (!config.enabled) {
+        if (config.diagnostic) {
+            options.onDiagnostic?.({ provider: 'exa', reason: config.diagnostic });
+        }
+        return [];
+    }
 
     const normalizedQuery = normalizeSearchQuery(query);
     if (!normalizedQuery) return [];
@@ -2522,18 +2534,16 @@ export async function searchExa(query, options = {}) {
         : [];
     const querySet = Array.from(new Set([normalizedQuery, ...plannedQueries])).slice(0, 4);
 
-    const isAiGateway = Boolean(process.env.AI_GATEWAY_TOKEN || process.env.VERCEL_AI_GATEWAY_TOKEN);
-    const exaEndpoint = isAiGateway && process.env.AI_GATEWAY_EXA_URL
-        ? process.env.AI_GATEWAY_EXA_URL
-        : EXA_SEARCH_URL;
-
-    const headers = {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey
-    };
-    if (isAiGateway) {
-        headers.Authorization = `Bearer ${apiKey}`;
-    }
+    const exaEndpoint = config.endpoint;
+    const headers = config.mode === 'gateway'
+        ? {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${getAiGatewayToken()}`
+        }
+        : {
+            'Content-Type': 'application/json',
+            'x-api-key': getExaApiKey()
+        };
 
     const searchPayload = {
         type: 'auto',
@@ -2969,8 +2979,8 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
                 allResults.sort((a, b) => {
                     const scoreA = Number(a.score ?? a.rrfScore ?? 0);
                     const scoreB = Number(b.score ?? b.rrfScore ?? 0);
-                    const timeA = a.publishedMs || parseDocumentDate(a) || 0;
-                    const timeB = b.publishedMs || parseDocumentDate(b) || 0;
+                    const timeA = publishedDocumentTime(a) || 0;
+                    const timeB = publishedDocumentTime(b) || 0;
                     if (timeA && timeB) {
                         if (Math.abs(scoreA - scoreB) >= 10 || (scoreA > 0 && scoreB > 0 && (scoreA >= scoreB * 1.3 || scoreB >= scoreA * 1.3))) {
                             return scoreB - scoreA;
@@ -3094,8 +3104,8 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
                 const queryDateIntent = extractQueryDateIntent(normalizedQuery);
                 if (queryDateIntent.type !== 'neutral' || /\b(?:today|tonight|yesterday|yesterday's|today's|latest|current|recently|recent|breaking|newest|what('?s|\s+is)\s+new|updates?|hours?\s+ago|days?\s+ago|past\s+24\s+hours?|past\s+48\s+hours?|this\s+week|past\s+week|last\s+week|this\s+month|past\s+month|news)\b/i.test(normalizedQuery)) {
                     allResults.sort((a, b) => {
-                        const timeA = a.publishedMs || parseDocumentDate(a) || 0;
-                        const timeB = b.publishedMs || parseDocumentDate(b) || 0;
+                        const timeA = publishedDocumentTime(a) || 0;
+                        const timeB = publishedDocumentTime(b) || 0;
                         if (timeA && timeB) return timeB - timeA;
                         if (timeA && !timeB) return -1;
                         if (!timeA && timeB) return 1;
@@ -3888,6 +3898,7 @@ function normalizeExaItem(item, query, index) {
         sourceType: isTrustedLiveSource(domain) ? 'exa_trusted_web' : 'exa_web',
         sourceLabel: domain ? `${domain} via Exa` : 'Exa',
         date: String(item?.publishedDate || item?.published_date || item?.date || '').trim(),
+        dateOrigin: String(item?.publishedDate || item?.published_date || item?.date || '').trim() ? 'published' : undefined,
         freshness: String(item?.publishedDate || item?.published_date || item?.date || '').trim() ? 'dated' : 'unknown',
         position: index + 1,
         trusted: isTrustedLiveSource(domain),
@@ -4812,8 +4823,8 @@ async function buildGroundedRagAnswer(query, results, gate, options = {}) {
 
     if (isChronological) {
         orderedEvidence = [...orderedEvidence].sort((a, b) => {
-            const timeA = a.publishedMs || parseDocumentDate(a) || 0;
-            const timeB = b.publishedMs || parseDocumentDate(b) || 0;
+            const timeA = publishedDocumentTime(a) || 0;
+            const timeB = publishedDocumentTime(b) || 0;
             if (timeA && timeB) return timeB - timeA;
             if (timeA && !timeB) return -1;
             if (!timeA && timeB) return 1;
@@ -5133,7 +5144,8 @@ export function parseGeminiGroundingResponse(data, query = '', limit = 8) {
             snippet = cleanSnippetText(candidateText.slice(0, 280));
         }
 
-        const docDateMs = parseDocumentDate({ title, snippet, text: snippet, url: uri });
+        const dateInfo = parseDocumentDateWithOrigin({ title, snippet, text: snippet, url: uri });
+        const docDateMs = dateInfo.ms;
         const dateStr = formatDocumentDate(docDateMs);
 
         results.push({
@@ -5147,8 +5159,10 @@ export function parseGeminiGroundingResponse(data, query = '', limit = 8) {
             trusted: isTrustedLiveSource(domain),
             freshness: 'live_web_index',
             date: dateStr || undefined,
-            publishedDate: dateStr || undefined,
-            publishedMs: docDateMs || undefined,
+            dateOrigin: dateInfo.origin || undefined,
+            dateMs: docDateMs || undefined,
+            publishedDate: dateInfo.origin === 'published' ? (dateStr || undefined) : undefined,
+            publishedMs: dateInfo.origin === 'published' ? (docDateMs || undefined) : undefined,
             qualitySignals: ['google_search_grounding', 'gemini_grounded'],
             evidenceLevel: 'grounded_web',
             query
@@ -5629,7 +5643,11 @@ export function rankSources(query, results, options = {}) {
 
     const scored = list.map(item => {
         let score = scoreSearchResult(item, terms, query);
-        const publishedMs = item.publishedMs || parseDocumentDate(item, now) || 0;
+        const publishedMs = publishedDocumentTime(item, now) || 0; // freshness: published dates only (P1-05)
+        if (!isHistorical && !publishedMs && item.dateMs && now - item.dateMs > 365 * 86400000
+            && item?.sourceType !== 'encyclopedia' && item?.sourceType !== 'structured_reference') {
+            score -= 22; // old inferred/event date: staleness evidence, never a freshness boost
+        }
         if (!isHistorical && publishedMs > 0) {
             const ageDays = Math.max(0, (now - publishedMs) / 86400000);
             if (isChronological) {
@@ -5787,19 +5805,20 @@ export function scoreSearchResult(item, terms, query = '') {
         if (description.includes(term)) score += 2;
     }
 
-    const docDateMs = parseDocumentDate(item);
-    if (docDateMs) {
-        if (!item.date) {
-            item.date = formatDocumentDate(docDateMs);
-        }
-        if (!item.publishedMs) {
-            item.publishedMs = docDateMs;
-        }
+    // P1-05: tag the date origin; an inferred/event date may be displayed
+    // labelled but never fills publishedMs or drives freshness scoring.
+    annotateDateOrigin(item);
+    const docDateMs = item.dateMs || parseDocumentDate(item);
+    if (docDateMs && !item.date) {
+        item.date = formatDocumentDate(docDateMs);
     }
+    const publishedMs = publishedDocumentTime(item);
 
     if (query) {
         const queryDateIntent = extractQueryDateIntent(query);
-        const tempScore = computeTemporalScore(docDateMs, queryDateIntent);
+        const staleInferredMs = !publishedMs && docDateMs && Date.now() - docDateMs > 180 * 86400000 ? docDateMs : null;
+        const tempScore = computeTemporalScore(
+            queryDateIntent.type === 'target_year' ? docDateMs : (publishedMs || staleInferredMs), queryDateIntent);
         item.temporalScore = tempScore;
 
         if (queryDateIntent.type === 'immediate') {
@@ -7158,7 +7177,84 @@ function getSerperApiKey() {
 }
 
 function getExaApiKey() {
-    return String(process.env.EXA_API_KEY || process.env.EXA_KEY || process.env.AI_GATEWAY_TOKEN || process.env.VERCEL_AI_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || '').trim();
+    // Only a real Exa key may ever be sent to api.exa.ai. Gateway tokens
+    // are a different credential for a different host (see below).
+    return String(process.env.EXA_API_KEY || process.env.EXA_KEY || '').trim();
+}
+
+function getAiGatewayToken() {
+    return String(process.env.AI_GATEWAY_TOKEN || process.env.VERCEL_AI_GATEWAY_TOKEN || process.env.GATEWAY_TOKEN || '').trim();
+}
+
+/**
+ * The configured AI-gateway Exa endpoint, or '' when unset/invalid.
+ * A gateway URL pointing at exa.ai is rejected outright: the gateway
+ * token must never be sent to Exa's own hosts, however it is configured.
+ */
+function getAiGatewayExaUrl(value = process.env.AI_GATEWAY_EXA_URL) {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+    try {
+        const url = new URL(raw);
+        const host = url.hostname.toLowerCase();
+        if (host === 'exa.ai' || host.endsWith('.exa.ai')) return '';
+        const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+        if (url.protocol !== 'https:' && !(isLocal && url.protocol === 'http:')) return '';
+        return url.toString();
+    } catch {
+        return '';
+    }
+}
+
+/**
+ * Resolve how (and whether) the Exa provider may run, without exposing
+ * any secret value:
+ *  - gateway token + valid gateway URL -> 'gateway' mode; the token is
+ *    sent only to that URL, and no Exa key is sent there either.
+ *  - Exa key (with or without a gateway token) -> 'exa' mode against
+ *    api.exa.ai with only the Exa key.
+ *  - gateway token but no/invalid gateway URL and no Exa key ->
+ *    disabled with a diagnostic; no request is made. Previously the
+ *    gateway token fell back to being sent to api.exa.ai as an
+ *    x-api-key/Bearer credential, leaking it to a third party.
+ */
+export function resolveExaSearchConfig(env = process.env) {
+    const exaKey = String(env?.EXA_API_KEY || env?.EXA_KEY || '').trim();
+    const gatewayToken = String(env?.AI_GATEWAY_TOKEN || env?.VERCEL_AI_GATEWAY_TOKEN || env?.GATEWAY_TOKEN || '').trim();
+    const gatewayUrlRaw = String(env?.AI_GATEWAY_EXA_URL || '').trim();
+    const gatewayUrl = gatewayToken && gatewayUrlRaw ? getAiGatewayExaUrl(gatewayUrlRaw) : '';
+    if (gatewayToken && gatewayUrl) {
+        return { enabled: true, mode: 'gateway', endpoint: gatewayUrl, diagnostic: '' };
+    }
+    if (exaKey) {
+        return { enabled: true, mode: 'exa', endpoint: EXA_SEARCH_URL, diagnostic: '' };
+    }
+    if (gatewayToken) {
+        return {
+            enabled: false,
+            mode: null,
+            endpoint: '',
+            diagnostic: gatewayUrlRaw
+                ? 'exa_disabled_invalid_gateway_url'
+                : 'exa_disabled_gateway_token_without_gateway_url'
+        };
+    }
+    return { enabled: false, mode: null, endpoint: '', diagnostic: '' };
+}
+
+export function isExaSearchConfigured() {
+    return resolveExaSearchConfig().enabled;
+}
+
+/**
+ * Include the provider in a stage when it can run, or when it is
+ * disabled only by the gateway-token misconfiguration, so the skip
+ * surfaces as a diagnostic instead of silently vanishing. searchExa
+ * itself makes no request in the disabled case.
+ */
+function shouldIncludeExaProvider() {
+    const config = resolveExaSearchConfig();
+    return config.enabled || Boolean(config.diagnostic);
 }
 
 function getGeminiApiKey(customKey = '') {
@@ -7188,6 +7284,8 @@ export const __test = {
     normalizeSerperResults,
     normalizeExaResults,
     searchExa,
+    resolveExaSearchConfig,
+    isExaSearchConfigured,
     runVerifiedWebSearch,
     runEvidenceFirstWebRag,
     searchGoogleNewsRss,

@@ -1422,7 +1422,32 @@ export function classifyQueryShape(text) {
 const webAction = String.raw`(?:(?:search|browse|surf|check)(?:\s+(?:on|through))?\s+(?:the\s+)?(?:web|internet)|(?:search|browse|look|check|verify)(?:\s+(?:it|this|that))?\s+online|(?:look|search)\s+(?:it|this|that)\s+up(?:\s+(?:online|on (?:the )?(?:web|internet)))?|search\s+(?:again|further)|(?:use|run|do|trigger|perform|start)\s+(?:(?:the|a)\s+)?(?:live\s+web|web|internet|online|live)\s+(?:search|research))`;
 const webActionPrefix = new RegExp(`^${webAction}\\b`, 'iu');
 const webActionSuffix = new RegExp(String.raw`(?:[,;.?!]\s*|\s+(?:and\s+)?)(?:(?:please|can you|could you|would you)\s+)*${webAction}(?:[,\s]+please)?\s*[.!?]*$`, 'iu');
-const webOptOut = /\b(?:without|never|do not|don['’]?t|no|avoid)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf|check|checking|trigger|run|do|look (?:it|this|that) up)\s+)?(?:(?:the|a)\s+)?(?:web|internet|online|live (?:web )?search)\b/iu;
+// Explicit web-search opt-out. This is the single detection used by every
+// routing/search path (text, Converse, attachment turns, server): a match
+// suppresses web search entirely for the turn, in every web mode, and in
+// particular attachment/OCR/document text must never reach a search
+// provider. Covers direct phrasing ("do not search", "don't search the
+// web", "no web search", "without searching", "don't look it up") and
+// file-only phrasing ("answer from the file only", "use only the
+// document", "based solely on the attached PDF").
+const webOptOut = new RegExp([
+    String.raw`\b(?:without|never|do not|don['’]?t|no|avoid)\s+(?:(?:use|using|searching|browsing|surfing|search|browse|surf|check|checking|trigger|run|do|look (?:it|this|that) up)\s+)?(?:(?:the|a)\s+)?(?:web|internet|online|live (?:web )?search)\b`,
+    String.raw`\b(?:do not|don['’]?t|never|no need to|please don['’]?t)\s+(?:search|browse|google|look (?:it|this|that) up)\b`,
+    String.raw`\b(?:without|no|avoid|stop)\s+(?:searching|browsing|surfing|googling|looking (?:it|this|that) up)\b`,
+    String.raw`\bno\s+(?:web\s+|internet\s+|online\s+)?search\b(?!\s+results?\b)`,
+    String.raw`\b(?:web|internet|online|live)\s+search\s+(?:is\s+)?off\b`,
+    String.raw`\boffline\s+only\b`,
+    // File/document-only answers: only/solely/exclusively/alone bound to an
+    // attachment reference, in either order.
+    String.raw`\b(?:answer|respond|reply|use|using|based|stick|stay|rely|go|draw)\b[^.!?\n]{0,40}?\b(?:only|solely|exclusively)\b[^.!?\n]{0,30}?\b(?:attached\s+|the\s+|this\s+)?(?:file|document|attachment|pdf|image|photo|picture|screenshot|spreadsheet|resume|cv)\b`,
+    String.raw`\b(?:only|solely|exclusively)\s+(?:from|in|using|based on)\s+(?:the\s+|this\s+)?(?:attached\s+)?(?:file|document|attachment|pdf|image|photo|picture|screenshot|spreadsheet|resume|cv)\b`,
+    String.raw`\bfrom\s+(?:the\s+|this\s+)?(?:attached\s+)?(?:file|document|attachment|pdf|image|photo|picture)\s+(?:only|alone)\b`,
+    String.raw`\b(?:the\s+|this\s+)?(?:attached\s+)?(?:file|document|attachment|pdf)\s+(?:only|alone)\b[^.!?\n]{0,20}?\b(?:answer|please|thanks?)?\s*[.!?]*$`
+].join('|'), 'iu');
+
+export function hasWebSearchOptOut(text = '') {
+    return webOptOut.test(String(text || ''));
+}
 
 function lookupInstruction(query) {
     const addressed = query.replace(/^(?:(?:hi|hello|hey|okay)[\s,]+)?jarvis\s*[,!:]?\s*(?=$|(?:please|search|browse|surf|use|run|look|check|find|verify|tell|what|who|how|can|could|would|do|are|explain)\b)/iu, '');
@@ -1787,6 +1812,128 @@ export function resolveConverseWebMode(text, mode) {
     return mode === 'force' ? 'force' : 'off';
 }
 
+// ---------------------------------------------------------------------------
+// Attachment search policy — single source of truth for every path that can
+// search on a turn carrying attachment/OCR/document content (composer send,
+// multimodal follow-ups, frontend routing, and the server chat path).
+//
+// Policy decision (P1-01): an explicit opt-out suppresses web search
+// ENTIRELY for that turn — it does not merely strip attachment text from
+// the query — and it wins over Force mode and per-turn forced search.
+// Otherwise an attachment turn searches only when the user asked for it:
+// Force mode, a per-turn forced search, an explicit search request (which
+// must work in Auto too), or an explicit file-vs-web comparison. A normal
+// attachment question (including freshness-flavoured wording) does not
+// search. Search queries are built from the user's question text only;
+// attachment/OCR/document text (or excerpts) may be included ONLY when the
+// user explicitly asks to compare/check the file against the web. The
+// attachment text may still go to the LLM for answering.
+// ---------------------------------------------------------------------------
+
+const ATTACHMENT_REF = String.raw`(?:attached\s+|the\s+|this\s+|that\s+)?(?:file|document|attachment|pdf|image|photo|picture|screenshot|spreadsheet|resume|cv|selection)`;
+const WEB_REF = String.raw`(?:the\s+)?(?:web|internet|online(?:\s+sources?)?|web\s+sources?|external\s+sources?|live\s+sources?)`;
+const FILE_VS_WEB_PATTERNS = [
+    // compare/check/verify <file> against/with/to <web>, either order.
+    new RegExp(String.raw`\b(?:compare|check|verify|validate|cross[- ]?check|fact[- ]?check|corroborate)\b[^.!?\n]{0,80}?\b${ATTACHMENT_REF}\b[^.!?\n]{0,60}?\b${WEB_REF}\b`, 'iu'),
+    new RegExp(String.raw`\b(?:compare|check|verify|validate|cross[- ]?check|fact[- ]?check|corroborate)\b[^.!?\n]{0,80}?\b${WEB_REF}\b[^.!?\n]{0,60}?\b${ATTACHMENT_REF}\b`, 'iu'),
+    // In an attachment turn the file is implied: "compare this against web
+    // sources", "verify this online", "check if this is true online".
+    new RegExp(String.raw`\b(?:compare|check|verify|validate|cross[- ]?check|fact[- ]?check|corroborate)\b[^.!?\n]{0,60}?\b(?:against|with|to|on)\s+${WEB_REF}\b`, 'iu'),
+    /\b(?:verify|check|fact[- ]?check|validate)\b[^.!?\n]{0,60}?\bonline\b/iu,
+    // search/look up the claims/content of the file, or search the file
+    // subject itself ("search this", "google this image", "look this up").
+    new RegExp(String.raw`\b(?:search|look\s+up|google|check|verify)\b[^.!?\n]{0,80}?\b(?:claims?|facts?|content|text|information|details?)\b[^.!?\n]{0,40}?\b(?:in|from|of)\s+${ATTACHMENT_REF}\b`, 'iu'),
+    /\b(?:search|google|look\s+up)\s+(?:for\s+)?(?:this|that|it)\b/iu,
+    new RegExp(String.raw`\b(?:search|google|look\s+up|identify)\b[^.!?\n]{0,40}?\b${ATTACHMENT_REF}\b[^.!?\n]{0,40}?\b${WEB_REF}\b`, 'iu'),
+    /\bidentify\b[^.!?\n]{0,60}?\b(?:online|on\s+the\s+web)\b/iu,
+    // Explicit accuracy check of the supplied material ("check whether
+    // this selection is accurate", bare "verify this" on an attachment
+    // turn) is a request to check it against external sources.
+    new RegExp(String.raw`\b(?:check|verify|validate|fact[- ]?check)\b[^.!?\n]{0,60}?\b${ATTACHMENT_REF}\b[^.!?\n]{0,40}?\b(?:accurate|accuracy|true|correct|valid|authentic)\b`, 'iu'),
+    /^(?:please\s+)?(?:verify|fact[- ]?check)\s+(?:this|that|it|the\s+(?:file|document|attachment|selection))\s*[.!?]*$/iu
+];
+
+export function isAttachmentWebComparisonRequest(text = '') {
+    const raw = String(text || '').trim();
+    if (!raw || hasWebSearchOptOut(raw)) return false;
+    return FILE_VS_WEB_PATTERNS.some(pattern => pattern.test(raw));
+}
+
+export function resolveAttachmentSearchPolicy(text = '', options = {}) {
+    const raw = String(text || '').trim();
+    const mode = String(options.webMode || options.mode || 'auto').trim().toLowerCase();
+    const optOut = hasWebSearchOptOut(raw);
+    const lookupIntent = classifyLookupIntent(raw);
+    const fileVsWeb = !optOut && isAttachmentWebComparisonRequest(raw);
+    const explicitSearch = !optOut && (fileVsWeb
+        || lookupIntent === 'explicit'
+        || Boolean(parseWebSearchDirective(raw))
+        || isVerifyCommand(raw));
+    const forced = options.forceWebSearch === true || mode === 'force' || mode === 'on';
+
+    let search = false;
+    let reason = 'attachment_no_search_requested';
+    if (optOut) {
+        reason = 'web_opt_out';
+    } else if (options.forceWebSearch === true) {
+        // A per-turn forced search (e.g. a search starter card) overrides
+        // the Off toggle, but never an explicit opt-out (handled above).
+        search = true;
+        reason = 'forced_search';
+    } else if (mode === 'off') {
+        reason = 'web_off';
+    } else if (forced) {
+        search = true;
+        reason = 'force_mode';
+    } else if (fileVsWeb) {
+        search = true;
+        reason = 'file_vs_web_requested';
+    } else if (explicitSearch) {
+        search = true;
+        reason = 'explicit_search_requested';
+    }
+
+    return {
+        search,
+        // Attachment text may reach a search provider only on an explicit
+        // file-vs-web request; an opt-out always wins over that too.
+        includeAttachmentText: Boolean(search && fileVsWeb),
+        optOut,
+        explicitSearch,
+        fileVsWeb,
+        lookupIntent,
+        webMode: mode,
+        reason
+    };
+}
+
+const GENERIC_ATTACHMENT_PROMPT = /^(?:please\s+)?(?:analy[sz]e|check|read|search|find|verify|look\s+at|describe)\s+(?:this|that|it|the\s+attached\s+files?(?:\s*\([^)]*\))?|the\s+attached\s+files?)\.?$|^(?:what|who)\s+is\s+this\??$|^analy[sz]e\s+the\s+attached\s+files?\s*\([^)]*\)\.?$/iu;
+
+// Build the ONLY query an attachment turn may send to a search provider.
+// Returns '' when policy forbids search, or when the user's text carries no
+// searchable subject of its own and attachment text may not be used (e.g. a
+// bare file drop in Force mode) — callers must then not search at all.
+export function buildAttachmentSearchQuery(text = '', attachmentText = '', options = {}) {
+    const policy = options.policy || resolveAttachmentSearchPolicy(text, options);
+    if (!policy.search) return '';
+    const raw = String(text || '').trim();
+    const directive = parseWebSearchDirective(raw);
+    let baseQuery = directive && directive.query ? directive.query : raw;
+    // A bare "search this"-style directive has no subject of its own; the
+    // subject is the attachment, which is only usable file-vs-web.
+    if (directive && !directive.query) baseQuery = '';
+    const isGeneric = !baseQuery || baseQuery.length < 4 || GENERIC_ATTACHMENT_PROMPT.test(baseQuery);
+    const snippet = policy.includeAttachmentText
+        ? String(attachmentText || '')
+            .replace(/^\[Attached [^\]]+\]\s*/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+        : '';
+    if (isGeneric) return snippet ? snippet.slice(0, 180).trim() : '';
+    if (!snippet) return baseQuery.slice(0, 240).trim();
+    return `${baseQuery} ${snippet.slice(0, 140)}`.slice(0, 240).trim();
+}
+
 export function decideFrontendRoute(text, context = {}) {
 
     const raw = String(text || '').trim();
@@ -1813,7 +1960,9 @@ export function decideFrontendRoute(text, context = {}) {
 
     const threadKey = context.contextResolution?.activeThread?.entity || context.contextResolution?.activeThread?.topic || context.activeThread?.entity || context.activeThread?.topic || '';
     const isForceReasoning = context.forceReasoning === true;
-    const cacheKey = `${raw.toLowerCase()}::${context.webMode || ''}::${Boolean(context.explicitWeb)}::${Boolean(context.placeGrounded)}::${Boolean(context.safetySensitive)}::${isForceReasoning}::${turnSource}::${threadKey}`;
+    const hasAttachments = context.hasAttachments === true || context.hasAttachmentContext === true
+        || Number(context.attachmentCount) > 0;
+    const cacheKey = `${raw.toLowerCase()}::${context.webMode || ''}::${Boolean(context.explicitWeb)}::${Boolean(context.placeGrounded)}::${Boolean(context.safetySensitive)}::${isForceReasoning}::${turnSource}::${threadKey}::${hasAttachments}::${Boolean(context.forceWebSearch)}`;
     const cached = FRONTEND_ROUTE_CACHE.get(cacheKey);
     if (cached) return cached;
 
@@ -1826,6 +1975,39 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'none'
         };
+        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
+        return res;
+    }
+
+    // Attachment turns follow the attachment search policy, not the
+    // generic heuristics below: opt-out suppresses search entirely, an
+    // explicit search request searches even in Auto, and a normal
+    // attachment question never searches. Attachment text may enter the
+    // query only on an explicit file-vs-web request.
+    if (hasAttachments && !context.toolAction) {
+        const attachmentSearch = resolveAttachmentSearchPolicy(raw, {
+            webMode: context.webMode || 'auto',
+            forceWebSearch: context.forceWebSearch === true
+                || (context.explicitWeb === true && !isWebOff)
+        });
+        const res = attachmentSearch.search
+            ? {
+                ...base,
+                route: 'live_required',
+                reason: `attachment_${attachmentSearch.reason}`,
+                risk: 'low_risk',
+                requiresSources: true,
+                sourcePolicy: 'required',
+                attachmentSearch
+            }
+            : {
+                ...base,
+                route: 'chat_direct',
+                reason: attachmentSearch.optOut ? 'web_opt_out_direct_chat' : 'attachment_direct_chat',
+                requiresSources: false,
+                sourcePolicy: 'none',
+                attachmentSearch
+            };
         FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }

@@ -1,3 +1,4 @@
+import { installAccessTokenFetchInterceptor } from './access-token.js';
 import { formatBytes } from './file-format.js';
 import * as JarvisTrustedUI from './trusted-ui.js';
 import { staticActions } from './static-ui-actions.js';
@@ -12,9 +13,26 @@ import { ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isP
 
 // Expose JarvisApi immediately so downstream modules always have access
 globalThis.JarvisApi = Object.freeze({ ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isPayloadTooLarge, PAYLOAD_TOO_LARGE_MESSAGE });
+// Attach the owner access token (when saved) to every same-origin /api/
+// fetch and prompt once if the server requires one. Installed before the
+// legacy runtime and speech modules issue requests; their own fetch
+// wrappers chain on top of this one.
+installAccessTokenFetchInterceptor();
 import { createApplicationState } from './state.js?v=2.4.1';
 import { createSafeStorage } from './storage.js?v=2.4.1';
 import { installSpeechInputUI } from './speech-input.js?v=2.4.5';
+import { voiceTelemetry } from './voice-telemetry.js';
+// Defined before the legacy runtime loads: it reads
+// JarvisConverseState.createTurnTelemetry / createConverseStateTracker,
+// which were previously undefined globals. The sanitizer in
+// voice-telemetry.js guarantees no transcript/coords/audio are stored.
+globalThis.JarvisVoiceTelemetry = voiceTelemetry;
+globalThis.JarvisConverseState = Object.freeze({
+    createTurnTelemetry: voiceTelemetry.createTurnTelemetry,
+    createConverseStateTracker: voiceTelemetry.createConverseStateTracker,
+    record: voiceTelemetry.record,
+    exportDiagnostics: voiceTelemetry.exportDiagnostics
+});
 import * as JarvisFrontendRouting from './frontend-routing.js?v=2.4.4';
 import * as JarvisFailurePolicy from './failure-policy.js?v=2.4.1';
 import * as JarvisPlaceGrounding from './place-grounding.js?v=2.4.1';
@@ -134,11 +152,10 @@ function initializeSpeechInput() {
             globalThis.showTemporaryMessage?.(message);
         },
         onTelemetry(info) {
-            // Lightweight Converse latency marks (endpoint/STT/preview/gate).
-            // Never log transcript or response content.
-            if (!info?.event || info.event === 'audio_level') return;
-            const { text, ...safe } = info;
-            console.debug('[JARVIS converse]', safe.event, safe);
+            // Local ring-buffer telemetry (endpoint/STT/preview/gate/barge).
+            // Sanitized to timings/counts/labels only; console output is
+            // behind the jarvis_voice_debug flag to keep the console quiet.
+            try { voiceTelemetry.record(info); } catch { /* never break voice */ }
         }
     });
     if (controller) {

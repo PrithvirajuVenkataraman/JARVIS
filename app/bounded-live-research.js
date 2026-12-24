@@ -32,8 +32,13 @@ export function findSourceById(sources, id) {
     if (!Array.isArray(sources) || !id) return null;
     const cleanId = String(id).trim().replace(/^[f#]/i, '');
     const numId = Number(cleanId);
-    return sources.find(s => String(s.id) === String(id) || String(s.id) === cleanId || s.id === numId)
-        || (!isNaN(numId) && numId >= 1 && numId <= sources.length ? sources[numId - 1] : null);
+    const exact = sources.find(s => s && s.id !== null && s.id !== undefined
+        && (String(s.id) === String(id) || String(s.id) === cleanId || s.id === numId));
+    if (exact) return exact;
+    // P1-06: no index fallback to a different article once ids exist.
+    const anyIds = sources.some(s => s && s.id !== null && s.id !== undefined && String(s.id).trim() !== '');
+    if (!anyIds && !isNaN(numId) && numId >= 1 && numId <= sources.length) return sources[numId - 1];
+    return null;
 }
 
 
@@ -454,6 +459,45 @@ export function parseSourceDate(item, now = Date.now()) {
     return null;
 }
 
+const SOURCE_EVENT_DATE_RE = /\b(?:event|match|game|concert|show|festival|ceremony|launch|release|released|premiere|scheduled|kickoff|tournament|election|summit|conference|held on|takes place|taking place|starts? on|begins? on)\b/i;
+
+/** Date-origin contract (P1-05), client mirror of the server classifier. */
+export function parseSourceDateWithOrigin(item, now = Date.now()) {
+    if (!item || typeof item !== 'object') return { ms: null, origin: null };
+    const declared = ['published', 'inferred', 'event'].includes(item.dateOrigin) ? item.dateOrigin : null;
+    const eventRaw = item.eventDate ?? item.event_date;
+    if (eventRaw && !item.date && !item.publishedAt && !item.pubDate && !item.publishedDate) {
+        const ms = parseSourceDate({ date: eventRaw }, now);
+        if (ms) return { ms, origin: 'event' };
+    }
+    const explicit = item.publishedAt || item.pubDate || item.publishedDate || item.published_date || item.timestamp || item.date;
+    const ms = parseSourceDate(item, now);
+    if (!ms) return { ms: null, origin: null };
+    if (declared) return { ms, origin: declared };
+    if (explicit) return { ms, origin: 'published' };
+    const snippet = String(item.snippet || item.description || '').trim();
+    if (/^(?:just now|moments? ago|today|yesterday|\d+\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?)\s+ago)\b/i.test(snippet)) {
+        return { ms, origin: 'published' };
+    }
+    // Leading search-result dateline / explicit Published marker.
+    if (/^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+(?:19|20)\d\d|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(?:19|20)\d\d|(?:19|20)\d\d[/-]\d{1,2}[/-]\d{1,2})\s*[-\u2013\u2014|:]/i.test(snippet)
+        || /^(?:published|updated|posted)\s*:?\s+(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec))/i.test(snippet)) {
+        return { ms, origin: 'published' };
+    }
+    const text = `${item.title || ''} ${item.description || ''} ${item.snippet || ''}`;
+    return { ms, origin: SOURCE_EVENT_DATE_RE.test(text) ? 'event' : 'inferred' };
+}
+
+export function sourceDateLabel(item, now = Date.now()) {
+    const { ms, origin } = parseSourceDateWithOrigin(item, now);
+    if (!ms) return '';
+    const formatted = formatSourceDate(ms, now);
+    if (!formatted) return '';
+    if (origin === 'event') return `Event date: ${formatted}`;
+    if (origin === 'inferred') return `${formatted} (date inferred)`;
+    return formatted;
+}
+
 export function formatSourceDate(parsedMs, now = Date.now()) {
     if (!parsedMs || Number.isNaN(parsedMs)) return '';
     const diffMs = now - parsedMs;
@@ -543,7 +587,8 @@ export function normalizeResearchSources(results = [], query = '', limit = 8) {
             snippet = fullArticle || rawSnippet || '';
         }
 
-        const parsedDateMs = parseSourceDate({ ...r, title, snippet, url: cleanUrl });
+        const dateInfo = parseSourceDateWithOrigin({ ...r, title, snippet, url: cleanUrl });
+        const parsedDateMs = dateInfo.ms;
         const dateStr = r.date || (parsedDateMs ? formatSourceDate(parsedDateMs) : '');
 
         candidates.push({
@@ -556,6 +601,10 @@ export function normalizeResearchSources(results = [], query = '', limit = 8) {
             favicon: `/api/favicon?domain=${encodeURIComponent(domain)}`,
             sourceLabel: r.sourceLabel || r.source || domain,
             date: dateStr,
+            dateOrigin: dateInfo.origin || undefined,
+            dateMs: parsedDateMs || undefined,
+            dateLabel: parsedDateMs ? sourceDateLabel({ ...r, title, snippet, url: cleanUrl, date: dateStr, dateOrigin: dateInfo.origin }) : '',
+            publishedMs: dateInfo.origin === 'published' ? (parsedDateMs || 0) : 0,
             parsedDateMs,
             trusted: Boolean(r.trusted),
             accessible: r.accessible !== false,
@@ -567,12 +616,13 @@ export function normalizeResearchSources(results = [], query = '', limit = 8) {
 
     scoreSourcesBM25AndSemantic(candidates, query);
 
-    if (isFreshnessQuery || candidates.some(c => c.parsedDateMs)) {
+    if (isFreshnessQuery || candidates.some(c => c.publishedMs)) {
         const now = Date.now();
         const NINETY_DAYS_MS = 90 * 24 * 3600 * 1000;
         candidates.sort((a, b) => {
-            const timeA = a.parsedDateMs || 0;
-            const timeB = b.parsedDateMs || 0;
+            // Freshness ordering from published dates only (P1-05).
+            const timeA = a.publishedMs || 0;
+            const timeB = b.publishedMs || 0;
             if (timeA && timeB) {
                 if (timeB !== timeA) return timeB - timeA;
                 return ((b.hybridScore || 0) - (a.hybridScore || 0)) || (a._initialIndex - b._initialIndex);
@@ -616,7 +666,7 @@ export function formatSourcesForPrompt(sources = []) {
         const excerpt = (substantive && substantive !== s.title) ? substantive : (s.snippet || 'No excerpt available.');
         const publisherStr = s.publisher || s.source ? ` (${s.publisher || s.source})` : '';
         const accessibilityNote = s.accessible === false ? ' [Note: Web page was inaccessible; excerpt from index metadata]' : '';
-        return `[${s.id}] Title: ${s.title}${publisherStr}${accessibilityNote}\nDomain: ${s.domain}\nURL: ${s.url}\nExcerpt: ${excerpt}${s.date ? `\nDate: ${s.date}` : ''}`;
+        return `[${s.id}] Title: ${s.title}${publisherStr}${accessibilityNote}\nDomain: ${s.domain}\nURL: ${s.url}\nExcerpt: ${excerpt}${(s.dateLabel || s.date) ? `\nDate: ${s.dateLabel || s.date}` : ''}`;
     }).join('\n\n');
 }
 

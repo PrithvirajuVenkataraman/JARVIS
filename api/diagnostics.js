@@ -1,4 +1,4 @@
-import { applyApiSecurity, getSealedSecretsPublicKey, isPersistentByokConfigured } from './_lib/security.js';
+import { applyApiSecurity, getAccessGateStatus, getSealedSecretsPublicKey, isPersistentByokConfigured } from './_lib/security.js';
 import { getCostControls } from './_lib/cost-controls.js';
 import { tokenBudgetManager } from './_lib/token-budget.js';
 import { isTelemetryExporterConfigured } from './_lib/telemetry-exporter.js';
@@ -30,7 +30,14 @@ function isPublicFactSearchEnabled() {
     return true;
 }
 
-export function buildDiagnosticsStatus() {
+export function buildDiagnosticsStatus(access = getAccessGateStatus(null)) {
+  const accessStatus = {
+    configured: Boolean(access?.configured),
+    required: Boolean(access?.required),
+    authenticated: Boolean(access?.authenticated),
+    unprotected: !access?.required,
+    ...(access?.required ? {} : { warning: access?.warning || 'JARVIS_ACCESS_TOKEN is not set on the server; API routes are unprotected.' })
+  };
   const inventory = getUnifiedIntegrationInventory();
   const costControls = getCostControls();
   const groqConfigured = ['GROQ_API_KEY', 'GROQ_KEY', 'GROQ_API_KEYS', 'GROQ_API_KEY_SECONDARY', 'GROQ_API_KEY_FALLBACK'].some(hasEnv);
@@ -41,6 +48,7 @@ export function buildDiagnosticsStatus() {
   const publicFactSearchEnabled = isPublicFactSearchEnabled();
   const capability = (available, reasonCode) => ({ available, configured: available, state: available ? 'unverified' : 'disabled', reasonCode: available ? 'available' : reasonCode });
     return {
+        access: accessStatus,
         tokenBudget: tokenBudgetManager.status(),
         qualityEvaluation: { available: qualityEvaluatorConfigured() },
         capabilities: {
@@ -141,14 +149,39 @@ export default async function handler(req, res) {
 
     const security = applyApiSecurity(req, res, {
         methods: ['GET', 'POST', 'OPTIONS'],
-        rateLimit: { key: 'diagnostics', max: 40 }
+        // routeKey (not rateLimit.key) names the rate-limit bucket; the old
+        // spelling silently shared the generic 'api' bucket.
+        routeKey: 'diagnostics',
+        rateLimit: { max: 40 },
+        // Full diagnostics are gated when JARVIS_ACCESS_TOKEN is set, but an
+        // unauthenticated caller still gets a minimal public health payload
+        // (no provider/config/capability detail) instead of a hard error.
+        accessGate: 'report'
     });
     if (security.handled) return;
+
+    const access = security.access || getAccessGateStatus(req);
+    if (access.required && !access.authenticated) {
+        return res.status(200).json({
+            ok: true,
+            health: 'ok',
+            access: { required: true, authenticated: false, code: 'access_required' },
+            diagnostics: { access: { required: true, authenticated: false, code: 'access_required' } }
+        });
+    }
 
     try {
         return res.status(200).json({
             ok: true,
-            diagnostics: buildDiagnosticsStatus()
+            health: 'ok',
+            access: {
+                configured: access.configured,
+                required: access.required,
+                authenticated: access.authenticated,
+                unprotected: access.unprotected,
+                ...(access.unprotected ? { warning: access.warning } : {})
+            },
+            diagnostics: buildDiagnosticsStatus(access)
         });
     } catch (err) {
         return res.status(500).json({

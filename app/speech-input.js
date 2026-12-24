@@ -258,6 +258,18 @@ export function mergeTranscriptSegment(base = '', incoming = '') {
         }
     }
 
+    // Restart handoff with one revised word in the overlap
+    // ("...to the store" -> "to the shop tomorrow"): replace the
+    // overlapped span rather than duplicating "to the" or losing "shop".
+    for (let k = Math.min(12, maxOverlap); k >= 3; k--) {
+        const suffix = bNorm.slice(-k);
+        if (!suffix[0] || suffix[0] !== incNorm[0]) continue;
+        const matches = suffix.filter((w, j) => w && w === incNorm[j]).length;
+        if (matches >= k - 1) {
+            return [...bWords.slice(0, -k), ...incWords].join(' ');
+        }
+    }
+
     return `${b} ${inc}`.replace(/^[ \t]+|[ \t]+$/g, '');
 }
 
@@ -303,6 +315,31 @@ function supportsRecognitionTrack() {
     return version >= 135 && !/Android|iPhone|iPad|iPod/.test(ua) && Boolean(globalThis.navigator?.mediaDevices?.getUserMedia);
 }
 
+// Long dictation segmentation: roll the MediaRecorder every ~75s (or at
+// the size threshold) and transcribe segments sequentially in order while
+// recording continues into the next segment. Segment audio is capped at
+// 2.8MB so its base64 form stays under the 4MB JSON request budget
+// (3.5MB of audio would encode to ~4.7MB and be rejected).
+export const DICTATION_SEGMENT_MS = 75000;
+export const DICTATION_SEGMENT_BYTES = Math.floor(2.8 * 1024 * 1024);
+export const DICTATION_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+
+export function shouldSegmentDictation({ elapsedMs = 0, bytes = 0 } = {}, config = {}) {
+    const segmentMs = Number(config.segmentMs) || DICTATION_SEGMENT_MS;
+    const segmentBytes = Number(config.segmentBytes) || DICTATION_SEGMENT_BYTES;
+    return elapsedMs >= segmentMs || bytes >= segmentBytes;
+}
+
+/** Sequential segment transcripts are non-overlapping audio: append plainly. */
+export function appendSegmentTranscript(completed = '', segment = '') {
+    const done = String(completed || '').trim();
+    const next = String(segment || '').trim();
+    if (!done) return next;
+    if (!next) return done;
+    if (next.startsWith('\n')) return `${done}${next}`;
+    return `${done} ${next}`;
+}
+
 export function createWhisperRecorder(options = {}) {
     let mediaStream = null;
     let mediaRecorder = null;
@@ -320,9 +357,38 @@ export function createWhisperRecorder(options = {}) {
     let speechDetected = false;
     let volumeMonitorInterval = null;
 
+    // Segmentation state (reset per capture).
+    const segmentMs = Math.max(10, Number(options.segmentMs) || DICTATION_SEGMENT_MS);
+    const segmentBytes = Math.max(1024, Number(options.segmentBytes) || DICTATION_SEGMENT_BYTES);
+    const maxTotalBytes = Math.max(segmentBytes, Number(options.maxTotalBytes) || DICTATION_MAX_TOTAL_BYTES);
+    const maxDurationMs = options.maxDurationMs === null
+        ? 0
+        : Math.max(0, Number(options.maxDurationMs) || 15 * 60 * 1000);
+    let segmentTimer = null;
+    let capWarnTimer = null;
+    let capTimer = null;
+    let segmentIndex = 0;
+    let segmentByteCount = 0;
+    let totalByteCount = 0;
+    let completedText = '';
+    let failedSegments = 0;
+    let lastSegmentError = null;
+    let segmentQueue = Promise.resolve();
+    let finalStopRequested = false;
+    let rolloverPending = false;
+    let captureLanguage = 'en-US';
+    let sizeCapWarned = false;
+
     const onTranscribed = options.onTranscribed || (() => {});
     const onError = options.onError || (() => {});
     const onState = options.onState || (() => {});
+    const fetchImpl = (...args) => (options.fetch || globalThis.fetch)(...args);
+
+    function clearSegmentTimers() {
+        if (segmentTimer) { clearTimeout(segmentTimer); segmentTimer = null; }
+        if (capWarnTimer) { clearTimeout(capWarnTimer); capWarnTimer = null; }
+        if (capTimer) { clearTimeout(capTimer); capTimer = null; }
+    }
 
     function releaseStreamTracks() {
         if (volumeMonitorInterval) {
@@ -332,6 +398,10 @@ export function createWhisperRecorder(options = {}) {
         if (silenceTimer) {
             clearTimeout(silenceTimer);
             silenceTimer = null;
+        }
+        if (fallbackCaptureTimer) {
+            clearTimeout(fallbackCaptureTimer);
+            fallbackCaptureTimer = null;
         }
         if (audioCtx) {
             try { audioCtx.close(); } catch (_) {}
@@ -363,6 +433,18 @@ export function createWhisperRecorder(options = {}) {
         return audioCtx;
     }
 
+    function requestFinalStop({ keepStream = false, discard = false } = {}) {
+        if (discard) discardOnStop = true;
+        keepStreamOnStop = keepStream;
+        finalStopRequested = true;
+        if (segmentTimer) { clearTimeout(segmentTimer); segmentTimer = null; }
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            try { mediaRecorder.stop(); } catch (_) { void deliverFinal(captureId); }
+        } else if (!isRecording) {
+            void deliverFinal(captureId);
+        }
+    }
+
     function scheduleSuspendedFallback() {
         if (fallbackCaptureTimer) clearTimeout(fallbackCaptureTimer);
         if (typeof options.shouldAutoStopOnSilence !== 'function' || !options.shouldAutoStopOnSilence()) return;
@@ -370,8 +452,7 @@ export function createWhisperRecorder(options = {}) {
             fallbackCaptureTimer = null;
             if (!isRecording || !mediaRecorder || mediaRecorder.state !== 'recording') return;
             if (!audioCtx || audioCtx.state !== 'running') {
-                keepStreamOnStop = true;
-                try { mediaRecorder.stop(); } catch (_) {}
+                requestFinalStop({ keepStream: true });
             }
         }, 4200);
     }
@@ -448,7 +529,6 @@ export function createWhisperRecorder(options = {}) {
                         silenceTimer = null;
                     }
                 } else if (speechDetected && isQuiet) {
-                    // Speech was occurring, now silence detected -> natural pause
                     if (typeof options.shouldAutoStopOnSilence === 'function' && !options.shouldAutoStopOnSilence()) {
                         return;
                     }
@@ -457,19 +537,295 @@ export function createWhisperRecorder(options = {}) {
                             silenceTimer = null;
                             speechDetected = false;
                             if (isRecording && mediaRecorder && mediaRecorder.state === 'recording') {
-                                keepStreamOnStop = true;
-                                try { mediaRecorder.stop(); } catch (_) {}
+                                requestFinalStop({ keepStream: true });
                             }
                         }, 850);
                     }
                 } else if (!speechDetected && typeof options.shouldAutoStopOnSilence === 'function' && options.shouldAutoStopOnSilence() && (Date.now() - startedMonitorAt) > 25000) {
-                    // Reset idle Converse Whisper buffer every 25s so it never exceeds Vercel's 4 MB upload budget
-                    keepStreamOnStop = true;
-                    discardOnStop = true;
-                    try { mediaRecorder?.stop?.(); } catch (_) {}
+                    // Reset idle Converse Whisper buffer every 25s so it never exceeds the upload budget
+                    requestFinalStop({ keepStream: true, discard: true });
                 }
             }, 60);
         } catch (_) {}
+    }
+
+    function readBlobBase64(blob) {
+        return new Promise((resolve, reject) => {
+            try {
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(String(reader.result || '').split(',')[1] || '');
+                reader.onerror = () => reject(reader.error || new Error('read_failed'));
+                reader.readAsDataURL(blob);
+            } catch (err) {
+                reject(err);
+            }
+        });
+    }
+
+    async function transcribeSegment(blob, mime, id) {
+        let base64Audio = '';
+        try {
+            base64Audio = await readBlobBase64(blob);
+        } catch (err) {
+            return { ok: false, code: 'stt_network_error', error: err };
+        }
+        if (!base64Audio) return { ok: false, code: 'transcription_empty' };
+        if (id !== captureId) return { ok: false, code: 'cancelled' };
+
+        let body;
+        try {
+            body = serializeRequestPayload({
+                audioBase64: base64Audio,
+                mimeType: mime,
+                language: captureLanguage || options.language || 'en-US',
+                model: options.model || 'whisper-large-v3-turbo',
+                filterHallucinations: true
+            });
+        } catch (err) {
+            return { ok: false, code: isPayloadTooLarge(err) ? 'audio_too_large' : 'stt_network_error', error: err };
+        }
+
+        // One automatic retry for transient failures; a segment that
+        // still fails is reported as a partial failure, never silently
+        // dropped and never taking completed segments with it.
+        for (let attempt = 0; attempt <= 1; attempt++) {
+            if (id !== captureId) return { ok: false, code: 'cancelled' };
+            const requestController = new AbortController();
+            transcription = requestController;
+            let timedOut = false;
+            const sttTimeoutMs = Math.max(1, Number(options.transcriptionTimeoutMs) || 20000);
+            const timeout = setTimeout(() => { timedOut = true; requestController.abort(); }, sttTimeoutMs);
+            try {
+                const res = await fetchImpl('/api/stt', {
+                    method: 'POST',
+                    signal: requestController.signal,
+                    headers: { 'Content-Type': 'application/json' },
+                    body
+                });
+                const data = await res.json().catch(err => {
+                    if (requestController.signal.aborted) throw err;
+                    return {};
+                });
+                if (id !== captureId || requestController.signal.aborted) return { ok: false, code: 'cancelled' };
+                if (res.ok && data?.success && typeof data.text === 'string') {
+                    return { ok: true, text: data.text };
+                }
+                const code = res.status === 413 || data?.error?.code === 'request_too_large'
+                    ? 'audio_too_large'
+                    : data?.fallbackToBrowser
+                        ? 'fallback_to_browser'
+                        : (res.status === 415 || data?.error?.code === 'unsupported_audio')
+                            ? 'unsupported_format'
+                            : 'transcription_empty';
+                // Retry in the background while recording continues;
+                // after Stop, deliver the preserved text + error UX
+                // promptly instead of delaying the final result.
+                const retryable = attempt === 0 && !finalStopRequested
+                    && !data?.fallbackToBrowser
+                    && (res.status === 429 || res.status >= 500);
+                if (retryable) {
+                    await new Promise(resolve => setTimeout(resolve, Math.max(0, Number(options.segmentRetryDelayMs ?? 300))));
+                    continue;
+                }
+                return { ok: false, code, error: data?.error, status: res.status };
+            } catch (err) {
+                if (id !== captureId || (requestController.signal.aborted && !timedOut)) {
+                    return { ok: false, code: 'cancelled' };
+                }
+                if (attempt === 0 && !finalStopRequested && !isPayloadTooLarge(err)) {
+                    await new Promise(resolve => setTimeout(resolve, Math.max(0, Number(options.segmentRetryDelayMs ?? 300))));
+                    continue;
+                }
+                return {
+                    ok: false,
+                    code: timedOut ? 'transcription_timeout' : isPayloadTooLarge(err) ? 'audio_too_large' : 'stt_network_error',
+                    error: err
+                };
+            } finally {
+                clearTimeout(timeout);
+                if (transcription === requestController) transcription = null;
+            }
+        }
+        return { ok: false, code: 'transcription_empty' };
+    }
+
+    function enqueueSegment(blob, mime, id, index) {
+        // Sequential chain: segments append strictly in recording order
+        // even if a later segment would have finished first.
+        segmentQueue = segmentQueue.then(async () => {
+            if (id !== captureId) return;
+            const result = await transcribeSegment(blob, mime, id);
+            if (id !== captureId || result.code === 'cancelled') return;
+            if (result.ok) {
+                if (result.text.trim()) {
+                    completedText = appendSegmentTranscript(completedText, result.text);
+                    options.onPartialTranscript?.(completedText, {
+                        segmentIndex: index,
+                        segmentCount: index + 1,
+                        failedSegments
+                    });
+                }
+                // Empty segment = silence between segments; skip it.
+            } else {
+                failedSegments += 1;
+                lastSegmentError = result;
+                options.onSegmentError?.({
+                    ...result,
+                    segmentIndex: index,
+                    partialText: completedText,
+                    failedSegments
+                });
+            }
+        }).catch(() => { /* queue must never reject into the voice flow */ });
+        return segmentQueue;
+    }
+
+    async function deliverFinal(id) {
+        await segmentQueue;
+        if (id !== captureId) return;
+        clearSegmentTimers();
+        isRecording = false;
+        onState({ recording: false, processing: false });
+        if (completedText.trim()) {
+            if (failedSegments > 0) {
+                onError({
+                    code: 'segment_failed',
+                    partialText: completedText,
+                    failedSegments,
+                    error: lastSegmentError?.error
+                });
+            } else {
+                onTranscribed(completedText);
+            }
+        } else if (lastSegmentError) {
+            onError(lastSegmentError);
+        } else {
+            onError({ code: 'transcription_empty' });
+        }
+    }
+
+    function rolloverSegment() {
+        if (!isRecording || rolloverPending || finalStopRequested) return;
+        if (!mediaRecorder || mediaRecorder.state === 'inactive') return;
+        rolloverPending = true;
+        if (segmentTimer) { clearTimeout(segmentTimer); segmentTimer = null; }
+        try { mediaRecorder.stop(); } catch (_) { rolloverPending = false; }
+    }
+
+    function startSegmentRecorder(id, mimeTypes) {
+        const chosenMime = mimeTypes.find(t => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(t)) || '';
+        const recorder = chosenMime ? new MediaRecorder(mediaStream, { mimeType: chosenMime }) : new MediaRecorder(mediaStream);
+        mediaRecorder = recorder;
+        const chunks = [];
+        segmentByteCount = 0;
+        const segmentStartedAt = Date.now();
+        recorder.onerror = event => {
+            if (id !== captureId || mediaRecorder !== recorder) return;
+            const partialText = completedText;
+            cancel();
+            onError({ code: 'recorder_error', error: event.error, partialText });
+        };
+        recorder.ondataavailable = event => {
+            if (id !== captureId || mediaRecorder !== recorder) return;
+            if (!event.data || event.data.size === 0) return;
+            chunks.push(event.data);
+            segmentByteCount += event.data.size;
+            totalByteCount += event.data.size;
+            if (!sizeCapWarned && totalByteCount >= maxTotalBytes * 0.8) {
+                sizeCapWarned = true;
+                options.onCapWarning?.('This dictation is approaching its size limit. Your words so far are saved.');
+            }
+            if (totalByteCount >= maxTotalBytes && !finalStopRequested) {
+                options.onCapReached?.('Dictation stopped at its size limit. Your words are saved — tap the microphone to continue.');
+                requestFinalStop({ keepStream: keepStreamOnStop });
+                return;
+            }
+            if (shouldSegmentDictation(
+                { elapsedMs: Date.now() - segmentStartedAt, bytes: segmentByteCount },
+                { segmentMs, segmentBytes }
+            )) {
+                rolloverSegment();
+            }
+        };
+        recorder.onstop = () => {
+            if (id !== captureId || mediaRecorder !== recorder) return;
+            // A recorder that stops on its own (not our rollover, not a
+            // requested final stop) ends the clip: transcribe as final.
+            if (!rolloverPending && !finalStopRequested && !discardOnStop) {
+                finalStopRequested = true;
+            }
+            if (segmentTimer) { clearTimeout(segmentTimer); segmentTimer = null; }
+            const mime = recorder.mimeType || chunks[0]?.type || 'audio/webm';
+            const blob = chunks.length ? new Blob(chunks, { type: mime }) : null;
+            chunks.length = 0;
+
+            if (discardOnStop) {
+                discardOnStop = false;
+                finalStopRequested = false;
+                rolloverPending = false;
+                isRecording = false;
+                completedText = '';
+                failedSegments = 0;
+                lastSegmentError = null;
+                onState({ recording: false, processing: false });
+                options.onIdleRollover?.();
+                return;
+            }
+
+            if (blob && (blob.size > 0 || segmentByteCount > 0)) {
+                enqueueSegment(blob, mime, id, segmentIndex);
+                segmentIndex += 1;
+            }
+
+            if (finalStopRequested) {
+                isRecording = false;
+                onState({ recording: false, processing: true });
+                if (volumeMonitorInterval) {
+                    clearInterval(volumeMonitorInterval);
+                    volumeMonitorInterval = null;
+                }
+                if (silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null; }
+                if (fallbackCaptureTimer) { clearTimeout(fallbackCaptureTimer); fallbackCaptureTimer = null; }
+                if (sourceNode) {
+                    try { sourceNode.disconnect(); } catch (_) {}
+                    sourceNode = null;
+                }
+                if (analyser) {
+                    try { analyser.disconnect(); } catch (_) {}
+                    analyser = null;
+                }
+                if (keepStreamOnStop) {
+                    try { mediaStream?.getAudioTracks().forEach(t => { t.enabled = false; }); } catch (_) {}
+                } else {
+                    releaseStreamTracks();
+                }
+                void deliverFinal(id);
+                return;
+            }
+
+            // Rollover: keep recording on the same stream while the
+            // finished segment transcribes in the sequential queue.
+            rolloverPending = false;
+            try {
+                startSegmentRecorder(id, mimeTypes);
+                isRecording = true;
+                onState({ recording: true, processing: false });
+            } catch (err) {
+                isRecording = false;
+                onState({ recording: false, processing: true });
+                if (!keepStreamOnStop) releaseStreamTracks();
+                lastSegmentError = lastSegmentError || { code: 'recorder_error', error: err };
+                void deliverFinal(id);
+            }
+        };
+        try {
+            recorder.start(500);
+        } catch {
+            recorder.start();
+        }
+        segmentTimer = setTimeout(rolloverSegment, segmentMs);
+        segmentTimer?.unref?.();
+        return recorder;
     }
 
     async function start(language = 'en-US', existingStream = null) {
@@ -486,7 +842,17 @@ export function createWhisperRecorder(options = {}) {
         transcription = null;
         keepStreamOnStop = false;
         discardOnStop = false;
-        const audioChunks = [];
+        finalStopRequested = false;
+        rolloverPending = false;
+        segmentIndex = 0;
+        segmentByteCount = 0;
+        totalByteCount = 0;
+        completedText = '';
+        failedSegments = 0;
+        lastSegmentError = null;
+        segmentQueue = Promise.resolve();
+        sizeCapWarned = false;
+        captureLanguage = language || options.language || 'en-US';
         try {
             if (options.monitorConverse !== false) ensureAudioContext();
             if (existingStream) mediaStream = existingStream;
@@ -503,132 +869,24 @@ export function createWhisperRecorder(options = {}) {
             if (options.monitorConverse !== false) setupAudioAnalyser(mediaStream);
 
             const mimeTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/wav'];
-            const chosenMime = mimeTypes.find(t => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(t)) || '';
-
-            const recorder = chosenMime ? new MediaRecorder(mediaStream, { mimeType: chosenMime }) : new MediaRecorder(mediaStream);
-            mediaRecorder = recorder;
-            recorder.onerror = event => {
-                if (id !== captureId) return;
-                cancel();
-                onError({ code: 'recorder_error', error: event.error });
-            };
-            recorder.ondataavailable = event => {
-                if (id === captureId && event.data && event.data.size > 0) {
-                    audioChunks.push(event.data);
-                }
-            };
-
-            recorder.onstop = async () => {
-                if (id !== captureId) return;
-                isRecording = false;
-                onState({ recording: false, processing: true });
-                if (volumeMonitorInterval) {
-                    clearInterval(volumeMonitorInterval);
-                    volumeMonitorInterval = null;
-                }
-                if (silenceTimer) {
-                    clearTimeout(silenceTimer);
-                    silenceTimer = null;
-                }
-                if (fallbackCaptureTimer) {
-                    clearTimeout(fallbackCaptureTimer);
-                    fallbackCaptureTimer = null;
-                }
-                if (sourceNode) {
-                    try { sourceNode.disconnect(); } catch (_) {}
-                    sourceNode = null;
-                }
-                if (analyser) {
-                    try { analyser.disconnect(); } catch (_) {}
-                    analyser = null;
-                }
-                if (!keepStreamOnStop) releaseStreamTracks();
-                if (discardOnStop) {
-                    discardOnStop = false;
-                    audioChunks.length = 0;
-                    onState({ recording: false, processing: false });
-                    options.onIdleRollover?.();
-                    return;
-                }
-                if (audioChunks.length === 0) {
-                    onState({ recording: false, processing: false });
-                    if (options.onIdleRollover) options.onIdleRollover();
-                    else onError({ code: 'transcription_empty' });
-                    return;
-                }
-
-                const mime = recorder.mimeType || audioChunks[0]?.type || 'audio/webm';
-                const audioBlob = new Blob(audioChunks, { type: mime });
-                audioChunks.length = 0;
-                const requestController = new AbortController();
-                transcription = requestController;
-
-                try {
-                    const reader = new FileReader();
-                    reader.onloadend = async () => {
-                        if (id !== captureId || requestController.signal.aborted) return;
-                        let timedOut = false;
-                        let timeout;
-                        try {
-                            const base64Audio = reader.result?.split(',')[1];
-                            if (!base64Audio) {
-                                onState({ recording: false, processing: false });
-                                onError({ code: 'transcription_empty' });
-                                return;
-                            }
-                            const sttTimeoutMs = Math.max(1, Number(options.transcriptionTimeoutMs) || 20000);
-                            timeout = setTimeout(() => { timedOut = true; requestController.abort(); }, sttTimeoutMs);
-                            const res = await fetch('/api/stt', {
-                                method: 'POST',
-                                signal: requestController.signal,
-                                headers: { 'Content-Type': 'application/json' },
-                                body: serializeRequestPayload({
-                                    audioBase64: base64Audio,
-                                    mimeType: mime,
-                                    language: language || options.language || 'en-US',
-                                    model: options.model || 'whisper-large-v3-turbo',
-                                    filterHallucinations: true
-                                })
-                            });
-                            const data = await res.json().catch(err => {
-                                if (requestController.signal.aborted) throw err;
-                                return {};
-                            });
-                            if (id !== captureId || requestController.signal.aborted) return;
-                            onState({ recording: false, processing: false });
-                            if (res.ok && data?.success && typeof data.text === 'string' && data.text.trim()) {
-                                onTranscribed(data.text);
-                            } else if (res.status === 413 || data?.error?.code === 'request_too_large') {
-                                onError({ code: 'audio_too_large', error: data?.error });
-                            } else if (data?.fallbackToBrowser) {
-                                onError({ code: 'fallback_to_browser', error: data.error });
-                            } else {
-                                onError({ code: (res.status === 415 || data?.error?.code === 'unsupported_audio') ? 'unsupported_format' : 'transcription_empty', error: data?.error });
-                            }
-                        } catch (err) {
-                            if (id !== captureId || (requestController.signal.aborted && !timedOut)) return;
-                            onState({ recording: false, processing: false });
-                            onError({ code: timedOut ? 'transcription_timeout' : isPayloadTooLarge(err) ? 'audio_too_large' : 'stt_network_error', error: err });
-                        } finally {
-                            clearTimeout(timeout);
-                            if (transcription === requestController) transcription = null;
-                        }
-                    };
-                    reader.onerror = () => {
-                        if (id !== captureId || requestController.signal.aborted) return;
-                        transcription = null;
-                        onState({ recording: false, processing: false });
-                        onError({ code: 'stt_network_error' });
-                    };
-                    reader.readAsDataURL(audioBlob);
-                } catch (err) {
-                    onState({ recording: false, processing: false });
-                    onError({ code: 'stt_network_error', error: err });
-                }
-            };
-
-            mediaRecorder.start();
+            startSegmentRecorder(id, mimeTypes);
             isRecording = true;
+            if (maxDurationMs > 0) {
+                const warnBeforeMs = Math.min(60000, Math.floor(maxDurationMs / 2));
+                if (warnBeforeMs > 0) {
+                    capWarnTimer = setTimeout(() => {
+                        if (id !== captureId || !isRecording) return;
+                        options.onCapWarning?.('Dictation will stop at its time limit soon. Your words so far are saved.');
+                    }, maxDurationMs - warnBeforeMs);
+                    capWarnTimer?.unref?.();
+                }
+                capTimer = setTimeout(() => {
+                    if (id !== captureId || !isRecording) return;
+                    options.onCapReached?.('Dictation stopped at its time limit. Your words are saved — tap the microphone to continue.');
+                    requestFinalStop({ keepStream: keepStreamOnStop });
+                }, maxDurationMs);
+                capTimer?.unref?.();
+            }
             options.onCaptureStream?.(mediaStream);
             onState({ recording: true, processing: false });
             return true;
@@ -644,10 +902,9 @@ export function createWhisperRecorder(options = {}) {
         }
     }
 
-    function stop(options = {}) {
+    function stop(stopOptions = {}) {
         if (starting && !isRecording) { cancel(); return; }
-        const keepStream = options.keepStream === true;
-        keepStreamOnStop = keepStream;
+        keepStreamOnStop = stopOptions.keepStream === true;
         if (volumeMonitorInterval) {
             clearInterval(volumeMonitorInterval);
             volumeMonitorInterval = null;
@@ -656,17 +913,23 @@ export function createWhisperRecorder(options = {}) {
             clearTimeout(silenceTimer);
             silenceTimer = null;
         }
-        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-            try { mediaRecorder.stop(); } catch (err) { isRecording = false; releaseStreamTracks(); onState({ recording: false, processing: false }); onError({ code: 'stt_network_error', error: err }); return; }
+        if (fallbackCaptureTimer) {
+            clearTimeout(fallbackCaptureTimer);
+            fallbackCaptureTimer = null;
         }
-        if (mediaStream) {
-            if (keepStream) {
-                try {
-                    mediaStream.getAudioTracks().forEach(t => { t.enabled = false; });
-                } catch (_) {}
-            } else {
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+            finalStopRequested = true;
+            if (segmentTimer) { clearTimeout(segmentTimer); segmentTimer = null; }
+            try {
+                mediaRecorder.stop();
+            } catch (err) {
+                isRecording = false;
                 releaseStreamTracks();
+                onState({ recording: false, processing: false });
+                onError({ code: 'stt_network_error', error: err, partialText: completedText });
             }
+        } else if (!isRecording && segmentIndex > 0) {
+            void deliverFinal(captureId);
         }
         isRecording = false;
     }
@@ -674,6 +937,10 @@ export function createWhisperRecorder(options = {}) {
     function cancel() {
         captureId++;
         starting = false;
+        isRecording = false;
+        finalStopRequested = false;
+        rolloverPending = false;
+        clearSegmentTimers();
         transcription?.abort();
         transcription = null;
         if (volumeMonitorInterval) {
@@ -692,7 +959,6 @@ export function createWhisperRecorder(options = {}) {
             try { mediaRecorder.stop(); } catch {}
         }
         releaseStreamTracks();
-        isRecording = false;
         onState({ recording: false, processing: false });
     }
 
@@ -701,9 +967,16 @@ export function createWhisperRecorder(options = {}) {
         stop,
         cancel,
         isSupported,
-        isRecording: () => isRecording
+        isRecording: () => isRecording,
+        getSegmentState: () => ({
+            segmentCount: segmentIndex,
+            completedText,
+            failedSegments,
+            totalByteCount
+        })
     };
 }
+
 
 /**
  * Creates the complete Speech & Converse Controller combining native SpeechRecognition + Whisper STT.
@@ -1189,6 +1462,9 @@ export function installSpeechInputUI(options = {}) {
         stateMachine: options.stateMachine,
         previewFirstMs: options.previewFirstMs,
         previewIntervalMs: options.previewIntervalMs,
+        previewLongIntervalMs: options.previewLongIntervalMs,
+        previewCooldownMs: options.previewCooldownMs,
+        previewEnabled: options.previewEnabled,
         onAudioLevel: updateConverseOrbLevel,
         onSessionStart({ sessionId }) {
             dictationSettled = '';
@@ -1283,7 +1559,8 @@ export function installSpeechInputUI(options = {}) {
                     preserveTranscript: true,
                     interrupt: false,
                     converseSessionId: event?.sessionId,
-                    converseTurnToken: event?.turnToken
+                    converseTurnToken: event?.turnToken,
+                    voiceTelemetry: event?.voiceTelemetry || null
                 });
             } else {
                 // Enterprise VTT Dictation: Words appear in the chatbox, NOT on the chat window!
@@ -1411,6 +1688,15 @@ export function installSpeechInputUI(options = {}) {
             setStatusText(message);
             showErrorToast(message);
             options.onError?.(message);
+        },
+        onNotice(message) {
+            // Cap warning/reached: recording bar label + status + toast,
+            // without tearing down the bar or losing saved words.
+            showTransientBarLabel(message);
+            setStatusText(message);
+            showErrorToast(message);
+            syncVoiceBar(controller.getState());
+            options.onNotice?.(message);
         }
     });
 

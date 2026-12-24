@@ -89,25 +89,133 @@ const CASUAL_TODAY_PHRASES = /\b(?:in\s+today's\s+(?:world|society|market|digita
  * Robustly parses publication/update timestamp from document metadata, URL paths, or snippets
  * Supports ISO, US formats (Month DD, YYYY & MM/DD/YYYY), UK formats (DD Month YYYY & DD/MM/YYYY), and relative times.
  */
-export function parseDocumentDate(doc = {}, now = Date.now()) {
+const DATE_ORIGINS = new Set(['published', 'inferred', 'event']);
+const EVENT_DATE_CONTEXT_RE = /\b(?:event|match|game|concert|show|festival|ceremony|launch|release|released|premiere|scheduled|kickoff|tournament|election|summit|conference|held on|takes place|taking place|starts? on|begins? on)\b/i;
+
+function parseDateValue(value) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value < 10000000000 ? value * 1000 : value;
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (/^\d{10,13}$/.test(trimmed)) { const num = parseInt(trimmed, 10); return num < 10000000000 ? num * 1000 : num; }
+        const parsed = Date.parse(trimmed);
+        if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+    }
+    return null;
+}
+
+/**
+ * Date-origin contract (P1-05): every extracted date is classified as
+ * 'published' (explicit publication metadata, or a search-result relative
+ * timestamp), 'event' (a date the page is *about*), or 'inferred' (guessed
+ * from URL/snippet text). Only 'published' may qualify a source as
+ * latest/recent or drive freshness ranking; the others may be displayed
+ * with an honest label.
+ */
+export function parseDocumentDateWithOrigin(doc = {}, now = Date.now()) {
+    if (!doc || typeof doc !== 'object') return { ms: null, origin: null };
+    const declared = DATE_ORIGINS.has(doc.dateOrigin) ? doc.dateOrigin : null;
+    // Explicit event-date fields never masquerade as publication dates.
+    const eventMs = parseDateValue(doc.eventDate ?? doc.event_date);
+    const publishedField = doc.publishedAt ?? doc.pubDate ?? doc.publishedDate ?? doc.published_date ?? doc.timestamp ?? doc.datetime;
+    const publishedMs = parseDateValue(publishedField);
+    if (publishedMs) return { ms: publishedMs, origin: declared === 'published' || !declared ? 'published' : declared };
+    if (eventMs && !doc.date) return { ms: eventMs, origin: 'event' };
+    const genericMs = parseDateValue(doc.date ?? doc.time);
+    if (genericMs) return { ms: genericMs, origin: declared || 'published' };
+    if (eventMs) return { ms: eventMs, origin: 'event' };
+    if (Number.isFinite(doc.publishedMs) && doc.publishedMs > 0 && declared === 'published') return { ms: doc.publishedMs, origin: 'published' };
+    const found = extractInferredDocumentDate(doc, now);
+    if (!found) return { ms: null, origin: null };
+    return { ms: found.ms, origin: declared && declared !== 'published' ? declared : found.origin };
+}
+
+export function publishedDocumentTime(doc = {}, now = Date.now()) {
+    const { ms, origin } = parseDocumentDateWithOrigin(doc, now);
+    return origin === 'published' ? ms : null;
+}
+
+export function documentDateOrigin(doc = {}, now = Date.now()) {
+    return parseDocumentDateWithOrigin(doc, now).origin;
+}
+
+/** Honest display label: published dates plain, others labelled. */
+export function sourceDateLabel(source = {}, now = Date.now()) {
+    const { ms, origin } = parseDocumentDateWithOrigin(source, now);
+    if (!ms) return '';
+    const formatted = formatDocumentDate(ms, now);
+    if (!formatted) return '';
+    if (origin === 'event') return `Event date: ${formatted}`;
+    if (origin === 'inferred') return `${formatted} (date inferred)`;
+    return formatted;
+}
+
+/** Tag a source record in place with dateOrigin/dateMs/dateLabel. */
+export function annotateDateOrigin(item, now = Date.now()) {
+    if (!item || typeof item !== 'object') return item;
+    const { ms, origin } = parseDocumentDateWithOrigin(item, now);
+    if (ms && origin) {
+        item.dateOrigin = origin;
+        item.dateMs = ms;
+        item.dateLabel = sourceDateLabel(item, now);
+        if (origin === 'published') item.publishedMs = ms;
+        else if (item.publishedMs === ms) delete item.publishedMs;
+    }
+    return item;
+}
+
+function relativeDateOrigin(text, match, doc = {}) {
+    const before = String(text || '').slice(Math.max(0, (match.index || 0) - 40), match.index || 0);
+    if (/\b(?:published|updated|posted|date)\s*:?\s*$/i.test(before)) return 'published';
+    // A relative timestamp leading the snippet/description is the search
+    // provider's publication stamp; one buried in prose describes the event.
+    const lead = String(doc.snippet || doc.description || '').trim().toLowerCase();
+    if (lead.startsWith(String(match[0] || '').toLowerCase())) return 'published';
+    if ((match.index || 0) <= 4) return 'published';
+    return EVENT_DATE_CONTEXT_RE.test(before) ? 'event' : 'inferred';
+}
+
+const DATELINE_DATE_RE = /^(?:(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+((?:19|20)\d\d)|(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+((?:19|20)\d\d)|((?:19|20)\d\d)[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01]))\s*[-\u2013\u2014|:]/i;
+
+function leadingDatelineMs(doc = {}) {
+    // Search-result dateline: "October 11, 2026 - ..." at the start of the
+    // snippet/description, or an explicit "Published <date>" marker, is
+    // publication metadata — unlike a date buried in page prose.
+    const lead = String(doc.snippet || doc.description || '').trim();
+    // Only a leading marker counts: "study published December 20" in prose
+    // is the study's date, not the article's publication date.
+    const explicit = lead.match(/^(?:published|updated|posted)\s*:?\s+/i);
+    const candidate = explicit ? lead.slice(explicit[0].length).trim() : lead;
+    const m = candidate.match(DATELINE_DATE_RE)
+        || (explicit ? candidate.match(new RegExp(DATELINE_DATE_RE.source.replace(/\\s\*\[-.*$/, '\\b'), 'i')) : null);
+    if (!m) return null;
+    if (m[1]) return Date.UTC(parseInt(m[3], 10), MONTH_NAMES_MAP[m[1].toLowerCase().replace('.', '')], parseInt(m[2], 10));
+    if (m[4]) return Date.UTC(parseInt(m[6], 10), MONTH_NAMES_MAP[m[5].toLowerCase().replace('.', '')], parseInt(m[4], 10));
+    if (m[7]) return Date.UTC(parseInt(m[7], 10), parseInt(m[8], 10) - 1, parseInt(m[9], 10));
+    return null;
+}
+
+function extractInferredDocumentDate(doc = {}, now = Date.now()) {
     if (!doc || typeof doc !== 'object') return null;
 
     // 1. Check explicit structured date fields
     const directDate = doc.date || doc.publishedAt || doc.pubDate || doc.timestamp || doc.published_date || doc.time || doc.datetime;
     if (directDate) {
         if (typeof directDate === 'number' && Number.isFinite(directDate) && directDate > 0) {
-            return directDate;
+            return { ms: directDate, origin: 'published' };
         }
         if (typeof directDate === 'string') {
             const trimmed = directDate.trim();
             if (/^\d{10,13}$/.test(trimmed)) {
                 const num = parseInt(trimmed, 10);
-                return num < 10000000000 ? num * 1000 : num;
+                return { ms: num < 10000000000 ? num * 1000 : num, origin: 'published' };
             }
             const parsed = Date.parse(trimmed);
-            if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+            if (!Number.isNaN(parsed) && parsed > 0) return { ms: parsed, origin: 'published' };
         }
     }
+
+    const earlyDatelineMs = leadingDatelineMs(doc);
+    if (earlyDatelineMs) return { ms: earlyDatelineMs, origin: 'published' };
 
     // 2. Check URL path patterns (e.g., /2026/10/11/ or /2026-10-11/)
     const url = String(doc.url || '');
@@ -115,7 +223,7 @@ export function parseDocumentDate(doc = {}, now = Date.now()) {
         const urlDateMatch = url.match(/(?:^|\/)((?:19|20)\d\d)[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])(?:\/|$|\?|\.)/);
         if (urlDateMatch) {
             const parsed = Date.UTC(parseInt(urlDateMatch[1], 10), parseInt(urlDateMatch[2], 10) - 1, parseInt(urlDateMatch[3], 10));
-            if (!Number.isNaN(parsed)) return parsed;
+            if (!Number.isNaN(parsed)) return { ms: parsed, origin: 'inferred' };
         }
     }
 
@@ -126,7 +234,7 @@ export function parseDocumentDate(doc = {}, now = Date.now()) {
             const urlYearMatch = url.match(/(?:^|\/)((?:19|20)\d\d)(?:\/|$|\?|\.)/);
             if (urlYearMatch) {
                 const parsed = Date.parse(`${urlYearMatch[1]}-01-01`);
-                if (!Number.isNaN(parsed)) return parsed;
+                if (!Number.isNaN(parsed)) return { ms: parsed, origin: 'inferred' };
             }
         }
         return null;
@@ -147,7 +255,7 @@ export function parseDocumentDate(doc = {}, now = Date.now()) {
         const day = parseInt(m[2], 10);
         let yr = m[3] ? parseInt(m[3], 10) : inferredContextYear;
         if (!m[3] && !explicitYears.length && mo > currentMonth) yr = currentYear - 1;
-        if (mo != null && day >= 1 && day <= 31) return Date.UTC(yr, mo, day);
+        if (mo != null && day >= 1 && day <= 31) return { ms: Date.UTC(yr, mo, day), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
     }
 
     // UK / International Format: DD Month YYYY or DD Month (e.g. "11 October 2026", "11th Oct 2026", "11 Oct")
@@ -157,13 +265,13 @@ export function parseDocumentDate(doc = {}, now = Date.now()) {
         const mo = MONTH_NAMES_MAP[m[2].toLowerCase().replace('.', '')];
         let yr = m[3] ? parseInt(m[3], 10) : inferredContextYear;
         if (!m[3] && !explicitYears.length && mo > currentMonth) yr = currentYear - 1;
-        if (mo != null && day >= 1 && day <= 31) return Date.UTC(yr, mo, day);
+        if (mo != null && day >= 1 && day <= 31) return { ms: Date.UTC(yr, mo, day), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
     }
 
     // ISO Format: YYYY-MM-DD or YYYY/MM/DD
     m = rawText.match(/\b((?:19|20)\d\d)[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])\b/);
     if (m) {
-        return Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+        return { ms: Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10)), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
     }
 
     // Numeric US & UK Formats: MM/DD/YYYY or DD/MM/YYYY
@@ -176,15 +284,15 @@ export function parseDocumentDate(doc = {}, now = Date.now()) {
         const isUkOrIntl = /\.(?:uk|au|nz|za|ie|in)\b/i.test(domainStr);
         if (n1 > 12 && n2 <= 12) {
             // Unambiguous UK: DD/MM/YYYY
-            return Date.UTC(yr, n2 - 1, n1);
+            return { ms: Date.UTC(yr, n2 - 1, n1), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
         } else if (n2 > 12 && n1 <= 12) {
             // Unambiguous US: MM/DD/YYYY
-            return Date.UTC(yr, n1 - 1, n2);
+            return { ms: Date.UTC(yr, n1 - 1, n2), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
         } else if (n1 <= 12 && n2 <= 31) {
             if (isUkOrIntl) {
-                return Date.UTC(yr, n2 - 1, n1);
+                return { ms: Date.UTC(yr, n2 - 1, n1), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
             }
-            return Date.UTC(yr, n1 - 1, n2);
+            return { ms: Date.UTC(yr, n1 - 1, n2), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
         }
     }
 
@@ -195,17 +303,17 @@ export function parseDocumentDate(doc = {}, now = Date.now()) {
         .replace(CASUAL_TODAY_PHRASES, ' ');
 
     m = sanitizedText.match(/\b(\d+)\s*(?:seconds?|secs?)\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 1000;
+    if (m) return { ms: now - parseInt(m[1], 10) * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
     m = sanitizedText.match(/\b(\d+)\s*(?:minutes?|mins?)\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 60 * 1000;
+    if (m) return { ms: now - parseInt(m[1], 10) * 60 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
     m = sanitizedText.match(/\b(\d+)\s*(?:hours?|hrs?)\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 3600 * 1000;
+    if (m) return { ms: now - parseInt(m[1], 10) * 3600 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
     m = sanitizedText.match(/\b(\d+)\s*days?\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 24 * 3600 * 1000;
+    if (m) return { ms: now - parseInt(m[1], 10) * 24 * 3600 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
     m = sanitizedText.match(/\b(\d+)\s*weeks?\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 7 * 24 * 3600 * 1000;
+    if (m) return { ms: now - parseInt(m[1], 10) * 7 * 24 * 3600 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
     m = sanitizedText.match(/\b(\d+)\s*months?\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 30 * 24 * 3600 * 1000;
+    if (m) return { ms: now - parseInt(m[1], 10) * 30 * 24 * 3600 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
 
     // Publication-prefixed or explicit marker relative dates
     const snippetText = String(doc.snippet || doc.description || '').replace(KNOWN_TODAY_BRANDS, ' ').replace(CASUAL_TODAY_PHRASES, ' ').trim();
@@ -213,10 +321,10 @@ export function parseDocumentDate(doc = {}, now = Date.now()) {
         /(?:^|[|•·—–\-\n])\s*(?:just\s+now|moments?\s+ago|right\s+now|today)\b/i.test(snippetText) ||
         /\b(?:published|updated|posted|date:?|released)\s+(?:just\s+now|moments?\s+ago|right\s+now|today)\b/i.test(sanitizedText) ||
         /\btoday\s*[-—–:•·|]/i.test(sanitizedText)) {
-        return now;
+        return { ms: now, origin: 'published' };
     }
     if (/\b(?:yesterday|yesterday's)\b/i.test(sanitizedText)) {
-        return now - 24 * 3600 * 1000;
+        return { ms: now - 24 * 3600 * 1000, origin: /^\s*(?:yesterday)\b/i.test(snippetText) || /\b(?:published|updated|posted)\s+yesterday\b/i.test(sanitizedText) ? 'published' : 'inferred' };
     }
 
     // 3c. Fallback to URL year if present
@@ -224,11 +332,15 @@ export function parseDocumentDate(doc = {}, now = Date.now()) {
         const urlYearMatch = url.match(/(?:^|\/)((?:19|20)\d\d)(?:\/|$|\?|\.)/);
         if (urlYearMatch) {
             const parsed = Date.parse(`${urlYearMatch[1]}-01-01`);
-            if (!Number.isNaN(parsed)) return parsed;
+            if (!Number.isNaN(parsed)) return { ms: parsed, origin: 'inferred' };
         }
     }
 
     return null;
+}
+
+export function parseDocumentDate(doc = {}, now = Date.now()) {
+    return parseDocumentDateWithOrigin(doc, now).ms;
 }
 
 export function formatDocumentDate(docDateMs, now = Date.now()) {
@@ -304,8 +416,15 @@ export async function hybridRerank(query, documents = [], options = {}) {
         bm25RankMap.set(item.origIndex, rank + 1);
     });
 
-    // 2. Parse Document Dates & Compute Temporal Scores & Temporal Ranking
-    const parsedDates = list.map(doc => parseDocumentDate(doc, now));
+    // 2. Parse Document Dates & Compute Temporal Scores & Temporal Ranking.
+    // Freshness ranking uses published dates only (P1-05): an inferred or
+    // event date must not make a stale page look recent. A target-year
+    // (historical) query may still match on any date origin.
+    const parsedDateInfo = list.map(doc => parseDocumentDateWithOrigin(doc, now));
+    // Inferred/event dates never boost freshness, but an old one is
+    // staleness evidence and may penalize (decay only, never qualify).
+    const parsedDates = parsedDateInfo.map(info => info.origin === 'published' || dateIntent.type === 'target_year'
+        || (info.ms && now - info.ms > 180 * 86400000) ? info.ms : null);
     const temporalScores = list.map((doc, index) => {
         return computeTemporalScore(parsedDates[index], dateIntent, now);
     });
@@ -376,12 +495,16 @@ export async function hybridRerank(query, documents = [], options = {}) {
         const temporalMultiplier = Math.max(0.3, 1.0 + (temporalWeight * (tScore - 0.5)));
         const totalRrfScore = (baseRrfScore + temporalRrf + trustRrf) * temporalMultiplier;
 
-        const docDate = parsedDates[index];
+        const dateInfo = parsedDateInfo[index];
+        const docDate = dateInfo.ms;
         return {
             ...doc,
             bm25Score: bm25Scores[index] || 0,
             temporalScore: tScore,
-            publishedMs: docDate || doc.publishedMs || 0,
+            dateOrigin: dateInfo.origin || doc.dateOrigin || undefined,
+            dateMs: docDate || doc.dateMs || undefined,
+            dateLabel: docDate ? sourceDateLabel({ ...doc, dateOrigin: dateInfo.origin, dateMs: docDate, date: doc.date || formatDocumentDate(docDate, now) }, now) : (doc.dateLabel || ''),
+            publishedMs: dateInfo.origin === 'published' ? (docDate || 0) : 0,
             date: doc.date || (docDate ? formatDocumentDate(docDate, now) : ''),
             domainTrustTier: trustMeta.tier,
             domainTrustSignals: trustMeta.signals,

@@ -2,7 +2,7 @@ import { FREE_LIVE_SOURCES } from './source-registry.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from '../query-target-cleanup.js';
 import { cleanSnippetText, decodeHtmlEntities } from '../snippet-sanitizer.js';
 import { classifyTemporalScope, resolveRegionFromTimeZone } from '../temporal-query-planner.js';
-import { parseDocumentDate, formatDocumentDate } from '../hybrid-reranker.js';
+import { parseDocumentDateWithOrigin, formatDocumentDate, sourceDateLabel } from '../hybrid-reranker.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
@@ -248,7 +248,8 @@ export async function searchDuckDuckGoHtml(query, options = {}) {
             }
 
             if (title && url && url.startsWith('http')) {
-                const docDateMs = parseDocumentDate({ url, title, snippet: snip, description: snip });
+                const dateInfo = parseDocumentDateWithOrigin({ url, title, snippet: snip, description: snip });
+                const docDateMs = dateInfo.ms;
                 const dateStr = docDateMs ? formatDocumentDate(docDateMs) : '';
                 results.push({
                     title,
@@ -260,8 +261,11 @@ export async function searchDuckDuckGoHtml(query, options = {}) {
                     sourceType: 'live_web',
                     trusted: true,
                     date: dateStr,
-                    publishedDate: dateStr,
-                    publishedMs: docDateMs || 0,
+                    dateOrigin: dateInfo.origin || undefined,
+                    dateMs: docDateMs || undefined,
+                    dateLabel: docDateMs ? sourceDateLabel({ date: dateStr, dateOrigin: dateInfo.origin }) : '',
+                    publishedDate: dateInfo.origin === 'published' ? dateStr : '',
+                    publishedMs: dateInfo.origin === 'published' ? (docDateMs || 0) : 0,
                     freshness: dateStr || 'live_web_index',
                     qualitySignals: ['live_search_index', 'ddg_html'],
                     query: targetQuery
@@ -362,7 +366,8 @@ export function parseSearXNGResults(data, query = '', limit = 8) {
         const engine = String(item?.engine || (Array.isArray(item?.engines) ? item.engines[0] : '') || 'searxng').trim();
 
         const publishedDateStr = String(item?.publishedDate || item?.pubdate || item?.date || '').trim();
-        const docDateMs = parseDocumentDate({ url: itemUrl, title, snippet: content, description: content, date: publishedDateStr });
+        const dateInfo = parseDocumentDateWithOrigin({ url: itemUrl, title, snippet: content, description: content, publishedDate: publishedDateStr || undefined });
+        const docDateMs = dateInfo.ms;
         const dateStr = publishedDateStr || (docDateMs ? formatDocumentDate(docDateMs) : '');
 
         results.push({
@@ -375,8 +380,11 @@ export function parseSearXNGResults(data, query = '', limit = 8) {
             sourceType: 'live_web',
             trusted: true,
             date: dateStr,
-            publishedDate: dateStr,
-            publishedMs: docDateMs || 0,
+            dateOrigin: dateInfo.origin || undefined,
+            dateMs: docDateMs || undefined,
+            dateLabel: docDateMs ? sourceDateLabel({ date: dateStr, dateOrigin: dateInfo.origin }) : '',
+            publishedDate: dateInfo.origin === 'published' ? dateStr : '',
+            publishedMs: dateInfo.origin === 'published' ? (docDateMs || 0) : 0,
             freshness: dateStr || 'live_web_index',
             qualitySignals: ['searxng_json', engine ? `engine_${engine}` : 'meta_engine'],
             query
@@ -920,7 +928,8 @@ export function parseBingNewsRssXml(xml, query, limit = 6) {
 
         if (!title || !link || !link.startsWith('http')) continue;
         const domain = getDomainFromUrl(link) || 'bing.com';
-        const docDateMs = parseDocumentDate({ url: link, title, snippet: desc, description: desc, pubDate, publishedDate: pubDate });
+        const dateInfo = parseDocumentDateWithOrigin({ url: link, title, snippet: desc, description: desc, pubDate: pubDate || undefined, publishedDate: pubDate || undefined });
+        const docDateMs = dateInfo.ms;
         const dateStr = docDateMs ? formatDocumentDate(docDateMs) : pubDate;
 
         items.push({
@@ -934,8 +943,11 @@ export function parseBingNewsRssXml(xml, query, limit = 6) {
             sourceType: 'news',
             trusted: true,
             date: dateStr,
-            publishedDate: dateStr,
-            publishedMs: docDateMs || 0,
+            dateOrigin: dateInfo.origin || undefined,
+            dateMs: docDateMs || undefined,
+            dateLabel: docDateMs ? sourceDateLabel({ date: dateStr, dateOrigin: dateInfo.origin }) : '',
+            publishedDate: dateInfo.origin === 'published' ? dateStr : '',
+            publishedMs: dateInfo.origin === 'published' ? (docDateMs || 0) : 0,
             freshness: dateStr || 'live_news',
             qualitySignals: ['bing_news_rss', 'live_news'],
             query
