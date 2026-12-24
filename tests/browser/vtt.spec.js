@@ -795,7 +795,7 @@ test('live web search renders animated circular source logos continuously and ho
                         });
                         await new Promise(r => setTimeout(r, 250));
                         sendEvent('delta', { text: 'Live search answer begins streaming smoothly. ' });
-                        await new Promise(r => setTimeout(r, 1450));
+                        await advance('test:chat-finish');
                         sendEvent('delta', { text: 'Expanded cards should now be visible.' });
                         sendEvent('done', {
                             response: 'Live search answer begins streaming smoothly. Expanded cards should now be visible.',
@@ -817,6 +817,25 @@ test('live web search renders animated circular source logos continuously and ho
         };
     });
 
+    await page.evaluate(() => {
+        window.__sourceTiming = { textAt: null, cardsAt: null, logosAtText: false };
+        const check = () => {
+            const timing = window.__sourceTiming;
+            const text = document.querySelector('.assistant-message-text')?.textContent || '';
+            if (timing.textAt === null && text.includes('Live search answer begins')) {
+                timing.textAt = performance.now();
+                timing.logosAtText = Boolean(document.querySelector('.research-source-logos-strip.is-animating'))
+                    && document.querySelectorAll('.research-source-card').length === 0;
+            }
+            if (timing.cardsAt === null && document.querySelectorAll('.research-source-card').length > 0) {
+                timing.cardsAt = performance.now();
+            }
+            if (timing.textAt !== null && timing.cardsAt !== null) observer.disconnect();
+        };
+        const observer = new MutationObserver(check);
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        check();
+    });
     await page.locator('#text-input').fill('Explain JavaScript async generators');
     await page.locator('#text-input').press('Enter');
 
@@ -836,16 +855,21 @@ test('live web search renders animated circular source logos continuously and ho
     await page.evaluate(() => window.dispatchEvent(new Event('test:chat-sources')));
     await expect(page.locator('.research-source-card')).toHaveCount(0);
 
-    // Stage 2: Once sources + first text token arrive, logos-only strip stays active during ~1s (T-1s) hold
+    // Stage 2/3: Record the transition in-page instead of racing Playwright
+    // assertions against the 1s hold on a loaded CI runner. The observer
+    // proves logos were shown when text started and cards only expanded
+    // after the hold; the stream stays open until the test releases it.
     await expect(page.locator('.assistant-message-text').first()).toContainText('Live search answer begins');
     await expect(page.locator('.research-status-pulse')).toHaveCount(0);
     await expect(page.locator('.research-status-header').first()).toContainText('3 Sources Consulted');
-    await expect(page.locator('.research-source-logos-strip.is-animating').first()).toBeVisible();
-    await expect(page.locator('.research-source-card')).toHaveCount(0);
-
-    // Stage 3: After the 1000ms (T-1s) hold, full clickable source pills replace logos-only strip
     await expect(page.locator('.research-source-card')).toHaveCount(3, { timeout: 3000 });
     await expect(page.locator('.research-source-logos-strip')).toHaveCount(0);
+    const timing = await page.evaluate(() => window.__sourceTiming);
+    expect(timing.logosAtText).toBe(true);
+    expect(timing.textAt).not.toBeNull();
+    expect(timing.cardsAt).not.toBeNull();
+    expect(timing.cardsAt - timing.textAt).toBeGreaterThanOrEqual(850);
+    await page.evaluate(() => window.dispatchEvent(new Event('test:chat-finish')));
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
 });
 
