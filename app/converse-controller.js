@@ -1,6 +1,6 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
-import { blobToBase64, CONVERSE_VAD_DEFAULTS } from './converse-audio-pipeline.js';
-import { createConverseAudioSession } from './converse-audio-session.js';
+import { blobToBase64, CONVERSE_VAD_DEFAULTS } from './converse-audio-pipeline.js?v=2.4.2';
+import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.2';
 
 const DEFAULT_STT_TIMEOUT_MS = 18000;
 const MAX_SEGMENTS_PER_TURN = 3;
@@ -725,11 +725,34 @@ export function createConverseController(options = {}) {
         ttsActive = true;
         clearPendingFragment();
         lastSpeechEndedAt = performance.now();
-        monitorForInterruption({ interruptible: true, refreshEcho: true });
+        // Open interruptible monitoring now, but do NOT start the echo
+        // suppression window yet: synthesis can take seconds, so a window
+        // started at enqueue expires before any audio plays and the iPhone
+        // speaker echo then self-interrupts the reply. Suppression is
+        // anchored to actual playback via noteSpeechPlaybackStarted().
+        monitorForInterruption({ interruptible: true, echoSuppressionMs: 0 });
         emitState();
     }
 
-    function monitorForInterruption({ interruptible = ttsActive, refreshEcho = false } = {}) {
+    function noteSpeechPlaybackStarted() {
+        if (!converseEnabled || muted || recovering) return false;
+        ttsActive = true;
+        monitorForInterruption({ interruptible: true, refreshEcho: true });
+        emitState();
+        return true;
+    }
+
+    function noteSpeechPlaybackEnded() {
+        if (!converseEnabled || muted || recovering) return false;
+        lastSpeechEndedAt = performance.now();
+        // Cover the echo tail / inter-segment gap; resumeListening applies
+        // the same window again when the whole reply finishes.
+        monitorForInterruption({ interruptible: true, refreshEcho: true });
+        emitState();
+        return true;
+    }
+
+    function monitorForInterruption({ interruptible = ttsActive, refreshEcho = false, echoSuppressionMs = null } = {}) {
         if (!converseEnabled || muted || recovering || sttTranscribing || capturingInterruption) return;
         const nextInterruptible = Boolean(interruptible);
         if (!refreshEcho && monitoringInterruption && monitoringInterruptible === nextInterruptible && audioSession.isGateOpen()) return;
@@ -738,7 +761,9 @@ export function createConverseController(options = {}) {
         audioSession.setGate(true, {
             interruptible: nextInterruptible,
             bargeIn: nextInterruptible ? false : 'thinking',
-            echoSuppressionMs: nextInterruptible ? postTtsEchoSuppressionMs : 120
+            echoSuppressionMs: echoSuppressionMs !== null
+                ? echoSuppressionMs
+                : (nextInterruptible ? postTtsEchoSuppressionMs : 120)
         });
     }
 
@@ -873,6 +898,8 @@ export function createConverseController(options = {}) {
         start,
         toggleConverse,
         pauseForSpeech,
+        noteSpeechPlaybackStarted,
+        noteSpeechPlaybackEnded,
         resumeListening,
         resumeFromGesture,
         setProcessing,

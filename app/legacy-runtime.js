@@ -7691,7 +7691,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         function getActiveSpokenText() {
-            const currentSegment = activeConverseSpeechUtterance?.text || '';
+            const currentSegment = activeConverseSpeechUtterance?.text
+                || globalThis.JarvisConverseTts?.getCurrentText?.() || '';
             const spoken = (streamingConverseSpeech?.spokenSegments || []).slice(-3).join(' ');
             return `${spoken} ${currentSegment}`.toLowerCase().trim();
         }
@@ -7742,9 +7743,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function stopConverseSpeech(reason = 'interrupted') {
             globalThis.__jarvisSoftPausedForBargeIn = false;
+            globalThis.__jarvisResumeHeldConverseSpeech = null;
+            // Capture player-queued segments before stop() clears them, so an
+            // interrupted reply's remainder can still be resumed on request.
+            const playerQueuedTexts = globalThis.JarvisConverseTts?.getQueuedTexts?.() || [];
             try { globalThis.JarvisConverseTts?.stop?.(reason); } catch (_) {}
             if (streamingConverseSpeech?.active || activeConverseSpeechRun || isConverseSpeechActive()) {
-                const remainingSegments = [...(streamingConverseSpeech?.queue || [])];
+                const remainingSegments = [
+                    ...(streamingConverseSpeech?.queue || []),
+                    ...playerQueuedTexts,
+                    ...(streamingConverseSpeech?.pendingSegment ? [streamingConverseSpeech.pendingSegment] : [])
+                ];
                 if (streamingConverseSpeech?.rawBuffer?.trim()) {
                     const sanitized = sanitizeTextForConverseSpeech(streamingConverseSpeech.rawBuffer.trim());
                     if (sanitized) remainingSegments.push(sanitized);
@@ -7767,6 +7776,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 streamingConverseSpeech.active = false;
                 streamingConverseSpeech.queue = [];
                 streamingConverseSpeech.rawBuffer = '';
+                streamingConverseSpeech.pendingSegment = '';
+                streamingConverseSpeech.neuralInFlight = 0;
+                streamingConverseSpeech.awaitingSpeechUnlock = false;
                 streamingConverseSpeech.isPlaying = false;
                 streamingConverseSpeech.completed = false;
             }
@@ -11479,36 +11491,125 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return result.slice(0, 1800).trim();
         }
 
+        // Adaptive Converse TTS planning. Short replies are synthesized as a
+        // single request: Converse already waits for the final answer, so
+        // chunking a short reply only adds inter-chunk synthesis gaps (the
+        // "Hey, [3s hole] how are you?" bug) and extra provider calls.
+        // 300 chars is ~20s of speech, comfortably inside the /api/tts
+        // 1200-char cap, and covers most Converse turns (spoken text is
+        // capped at 6 sentences / 1800 chars). Longer replies use merged
+        // sentence segments of 70-180 chars so each segment's playback
+        // (~5-12s) covers the next segment's synthesis while it prefetches.
+        function converseOneShotMaxChars() { return 300; }
+
+        function planConverseSpeechSegments(text) {
+            const ONE_SHOT_MAX_CHARS = 300;
+            const SEGMENT_MAX_CHARS = 180;
+            const SEGMENT_MIN_CHARS = 70;
+            // A tiny segment may merge past the soft cap rather than play
+            // alone for a fraction of a second.
+            const SEGMENT_MERGE_MAX_CHARS = 240;
+            const source = String(text || '').replace(/\s+/g, ' ').trim();
+            if (!source) return [];
+            if (source.length <= ONE_SHOT_MAX_CHARS) return [source];
+
+            const sentences = typeof splitReadableSentences === 'function'
+                ? splitReadableSentences(source)
+                : (source.match(/[^.!?;:]+[.!?;:]?/g) || [source]);
+            // Break over-long sentences into clause units under the cap.
+            const units = [];
+            for (const sentence of sentences) {
+                const clean = String(sentence || '').trim();
+                if (!clean) continue;
+                if (clean.length <= SEGMENT_MAX_CHARS) {
+                    units.push(clean);
+                    continue;
+                }
+                const clauses = clean.match(/[^,;]+[,;]?/g) || [clean];
+                let buffer = '';
+                for (const clause of clauses) {
+                    const piece = clause.trim();
+                    if (!piece) continue;
+                    if (piece.length > SEGMENT_MAX_CHARS) {
+                        if (buffer) { units.push(buffer.trim()); buffer = ''; }
+                        let rest = piece;
+                        while (rest.length > SEGMENT_MAX_CHARS) {
+                            let cut = rest.lastIndexOf(' ', SEGMENT_MAX_CHARS);
+                            if (cut < SEGMENT_MIN_CHARS) cut = SEGMENT_MAX_CHARS;
+                            units.push(rest.slice(0, cut).trim());
+                            rest = rest.slice(cut).trim();
+                        }
+                        if (rest) buffer = rest;
+                        continue;
+                    }
+                    const next = [buffer, piece].filter(Boolean).join(' ');
+                    if (next.length > SEGMENT_MAX_CHARS && buffer) {
+                        units.push(buffer.trim());
+                        buffer = piece;
+                    } else {
+                        buffer = next;
+                    }
+                }
+                if (buffer.trim()) units.push(buffer.trim());
+            }
+
+            // Greedily pack units: never flush a segment under the minimum
+            // (except a final remainder), so no segment is a tiny opener.
+            const segments = [];
+            let pending = '';
+            const flushPending = () => {
+                if (pending.trim()) segments.push(pending.trim());
+                pending = '';
+            };
+            for (let unit of units) {
+                while (unit) {
+                    if (!pending) {
+                        pending = unit;
+                        unit = '';
+                    } else if (pending.length < SEGMENT_MIN_CHARS) {
+                        const combined = `${pending} ${unit}`;
+                        if (combined.length <= SEGMENT_MERGE_MAX_CHARS) {
+                            pending = combined;
+                            unit = '';
+                        } else {
+                            // Top the tiny segment up with words from the next
+                            // unit instead of playing it alone.
+                            const words = unit.split(' ');
+                            while (pending.length < SEGMENT_MIN_CHARS && words.length > 1) {
+                                pending = `${pending} ${words.shift()}`;
+                            }
+                            unit = words.join(' ');
+                            flushPending();
+                        }
+                    } else if (pending.length + 1 + unit.length <= SEGMENT_MAX_CHARS) {
+                        pending = `${pending} ${unit}`;
+                        unit = '';
+                    } else {
+                        flushPending();
+                    }
+                }
+            }
+            if (pending.trim()) {
+                const last = segments[segments.length - 1];
+                if (pending.trim().length < SEGMENT_MIN_CHARS && last
+                    && last.length + 1 + pending.trim().length <= SEGMENT_MERGE_MAX_CHARS) {
+                    segments[segments.length - 1] = `${last} ${pending.trim()}`;
+                } else {
+                    flushPending();
+                }
+            }
+            return segments.filter(Boolean);
+        }
+
         function splitConverseSpeechSegments(text, maxSegments = 0) {
             if (globalThis.JarvisConverseState?.splitConverseSpeechSegments && maxSegments > 0) {
                 return globalThis.JarvisConverseState.splitConverseSpeechSegments(text);
             }
             const source = String(text || '').replace(/\s+/g, ' ').trim();
             if (!source) return [];
-            const sentences = typeof splitReadableSentences === 'function'
-                ? splitReadableSentences(source)
-                : (source.match(/[^.!?;:]+[.!?;:]?/g) || [source]);
-            const segments = [];
-            for (const sentence of sentences) {
-                const clean = sentence.trim();
-                if (!clean) continue;
-                if (clean.length <= 180) {
-                    segments.push(clean);
-                    continue;
-                }
-                const clauses = clean.match(/[^,;]+[,;]?/g) || [clean];
-                let buffer = '';
-                for (const clause of clauses) {
-                    const next = [buffer, clause.trim()].filter(Boolean).join(' ');
-                    if (next.length > 180 && buffer) {
-                        segments.push(buffer.trim());
-                        buffer = clause.trim();
-                    } else {
-                        buffer = next;
-                    }
-                }
-                if (buffer.trim()) segments.push(buffer.trim());
-            }
+            const segments = typeof planConverseSpeechSegments === 'function'
+                ? planConverseSpeechSegments(source)
+                : [source];
             return (maxSegments > 0) ? segments.slice(0, maxSegments) : segments;
         }
 
@@ -11810,6 +11911,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         utterance.volume = 0.75;
                         window.speechSynthesis?.speak?.(utterance);
                         prompt.remove();
+                        const resumeHeld = globalThis.__jarvisResumeHeldConverseSpeech;
+                        globalThis.__jarvisResumeHeldConverseSpeech = null;
+                        if (typeof resumeHeld === 'function' && resumeHeld()) return;
                         void window.JarvisSpeechInput?.resumeFromGesture?.();
                         setConverseUiState('listening', 'speech_unlocked');
                     } catch (error) {
@@ -11882,7 +11986,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 completed: false,
                 inThinking: false,
                 tagBuffer: '',
-                startTimeoutCount: 0
+                startTimeoutCount: 0,
+                planFlushed: false,
+                pendingSegment: '',
+                neuralInFlight: 0,
+                awaitingSpeechUnlock: false
             };
         }
 
@@ -11934,6 +12042,35 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!cleanDelta) return;
             streamingConverseSpeech.rawBuffer += cleanDelta;
 
+            // Adaptive one-shot hold: while the reply could still finish
+            // within the one-shot limit, hold speech entirely. At finish it
+            // is synthesized as a single request with no inter-chunk gap.
+            // Once it grows past the limit, flush the complete sentences so
+            // far as planned segments and stream the rest sentence-wise.
+            const oneShotMaxChars = typeof converseOneShotMaxChars === 'function'
+                ? converseOneShotMaxChars() : 300;
+            if (!streamingConverseSpeech.planFlushed) {
+                const heldSanitized = sanitizeTextForConverseSpeech(streamingConverseSpeech.rawBuffer);
+                if (heldSanitized.length <= oneShotMaxChars) return;
+                streamingConverseSpeech.planFlushed = true;
+                const raw = streamingConverseSpeech.rawBuffer;
+                const boundary = Math.max(
+                    raw.lastIndexOf('. '), raw.lastIndexOf('! '),
+                    raw.lastIndexOf('? '), raw.lastIndexOf('\n')
+                );
+                if (boundary > 0) {
+                    const complete = raw.slice(0, boundary + 1);
+                    streamingConverseSpeech.rawBuffer = raw.slice(boundary + 1);
+                    const sanitizedComplete = sanitizeTextForConverseSpeech(complete);
+                    if (sanitizedComplete) {
+                        for (const seg of splitConverseSpeechSegments(sanitizedComplete)) {
+                            streamingConverseSpeech.enqueuedSegments.push(seg);
+                            streamingConverseSpeech.queue.push(seg);
+                        }
+                    }
+                }
+            }
+
             let current = streamingConverseSpeech.rawBuffer;
             let sentenceMatch;
             const matchNextSegment = text => {
@@ -11942,11 +12079,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const prefix = marker?.[0] || '';
                 if (prefix) text = text.slice(prefix.length);
                 if (!text.trim()) return null;
-                let match;
-                if (streamingConverseSpeech.enqueuedSegments.length === 0) {
-                    match = text.match(/^([\s\S]*?[.?!;\n,\u2014]+\s+)([\s\S]*)$/)
-                        || text.match(/^([\s\S]{24,}?\s+)([\s\S]*)$/);
-                } else match = text.match(/^([\s\S]*?[.?!;\n]+\s+)([\s\S]*)$/);
+                // Sentence terminators only: a comma/em-dash boundary made
+                // "Hey," its own ~0.35s chunk followed by a synthesis gap.
+                const match = text.match(/^([\s\S]*?[.?!;\n]+\s+)([\s\S]*)$/);
                 if (match && prefix) match[1] = prefix + match[1];
                 return match;
             };
@@ -11956,10 +12091,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (sentence) {
                     const sanitized = sanitizeTextForConverseSpeech(sentence);
                     if (sanitized) {
-                        const segments = splitConverseSpeechSegments(sanitized);
-                        for (const seg of segments) {
-                            streamingConverseSpeech.enqueuedSegments.push(seg);
-                            streamingConverseSpeech.queue.push(seg);
+                        // Merge tiny sentences until the segment is long
+                        // enough that its playback covers next synthesis.
+                        streamingConverseSpeech.pendingSegment = [
+                            streamingConverseSpeech.pendingSegment, sanitized
+                        ].filter(Boolean).join(' ');
+                        if (streamingConverseSpeech.pendingSegment.length >= 70) {
+                            for (const seg of splitConverseSpeechSegments(streamingConverseSpeech.pendingSegment)) {
+                                streamingConverseSpeech.enqueuedSegments.push(seg);
+                                streamingConverseSpeech.queue.push(seg);
+                            }
+                            streamingConverseSpeech.pendingSegment = '';
                         }
                     }
                 }
@@ -11993,15 +12135,22 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 streamingConverseSpeech.rawBuffer += streamingConverseSpeech.tagBuffer;
                 streamingConverseSpeech.tagBuffer = '';
             }
-            if (streamingConverseSpeech.rawBuffer.trim()) {
-                const sanitized = sanitizeTextForConverseSpeech(streamingConverseSpeech.rawBuffer.trim());
-                if (sanitized) {
-                    const segments = splitConverseSpeechSegments(sanitized);
-                    for (const seg of segments) {
-                        streamingConverseSpeech.enqueuedSegments.push(seg);
-                        streamingConverseSpeech.queue.push(seg);
-                    }
+            const heldText = [
+                streamingConverseSpeech.pendingSegment || '',
+                streamingConverseSpeech.rawBuffer.trim()
+                    ? sanitizeTextForConverseSpeech(streamingConverseSpeech.rawBuffer.trim())
+                    : ''
+            ].filter(Boolean).join(' ');
+            if (heldText) {
+                // Short final replies plan to exactly one segment here;
+                // long remainders plan to merged sentence segments. All are
+                // handed to the player together by the queue processor so
+                // synthesis of later segments prefetches during playback.
+                for (const seg of splitConverseSpeechSegments(heldText)) {
+                    streamingConverseSpeech.enqueuedSegments.push(seg);
+                    streamingConverseSpeech.queue.push(seg);
                 }
+                streamingConverseSpeech.pendingSegment = '';
                 streamingConverseSpeech.rawBuffer = '';
             }
             streamingConverseSpeech.completed = true;
@@ -12010,6 +12159,81 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function processStreamingSpeechQueue() {
             if (!streamingConverseSpeech || !streamingConverseSpeech.active) return;
+            if (streamingConverseSpeech.awaitingSpeechUnlock) return;
+
+            const neuralPlayer = globalThis.JarvisConverseTts;
+            if (streamingConverseSpeech.queue.length > 0
+                && neuralPlayer && neuralPlayer.isAvailable?.()
+                && !streamingConverseSpeech.__disableNeuralForTurn) {
+                // Hand every queued segment to the player at once. Its
+                // internal queue prefetches synthesis two segments ahead
+                // while the current segment plays; feeding it one segment
+                // at a time (the old discipline) meant the next segment's
+                // synthesis only overlapped the current segment's playback,
+                // leaving an audible gap after short segments.
+                const neuralQueue = streamingConverseSpeech;
+                const neuralLang = window.JarvisSpeechInput?.getState?.()?.language || 'en-US';
+                const segments = neuralQueue.queue.splice(0);
+                neuralQueue.isPlaying = true;
+                window.JarvisSpeechInput?.pauseForSpeech?.();
+                window.JarvisInteractionState?.transition?.('SPEAKING');
+                window.JarvisInteractionState?.touch?.();
+                setConverseUiState('speaking', 'neural_tts');
+                const notStarted = [];
+                for (const segment of segments) {
+                    neuralQueue.neuralInFlight = (neuralQueue.neuralInFlight || 0) + 1;
+                    const started = neuralPlayer.enqueue(segment, {
+                        language: neuralLang,
+                        onStart() {
+                            if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
+                            neuralQueue.telemetry?.mark?.('firstTtsAudio');
+                            window.JarvisInteractionState?.touch?.();
+                            // Anchor echo suppression to actual audio start,
+                            // not enqueue (synthesis latency expires it).
+                            window.JarvisSpeechInput?.noteSpeechPlaybackStarted?.();
+                        },
+                        onEnd() {
+                            if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
+                            window.JarvisInteractionState?.touch?.();
+                            window.JarvisSpeechInput?.noteSpeechPlaybackEnded?.();
+                            neuralQueue.spokenSegments.push(segment);
+                            neuralQueue.neuralInFlight = Math.max(0, (neuralQueue.neuralInFlight || 1) - 1);
+                            if (neuralQueue.neuralInFlight === 0) {
+                                neuralQueue.isPlaying = false;
+                                processStreamingSpeechQueue();
+                            }
+                        },
+                        onError() {
+                            if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
+                            // Recover segments still queued inside the player
+                            // so browser fallback speaks the whole remainder
+                            // in order instead of dropping it.
+                            const remaining = typeof neuralPlayer.takeQueuedTexts === 'function'
+                                ? neuralPlayer.takeQueuedTexts() : [];
+                            neuralQueue.neuralInFlight = Math.max(
+                                0, (neuralQueue.neuralInFlight || 1) - 1 - remaining.length
+                            );
+                            neuralQueue.__disableNeuralForTurn = true;
+                            neuralQueue.queue = [segment, ...remaining, ...neuralQueue.queue];
+                            neuralQueue.isPlaying = neuralQueue.neuralInFlight > 0;
+                            if (!neuralQueue.isPlaying) processStreamingSpeechQueue();
+                        }
+                    });
+                    if (!started) {
+                        neuralQueue.neuralInFlight = Math.max(0, neuralQueue.neuralInFlight - 1);
+                        notStarted.push(segment);
+                    }
+                }
+                if (notStarted.length) {
+                    neuralQueue.__disableNeuralForTurn = true;
+                    neuralQueue.queue = [...notStarted, ...neuralQueue.queue];
+                    neuralQueue.isPlaying = (neuralQueue.neuralInFlight || 0) > 0;
+                    if (neuralQueue.isPlaying) return;
+                } else {
+                    return;
+                }
+            }
+
             if (streamingConverseSpeech.isPlaying) return;
 
             if (streamingConverseSpeech.queue.length === 0) {
@@ -12053,46 +12277,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!nextSegment) {
                 processStreamingSpeechQueue();
                 return;
-            }
-
-            const neuralPlayer = globalThis.JarvisConverseTts;
-            if (neuralPlayer && neuralPlayer.isAvailable?.() && !streamingConverseSpeech.__disableNeuralForTurn) {
-                const neuralQueue = streamingConverseSpeech;
-                const neuralLang = window.JarvisSpeechInput?.getState?.()?.language || 'en-US';
-                streamingConverseSpeech.isPlaying = true;
-                window.JarvisSpeechInput?.pauseForSpeech?.();
-                window.JarvisInteractionState?.transition?.('SPEAKING');
-                window.JarvisInteractionState?.touch?.();
-                setConverseUiState('speaking', 'neural_tts');
-                const started = neuralPlayer.enqueue(nextSegment, {
-                    language: neuralLang,
-                    onStart() {
-                        if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
-                        neuralQueue.telemetry?.mark?.('firstTtsAudio');
-                        window.JarvisInteractionState?.touch?.();
-                        const lookahead = neuralQueue.queue[0];
-                        if (lookahead) neuralPlayer.prefetch?.(lookahead, neuralLang);
-                    },
-                    onEnd() {
-                        if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
-                        window.JarvisInteractionState?.touch?.();
-                        neuralQueue.spokenSegments.push(nextSegment);
-                        neuralQueue.isPlaying = false;
-                        processStreamingSpeechQueue();
-                    },
-                    onError() {
-                        if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
-                        neuralQueue.__disableNeuralForTurn = true;
-                        neuralQueue.queue.unshift(nextSegment);
-                        neuralQueue.isPlaying = false;
-                        processStreamingSpeechQueue();
-                    }
-                });
-                if (started) {
-                    return;
-                }
-                streamingConverseSpeech.__disableNeuralForTurn = true;
-                streamingConverseSpeech.isPlaying = false;
             }
 
             if (!('speechSynthesis' in window) || !('SpeechSynthesisUtterance' in window)) {
@@ -12149,15 +12333,24 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 cancelWedgedSpeech();
                 streamingConverseSpeech.isPlaying = false;
                 if (!utteranceStarted) {
-                    streamingConverseSpeech.queue = [];
-                    streamingConverseSpeech.rawBuffer = '';
-                    streamingConverseSpeech.completed = true;
+                    // Preserve every remaining segment for the unlock gesture
+                    // instead of clearing the queue (iOS start failures used
+                    // to drop the rest of the reply silently).
+                    streamingConverseSpeech.queue.unshift(nextSegment);
+                    streamingConverseSpeech.awaitingSpeechUnlock = true;
+                    globalThis.__jarvisResumeHeldConverseSpeech = () => {
+                        if (streamingConverseSpeech !== speechQueue || !speechQueue.active) return false;
+                        speechQueue.awaitingSpeechUnlock = false;
+                        speechQueue.startTimeoutCount = 0;
+                        processStreamingSpeechQueue();
+                        return true;
+                    };
                     showConverseSpeechUnlockPrompt();
-                } else {
-                    streamingConverseSpeech.spokenSegments.push(nextSegment);
+                    return;
                 }
+                streamingConverseSpeech.spokenSegments.push(nextSegment);
                 processStreamingSpeechQueue();
-            }, Math.min(10000, Math.max(4500, Math.round(String(nextSegment || '').length * 90))));
+            }, Math.max(3000, Math.round(String(nextSegment || '').length * 110) + 2000));
 
             let softSpeakingGraceUsed = false;
             const handleStartTimeout = () => {
@@ -12181,13 +12374,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     return;
                 }
                 streamingConverseSpeech.startTimeoutCount = (streamingConverseSpeech.startTimeoutCount || 0) + 1;
-                if (streamingConverseSpeech.completed || streamingConverseSpeech.startTimeoutCount >= 2) {
-                    streamingConverseSpeech.queue = [];
-                    streamingConverseSpeech.rawBuffer = '';
-                    streamingConverseSpeech.completed = true;
-                    showConverseSpeechUnlockPrompt();
-                }
-                processStreamingSpeechQueue();
+                // Hold the failed segment and everything after it for the
+                // unlock gesture; never clear the remaining reply.
+                streamingConverseSpeech.queue.unshift(nextSegment);
+                streamingConverseSpeech.awaitingSpeechUnlock = true;
+                globalThis.__jarvisResumeHeldConverseSpeech = () => {
+                    if (streamingConverseSpeech !== speechQueue || !speechQueue.active) return false;
+                    speechQueue.awaitingSpeechUnlock = false;
+                    speechQueue.startTimeoutCount = 0;
+                    processStreamingSpeechQueue();
+                    return true;
+                };
+                showConverseSpeechUnlockPrompt();
             };
             startWatchdog = setTimeout(handleStartTimeout, (utterance.voice && utterance.voice.localService === false) ? 1800 : 1400);
 
@@ -12195,6 +12393,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (staleSegment()) return;
                 utteranceStarted = true;
                 window.JarvisInteractionState?.touch?.();
+                window.JarvisSpeechInput?.noteSpeechPlaybackStarted?.();
                 if (streamingConverseSpeech) streamingConverseSpeech.startTimeoutCount = 0;
                 if (startWatchdog) clearTimeout(startWatchdog);
                 utterance.__jarvisOnStartTelemetry?.();
@@ -12208,6 +12407,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 activeConverseUtterances.delete(utterance);
                 if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                 window.JarvisInteractionState?.touch?.();
+                window.JarvisSpeechInput?.noteSpeechPlaybackEnded?.();
                 streamingConverseSpeech.spokenSegments.push(nextSegment);
                 streamingConverseSpeech.isPlaying = false;
                 processStreamingSpeechQueue();
@@ -12243,6 +12443,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         streamingConverseSpeech._keepAlive = null;
                         return;
                     }
+                    window.JarvisInteractionState?.touch?.();
                     try {
                         if (window.speechSynthesis?.paused && !globalThis.__jarvisSoftPausedForBargeIn) window.speechSynthesis.resume();
                     } catch (_) {}
@@ -12377,12 +12578,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                     cancelFallbackWedgedSpeech();
                     if (!segStarted) {
+                        // Preserve this and all remaining segments for unlock.
+                        speechRun.index = Math.max(0, speechRun.index - 1);
+                        globalThis.__jarvisResumeHeldConverseSpeech = () => {
+                            if (speechRun.cancelled || activeConverseSpeechRun !== speechRun) return false;
+                            speakNextSegment();
+                            return true;
+                        };
                         showConverseSpeechUnlockPrompt?.();
-                        finishSpeechRun('speech_segment_timeout');
                     } else {
                         speakNextSegment();
                     }
-                }, Math.min(10000, Math.max(4500, Math.round(String(segments[Math.max(0, speechRun.index - 1)] || '').length * 90))));
+                }, Math.max(3000, Math.round(String(segments[Math.max(0, speechRun.index - 1)] || '').length * 110) + 2000));
 
                 let segSoftGraceUsed = false;
                 const handleFallbackStartTimeout = () => {
@@ -12405,14 +12612,20 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         return;
                     }
                     logLatencyTrace('speech_blocked', { stage: 'onstart_timeout', segment: speechRun.index });
+                    speechRun.index = Math.max(0, speechRun.index - 1);
+                    globalThis.__jarvisResumeHeldConverseSpeech = () => {
+                        if (speechRun.cancelled || activeConverseSpeechRun !== speechRun) return false;
+                        speakNextSegment();
+                        return true;
+                    };
                     showConverseSpeechUnlockPrompt?.();
-                    finishSpeechRun('speech_start_timeout');
                 };
                 segStartWatchdog = setTimeout(handleFallbackStartTimeout, speechRun.disableCustomVoice ? 1800 : 2200);
 
                 utterance.onstart = () => {
                     segStarted = true;
                     window.JarvisInteractionState?.touch?.();
+                    window.JarvisSpeechInput?.noteSpeechPlaybackStarted?.();
                     if (segStartWatchdog) clearTimeout(segStartWatchdog);
                     utterance.__jarvisOnStartTelemetry?.();
                 };
@@ -12425,6 +12638,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     activeConverseUtterances.delete(utterance);
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                     window.JarvisInteractionState?.touch?.();
+                    window.JarvisSpeechInput?.noteSpeechPlaybackEnded?.();
                     speakNextSegment();
                 };
                 utterance.onerror = event => {
@@ -12493,6 +12707,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         globalThis.finishStreamingConverseSpeech = finishStreamingConverseSpeech;
         globalThis.sanitizeTextForConverseSpeech = sanitizeTextForConverseSpeech;
         globalThis.splitConverseSpeechSegments = splitConverseSpeechSegments;
+        globalThis.planConverseSpeechSegments = planConverseSpeechSegments;
         globalThis.createConverseUtterance = createConverseUtterance;
 
         function rememberMultimodalGrounding(payload = {}) {

@@ -25,6 +25,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.defaultEchoSuppressionFrames = Math.max(0, Math.round((Number(opts.postTtsEchoSuppressionMs ?? 220)) / FRAME_MS));
         this.minOnsetFrames = Math.max(2, Number(opts.minOnsetFrames ?? 3));
         this.interruptSpeechFrames = Math.max(this.minOnsetFrames, Math.ceil(Number(opts.interruptSpeechMs ?? 200) / FRAME_MS));
+        this.ttsInterruptSpeechFrames = Math.max(this.interruptSpeechFrames, Math.ceil(Number(opts.ttsInterruptSpeechMs ?? 450) / FRAME_MS));
         this.interruptible = opts.interruptible === true;
         this.bargeIn = opts.bargeIn === true || opts.bargeIn === 'thinking';
 
@@ -131,9 +132,15 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 }
             } else if (msg.type === 'tts-reference') {
                 this.ttsRefActive = msg.active === true;
-                this.ttsRefRms = this.ttsRefActive && Number.isFinite(msg.rms)
+                const nextRefRms = this.ttsRefActive && Number.isFinite(msg.rms)
                     ? Math.max(0, Math.min(1, Number(msg.rms)))
                     : 0;
+                // Ducking must not lower the echo reference: that feedback
+                // loop let speaker echo cross the lowered threshold and
+                // promote itself into a barge-in that cancelled the reply.
+                this.ttsRefRms = msg.ducked === true && this.ttsRefActive
+                    ? Math.max(this.ttsRefRms, nextRefRms)
+                    : nextRefRms;
             } else if (msg.type === 'reset-noise') {
                 this.noiseFloorRms = 0.003;
                 this.noiseWarmupFrames = 0;
@@ -317,7 +324,13 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025) * thresholdScale;
             continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015) * thresholdScale;
         }
-        const requiredOnsetFrames = (this.interruptible || this.bargeIn) ? this.interruptSpeechFrames : this.minOnsetFrames;
+        // While TTS reference audio is audibly active, require ~450ms
+        // sustained voice (vs 200ms) so iPhone speaker echo cannot
+        // self-interrupt. During a quiet TTS pause there is little echo to
+        // reject, so genuine interjection keeps the faster threshold.
+        const requiredOnsetFrames = (this.interruptible && this.ttsRefActive && this.ttsRefRms > 0.01)
+            ? this.ttsInterruptSpeechFrames
+            : (this.interruptible || this.bargeIn) ? this.interruptSpeechFrames : this.minOnsetFrames;
         // Reject ultra-high static clicks/hiss bursts or flat DC (<3 or >150 ZC per 20ms @ 16kHz -> <75Hz or >3750Hz pure hiss)
         const plausibleSpeechZcr = zeroCrossings >= 2 && zeroCrossings <= 155;
 

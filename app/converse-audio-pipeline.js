@@ -15,7 +15,11 @@ export const CONVERSE_VAD_DEFAULTS = Object.freeze({
     noiseMultiplierOnset: 2.8,
     noiseMultiplierContinue: 1.9,
     minOnsetFrames: 3,
-    interruptSpeechMs: 200
+    interruptSpeechMs: 200,
+    // While TTS audio is actually playing (interruptible monitoring), the
+    // iPhone speaker feeds the mic; require longer sustained voice so echo
+    // does not self-interrupt, while genuine barge-in still lands <0.5s.
+    ttsInterruptSpeechMs: 450
 });
 
 export function uint8ArrayToBase64(bytes) {
@@ -568,7 +572,10 @@ export function createMediaRecorderFallback(options = {}) {
             if (rms >= onsetThresh) {
                 lastTickVoicedAt = now;
                 onsetVoicedMs += dt;
-                if ((interruptible || bargeIn) && onsetVoicedMs < liveCfg.interruptSpeechMs) return;
+                const requiredVoicedMs = interruptible
+                    ? Math.max(liveCfg.interruptSpeechMs, liveCfg.ttsInterruptSpeechMs || 450)
+                    : liveCfg.interruptSpeechMs;
+                if ((interruptible || bargeIn) && onsetVoicedMs < requiredVoicedMs) return;
                 speaking = true;
                 speechStartedAt = now - onsetVoicedMs;
                 lastVoicedAt = now;

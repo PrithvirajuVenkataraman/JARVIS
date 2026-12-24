@@ -13,7 +13,12 @@ const DEFAULT_GROQ_AR_VOICE = 'fahad';
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-preview-tts';
 const DEFAULT_GEMINI_VOICE = 'Kore';
 const MAX_TTS_TEXT_CHARS = 1200;
-const FETCH_BUDGET_MS = 14000;
+// Total server synthesis budget. The client fetch timeout is 13s
+// (app/converse-tts-player.js) so it can receive the Gemini fallback
+// instead of aborting mid-sentence; a Groq attempt is capped at 6s when
+// that fallback is configured so it always has budget left.
+const FETCH_BUDGET_MS = 12000;
+const GROQ_ATTEMPT_CAP_WITH_FALLBACK_MS = 6000;
 
 function getGroqApiKeys() {
     const raw = [
@@ -106,7 +111,7 @@ export function resolveTtsProviderOrder({ language = 'en-US', hasGroq = false, h
     return order;
 }
 
-async function synthesizeWithGroq({ text, langPrefix, voice, apiKeys, deadline }) {
+async function synthesizeWithGroq({ text, langPrefix, voice, apiKeys, deadline, hasFallback = false }) {
     const isArabic = langPrefix === 'ar';
     const model = String(process.env.TTS_GROQ_MODEL || (isArabic ? DEFAULT_GROQ_AR_MODEL : DEFAULT_GROQ_EN_MODEL)).trim();
     const allowedVoice = String(voice || process.env.TTS_GROQ_VOICE || (isArabic ? DEFAULT_GROQ_AR_VOICE : DEFAULT_GROQ_EN_VOICE))
@@ -122,7 +127,8 @@ async function synthesizeWithGroq({ text, langPrefix, voice, apiKeys, deadline }
         const remaining = Math.floor(deadline - performance.now());
         if (remaining <= 0) break;
         const remainingKeys = apiKeys.length - index;
-        const attemptMs = remainingKeys > 1 ? Math.min(remaining, Math.max(3500, Math.floor(remaining / remainingKeys))) : remaining;
+        const perKeyMs = remainingKeys > 1 ? Math.min(remaining, Math.max(3500, Math.floor(remaining / remainingKeys))) : remaining;
+        const attemptMs = hasFallback ? Math.min(perKeyMs, GROQ_ATTEMPT_CAP_WITH_FALLBACK_MS) : perKeyMs;
         try {
             const response = await fetch(GROQ_TTS_URL, {
                 method: 'POST',
@@ -278,7 +284,7 @@ async function handler(req, res) {
     let lastFailure = null;
     for (const provider of providerOrder) {
         const result = provider === 'groq'
-            ? await synthesizeWithGroq({ text, langPrefix, voice: body.voice, apiKeys: groqKeys, deadline })
+            ? await synthesizeWithGroq({ text, langPrefix, voice: body.voice, apiKeys: groqKeys, deadline, hasFallback: providerOrder.includes('gemini') })
             : await synthesizeWithGemini({ text, voice: body.geminiVoice || body.voice, apiKey: geminiKey, deadline });
         if (result?.aborted) return;
         if (result?.ok) {

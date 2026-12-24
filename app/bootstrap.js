@@ -14,7 +14,7 @@ import { ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isP
 globalThis.JarvisApi = Object.freeze({ ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isPayloadTooLarge, PAYLOAD_TOO_LARGE_MESSAGE });
 import { createApplicationState } from './state.js?v=2.4.1';
 import { createSafeStorage } from './storage.js?v=2.4.1';
-import { installSpeechInputUI } from './speech-input.js?v=2.4.1';
+import { installSpeechInputUI } from './speech-input.js?v=2.4.2';
 import * as JarvisFrontendRouting from './frontend-routing.js?v=2.4.4';
 import * as JarvisFailurePolicy from './failure-policy.js?v=2.4.1';
 import * as JarvisPlaceGrounding from './place-grounding.js?v=2.4.1';

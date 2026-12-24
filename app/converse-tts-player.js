@@ -46,8 +46,15 @@ export function createConverseTtsPlayer(options = {}) {
     const onTtsReference = options.onTtsReference || (() => {});
     const onStateChange = options.onStateChange || (() => {});
     const endpoint = options.endpoint || '/api/tts';
-    const maxPrefetch = Math.max(1, Math.min(3, Number(options.prefetchCount ?? 2)));
-    const fetchTimeoutMs = Math.max(2000, Number(options.fetchTimeoutMs ?? 6500));
+    // Prefetch the playing segment plus the next two, so synthesis of
+    // upcoming segments overlaps playback instead of starting after it.
+    const maxPrefetch = Math.max(1, Math.min(4, Number(options.prefetchCount ?? 3)));
+    // Server synthesis budget is 12s total (Groq attempt capped at 6s when
+    // Gemini fallback is configured, see api/tts.js); the client must wait
+    // long enough to receive that fallback instead of aborting at 6.5s and
+    // dropping to browser speech mid-sentence.
+    const fetchTimeoutMs = Math.max(2000, Number(options.fetchTimeoutMs ?? 13000));
+    const endedTimeoutGraceMs = Math.max(0, Number(options.endedTimeoutGraceMs ?? 2000));
 
     let audioContext = null;
     let gainNode = null;
@@ -67,6 +74,7 @@ export function createConverseTtsPlayer(options = {}) {
     let runSeq = 0;
     let draining = false;
     let lastProvider = '';
+    let currentItem = null;
     const queue = [];
     const prefetchCache = new Map();
     const MAX_PREFETCH_CACHE = 2;
@@ -166,7 +174,11 @@ export function createConverseTtsPlayer(options = {}) {
             if (!isPlayingFlag) return;
             const rms = computeCurrentRms();
             lastOutputRms = rms;
-            onTtsReference({ active: true, rms, ducked: isDuckedFlag });
+            // Analyser sits after the duck gain; report the un-ducked level
+            // so ducking does not lower the VAD echo threshold and let the
+            // speaker's own echo promote itself into a barge-in.
+            const referenceRms = isDuckedFlag ? Math.min(1, rms / DUCK_GAIN) : rms;
+            onTtsReference({ active: true, rms: referenceRms, ducked: isDuckedFlag });
         };
         tickRef();
         if (typeof setInterval === 'function') {
@@ -341,6 +353,7 @@ export function createConverseTtsPlayer(options = {}) {
     function stop(reason = 'stopped') {
         runSeq += 1;
         draining = false;
+        currentItem = null;
         isPlayingFlag = false;
         isDuckedFlag = false;
         while (queue.length) {
@@ -401,12 +414,29 @@ export function createConverseTtsPlayer(options = {}) {
             return { ok: false, code: 'audio_start_failed', fallbackToBrowser: true };
         }
         activeSource = src;
+        currentItem = item;
         isPlayingFlag = true;
         startMeters();
         onStateChange({ playing: true, ducked: isDuckedFlag, provider: fetched.provider });
         item.onStart?.({ provider: fetched.provider, duration: decoded?.duration || 0 });
 
-        await ended;
+        // iOS can interrupt the AudioContext mid-chunk so onended never
+        // fires; bound the wait to expected duration + 2s and advance the
+        // queue instead of stalling the rest of the reply indefinitely.
+        const expectedMs = decoded?.duration > 0
+            ? decoded.duration * 1000
+            : Math.max(1000, String(item.text || '').length * 90);
+        let endedTimer = null;
+        const endedOutcome = await Promise.race([
+            ended.then(() => 'ended'),
+            new Promise(resolve => { endedTimer = setTimeout(() => resolve('timeout'), expectedMs + endedTimeoutGraceMs); })
+        ]);
+        if (endedTimer) clearTimeout(endedTimer);
+        if (endedOutcome === 'timeout' && activeSource === src) {
+            src.onended = null;
+            try { src.stop(); } catch { /* already stopped */ }
+        }
+        if (currentItem === item) currentItem = null;
         if (activeSource === src) {
             activeSource = null;
             try { src.disconnect(); } catch { /* ignored */ }
@@ -473,12 +503,34 @@ export function createConverseTtsPlayer(options = {}) {
         return enqueue(text, opts);
     }
 
+    function getQueuedTexts() {
+        return queue.filter(item => !item.cancelled).map(item => item.text);
+    }
+
+    // Remove and return queued (not yet playing) segment texts in order,
+    // cancelling their fetches. Used when synthesis fails so the caller can
+    // speak the remainder through browser fallback without losing segments
+    // that were handed to the player for prefetch.
+    function takeQueuedTexts() {
+        const texts = [];
+        while (queue.length) {
+            const item = queue.shift();
+            if (!item.cancelled) texts.push(item.text);
+            item.cancelled = true;
+            try { item.abortController?.abort('taken_for_fallback'); } catch { /* ignored */ }
+        }
+        return texts;
+    }
+
     return {
         unlock,
         isAvailable,
         enqueue,
         prefetch,
         speak,
+        getQueuedTexts,
+        takeQueuedTexts,
+        getCurrentText: () => currentItem?.text || '',
         softDuck,
         restoreDuck,
         stop,

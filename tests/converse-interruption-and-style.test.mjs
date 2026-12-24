@@ -184,8 +184,10 @@ test('MediaRecorder confirms interruption without restarting or losing opening a
     });
     try {
         fallback.setGate(true, { interruptible: true }); fallback.start(); level = 0.1;
-        await wait(100); assert.equal(speechStarts, 0);
-        await wait(240); assert.equal(speechStarts, 1); assert.equal(starts, 1);
+        // Interruptible (TTS playing) promotion requires ~450ms sustained
+        // voice so speaker echo does not self-interrupt the reply.
+        await wait(300); assert.equal(speechStarts, 0);
+        await wait(320); assert.equal(speechStarts, 1); assert.equal(starts, 1);
         level = 0; await wait(160);
         assert.equal(segments.length, 1); assert.ok(segments[0].voicedMs >= 250);
     } finally { fallback.dispose(); }

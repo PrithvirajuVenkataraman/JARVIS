@@ -1,8 +1,8 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
 import { createDictationController, createDictationDraft } from './dictation-session.js';
 import { createDictationWaveform } from './dictation-waveform.js';
-import { createConverseController } from './converse-controller.js';
-import { createConverseTtsPlayer } from './converse-tts-player.js';
+import { createConverseController } from './converse-controller.js?v=2.4.2';
+import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.2';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -795,6 +795,8 @@ export function createSpeechInputController(options = {}) {
         setProcessing: value => current().setProcessing(value),
         prepareSubmit: () => converseActive ? Promise.resolve(true) : dictation.prepareSubmit(),
         pauseForSpeech: () => converseActive ? converse?.pauseForSpeech?.() : false,
+        noteSpeechPlaybackStarted: () => converseActive ? (converse?.noteSpeechPlaybackStarted?.() ?? false) : false,
+        noteSpeechPlaybackEnded: () => converseActive ? (converse?.noteSpeechPlaybackEnded?.() ?? false) : false,
         resumeListening: opts => converseActive ? converse?.resumeListening?.(opts) : false,
         resumeFromGesture: () => converseActive ? (converse?.resumeFromGesture?.() ?? Promise.resolve(false)) : Promise.resolve(false),
         getConverseAudioSession: () => converse?.getAudioSession?.() || null,

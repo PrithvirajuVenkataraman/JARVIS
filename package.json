@@ -14,7 +14,7 @@
     "eval:accuracy": "node tests/normal-accuracy-eval.mjs",
     "eval:integrations": "node tests/integration-selection-eval.mjs",
     "test:mcp:live": "node tests/canary-mcp.mjs",
-    "test:speech": "node --test tests/speech-and-vtt.test.mjs tests/vtt-reliability.test.mjs tests/stt-reliability.test.mjs tests/converse-architecture.test.mjs tests/converse-interruption-and-style.test.mjs tests/converse-tts-phase3.test.mjs",
+    "test:speech": "node --test tests/speech-and-vtt.test.mjs tests/vtt-reliability.test.mjs tests/stt-reliability.test.mjs tests/converse-architecture.test.mjs tests/converse-interruption-and-style.test.mjs tests/converse-tts-phase3.test.mjs tests/converse-tts-adaptive.test.mjs",
     "test:ui": "node --test tests/ui-and-workspace.test.mjs",
     "test:math": "node --test tests/math-rendering.test.mjs",
     "test:math:browser": "node tests/browser-math-rendering.mjs",
