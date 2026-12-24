@@ -182,7 +182,7 @@ test('UTC fallback is labelled in the answer; follow-up re-evaluates stale open-
             placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: [], area: '' },
             areaLabel: 'Bengaluru',
             origin: BENGALURU,
-            timeZone: 'Asia/Kolkata',
+            timeZone: 'Asia/Kolkata', savedAt: IST_EVENING.getTime(),
             places: [{
                 id: 'node/1', name: 'Evening Place', category: 'restaurant', kind: 'restaurant',
                 latitude: 12.9725, longitude: 77.5955, distanceMeters: 100, address: '',
