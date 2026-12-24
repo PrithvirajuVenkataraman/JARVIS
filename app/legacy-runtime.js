@@ -13576,7 +13576,21 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (entry.timer) clearTimeout(entry.timer);
                 entry.timer = setTimeout(() => {
                     entry.timer = null;
-                    if (entry.pending) commit(entry.pending.state);
+                    if (!entry.pending) return;
+                    // The answer may start while a phase commit is held for
+                    // its minimum display time. That commit is then stale:
+                    // applying it would repaint the pre-answer status over
+                    // the consulted-sources hold and expand the source
+                    // cards immediately, skipping the T-1s logo hold.
+                    const row = findAssistantMessageRow(key);
+                    if (['generating', 'complete'].includes(row?.dataset.responseState)) {
+                        entry.state = entry.pending.state;
+                        entry.shownAt = Date.now();
+                        entry.pending = null;
+                        window.__jarvisResearchStatusActive = false;
+                        return;
+                    }
+                    commit(entry.pending.state);
                 }, 350 - elapsed);
                 return entry.state;
             }
@@ -13633,7 +13647,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 return;
             }
             const consultedLogos = renderOptions.consultedLogos && row.dataset.responseState !== 'complete';
-            const logosOnly = consultedLogos || (isReading && Boolean(renderOptions?.logosOnly || isSearching));
+            // An explicit logos-only render must never expand the cards,
+            // even if it lands after the answer has started generating;
+            // only completion (or the hold timer) expands them.
+            const logosOnly = consultedLogos
+                || (row.dataset.responseState !== 'complete' && Boolean(renderOptions?.logosOnly))
+                || (isReading && isSearching);
             const hasSources = Array.isArray(sources) && sources.length > 0;
             const phaseName = typeof renderOptions?.phase === 'string'
                 ? renderOptions.phase : (renderOptions?.phase?.phase || '');
