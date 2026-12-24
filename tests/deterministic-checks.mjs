@@ -159,8 +159,19 @@ console.log('--- Section 2: Diagnostics & System Health (api/diagnostics.js) ---
     assert.equal(diagPost.body?.ok, true);
     assert.ok(typeof diagPost.body?.diagnostics?.model === 'object');
     assert.ok(typeof diagPost.body?.diagnostics?.retrieval === 'object');
-    assert.ok(typeof diagPost.body?.diagnostics?.costControls === 'object');
-    console.log('  [PASS] Diagnostics handler reports comprehensive system configuration');
+    // Public diagnostics is a safe subset: no cost/cache/provider detail.
+    assert.equal(diagPost.body?.diagnostics?.costControls, undefined);
+    assert.equal(diagPost.body?.diagnostics?.cache, undefined);
+    // Full diagnostics requires the optional admin token.
+    process.env.JARVIS_ADMIN_TOKEN = 'deterministic-admin-token';
+    try {
+        const diagAdmin = await callHandler(diagnosticsHandler, { method: 'POST', headers: { 'x-jarvis-admin-token': 'deterministic-admin-token' } });
+        assert.equal(diagAdmin.statusCode, 200);
+        assert.ok(typeof diagAdmin.body?.diagnostics?.costControls === 'object');
+    } finally {
+        delete process.env.JARVIS_ADMIN_TOKEN;
+    }
+    console.log('  [PASS] Diagnostics handler reports public subset, full detail admin-only');
 }
 
 console.log('--- Section 3: Current Facts & Cache Layer (api/current-facts.js) ---');

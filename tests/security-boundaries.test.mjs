@@ -34,7 +34,7 @@ test('production CORS matches exact origins and ignores spoofed forwarded hosts'
             const res = { code: 200, headers: {}, setHeader(name, value) { this.headers[name] = value; }, status(code) { this.code = code; return this; }, json() {}, end() {} };
             applyApiSecurity({ method: 'OPTIONS', headers: { origin, host: 'jarvisjr.vercel.app', 'x-forwarded-host': 'attacker.vercel.app' } }, res);
             assert.equal(res.code, expected, origin);
-            assert.equal(res.headers.Vary, 'Origin, Authorization, X-Jarvis-Access-Token, Cookie');
+            assert.equal(res.headers.Vary, 'Origin, Authorization, X-Jarvis-Admin-Token, X-Jarvis-Mcp-Token');
         }
         process.env.CORS_ALLOWED_ORIGINS = 'https://approved-preview.vercel.app';
         for (const origin of ['https://approved-preview.vercel.app', 'https://jarvisjr.vercel.app']) {

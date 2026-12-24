@@ -28,48 +28,48 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const fakeWindow = () => ({ addEventListener() {}, dispatchEvent() { return true; } });
 
 test('watchdog: GENERATING survives past watchdogMs while touch() progress arrives', async () => {
-    const machine = createInteractionStateMachine({ watchdogMs: 60, windowRef: fakeWindow() });
+    const machine = createInteractionStateMachine({ watchdogMs: 200, windowRef: fakeWindow() });
     machine.transition(InteractionState.GENERATING, { requestId: 'req-touch' });
-    // Simulate stream deltas/pings touching the watchdog for ~150ms,
-    // well past the 60ms watchdog that used to abort long answers.
+    // Simulate stream deltas/pings touching the watchdog for ~300ms,
+    // well past the 200ms watchdog that used to abort long answers.
     for (let i = 0; i < 6; i++) {
-        await sleep(25);
+        await sleep(50);
         machine.touch();
         assert.equal(machine.getState(), InteractionState.GENERATING);
     }
     // Silence after progress still recovers to IDLE.
-    await sleep(110);
+    await sleep(350);
     assert.equal(machine.getState(), InteractionState.IDLE);
 });
 
 test('watchdog: silent GENERATING recovers to IDLE without touch()', async () => {
-    const machine = createInteractionStateMachine({ watchdogMs: 60, windowRef: fakeWindow() });
+    const machine = createInteractionStateMachine({ watchdogMs: 200, windowRef: fakeWindow() });
     machine.transition(InteractionState.GENERATING, { requestId: 'req-silent' });
-    await sleep(110);
+    await sleep(350);
     assert.equal(machine.getState(), InteractionState.IDLE);
 });
 
 test('watchdog: SEARCHING survives on touch() and recovers on silence', async () => {
-    const machine = createInteractionStateMachine({ watchdogMs: 60, windowRef: fakeWindow() });
+    const machine = createInteractionStateMachine({ watchdogMs: 200, windowRef: fakeWindow() });
     machine.transition(InteractionState.SEARCHING, { requestId: 'req-search' });
     for (let i = 0; i < 5; i++) {
-        await sleep(25);
+        await sleep(50);
         machine.touch();
         assert.equal(machine.getState(), InteractionState.SEARCHING);
     }
-    await sleep(110);
+    await sleep(350);
     assert.equal(machine.getState(), InteractionState.IDLE);
 });
 
 test('watchdog: touch() in passive states does not arm a watchdog', async () => {
-    const machine = createInteractionStateMachine({ watchdogMs: 60, windowRef: fakeWindow() });
+    const machine = createInteractionStateMachine({ watchdogMs: 200, windowRef: fakeWindow() });
     machine.transition(InteractionState.LISTENING);
     machine.touch();
-    await sleep(110);
+    await sleep(350);
     assert.equal(machine.getState(), InteractionState.LISTENING);
     machine.resetToIdle('test');
     machine.touch();
-    await sleep(110);
+    await sleep(350);
     assert.equal(machine.getState(), InteractionState.IDLE);
 });
 

@@ -122,6 +122,7 @@ export function buildPublicDiagnosticsStatus() {
     return {
         access: full.access,
         capabilities: full.capabilities,
+        streaming: full.streaming,
         model: {
             byokSupported: full.model.byokSupported,
             byokPublicKey: full.model.byokPublicKey
@@ -129,7 +130,8 @@ export function buildPublicDiagnosticsStatus() {
         retrieval: {
             liveSearchEnabled: full.retrieval.liveSearchEnabled,
             publicFactSearchEnabled: full.retrieval.publicFactSearchEnabled
-        }
+        },
+        compliance: full.compliance
     };
 }
 
