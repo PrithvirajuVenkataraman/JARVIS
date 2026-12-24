@@ -4601,8 +4601,15 @@ async function streamChatCompletion(payload, options = {}) {
             const doneResponse = typeof donePayload.response === 'string' ? donePayload.response : accumulated;
             const id = ensureStreamMessage();
 
+            rememberPlacesContext(donePayload);
             if (isConverseStream) {
-                finishStreamingConverseSpeech(doneResponse || accumulated || '', activeTurnId, accumulated);
+                // Places answers carry a spokenSummary (top 3, no URLs or
+                // addresses); prefer it over the chat text.
+                finishStreamingConverseSpeech(
+                    donePayload.spokenSummary || doneResponse || accumulated || '',
+                    activeTurnId,
+                    donePayload.spokenSummary ? '' : accumulated
+                );
             }
             hideThinkingIndicator(true);
             const finalSources = Array.isArray(donePayload.sources)
@@ -4636,6 +4643,10 @@ async function streamChatCompletion(payload, options = {}) {
                 completionStatus,
                 clarification: donePayload.clarification,
                 clarificationResolution: donePayload.clarificationResolution,
+                places: Array.isArray(donePayload.places) ? donePayload.places : undefined,
+                needsLocation: donePayload.needsLocation === true,
+                spokenSummary: donePayload.spokenSummary || undefined,
+                placeRequest: donePayload.placeRequest || undefined,
                 failureCode: completionStatus === 'complete' ? '' : completionStatus,
                 sources: finalSources,
                 entity: resolvedDoneEntity,
@@ -5186,7 +5197,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             liveSourcesEmpty: Boolean(requestOptions?.liveSourcesEmpty),
             routingMessage: String(requestOptions?.routingMessage || requestOptions?.displayUserMessage || '').trim() || undefined,
             displayUserMessage: String(requestOptions?.displayUserMessage || '').trim() || undefined,
-            userLocation: requestOptions?.userLocation || getUserLocationForQuery(requestOptions?.routingMessage || userMessage)
+            userLocation: requestOptions?.userLocation || getUserLocationForQuery(requestOptions?.routingMessage || userMessage),
+            placesContext: globalThis.__jarvisLastPlacesContext || undefined
         };
         requestPayload = await window.JarvisApi.prepareRequestPayload(requestPayload, { signal: controller.signal });
         for (const image of requestPayload.images || []) {
@@ -5221,6 +5233,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                     body: JSON.stringify(requestPayload),
                     signal: controller.signal
                 }).then(r => r.json()));
+        rememberPlacesContext(data);
         latencyTrace.apiEndedAt = performance.now();
         logLatencyTrace('chat_api_complete', {
             requestId: latencyTrace.requestId,
@@ -10790,8 +10803,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
                 };
                 startAssistantRender();
+                if (!allowEmptyAssistant) applyPlaceCards(messageDiv, { ...meta, userMessage: priorUserPrompt });
                 if (!allowEmptyAssistant && !meta?.restored && !meta?.detached && !meta?.skipAutoSpeak && (activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled === true) && typeof speakConverseReply === 'function' && !isConverseSpeechActive()) {
-                    speakConverseReply(plainMessageText || cleanDisplayText);
+                    speakConverseReply(meta?.spokenSummary || plainMessageText || cleanDisplayText);
                 }
 
                 maybeAutoScroll(chatContainer);
@@ -11149,6 +11163,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             maybeAutoScroll(document.getElementById('chat-container'), false, !isStreaming);
 
             if (meta.streaming === false) {
+                applyPlaceCards(row, meta);
                 window.JarvisAnswerChecks?.render(row, meta.verification);
                 renderAssistantCompletionNotice(row, window.JarvisResponseProtocol.publicCompletion(meta));
                 if (meta.clarification) renderChatClarification(row, meta.clarification);
@@ -11184,9 +11199,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const turnSource = String(turn?.source || meta?.turnSource || activeResponseRenderContext?.source || '').toLowerCase();
             const isConverse = turnSource === 'converse' || window.JarvisSpeechInput?.getState?.().converseEnabled === true;
             if (isConverse) {
-                finishStreamingConverseSpeech(cleanText, turnId);
+                finishStreamingConverseSpeech(meta?.spokenSummary || cleanText, turnId);
             } else {
-                speakConverseReply(cleanText, turn);
+                speakConverseReply(meta?.spokenSummary || cleanText, turn);
             }
             if (userPrompt) {
                 scheduleBackgroundResponseVerification(messageId, userPrompt, cleanText);
@@ -13199,6 +13214,88 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 sources
             };
         }
+
+        function buildPlaceCardsHtml(places) {
+            if (!Array.isArray(places) || !places.length) return '';
+            const safeUrl = value => {
+                const raw = String(value || '').trim();
+                return /^https?:\/\//i.test(raw) ? escapeHtml(raw) : '';
+            };
+            const cards = places.slice(0, 6).map(place => {
+                const metaBits = [
+                    place.cuisine || place.kind,
+                    place.distanceLabel,
+                    place.openNow === true ? 'Open now' : place.openNow === false ? 'Likely closed now' : '',
+                    place.openingHours ? `Hours: ${place.openingHours}` : '',
+                    place.rating ? `Rated ${place.rating}/5${place.ratingSource?.domain ? ` (${place.ratingSource.domain})` : ''}` : ''
+                ].filter(Boolean).map(bit => `<span class="place-card-meta">${escapeHtml(bit)}</span>`).join('');
+                const directions = safeUrl(place.directionsUrl);
+                const maps = safeUrl(place.mapsUrl);
+                const website = safeUrl(place.website);
+                const ratingUrl = safeUrl(place.ratingSource?.url);
+                const links = [
+                    directions ? `<a class="place-card-link" href="${directions}" target="_blank" rel="noopener noreferrer">Directions</a>` : '',
+                    maps ? `<a class="place-card-link" href="${maps}" target="_blank" rel="noopener noreferrer">Maps</a>` : '',
+                    website ? `<a class="place-card-link" href="${website}" target="_blank" rel="noopener noreferrer">Website</a>` : '',
+                    ratingUrl ? `<a class="place-card-link" href="${ratingUrl}" target="_blank" rel="noopener noreferrer">Rating source</a>` : ''
+                ].filter(Boolean).join('');
+                return `<article class="place-card">
+                    <div class="place-card-name">${escapeHtml(place.name || '')}</div>
+                    ${metaBits ? `<div class="place-card-meta-row">${metaBits}</div>` : ''}
+                    ${place.address ? `<div class="place-card-address">${escapeHtml(place.address)}</div>` : ''}
+                    ${place.phone ? `<div class="place-card-address">${escapeHtml(place.phone)}</div>` : ''}
+                    ${links ? `<div class="place-card-links">${links}</div>` : ''}
+                </article>`;
+            }).join('');
+            return `<div class="place-cards" role="region" aria-label="Nearby places">${cards}</div>`;
+        }
+
+        function applyPlaceCards(row, meta = {}) {
+            if (!row || typeof row.querySelector !== 'function') return;
+            const bubble = row.querySelector('.chat-bubble-assistant') || row.querySelector('.min-w-0');
+            if (!bubble) return;
+            const places = Array.isArray(meta?.places) ? meta.places : [];
+            const needsLocation = meta?.needsLocation === true;
+            if (!places.length && !needsLocation) return;
+            let container = bubble.querySelector('.place-cards-wrap');
+            if (!container) {
+                container = document.createElement('div');
+                container.className = 'place-cards-wrap';
+                bubble.appendChild(container);
+            }
+            const signature = JSON.stringify([
+                places.map(place => [place.id, place.name, place.distanceMeters, place.openNow]),
+                needsLocation
+            ]);
+            if (container.dataset.renderSignature === signature) return;
+            container.dataset.renderSignature = signature;
+            container.innerHTML = buildPlaceCardsHtml(places)
+                + (needsLocation
+                    ? '<button type="button" class="place-location-chip">Use my location</button>'
+                    : '');
+            const chip = container.querySelector('.place-location-chip');
+            if (chip) {
+                chip.addEventListener('click', async () => {
+                    chip.disabled = true;
+                    chip.textContent = 'Locating…';
+                    const location = await resolveBestEffortUserLocation({ allowPrompt: true }).catch(() => null);
+                    if (location) {
+                        globalThis.__jarvisActiveTurnUserLocation = location;
+                        const original = String(meta?.userMessage || '').trim();
+                        if (original && typeof window.sendTextInput === 'function') {
+                            void window.sendTextInput({ text: original });
+                            chip.textContent = 'Location shared';
+                            return;
+                        }
+                    }
+                    chip.disabled = false;
+                    chip.textContent = 'Use my location';
+                    document.getElementById('text-input')?.focus?.();
+                });
+            }
+        }
+        window.buildPlaceCardsHtml = buildPlaceCardsHtml;
+        window.applyPlaceCards = applyPlaceCards;
 
         function buildSourcesTopCarouselHtml(sources) {
             if (!Array.isArray(sources) || sources.length === 0) return '';
@@ -15315,8 +15412,40 @@ function getCachedUserLocationSnapshot() {
 }
 
 function getUserLocationForQuery(query) {
-    if (!isLocationDependentQueryText(query)) return undefined;
-    return globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || undefined;
+    // The frontend cannot know semantic intent before the server router
+    // runs, so a previously granted, still-cached location is sent
+    // opportunistically (coarse) with the request. No permission prompt
+    // is triggered here; prompting only happens from the explicit
+    // "Use my location" chip after a high-confidence places decision.
+    // Self-contained on purpose: tests extract this function standalone.
+    void query;
+    const location = globalThis.__jarvisActiveTurnUserLocation || getCachedUserLocationSnapshot() || null;
+    if (!location || typeof location !== 'object') return undefined;
+    const lat = Number(location.latitude);
+    const lon = Number(location.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return undefined;
+    // Rounded to ~3 decimal places (~100 m) before it leaves the device;
+    // the server does not persist it.
+    const round3 = value => Math.round(value * 1000) / 1000;
+    return {
+        latitude: round3(lat),
+        longitude: round3(lon),
+        accuracy: Number.isFinite(Number(location.accuracy)) ? Math.round(Number(location.accuracy)) : null,
+        city: location.city || '',
+        state: location.state || '',
+        country: location.country || '',
+        label: location.label || '',
+        approximate: location.approximate === true,
+        source: location.source || 'browser_geolocation'
+    };
+}
+
+function rememberPlacesContext(payload) {
+    if (payload && typeof payload === 'object' && payload.placesContext) {
+        // In-memory only (never persisted): lets the next turn refine
+        // these results ("cheaper", "closer", ...) via the router.
+        globalThis.__jarvisLastPlacesContext = payload.placesContext;
+    }
 }
 
 async function resolveBestEffortUserLocation({ allowPrompt = false, forceFresh = false } = {}) {

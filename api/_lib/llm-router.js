@@ -6,6 +6,7 @@ import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { hasHistoricalOfficeholderScope, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { getModelKnowledgeCutoff, evaluateKnowledgeCutoff, isValidYearMonth } from '../../app/model-capabilities.js';
 import { isExplicitLatestOrFreshnessRequest } from '../../app/frontend-routing.js';
+import { sanitizePlaceRequest, sanitizePlacesContext, PLACES_SEARCH_CONFIDENCE } from './places.js';
 
 export const REGISTERED_TOOLS = Object.freeze([
     'web_search',
@@ -25,6 +26,7 @@ export const REGISTERED_TOOLS = Object.freeze([
     'document_qa',
     'vision_qa',
     'weather',
+    'nearby_places',
     'markets',
     'verify'
 ]);
@@ -212,7 +214,8 @@ function buildRouteCacheKey(message, contextInfo, options = {}) {
         turns: contextInfo.turns.map(t => `${t.role}:${t.text.slice(0, 160)}`),
         attachments: contextInfo.attachmentMeta,
         imageCount: contextInfo.imageCount,
-        hasGrounding: Boolean(options.grounded || options.grounding?.selectedText)
+        hasGrounding: Boolean(options.grounded || options.grounding?.selectedText),
+        previousPlaces: (() => { const pc = sanitizePlacesContext(options.placesContext); return pc ? { category: pc.placeRequest.category, area: pc.areaLabel, names: pc.places.map(pl => pl.name).slice(0, 6) } : null; })()
     });
     return createHash('sha256').update(payload).digest('hex');
 }
@@ -320,6 +323,18 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const hasImages = Array.isArray(options.images) && options.images.length > 0;
     const hasAttachments = Boolean(options.hasAttachments || (Array.isArray(options.attachments) && options.attachments.length > 0));
 
+    const placeRequest = sanitizePlaceRequest(raw.placeRequest);
+    const placesActionable = Boolean(placeRequest?.isLocalPlaceRequest
+        && placeRequest.confidence >= PLACES_SEARCH_CONFIDENCE
+        && !hasImages && !hasAttachments);
+    if (placesActionable && !isWebOff) {
+        if (!requiredTools.includes('nearby_places')) requiredTools.push('nearby_places');
+        if (!['live_web', 'hybrid_live_llm'].includes(finalStrategy)) finalStrategy = 'live_web';
+        retrievalRequired = true;
+        evidenceRequired = true;
+    }
+
+
     if (hasImages && finalStrategy === 'clarify' && !options.pendingClarification && (!Array.isArray(raw.clarificationOptions) || raw.clarificationOptions.length === 0)) {
         finalStrategy = 'vision_qa';
     }
@@ -351,7 +366,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
         if (!historicalAttribution && raw.evidenceRequired !== true) {
             evidenceRequired = false;
         }
-        requiredTools = requiredTools.filter(t => t !== 'web_search' && t !== 'web_fetch' && t !== 'verify');
+        requiredTools = requiredTools.filter(t => t !== 'web_search' && t !== 'web_fetch' && t !== 'verify' && t !== 'nearby_places');
         if (['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
             finalStrategy = 'direct_chat';
         }
@@ -409,7 +424,8 @@ export function validateRoutingDecision(raw, message, options = {}) {
             postCutoffTriggered: Boolean(forcePostCutoffWeb),
             topicShift,
             needsWebReason,
-            verticalHint,
+            verticalHint: placesActionable && !isWebOff ? 'places' : verticalHint,
+            placeRequest,
             slots,
             documentScope: hasAttachments && documentScope === 'none' ? 'pinpoint' : documentScope,
             visionLane: hasImages && visionLane === 'none' ? 'fast_ocr_scene' : visionLane,
@@ -483,6 +499,7 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         freshness: (isWebForced || postCutoffTriggered || explicitLatest) ? 'recent' : 'none',
         temporalWindow: 'none',
         verticalHint: 'general',
+        placeRequest: null,
         slots: { location: '', assetOrTicker: '', league: '', make: '', model: '' },
         documentScope,
         visionLane,
@@ -494,7 +511,7 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
     };
 }
 
-function buildRouterSystemPrompt() {
+export function buildRouterSystemPrompt() {
     return [
         "You are JARVIS's centralized semantic router.",
         'Return strict JSON matching the schema below. Never answer the user question; only classify intent, resolve follow-up context, extract entities/slots, pick authorized tools, and produce focused search queries when web retrieval is needed.',
@@ -515,9 +532,10 @@ function buildRouterSystemPrompt() {
         '- For requests to identify the holder of a changing position, treat the present as implied unless the user specifies a past period or former tenure. Identify the office and jurisdiction, institution or company from the request or conversation. Use freshness=current, answerScope=narrow_fact, retrievalRequired=true, and a standaloneQuery of the form "Who is the current [role] of [organization or jurisdiction]?" for the current case. This applies equally to informal, translated and transcribed wording. Use direct chat for stable credits in a named work and do not reinterpret them as current appointments. Never invent the organization or choose among multiple possible jurisdictions. For a past year or term, preserve that period, use freshness=historical, and do not rewrite it as a current lookup. A historical question can use direct chat unless the user asks for sources or the claim needs verification.',
         '- When images are attached, set visionLane ("math_diagram" for equations/geometry/plots, "fast_ocr_scene" for reading/text/scenes, "fine_grained_id" for identifying objects/species/flags/logos/landmarks).',
         '- When documents/attachments are present, set documentScope ("exhaustive" for summaries/comparisons/full reviews across files, "pinpoint" for targeted lookup).',
+        '- Nearby places tool "nearby_places": choose it whenever the user semantically wants real-world places to eat, drink, visit, stay, shop, exercise, or do something, anchored to where they are or to a named area - however it is phrased, in any language or code-switched mix, including implied needs with no explicit place noun (feeling hungry or thirsty, boredom, planning a date night or an outing, needing a haircut, a pharmacy run, somewhere quiet to work) and follow-up refinements of a previous places answer (cheaper, closer, open later, a different cuisine, only vegetarian). Judge meaning, not wording. Emit placeRequest {isLocalPlaceRequest, confidence 0..1, category (restaurant|cafe|coffee|bar|bakery|park|attraction|sightseeing|museum|shopping|hotel|gym|pharmacy|hospital|atm|fuel|cinema|place_of_worship|generic), constraints (short strings such as a cuisine, dietary need, vibe, budget, or refinement), area (named area/city only, empty when the user means around themselves), radiusMeters (only when the user implies a distance), openNow, followUpOfPreviousPlaces}. Set isLocalPlaceRequest=false with low confidence for metaphors, recipes or cooking at home, history or facts about a place, code, and general knowledge - those are not requests for nearby real places. When previousPlaces is present in the input and the turn refines that list, set followUpOfPreviousPlaces=true and carry the refined category/constraints. For a genuine places request set verticalHint="places", strategy="live_web", retrievalRequired=true and include "nearby_places" in requiredTools.',
         '- Specialized free MCP tools: pick "datetime_context" (and put city/country in slots.location and entities with type="place") when asked the current time, date, or timezone anywhere; pick "context7_docs" for programming library/SDK documentation and versioned code examples; pick "deepwiki_ask" for GitHub repository architecture/codebase Q&A (owner/repo); pick "dictionary_lookup" for definitions/etymology; pick "currency_fx" for currency conversion/exchange rates; pick "package_registry_lookup" for npm/PyPI package versions/metadata; pick "science_literature_lookup" for academic DOIs, PubMed biomedical papers, CrossRef citations, or scientific summaries.',
         'JSON schema (optional fields: historicalAttribution: true, clarificationOptions: [{"label":""}], interpretation: {"action":"corrected|assumption|select|reject|refine|answer|topic_change","candidateId":""}):',
-        '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":""}'
+        '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":"","placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false}}'
     ].join('\n');
 }
 
@@ -659,7 +677,8 @@ export async function routeWithLlm(message, options = {}) {
         imageCount: contextInfo.imageCount,
         pendingClarification: pending ? { ...pending, original: pending.original.slice(0, 8000) } : undefined,
         clarificationChoice: pending ? options.clarificationChoice : undefined,
-        groundedSelection: cleanText(redactModelText(options.grounding?.selectedText), 300) || undefined
+        groundedSelection: cleanText(redactModelText(options.grounding?.selectedText), 300) || undefined,
+        previousPlaces: (() => { const pc = sanitizePlacesContext(options.placesContext); return pc ? { category: pc.placeRequest.category, constraints: pc.placeRequest.constraints, area: pc.areaLabel, names: pc.places.map(pl => pl.name).slice(0, 6) } : undefined; })()
     });
 
     const configuredTimeout = Number(options.timeoutMs || process.env.JARVIS_ROUTER_TIMEOUT_MS || 1600);

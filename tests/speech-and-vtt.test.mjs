@@ -433,7 +433,13 @@ await globalThis.toggleVoiceToText(); // stop
         focus() {}
     }
 
-    const recordingControls = new MockElement('dictation-controls');
+    const recordingControls = new MockElement('voice-recording-bar');
+    recordingControls.hidden = true;
+    const barElements = Object.fromEntries(
+        ['voice-bar-transcript', 'voice-bar-settled', 'voice-bar-interim', 'voice-bar-placeholder',
+         'voice-bar-state-label', 'voice-bar-timer', 'voice-bar-delete', 'voice-bar-stop',
+         'voice-bar-send', 'voice-recording-waveform'].map(id => [id, new MockElement(id)])
+    );
 
     // Test installSpeechInputUI
     const textInput = new MockElement('text-input');
@@ -446,7 +452,8 @@ await globalThis.toggleVoiceToText(); // stop
             if (id === 'text-input') return textInput;
             if (id === 'voice-to-text-btn') return vttBtn;
             if (id === 'speech-input-status') return statusEl;
-            if (id === 'dictation-controls') return recordingControls;
+            if (id === 'voice-recording-bar') return recordingControls;
+            if (barElements[id]) return barElements[id];
             if (id === 'input-bar-inner') return composerShell;
             return null;
         },

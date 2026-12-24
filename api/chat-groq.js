@@ -18,6 +18,7 @@ import { asksForLyricist, includesSongCredit, classifyWorkAttribution, parseWork
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
+import { decidePlacesAction, resolvePlacesTurn, sanitizePlacesContext } from './_lib/places.js';
 import { planAndRunMcpToolsForQuery } from './_lib/mcp-tools.js';
 import { isPublicWebUrl } from './_lib/public-web-url.js';
 import { computePrefixCacheFingerprint, getOrCreateGeminiCachedContent, invalidateGeminiCachedContent, isExplicitGeminiCacheEnabled } from './_lib/prompt-cache.js';
@@ -1073,6 +1074,10 @@ async function handler(req, res) {
             const personCareer = resolveCareerFollowup(sanitizedMessage, context);
             const userLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
             const locationDirective = buildUserLocationDirective(userLocation);
+            // Hard web-off (user toggle or explicit opt-out) vs derived off
+            // (conversational/voice heuristics) - only the former suppresses
+            // the semantic nearby-places tool.
+            const userWebOff = preferences.webMode === 'off';
             const isVoiceConverse = req.body?.voiceMode === true || String(req.body?.source || '').toLowerCase() === 'converse';
             const officeCareer = Boolean(!isVoiceConverse && personCareer?.name && personCareer.office && preferences.webMode !== 'off');
             if (isVoiceConverse) {
@@ -1132,8 +1137,8 @@ async function handler(req, res) {
                 && Array.isArray(request.value.context) && request.value.context.some(t => t?.role === 'assistant')
                 && scoreChatIntent(String(sanitizedMessage || '').toLowerCase(), 'pronominal_reference') >= 0.20
                 && !/\b(?:what did i (?:say|tell you)|how are you|who am i)\b/i.test(sanitizedMessage);
-            const conversationalTurn = ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp && !officeholderCandidate));
-            const modelFirst = ungroundedChat && preferences.webMode === 'auto' && !currentOfficeholder && !officeCareer
+            let conversationalTurn = ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp && !officeholderCandidate));
+            let modelFirst = ungroundedChat && preferences.webMode === 'auto' && !currentOfficeholder && !officeCareer
                 && (!officeholderCandidate || hasHistoricalOfficeholderScope(sanitizedMessage)) && (lookupIntent === 'factual' || hasMultiTurnPronounFollowUp);
             const explicitLyricist = asksForLyricist(sanitizedMessage);
             const explicitMusic = explicitLyricist || /\b(?:song|soundtrack|lyrics|paattu|paadal)\b|பாடல்|பாட்டு/iu.test(sanitizedMessage);
@@ -1143,7 +1148,7 @@ async function handler(req, res) {
                 && (isPossibleWorkTitle(sanitizedMessage) || explicitMusic);
             const allowCreditSearch = checkSongCredits && preferences.webMode === 'auto' && !lookupDisallowed && !isVoiceConverse;
             if (conversationalTurn) preferences.webMode = 'off';
-            const skipExternalEnrichment = preferences.webMode === 'off' || modelFirst;
+            let skipExternalEnrichment = preferences.webMode === 'off' || modelFirst;
             const workAttribution = !isInternalSummary && !isAttachmentGrounding && !hasRequestImages && !hasPreloadedHybridEvidence
                 && !isVoiceConverse && !hadForcedWebMode && !pendingClarification && !needsContextClarification && !req.body?.isContinuation
                 && !req.body?.forceReasoning && !preferences?.forceReasoning && !req.body?.ragText && !grounding?.selectedText && !grounding?.sourceAnswer
@@ -1168,15 +1173,23 @@ async function handler(req, res) {
                 && intent !== 'deep_reasoning'
                 && !/\b(?:compare|versus|vs\.?|prove|derive|architect|debug)\b/i.test(routingMessage);
             const resolvedOfficeholder = currentOfficeholder?.jurisdiction || (currentOfficeholder && !context.length);
-            const llmRoute = (!skipVoiceLlmRouter && !resolvedOfficeholder && !officeCareer && !conversationalTurn && !modelFirst && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
+            // Semantic nearby-places: turns the heuristics would skip the
+            // router for (conversational, model-first, voice) still get a
+            // router probe, but only a places decision is acted on - any
+            // other probe result is discarded so existing behaviour for
+            // those turns is unchanged. No keyword matching is involved.
+            const routerProbeOnly = skipVoiceLlmRouter || conversationalTurn || modelFirst;
+            let llmRoute = (!resolvedOfficeholder && !officeCareer && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && !(routerProbeOnly && userWebOff) && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(applyLocationToSearchQuery(routingMessage || sanitizedMessage, userLocation).query, {
                     context,
                     attachments: grounding?.attachments,
                     images,
                     grounding,
                     grounded: isAttachmentGrounding || hasRequestImages,
-                    webMode: preferences.webMode,
+                    webMode: userWebOff || needsContextClarification ? 'off' : (preferences.webMode === 'off' ? 'auto' : preferences.webMode),
                     isWebForced: hadForcedWebMode,
+                    placesContext: sanitizePlacesContext(req.body?.placesContext),
+                    timeoutMs: routerProbeOnly ? 900 : undefined,
                     isInternalSummary,
                     intent,
                     preferGemini: isGoogleChatModel(preferences?.selectedModel),
@@ -1189,6 +1202,22 @@ async function handler(req, res) {
                     pendingClarification, clarificationChoice
                 })
                 : null;
+            const placesAction = llmRoute?.source === 'llm_router'
+                ? decidePlacesAction(llmRoute.placeRequest, {
+                    webOff: userWebOff,
+                    hasLocation: Boolean(userLocation && Number.isFinite(userLocation.latitude) && Number.isFinite(userLocation.longitude)),
+                    hasPrevious: Boolean(sanitizePlacesContext(req.body?.placesContext)?.places?.length)
+                })
+                : 'chat';
+            if (routerProbeOnly && placesAction === 'chat') {
+                llmRoute = null;
+            } else if (placesAction !== 'chat') {
+                preferences.webMode = hadForcedWebMode ? 'force' : 'auto';
+                preferences.isWebForced = hadForcedWebMode;
+                conversationalTurn = false;
+                modelFirst = false;
+                skipExternalEnrichment = false;
+            }
             const resolution = interpretClarification(pendingClarification, llmRoute, clarificationChoice);
             const shouldResume = ['select', 'answer'].includes(resolution?.action);
             const needsFiles = shouldResume && pendingClarification?.retainAttachments && !isAttachmentGrounding && !hasRequestImages;
@@ -1223,6 +1252,114 @@ async function handler(req, res) {
                     const instruction = llmRoute.queryInterpretation === 'assumption' ? 'State this assumption briefly if it affects the answer.' : 'Use this interpretation to resolve the wording.';
                     effectiveMessage += `\n\n${instruction} Interpretation data: ${JSON.stringify(candidate)}`;
                     request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage, contextDirective);
+                }
+            }
+            // Semantic nearby-places execution (router-decided, see
+            // api/_lib/places.js). High confidence + location/named area
+            // runs Overpass + anchored live search in parallel; medium
+            // confidence is place-anchored search only; high confidence
+            // with nowhere to anchor asks for an area (needsLocation chip
+            // in chat, spoken question in Converse - no mid-voice dialog).
+            if (placesAction !== 'chat' && llmRoute?.placeRequest && !isAttachmentGrounding && !hasRequestImages && !isInternalSummary && !needsContextClarification) {
+                const streamingPlaces = req.body?.stream === true;
+                if (streamingPlaces) {
+                    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                    res.setHeader('Cache-Control', 'no-cache, no-transform');
+                    res.setHeader('Connection', 'keep-alive');
+                    writeSse(res, 'meta', { requestId });
+                    writeSse(res, 'status', { state: 'SEARCHING', stage: 'searching', label: 'Searching nearby…' });
+                }
+                const placesSearchFn = async anchoredQuery => {
+                    if (streamingPlaces && !res.writableEnded) {
+                        writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources…' });
+                    }
+                    let timer = null;
+                    try {
+                        return await Promise.race([
+                            buildLiveRagContext(anchoredQuery, req, context, [anchoredQuery]),
+                            new Promise(resolve => { timer = setTimeout(() => resolve({ ragText: '', sources: [] }), 9000); })
+                        ]);
+                    } finally {
+                        if (timer) clearTimeout(timer);
+                    }
+                };
+                const placesResult = await resolvePlacesTurn({
+                    placeRequest: llmRoute.placeRequest,
+                    userLocation,
+                    previousContext: req.body?.placesContext,
+                    webOff: userWebOff,
+                    signal: currentRequestSignal(),
+                    searchFn: placesSearchFn
+                }).catch(() => null);
+                if (placesResult && placesResult.action !== 'chat') {
+                    let responseText = placesResult.response || '';
+                    let spokenSummary = placesResult.spokenSummary || '';
+                    // Search-only (medium confidence, or map data empty/down):
+                    // synthesise from the anchored live sources, disclosing
+                    // that distances/opening times are unverified.
+                    if (!placesResult.places?.length && !placesResult.needsLocation && placesResult.ragText) {
+                        const synthPrompt = [
+                            systemPrompt,
+                            placesResult.ragText,
+                            `User request: ${sanitizedMessage}`,
+                            'Answer with a short list of the best-matching real places from the sources above only. Do not invent ratings, distances, addresses or opening times that the sources do not state.',
+                            placesResult.disclosure ? `End by noting: ${placesResult.disclosure}` : ''
+                        ].filter(Boolean).join('\n\n');
+                        const synth = await runModelWithFallback(synthPrompt, {
+                            instruction: 'Concise place recommendations grounded only in the provided sources.',
+                            maxTokens: 700,
+                            temperature: 0.3,
+                            timeoutMs: 9000
+                        }, preferences?.selectedModel || null, undefined, {
+                            systemPrompt,
+                            webMode: 'auto',
+                            intent: 'chat',
+                            userMessage: sanitizedMessage,
+                            effectiveMessage: sanitizedMessage,
+                            customGroqKey,
+                            customGeminiKey
+                        }).catch(() => null);
+                        if (synth?.ok && synth.parsedResponse?.response) {
+                            responseText = synth.parsedResponse.response;
+                            spokenSummary = responseText.replace(/https?:\/\/\S+/g, '').slice(0, 600);
+                        } else if (!responseText) {
+                            responseText = placesResult.disclosure || 'I could not verify places for that just now. Try naming a nearby area.';
+                            spokenSummary = responseText;
+                        }
+                    }
+                    if (!responseText) {
+                        responseText = placesResult.disclosure || 'I could not find matching places just now. Try naming a nearby area.';
+                        spokenSummary = spokenSummary || responseText;
+                    } else if (placesResult.disclosure && placesResult.places?.length) {
+                        responseText = `${responseText}\n${placesResult.disclosure}`;
+                    }
+                    const payload = {
+                        success: true,
+                        requestId,
+                        response: responseText,
+                        spokenSummary,
+                        places: placesResult.places || [],
+                        needsLocation: placesResult.needsLocation === true,
+                        placeRequest: placesResult.placeRequest || llmRoute.placeRequest,
+                        placesContext: placesResult.placesContext || null,
+                        sources: placesResult.sources || [],
+                        intent: 'nearby_places',
+                        provider: 'nearby_places',
+                        modelUsed: placesResult.places?.length ? 'openstreetmap+live_search' : 'live_search',
+                        completionStatus: 'complete',
+                        verified: Boolean(placesResult.places?.length || placesResult.sources?.length),
+                        sourceType: placesResult.places?.length || placesResult.sources?.length ? 'verified' : 'model',
+                        routing: { strategy: 'search', reason: 'nearby_places', action: placesResult.action, confidence: llmRoute.placeRequest.confidence }
+                    };
+                    if (res.destroyed || res.writableEnded) return;
+                    if (streamingPlaces) {
+                        if (payload.sources.length) writeSse(res, 'sources', { sources: payload.sources });
+                        // No delta: chat renders the done response + cards,
+                        // Converse speaks spokenSummary (top 3, no URLs).
+                        writeSse(res, 'done', payload);
+                        return res.end();
+                    }
+                    return res.status(200).json(publicAnswer(completionMetadata(payload)));
                 }
             }
             setRequestTokenProfile({ complexity: req.body?.forceReasoning === true || req.body?.tier === 'deep' ? 'deep' : llmRoute?.complexity || 'standard', responseRequirements: llmRoute?.responseRequirements, responseLength: preferences?.responseLength });

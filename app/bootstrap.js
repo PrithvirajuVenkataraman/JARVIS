@@ -14,7 +14,7 @@ import { ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isP
 globalThis.JarvisApi = Object.freeze({ ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isPayloadTooLarge, PAYLOAD_TOO_LARGE_MESSAGE });
 import { createApplicationState } from './state.js?v=2.4.1';
 import { createSafeStorage } from './storage.js?v=2.4.1';
-import { installSpeechInputUI } from './speech-input.js?v=2.4.4';
+import { installSpeechInputUI } from './speech-input.js?v=2.4.5';
 import * as JarvisFrontendRouting from './frontend-routing.js?v=2.4.4';
 import * as JarvisFailurePolicy from './failure-policy.js?v=2.4.1';
 import * as JarvisPlaceGrounding from './place-grounding.js?v=2.4.1';
@@ -124,6 +124,11 @@ function initializeSpeechInput() {
         },
         async onSubmit(submission) {
             return globalThis.sendTextInput?.(submission);
+        },
+        // Dictation bar send: final text is already in the composer;
+        // run the normal typed-send path exactly once.
+        onSendRequested() {
+            return globalThis.sendTextInput?.();
         },
         onError(message) {
             globalThis.showTemporaryMessage?.(message);

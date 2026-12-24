@@ -408,7 +408,7 @@ test('settings wiring, cache version, tap-interrupt visible while thinking', () 
     assert.match(legacy, /setConverseVadConfig\?\.\(\{ nearFieldMode: next\.nearFieldMode \}\)/);
     assert.match(legacy, /interruptBtn\.classList\.toggle\('hidden', resolvedState !== 'speaking' && resolvedState !== 'thinking'\)/);
     for (const file of ['app/bootstrap.js', 'app/speech-input.js', 'app/converse-controller.js', 'app/converse-audio-session.js']) {
-        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.4/, file);
+        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.5/, file);
     }
     assert.match(fs.readFileSync('app/converse-audio-session.js', 'utf8'), /getSettings/);
 });

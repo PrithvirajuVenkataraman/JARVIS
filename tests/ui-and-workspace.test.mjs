@@ -79,7 +79,7 @@ assert.ok(indexHtml.includes('triggerComposerFilePicker'), 'OCR action must invo
 assert.ok(indexHtml.includes('chatMain.scrollTop = chatMain.scrollHeight;'), 'Viewport auto-scroll must include chatMain');
 assert.ok(indexHtml.includes('function initDragAndDropFileUpload('), 'initDragAndDropFileUpload must be defined');
 
-assert.ok(indexHtml.includes('id="dictation-controls"') && indexHtml.includes('id="dictation-waveform"'), 'The dictation overlay supplies local audio visualization');
+assert.ok(indexHtml.includes('id="voice-recording-bar"') && indexHtml.includes('id="voice-recording-waveform"'), 'The shared recording bar supplies local audio visualization');
 assert.ok(!indexHtml.includes('vtt-waveform-container'), 'Legacy request state no longer manipulates the dictation waveform');
 console.log('  [PASS] 4. Client-side permanent dark mode, persistent empty state and dictation controls verified');
 

@@ -1,5 +1,5 @@
 const BASELINE = 'M0 20H320';
-const BARS = 48;
+const BARS = 40;
 const BAR_INTERVAL_MS = 24;
 const MIN_NOISE = 0.001;
 
@@ -64,7 +64,10 @@ export function createWaveformPath() {
             const index = (head + bar + 1) % BARS;
             const sample = levels[index];
             const amplitude = distance ? sample + (levels[(index + 1) % BARS] - sample) * phase / BAR_INTERVAL_MS : clamped;
-            const taper = Math.min(1, (bar + 1) / 8, (distance + 5) / 8);
+            // Centre-weighted (Muse-style): middle bars carry the level,
+            // edges stay short so the row reads as one voice, not a fence.
+            const centreDistance = Math.abs(bar - (BARS - 1) / 2) / ((BARS - 1) / 2);
+            const taper = 0.32 + 0.68 * Math.exp(-2.4 * centreDistance * centreDistance);
             const height = 16 * amplitude * taper;
             if (height < 0.55) continue;
             const x = ((bar + 1) * 320 / (BARS + 1)).toFixed(1);
@@ -82,6 +85,7 @@ export function createDictationWaveform(path) {
     let stream = null;
     let pulseFrame = null;
     let pulseLevel = 0;
+    let levelHeld = false;
     let lastRenderedPath = BASELINE;
 
     function drawLevel(level, elapsedMs) {
@@ -99,22 +103,42 @@ export function createDictationWaveform(path) {
             pulseFrame = null;
         }
         pulseLevel = 0;
+        levelHeld = false;
     }
 
-    function pulse(activity = 0.55) {
-        if (!path || meterRunning || motion?.matches || !globalThis.requestAnimationFrame) return;
-        pulseLevel = Math.max(pulseLevel, Math.min(1, Number(activity) || 0.45));
+    // One level loop serves both fallbacks: pulse() is a decaying blip per
+    // interim result (iPhone native recognition exposes no stream), while
+    // setLevel() holds the latest externally measured level (Converse
+    // audio_level RMS) until a newer sample replaces it. A stream analyser,
+    // when running, always wins over both.
+    function runLevelLoop() {
         if (pulseFrame !== null) return;
         let last;
         const animate = time => {
             const elapsed = last === undefined ? 1000 / 60 : time - last;
             last = time;
             const active = drawLevel(pulseLevel, elapsed);
-            pulseLevel *= Math.exp(-elapsed / 120);
-            if (pulseLevel < 0.02) pulseLevel = 0;
+            if (!levelHeld) {
+                pulseLevel *= Math.exp(-elapsed / 120);
+                if (pulseLevel < 0.02) pulseLevel = 0;
+            }
             pulseFrame = active || pulseLevel > 0 ? globalThis.requestAnimationFrame(animate) : null;
         };
         pulseFrame = globalThis.requestAnimationFrame(animate);
+    }
+
+    function pulse(activity = 0.55) {
+        if (!path || meterRunning || motion?.matches || !globalThis.requestAnimationFrame) return;
+        levelHeld = false;
+        pulseLevel = Math.max(pulseLevel, Math.min(1, Number(activity) || 0.45));
+        runLevelLoop();
+    }
+
+    function setLevel(level = 0) {
+        if (!path || meterRunning || motion?.matches || !globalThis.requestAnimationFrame) return;
+        levelHeld = true;
+        pulseLevel = Math.max(0, Math.min(1, Number(level) || 0));
+        runLevelLoop();
     }
 
     function resetBaseline() {
@@ -224,5 +248,5 @@ export function createDictationWaveform(path) {
         } catch { stopGraph(); }
     }
 
-    return { start, stop, pulse };
+    return { start, stop, pulse, setLevel };
 }

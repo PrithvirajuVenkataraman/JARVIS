@@ -37,7 +37,7 @@ test.beforeEach(async ({ page }) => {
     await page.goto('/'); await page.waitForFunction(() => window.__jarvisModernReady);
 });
 
-const finish = page => page.getByRole('button', { name: 'Finish recording' }).click();
+const finish = page => page.getByRole('button', { name: 'Stop recording and keep text' }).click();
 
 test('desktop Think stays functional as an aligned 44-pixel icon control', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -97,7 +97,7 @@ test('a browser audio track drives the shared native meter and cancellation rele
         void context.resume();
         window.__fixtureAudio = { context, destination, gain };
     }, { once: true, capture: true }));
-    const path = page.locator('#dictation-waveform');
+    const path = page.locator('#voice-recording-waveform');
     const baseline = 'M0 20H320';
     const bars = () => path.evaluate(el => Array.from(el.getAttribute('d').matchAll(/M[\d.]+ ([\d.]+)V([\d.]+)/g), m => m.slice(1).map(Number)));
     const streak = async () => Math.max(0, ...(await bars()).map(([start]) => 20 - start));
@@ -106,6 +106,8 @@ test('a browser audio track drives the shared native meter and cancellation rele
     const before = await page.locator('#input-bar-inner').boundingBox();
     await page.locator('#voice-to-text-btn').click();
     await expect(page.getByRole('group', { name: 'Voice typing' })).toBeVisible();
+    await expect(page.locator('#text-input')).toBeVisible();
+    await expect(page.locator('#voice-bar-timer')).toHaveText(/^00:0\d$/);
     await expect(path).toHaveAttribute('d', baseline);
     await expect.poll(() => page.evaluate(() => window.__recognitions[0]?.track === window.__fixtureAudio?.destination.stream.getAudioTracks()[0])).toBe(true);
     await setGain(.025); await expect.poll(streak).toBeGreaterThan(1);
@@ -126,10 +128,12 @@ test('a browser audio track drives the shared native meter and cancellation rele
         return frames;
     });
     expect(new Set(silentFrames)).toEqual(new Set([baseline]));
-    const confirm = page.getByRole('button', { name: 'Finish recording' });
+    const confirm = page.getByRole('button', { name: 'Stop recording and keep text' });
     await expect(confirm).toBeEnabled();
-    await expect(confirm).toHaveCSS('background-color', 'rgb(244, 244, 244)');
-    await expect(confirm.locator('path')).toHaveCSS('stroke', 'rgb(23, 23, 23)');
+    const barSend = page.getByRole('button', { name: 'Send dictation' });
+    await expect(barSend).toBeEnabled();
+    await expect(barSend).toHaveCSS('background-color', 'rgb(56, 189, 248)');
+    await expect(barSend.locator('path').first()).toHaveCSS('stroke', 'rgb(8, 47, 73)');
     await setGain(.05); await expect.poll(streak).toBeGreaterThan(1);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(path).toHaveAttribute('d', baseline);
@@ -137,7 +141,7 @@ test('a browser audio track drives the shared native meter and cancellation rele
     await expect.poll(streak).toBeGreaterThan(1);
     expect((await page.locator('#input-bar-inner').boundingBox()).height).toBe(before.height);
     await page.evaluate(() => window.__recognitions[0].emit('Discard this clip.', true));
-    await page.getByRole('button', { name: 'Cancel recording' }).click();
+    await page.getByRole('button', { name: 'Delete recording' }).click();
     await expect(page.locator('#text-input')).toHaveValue('Typed draft');
     expect(await page.evaluate(() => ({ requests: window.__micRequests, track: window.__fixtureAudio.destination.stream.getAudioTracks()[0].readyState }))).toEqual({ requests: 1, track: 'ended' });
     expect(transcriptions).toHaveLength(0);
@@ -175,18 +179,24 @@ for (const { name, viewport, hasTouch } of [
             const mic = page.locator('#voice-to-text-btn');
             if (hasTouch) await mic.tap(); else await mic.click();
             const group = page.getByRole('group', { name: 'Voice typing' });
-            const wave = group.locator('.dictation-waveform');
-            const path = wave.locator('#dictation-waveform');
-            const cancel = group.getByRole('button', { name: 'Cancel recording' });
-            const confirm = group.getByRole('button', { name: 'Finish recording' });
+            const wave = group.locator('.voice-bar-waveform');
+            const path = wave.locator('#voice-recording-waveform');
+            const cancel = group.getByRole('button', { name: 'Delete recording' });
+            const confirm = group.getByRole('button', { name: 'Stop recording and keep text' });
             const baseline = 'M0 20H320';
             await expect.poll(() => page.evaluate(() => window.__recorders.length)).toBe(1);
             await expect(path).toHaveAttribute('d', baseline);
             await expect(path).toHaveCSS('opacity', '0');
             const [left, middle, right] = await Promise.all([cancel.boundingBox(), wave.boundingBox(), confirm.boundingBox()]);
-            expect(middle.width).toBeGreaterThan(100);
+            expect(middle.width).toBeGreaterThan(60);
+            expect(left.width).toBeGreaterThanOrEqual(44);
+            expect(right.width).toBeGreaterThanOrEqual(44);
             expect(left.x + left.width).toBeLessThan(middle.x);
             expect(middle.x + middle.width).toBeLessThan(right.x);
+            const timerBox = await group.locator('#voice-bar-timer').boundingBox();
+            expect(left.x + left.width).toBeLessThan(timerBox.x);
+            expect(timerBox.x + timerBox.width).toBeLessThan(middle.x);
+            await expect(group.locator('.voice-bar-waveform-rail')).toHaveCSS('stroke-dasharray', /0\.1px, 7px|0\.1, 7/);
             await page.evaluate(() => { window.__waveformLevel = 0.2; });
             await expect(path).toHaveAttribute('d', /V/);
             const frames = await path.evaluate(async element => {
@@ -211,16 +221,17 @@ test('recording controls and composer restoration play their entrance transition
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
         window.dictationTransitions = [];
-        document.querySelector('#input-bar-inner').addEventListener('animationend', event => {
-            if (event.animationName === 'dictation-enter') window.dictationTransitions.push(event.target.className);
+        document.querySelector('#input-bar-container').addEventListener('animationend', event => {
+            if (event.animationName === 'voice-bar-enter') window.dictationTransitions.push(event.target.className);
         });
     });
     const input = page.locator('#text-input');
     await input.fill('Keep this draft');
     await page.locator('#voice-to-text-btn').click();
-    await expect.poll(() => page.evaluate(() => window.dictationTransitions.some(name => name.includes('dictation-controls')))).toBe(true);
-    await page.getByRole('button', { name: 'Cancel recording' }).click();
-    await expect.poll(() => page.evaluate(() => window.dictationTransitions.some(name => name.includes('composer-entry')))).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.dictationTransitions.some(name => name.includes('voice-recording-bar')))).toBe(true);
+    await expect(input).toBeVisible();
+    await page.getByRole('button', { name: 'Delete recording' }).click();
+    await expect(page.getByRole('group', { name: 'Voice typing' })).toBeHidden();
     await expect(input).toHaveValue('Keep this draft');
     await expect(input).toBeFocused();
 });
@@ -232,9 +243,10 @@ test('without Web Audio the static indicator works and disconnection releases th
     const input = page.locator('#text-input');
     await input.fill('Keep this draft.');
     await page.locator('#voice-to-text-btn').click();
-    await expect(page.getByRole('button', { name: 'Finish recording' })).toBeEnabled();
-    await expect(page.locator('#dictation-waveform')).toHaveAttribute('d', 'M0 20H320');
-    await expect(page.locator('.dictation-waveform')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Stop recording and keep text' })).toBeEnabled();
+    await expect(page.locator('#voice-recording-waveform')).toHaveAttribute('d', 'M0 20H320');
+    await expect(page.locator('.voice-bar-waveform')).toBeVisible();
+    await expect(page.locator('#voice-bar-placeholder')).toHaveText('Listening…');
     await expect(page.locator('#speech-input-status')).toHaveText('');
     await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
     await page.evaluate(() => {
@@ -253,7 +265,7 @@ test('native dictation preserves the typed prefix and final words after Stop wit
     const input = page.locator('#text-input'), mic = page.locator('#voice-to-text-btn');
     await input.fill(prefix); await mic.click();
     await expect(mic).toHaveAttribute('aria-pressed', 'true');
-    await expect(input).toBeHidden(); await expect(page.getByRole('button', { name: 'Finish recording' })).toBeEnabled();
+    await expect(input).toBeVisible(); await expect(page.getByRole('button', { name: 'Stop recording and keep text' })).toBeEnabled();
     const micGlow = await page.evaluate(() => {
         const btn = document.getElementById('voice-to-text-btn');
         const icon = btn.querySelector('.vtt-mic-icon');
@@ -263,6 +275,7 @@ test('native dictation preserves the typed prefix and final words after Stop wit
     expect(micGlow.filter).toContain('drop-shadow');
     await page.evaluate(() => window.__recognitions.at(-1).emit('um hello', false));
     await expect(input).toHaveValue(`${prefix} Hello`);
+    await expect(page.locator('#voice-bar-interim')).toHaveText('Hello');
     await finish(page); await expect(mic).toHaveAttribute('aria-pressed', 'false');
     await page.evaluate(() => { const rec = window.__recognitions.at(-1); rec.emit('hello there', true); rec.onend?.(); });
     await expect(input).toHaveValue(`${prefix} Hello there`);
@@ -498,11 +511,11 @@ test.describe('touch dictation', () => {
     test('phone taps stop and resume dictation while preserving an editable draft', async ({ page }) => {
         const input = page.locator('#text-input'), mic = page.locator('#voice-to-text-btn');
         await mic.tap(); await page.evaluate(() => window.__recognitions[0].emit('First thought.', true));
-        await expect(input).toBeHidden(); await page.getByRole('button', { name: 'Finish recording' }).tap();
+        await expect(input).toBeVisible(); await page.getByRole('button', { name: 'Stop recording and keep text' }).tap();
         await page.evaluate(() => window.__recognitions[0].onend?.());
         await mic.tap(); await page.evaluate(() => window.__recognitions.at(-1).emit('Second thought.', true));
         await expect(input).toHaveValue('First thought. Second thought.');
-        await page.getByRole('button', { name: 'Finish recording' }).tap(); await page.evaluate(() => window.__recognitions.at(-1).onend?.());
+        await page.getByRole('button', { name: 'Stop recording and keep text' }).tap(); await page.evaluate(() => window.__recognitions.at(-1).onend?.());
         await expect(mic).toHaveAttribute('aria-pressed', 'false');
         await expect(input).toBeEditable();
     });

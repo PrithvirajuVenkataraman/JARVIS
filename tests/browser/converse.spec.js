@@ -545,7 +545,7 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
         const s = window.JarvisSpeechInput?.getState?.();
         return s?.mode === 'dictation' && s?.converseEnabled === false;
     })).toBe(true);
-    await page.getByRole('button', { name: 'Cancel recording' }).click();
+    await page.getByRole('button', { name: 'Delete recording' }).click();
 });
 
 test('Converse without AudioWorklet uses MediaRecorder or releases the mic when encoding is unavailable', async ({ page }, info) => {
@@ -739,7 +739,7 @@ test('end-to-end Converse Stop button, Converse-to-VTT handoff during TTS, and V
     expect(await page.evaluate(() => Boolean(window.isConverseSpeechActive?.()))).toBe(false);
 
     // Cancel VTT cleanly back to idle
-    await page.locator('#dictation-cancel').click();
+    await page.locator('#voice-bar-delete').click();
     await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().mode)).toBe('idle');
 });
 

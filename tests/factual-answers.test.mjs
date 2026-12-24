@@ -347,8 +347,14 @@ test('bare names in Auto go to the selected model without a lookup or unsolicite
             const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: true, message: 'Jordan mercer', stream, webMode: 'auto', preferences: { selectedModel } } });
             const res = response(); await handler(req, res);
             assert.equal(res.statusCode, 200);
-            assert.deepEqual(hosts, [selectedModel.startsWith('gemini') ? 'generativelanguage.googleapis.com' : 'api.groq.com']);
-            const system = bodies[0].messages?.find(m => m.role === 'system')?.content || bodies[0].system_instruction?.parts[0].text;
+            // Semantic nearby-places probe: the router may run first on
+            // model-first turns, but a non-places decision is discarded -
+            // the answer still comes only from the selected model, with
+            // no lookup/search hosts involved.
+            assert.equal(hosts.at(-1), selectedModel.startsWith('gemini') ? 'generativelanguage.googleapis.com' : 'api.groq.com');
+            assert.ok(hosts.every(host => ['generativelanguage.googleapis.com', 'api.groq.com'].includes(host)));
+            const answerBody = bodies.find(body => JSON.stringify(body).includes('A name by itself'));
+            const system = answerBody.messages?.find(m => m.role === 'system')?.content || answerBody.system_instruction?.parts[0].text;
             assert.match(system, /A name by itself may be a mention or a correction/);
             const payload = stream ? res.chunks.flatMap(chunk => String(chunk).split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))).find(row => row.success === true) : res.data;
             assert.equal(payload.response, reply);

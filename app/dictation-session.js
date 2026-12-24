@@ -32,7 +32,11 @@ export function createDictationController(options) {
             transcribing, finishing: pending.some(s => s.recognition),
             transcriptionPhase: pending.some(s => s.recorder) ? 'transcribing' : transcribing ? 'cleanup' : 'idle',
             interruptible: false, language, pendingCount: pending.length,
-            sessionId: active?.id ?? null, submissionPending: Boolean(pendingSubmission)
+            sessionId: active?.id ?? pending[0]?.id ?? null, submissionPending: Boolean(pendingSubmission),
+            // Recording-bar facts: total timer origin and whether interim
+            // text can exist (native) or only a final transcript (recorder).
+            startedAt: active?.startedAt ?? pending[0]?.startedAt ?? 0,
+            captureMode: active?.captureMode ?? pending[0]?.captureMode ?? 'idle'
         };
     }
     const emitState = () => options.onState?.(getState());
@@ -128,6 +132,7 @@ export function createDictationController(options) {
     async function startRecorder(s) {
         if (!live(s) || s.stopped) return false;
         detach(s, true);
+        s.captureMode = 'recorder';
         s.phase = 'starting';
         // Each clip gets a recorder, so starting the next one cannot abort this one's upload.
         s.recorder = createRecorder({
@@ -167,6 +172,7 @@ export function createDictationController(options) {
     }
     function startNative(s) {
         if (!live(s) || s.stopped) return;
+        s.captureMode = 'native';
         try {
             const rec = new Recognition();
             s.recognition = rec;
@@ -294,7 +300,7 @@ export function createDictationController(options) {
         if (globalThis.window?.isSecureContext === false && !['localhost', '127.0.0.1'].includes(globalThis.window.location?.hostname)) {
             options.onError?.('Microphone access requires HTTPS or localhost.'); return false;
         }
-        const s = { id: ++nextId, phase: 'starting', stopped: false, done: false, language, results: [], nativeText: '', earlierText: '', recordedText: '', lastFinal: '', nativeRestarts: 0 };
+        const s = { id: ++nextId, phase: 'starting', stopped: false, done: false, startedAt: Date.now(), captureMode: 'starting', language, results: [], nativeText: '', earlierText: '', recordedText: '', lastFinal: '', nativeRestarts: 0 };
         s.finished = new Promise(resolve => { s.resolve = resolve; });
         const draining = [...sessions.values()].filter(previous => previous.recognition && previous.stopped);
         sessions.set(s.id, s); active = s;
@@ -315,7 +321,10 @@ export function createDictationController(options) {
         return await begin();
     }
     function cancel(activeOnly = false) {
-        const targets = activeOnly ? (active ? [active] : []) : [...sessions.values()];
+        // 'active' for the recording bar means the live clip plus any clip
+        // still transcribing: deleting during transcription must cancel the
+        // upload/cleanup too, not just the microphone.
+        const targets = [...sessions.values()];
         active = null;
         pendingSubmission = null;
         for (const s of targets) {

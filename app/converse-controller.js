@@ -3,8 +3,8 @@ import {
     blobToBase64, encodePcm16ToWav, CONVERSE_VAD_DEFAULTS,
     normalizeNearFieldMode, nearFieldGateForState, updateLearnedUserLevel,
     decideBargeInCandidate, echoTokenOverlap
-} from './converse-audio-pipeline.js?v=2.4.4';
-import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.4';
+} from './converse-audio-pipeline.js?v=2.4.5';
+import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.5';
 
 const DEFAULT_STT_TIMEOUT_MS = 18000;
 const MAX_SEGMENTS_PER_TURN = 3;
@@ -72,6 +72,13 @@ export function createConverseController(options = {}) {
     let monitoringInterruptible = false;
     let pendingFragment = '';
     let pendingFragmentTimer = null;
+    let pendingFragmentSubmit = null;
+    // Recording-bar utterance clock: starts at confirmed speech_start,
+    // freezes at endpoint, resets for the next turn.
+    let utteranceStartedAt = 0;
+    let utteranceFrozenMs = 0;
+    let utteranceActive = false;
+    let forceSubmitNext = false;
     let continuationInProgress = false;
     let notifyContinuation = null;
     const bufferedSegments = [];
@@ -112,6 +119,20 @@ export function createConverseController(options = {}) {
             pendingFragmentTimer = null;
         }
         pendingFragment = '';
+        pendingFragmentSubmit = null;
+    }
+
+    function resetUtteranceClock() {
+        utteranceStartedAt = 0;
+        utteranceFrozenMs = 0;
+        utteranceActive = false;
+    }
+
+    function freezeUtteranceClock() {
+        if (utteranceStartedAt > 0) {
+            utteranceFrozenMs = Math.max(0, Date.now() - utteranceStartedAt);
+        }
+        utteranceActive = false;
     }
 
     function shouldHoldHumanPause(text = '') {
@@ -320,7 +341,7 @@ export function createConverseController(options = {}) {
         options.vad?.postTtsEchoSuppressionMs ?? CONVERSE_VAD_DEFAULTS.postTtsEchoSuppressionMs
     );
 
-    const audioSession = options.audioSession || createConverseAudioSession({
+    const audioSessionOptions = {
         workletUrl: options.workletUrl,
         acquireMicrophone: options.acquireMicrophone,
         AudioContext: options.AudioContext,
@@ -392,6 +413,9 @@ export function createConverseController(options = {}) {
                 transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'spoken_interruption' } });
                 callbacks.onTelemetry({ event: 'spoken_interruption', ...info });
             }
+            utteranceStartedAt = Date.now();
+            utteranceFrozenMs = 0;
+            utteranceActive = true;
             // Confirmed speech (normal turn or confirmed barge-in; never
             // tentative/TTS-monitoring echo): start live preview bubble.
             startPreviewUtterance();
@@ -400,6 +424,7 @@ export function createConverseController(options = {}) {
         },
         onUtteranceSnapshot: snapshot => { void handleUtteranceSnapshot(snapshot); },
         onSpeechSegment: segment => {
+            freezeUtteranceClock();
             continuationInProgress = false;
             stopPreviewRequests();
             callbacks.onTelemetry({ event: 'endpoint', durationMs: segment?.durationMs || 0 });
@@ -412,6 +437,8 @@ export function createConverseController(options = {}) {
         },
         onSpeechRejected: info => {
             clearCandidate();
+            forceSubmitNext = false;
+            if (pendingFragment) freezeUtteranceClock(); else resetUtteranceClock();
             continuationInProgress = false;
             stopPreviewRequests();
             callbacks.onInterim(pendingFragment || '', getState());
@@ -429,6 +456,8 @@ export function createConverseController(options = {}) {
             if (!converseEnabled) return;
             clearCandidate();
             recovering = true;
+            forceSubmitNext = false;
+            resetUtteranceClock();
             stopPreviewRequests();
             callbacks.onInterim('', getState());
             tentativeSoftPaused = false;
@@ -464,7 +493,10 @@ export function createConverseController(options = {}) {
             if (!converseEnabled) return;
             void audioSession.verifyAndRepairHealth({ reason: 'network_online' });
         }
-    });
+    };
+    const audioSession = options.audioSession
+        || options.createAudioSession?.(audioSessionOptions)
+        || createConverseAudioSession(audioSessionOptions);
 
     function isSpeechActive() {
         return Boolean(globalThis.isConverseSpeechActive?.());
@@ -548,6 +580,13 @@ export function createConverseController(options = {}) {
             nearFieldMode,
             userLevelRms: learnedUserLevelRms,
             candidateHold: Boolean(candidate),
+            utteranceActive,
+            utteranceStartedAt,
+            utteranceDurationMs: utteranceActive && utteranceStartedAt > 0
+                ? Math.max(0, Date.now() - utteranceStartedAt) : utteranceFrozenMs,
+            hasPendingFragment: Boolean(pendingFragment),
+            pendingFragmentText: pendingFragment,
+            endpointPending: forceSubmitNext,
             sessionId: localSessionSeq,
             turnToken: localTurnSeq,
             language,
@@ -592,6 +631,9 @@ export function createConverseController(options = {}) {
         monitoringInterruptible = false;
         tentativeSoftPaused = false;
         ttsActive = false;
+        // A fresh listening gate is a fresh utterance clock, unless a held
+        // fragment is awaiting its continuation (keep its frozen time).
+        if (!pendingFragment && !utteranceActive) resetUtteranceClock();
         audioSession.setGate(true, { echoSuppressionMs, preserveSpeech: true });
         if (lastSpeechEndedAt > 0) {
             lastResumptionLatencyMs = Math.max(0, Math.round(performance.now() - lastSpeechEndedAt));
@@ -731,6 +773,7 @@ export function createConverseController(options = {}) {
     }
 
     function abortPendingStt(reason = 'cancelled') {
+        forceSubmitNext = false;
         stopPreviewRequests();
         if (sttAbortController) {
             try { sttAbortController.abort(reason); } catch { /* ignored */ }
@@ -746,8 +789,10 @@ export function createConverseController(options = {}) {
         notifyContinuation?.();
     }
 
-    async function nextBufferedSegment() {
-        if (!bufferedSegments.length && continuationInProgress) {
+    async function nextBufferedSegment(forceSubmit = false) {
+        // Send-now must not wait for a continuation segment that may never
+        // come; already-buffered audio is still included.
+        if (!forceSubmit && !bufferedSegments.length && continuationInProgress) {
             await new Promise(resolve => {
                 const maxWait = Number(options.vad?.maxUtteranceDurationMs) || CONVERSE_VAD_DEFAULTS.maxUtteranceDurationMs;
                 const timer = setTimeout(() => notifyContinuation?.(), maxWait + 250);
@@ -871,6 +916,8 @@ export function createConverseController(options = {}) {
     }
 
     async function handleSpeechSegment(segment) {
+        const forceSubmit = forceSubmitNext;
+        forceSubmitNext = false;
         if (!converseEnabled || muted || recovering) return;
         if (sttTranscribing || (!capturingInterruption && isAssistantBusyOrSpeaking())) return;
         if (!segment?.blob || segment.blob.size === 0) return;
@@ -913,7 +960,7 @@ export function createConverseController(options = {}) {
             let learnSample = segmentP70 > 0
                 ? { voicedRmsP70: segmentP70, voicedMs: Number(segment.voicedMs) || 0 } : null;
             for (let index = 1; index < MAX_SEGMENTS_PER_TURN && result.ok && mySession === localSessionSeq && myTurn === localTurnSeq; index++) {
-                const next = await nextBufferedSegment();
+                const next = await nextBufferedSegment(forceSubmit);
                 if (!next || mySession !== localSessionSeq || myTurn !== localTurnSeq) break;
                 const nextP70 = Number(next.voicedRmsP70) || 0;
                 if (nearFieldMode !== 'off' && nextP70 > 0 && nextP70 < listeningNearGate() / 2) {
@@ -963,6 +1010,7 @@ export function createConverseController(options = {}) {
             }
 
             const submitFinalTranscript = async finalText => {
+                pendingFragmentSubmit = null;
                 callbacks.onTelemetry({ event: 'stt_done', latencyMs: result.latencyMs || lastSttLatencyMs || 0 });
                 audioSession.setGate(false);
                 lastErrorMessage = '';
@@ -1028,7 +1076,7 @@ export function createConverseController(options = {}) {
             const combined = hadPendingFragment ? `${pendingFragment.replace(/[.,…]+$/u, '').trimEnd()} ${cleaned}` : cleaned;
             clearPendingFragment();
 
-            if (!hadPendingFragment && continuationGraceMs > 0 && shouldHoldHumanPause(combined)
+            if (!forceSubmit && !hadPendingFragment && continuationGraceMs > 0 && shouldHoldHumanPause(combined)
                 && converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                 pendingFragment = combined;
                 pendingLearnSample = learnSample;
@@ -1036,18 +1084,23 @@ export function createConverseController(options = {}) {
                 lastErrorMessage = '';
                 transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'awaiting_continuation' } });
                 openListeningGate();
-                const flushFragment = () => {
-                    pendingFragmentTimer = null;
+                const flushFragment = (force = false) => {
+                    if (pendingFragmentTimer) {
+                        clearTimeout(pendingFragmentTimer);
+                        pendingFragmentTimer = null;
+                    }
                     if (!pendingFragment || !converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || muted || recovering || sttTranscribing) return;
-                    if (continuationInProgress) {
-                        pendingFragmentTimer = setTimeout(flushFragment, 150);
+                    if (continuationInProgress && !force) {
+                        pendingFragmentTimer = setTimeout(() => flushFragment(false), 150);
                         return;
                     }
                     const toFlush = pendingFragment;
                     pendingFragment = '';
+                    pendingFragmentSubmit = null;
                     void submitFinalTranscript(toFlush);
                 };
-                pendingFragmentTimer = setTimeout(flushFragment, continuationGraceMs);
+                pendingFragmentSubmit = () => flushFragment(true);
+                pendingFragmentTimer = setTimeout(() => flushFragment(false), continuationGraceMs);
                 return;
             }
 
@@ -1115,6 +1168,9 @@ export function createConverseController(options = {}) {
         }
 
         const mySession = ++localSessionSeq;
+        clearPendingFragment();
+        forceSubmitNext = false;
+        resetUtteranceClock();
         converseEnabled = true;
         muted = false;
         recovering = false;
@@ -1321,6 +1377,8 @@ export function createConverseController(options = {}) {
         );
 
         clearPendingFragment();
+        forceSubmitNext = false;
+        resetUtteranceClock();
         clearResumeRetry();
         clearCandidate();
         stopPreviewRequests();
@@ -1393,6 +1451,64 @@ export function createConverseController(options = {}) {
         return audioSession.setTtsReference?.(info) || false;
     }
 
+    // Recording-bar trash: throw away only the current utterance (live
+    // audio, preview partials, held fragment) and keep listening. Unlike
+    // the near-field candidate reject, the user's own discard applies no
+    // far-voice suppression: speaking again at the same level must work.
+    function discardUtterance() {
+        if (!converseEnabled || muted || recovering || sttTranscribing) return false;
+        if (!audioSession.isActive() && !utteranceActive && !pendingFragment) return false;
+        const busy = isAssistantBusyOrSpeaking();
+        if (busy && !utteranceActive && !candidate && !pendingFragment) return false;
+        const wasCapturingInterruption = capturingInterruption;
+        if (candidate) {
+            clearCandidate();
+            restoreDuck({ reason: 'utterance_discarded' });
+        }
+        stopPreviewRequests();
+        previewUtteranceId += 1;
+        clearPendingFragment();
+        clearBufferedSegments();
+        continuationInProgress = false;
+        forceSubmitNext = false;
+        resetUtteranceClock();
+        audioSession.discardCandidate?.({ suppressGateRms: 0, suppressMs: 0 });
+        callbacks.onInterim('', getState());
+        callbacks.onTelemetry({ event: 'utterance_discarded' });
+        if (wasCapturingInterruption) {
+            capturingInterruption = false;
+            monitoringInterruption = false;
+            resumeListening({ reason: 'utterance_discarded' });
+        } else if (!busy && !audioSession.isGateOpen()) {
+            openListeningGate();
+        }
+        emitState();
+        return true;
+    }
+
+    // Recording-bar send: endpoint the utterance now instead of waiting
+    // for endpoint silence, and force-submit past the continuation /
+    // held-fragment grace. A held fragment with no live speech submits
+    // immediately; live speech flushes through the normal segment path.
+    function endpointNow() {
+        if (!converseEnabled || muted || recovering || sttTranscribing) return false;
+        if (utteranceActive) {
+            forceSubmitNext = true;
+            audioSession.flushSpeech?.();
+            callbacks.onTelemetry({ event: 'endpoint_now', via: 'flush' });
+            emitState();
+            return true;
+        }
+        if (pendingFragment && pendingFragmentSubmit) {
+            const submit = pendingFragmentSubmit;
+            pendingFragmentSubmit = null;
+            callbacks.onTelemetry({ event: 'endpoint_now', via: 'fragment' });
+            submit();
+            return true;
+        }
+        return false;
+    }
+
     return {
         getState,
         isSupported,
@@ -1409,6 +1525,8 @@ export function createConverseController(options = {}) {
         setLanguage,
         setVadConfig,
         setTtsReference,
+        discardUtterance,
+        endpointNow,
         prepareSubmit: () => Promise.resolve(true),
         getAudioSession: () => audioSession
     };
