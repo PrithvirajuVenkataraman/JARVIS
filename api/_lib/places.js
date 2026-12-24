@@ -16,7 +16,7 @@ const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 200;
 
-export const PLACES_EXECUTE_CONFIDENCE = 0.7;
+export const PLACES_EXECUTE_CONFIDENCE = 0.4;
 export const PLACES_SEARCH_CONFIDENCE = 0.4;
 
 /**
@@ -846,7 +846,6 @@ export function decidePlacesAction(placeRequest, {
         if (hasLocation || request.area) return 'execute';
         return 'needs_location';
     }
-    if (request.confidence >= PLACES_SEARCH_CONFIDENCE) return 'search_only';
     return 'chat';
 }
 
@@ -1090,8 +1089,8 @@ export async function resolvePlacesTurn({
         }
     } else {
         disclosure = mapResult.status === 'empty'
-            ? 'Map data had nothing matching there, so these are web-search results only - distances and opening times are unverified.'
-            : 'Map lookup was unavailable, so these are web-search results only - distances and opening times are unverified.';
+            ? 'Map data had nothing matching there, so I am not listing unverified names.'
+            : 'Map lookup was unavailable, so I am not listing unverified names.';
     }
     const answer = buildPlacesAnswer({
         places,

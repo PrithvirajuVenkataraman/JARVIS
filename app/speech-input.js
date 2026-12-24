@@ -1243,11 +1243,13 @@ export function installSpeechInputUI(options = {}) {
     }
 
     function updateVoiceBar(view) {
+        document.body?.classList?.toggle('jarvis-dictating', view.mode === 'dictation');
         lastBarView = { mode: view.mode, at: Date.now(), startedAt: view.startedAt || 0, frozenMs: view.frozenMs ?? null };
         voiceBar.update(view);
     }
 
     function hideVoiceBar() {
+        document.body?.classList?.remove('jarvis-dictating');
         if (!voiceBar?.isVisible()) return;
         voiceBar.hide();
         stopWaveformMonitor();
@@ -1263,7 +1265,8 @@ export function installSpeechInputUI(options = {}) {
 
     // Derive the bar view from controller state. Dictation shows while
     // recording and while its transcript settles; Converse shows for the
-    // whole session. The composer underneath is never hidden or inert.
+    // whole session. Dictation replaces the composer (Muse-style):
+    // transcript lives only in the bar above, never duplicated below.
     function syncVoiceBar(state = {}) {
         if (!voiceBar) return;
         if (errorView && !state.converseEnabled && state.mode !== 'dictation'
@@ -1494,8 +1497,8 @@ export function installSpeechInputUI(options = {}) {
             const cleaned = cleanSpeechFillers(text, { preserveSteering: isConverse });
 
             if (!isConverse) {
-                // VTT Dictation: words stream into the chatbox and mirror
-                // into the recording bar above it (never the chat window).
+                // VTT Dictation: words stream into the recording bar only;
+                // the composer is hidden until dictation ends.
                 visualizer.pulse(0.6);
                 const fullText = dictationDraft.update(state.sessionId, cleaned, input.value);
                 if (fullText === null) return;

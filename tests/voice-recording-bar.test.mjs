@@ -210,7 +210,7 @@ test('waveform: centre-weighted thick bars, setLevel holds then settles', async 
     viz.stop();
 });
 
-test('dictation: interim visible in bar and composer, delete restores prior draft', async () => {
+test('dictation: interim visible only in bar, composer hidden, delete restores prior draft', async () => {
     const els = installDom();
     FakeRecognition.instances = [];
     globalThis.SpeechRecognition = FakeRecognition;

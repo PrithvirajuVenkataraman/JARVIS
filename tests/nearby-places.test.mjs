@@ -165,7 +165,7 @@ test('guardrails: web off, medium confidence, missing location, named area', () 
     assert.equal(decidePlacesAction(high, { hasLocation: false }), 'needs_location');
     assert.equal(decidePlacesAction({ ...high, area: 'Koramangala' }, { hasLocation: false }), 'execute');
     assert.equal(decidePlacesAction(high, { hasLocation: true }), 'execute');
-    assert.equal(decidePlacesAction(medium, { hasLocation: true }), 'search_only');
+    assert.equal(decidePlacesAction(medium, { hasLocation: true }), 'execute');
     assert.equal(decidePlacesAction(low, { hasLocation: true }), 'chat');
 
     // Web Off strips the tool in validation, like web_search.
@@ -325,10 +325,8 @@ test('resolvePlacesTurn: execute, needs-location, named area, search-only, empty
         placeRequest: { isLocalPlaceRequest: true, confidence: 0.55, category: 'restaurant', constraints: [], area: '' },
         userLocation: ORIGIN, fetchFn, searchFn, now: NOW
     });
-    assert.equal(medium.action, 'search_only');
-    assert.deepEqual(medium.places, []);
-    assert.ok(medium.sources.length >= 1);
-    assert.match(medium.disclosure, /unverified/);
+    assert.equal(medium.action, 'execute');
+    assert.ok(medium.places.length >= 1, 'medium confidence uses verified map places, never LLM-invented names');
 
     // Map data down -> search-only with disclosure, no invented places.
     clearPlacesCache();
@@ -341,7 +339,7 @@ test('resolvePlacesTurn: execute, needs-location, named area, search-only, empty
     });
     assert.equal(down.action, 'execute');
     assert.deepEqual(down.places, []);
-    assert.match(down.disclosure, /web-search results only/);
+    assert.match(down.disclosure, /not listing unverified names/);
     assert.ok(down.sources.length >= 1);
 });
 

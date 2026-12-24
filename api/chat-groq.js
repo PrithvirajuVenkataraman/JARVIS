@@ -1355,39 +1355,6 @@ async function handler(req, res) {
                 if (placesResult && placesResult.action !== 'chat') {
                     let responseText = placesResult.response || '';
                     let spokenSummary = placesResult.spokenSummary || '';
-                    // Search-only (medium confidence, or map data empty/down):
-                    // synthesise from the anchored live sources, disclosing
-                    // that distances/opening times are unverified.
-                    if (!placesResult.places?.length && !placesResult.needsLocation && placesResult.ragText) {
-                        const synthPrompt = [
-                            systemPrompt,
-                            placesResult.ragText,
-                            `User request: ${sanitizedMessage}`,
-                            'Answer with a short list of the best-matching real places from the sources above only. Do not invent ratings, distances, addresses or opening times that the sources do not state.',
-                            placesResult.disclosure ? `End by noting: ${placesResult.disclosure}` : ''
-                        ].filter(Boolean).join('\n\n');
-                        const synth = await runModelWithFallback(synthPrompt, {
-                            instruction: 'Concise place recommendations grounded only in the provided sources.',
-                            maxTokens: 700,
-                            temperature: 0.3,
-                            timeoutMs: 9000
-                        }, preferences?.selectedModel || null, undefined, {
-                            systemPrompt,
-                            webMode: 'auto',
-                            intent: 'chat',
-                            userMessage: sanitizedMessage,
-                            effectiveMessage: sanitizedMessage,
-                            customGroqKey,
-                            customGeminiKey
-                        }).catch(() => null);
-                        if (synth?.ok && synth.parsedResponse?.response) {
-                            responseText = synth.parsedResponse.response;
-                            spokenSummary = responseText.replace(/https?:\/\/\S+/g, '').slice(0, 600);
-                        } else if (!responseText) {
-                            responseText = placesResult.disclosure || 'I could not verify places for that just now. Try naming a nearby area.';
-                            spokenSummary = responseText;
-                        }
-                    }
                     if (!responseText) {
                         responseText = placesResult.disclosure || 'I could not find matching places just now. Try naming a nearby area.';
                         spokenSummary = spokenSummary || responseText;
