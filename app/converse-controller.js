@@ -1,6 +1,6 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
-import { blobToBase64, CONVERSE_VAD_DEFAULTS } from './converse-audio-pipeline.js?v=2.4.2';
-import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.2';
+import { blobToBase64, encodePcm16ToWav, CONVERSE_VAD_DEFAULTS } from './converse-audio-pipeline.js?v=2.4.3';
+import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.3';
 
 const DEFAULT_STT_TIMEOUT_MS = 18000;
 const MAX_SEGMENTS_PER_TURN = 3;
@@ -72,6 +72,26 @@ export function createConverseController(options = {}) {
     let notifyContinuation = null;
     const bufferedSegments = [];
     const continuationGraceMs = Math.max(0, Math.min(1800, Number(options.continuationGraceMs ?? 950)));
+    // Live transcript preview (chat-window bubble): chunked Whisper
+    // partials from worklet snapshots while the user is speaking.
+    const previewConfig = {
+        enabled: options.previewEnabled !== false,
+        firstMs: Math.max(100, Number(options.previewFirstMs ?? 800)),
+        intervalMs: Math.max(200, Number(options.previewIntervalMs ?? 1200)),
+        longIntervalMs: Math.max(200, Number(options.previewLongIntervalMs ?? 2000)),
+        longAfterMs: Math.max(1000, Number(options.previewLongAfterMs ?? 10000)),
+        maxMs: Math.max(2000, Number(options.previewMaxMs ?? 20000)),
+        fetchTimeoutMs: Math.max(1000, Number(options.previewFetchTimeoutMs ?? 6000))
+    };
+    let previewDisabled = false;
+    let previewUtteranceId = 0;
+    let previewSeq = 0;
+    let previewTimer = null;
+    let previewAbort = null;
+    let previewActive = false;
+    let previewStartedAt = 0;
+    let resumeRetryTimer = null;
+    let resumeRetryAttempt = 0;
     const evaluateCompleteness = typeof options.evaluateTurnCompleteness === 'function' ? options.evaluateTurnCompleteness : null;
 
     function clearPendingFragment() {
@@ -144,11 +164,17 @@ export function createConverseController(options = {}) {
                 transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'spoken_interruption' } });
                 callbacks.onTelemetry({ event: 'spoken_interruption', ...info });
             }
+            // Confirmed speech (normal turn or confirmed barge-in; never
+            // tentative/TTS-monitoring echo): start live preview bubble.
+            startPreviewUtterance();
             callbacks.onTelemetry({ event: 'speech_start', ...info });
             emitState();
         },
+        onUtteranceSnapshot: snapshot => { void handleUtteranceSnapshot(snapshot); },
         onSpeechSegment: segment => {
             continuationInProgress = false;
+            stopPreviewRequests();
+            callbacks.onTelemetry({ event: 'endpoint', durationMs: segment?.durationMs || 0 });
             if (sttTranscribing) {
                 if (segment?.blob?.size && bufferedSegments.length < MAX_SEGMENTS_PER_TURN - 1) bufferedSegments.push(segment);
                 notifyContinuation?.();
@@ -158,6 +184,8 @@ export function createConverseController(options = {}) {
         },
         onSpeechRejected: info => {
             continuationInProgress = false;
+            stopPreviewRequests();
+            callbacks.onInterim(pendingFragment || '', getState());
             notifyContinuation?.();
             if (capturingInterruption) {
                 capturingInterruption = false;
@@ -171,6 +199,8 @@ export function createConverseController(options = {}) {
         onRecoveryRequired: info => {
             if (!converseEnabled) return;
             recovering = true;
+            stopPreviewRequests();
+            callbacks.onInterim('', getState());
             tentativeSoftPaused = false;
             localTurnSeq += 1;
             clearPendingFragment();
@@ -337,7 +367,127 @@ export function createConverseController(options = {}) {
         return true;
     }
 
+
+    function clearPreviewTimer() {
+        if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
+    }
+
+    function stopPreviewRequests() {
+        previewActive = false;
+        previewSeq += 1;
+        clearPreviewTimer();
+        if (previewAbort) {
+            try { previewAbort.abort('preview_stopped'); } catch { /* ignored */ }
+            previewAbort = null;
+        }
+    }
+
+    function schedulePreviewSnapshot(delayMs) {
+        clearPreviewTimer();
+        if (!previewActive || previewDisabled) return;
+        previewTimer = setTimeout(() => {
+            previewTimer = null;
+            if (!previewActive || previewDisabled || !converseEnabled || muted || recovering) return;
+            if (performance.now() - previewStartedAt > previewConfig.maxMs) {
+                stopPreviewRequests();
+                return;
+            }
+            previewSeq += 1;
+            const requested = audioSession.requestUtteranceSnapshot?.(previewSeq);
+            if (!requested) {
+                // No PCM snapshot source (MediaRecorder fallback): the
+                // Listening bubble stays, final transcript replaces it.
+                stopPreviewRequests();
+                return;
+            }
+            const elapsed = performance.now() - previewStartedAt;
+            schedulePreviewSnapshot(elapsed > previewConfig.longAfterMs
+                ? previewConfig.longIntervalMs : previewConfig.intervalMs);
+        }, delayMs);
+    }
+
+    function startPreviewUtterance() {
+        stopPreviewRequests();
+        if (!previewConfig.enabled || previewDisabled || !converseEnabled || muted || recovering) return;
+        previewUtteranceId += 1;
+        previewActive = true;
+        previewStartedAt = performance.now();
+        if (audioSession.getPipelineMode?.() === 'mediarecorder') {
+            callbacks.onInterim(pendingFragment ? `${pendingFragment} Listening…` : 'Listening…', getState());
+            previewActive = false;
+            return;
+        }
+        schedulePreviewSnapshot(previewConfig.firstMs);
+    }
+
+    async function handleUtteranceSnapshot(snapshot) {
+        if (!previewActive || previewDisabled || !converseEnabled || muted || recovering) return;
+        if (!snapshot?.pcm16 || snapshot.requestId !== previewSeq) return;
+        if (Number(snapshot.durationMs) > previewConfig.maxMs) {
+            stopPreviewRequests();
+            return;
+        }
+        const myUtterance = previewUtteranceId;
+        const mySeq = snapshot.requestId;
+        const mySession = localSessionSeq;
+        // Supersede any in-flight partial: only the newest snapshot counts.
+        if (previewAbort) {
+            try { previewAbort.abort('preview_superseded'); } catch { /* ignored */ }
+        }
+        const reqController = new AbortController();
+        previewAbort = reqController;
+        const timer = setTimeout(() => reqController.abort('preview_timeout'), previewConfig.fetchTimeoutMs);
+        const startedAt = performance.now();
+        try {
+            const encoded = encodePcm16ToWav(snapshot.pcm16, snapshot.sampleRate || 16000);
+            const base64Audio = await blobToBase64(encoded.blob);
+            if (!base64Audio || reqController.signal.aborted) return;
+            const res = await fetchImpl('/api/stt', {
+                method: 'POST',
+                signal: reqController.signal,
+                headers: { 'Content-Type': 'application/json' },
+                body: serializeRequestPayload({
+                    audioBase64: base64Audio,
+                    mimeType: 'audio/wav',
+                    language,
+                    filterHallucinations: true,
+                    model: options.model || 'whisper-large-v3-turbo'
+                })
+            });
+            if (res.status === 429) {
+                // Preview must never starve real turns: disable it for the
+                // session, silently. Final transcription is unaffected.
+                previewDisabled = true;
+                stopPreviewRequests();
+                callbacks.onTelemetry({ event: 'preview_disabled', reason: 'rate_limited' });
+                return;
+            }
+            const data = await res.json().catch(() => ({}));
+            const stale = myUtterance !== previewUtteranceId || mySeq !== previewSeq
+                || mySession !== localSessionSeq || !previewActive || sttTranscribing
+                || !converseEnabled || muted || recovering;
+            if (stale || !res.ok || !data?.success) return;
+            const cleaned = cleanTranscript(String(data.text || ''));
+            if (!cleaned || !hasSpeechContent(cleaned)) return;
+            const display = pendingFragment
+                ? `${pendingFragment.replace(/[,\u2026]+$/u, '').trimEnd()} ${cleaned}`
+                : cleaned;
+            callbacks.onInterim(display, getState());
+            callbacks.onTelemetry({
+                event: 'preview_partial',
+                latencyMs: Math.round(performance.now() - startedAt),
+                durationMs: Number(snapshot.durationMs) || 0
+            });
+        } catch {
+            // Partial failures are silent by design.
+        } finally {
+            clearTimeout(timer);
+            if (previewAbort === reqController) previewAbort = null;
+        }
+    }
+
     function abortPendingStt(reason = 'cancelled') {
+        stopPreviewRequests();
         if (sttAbortController) {
             try { sttAbortController.abort(reason); } catch { /* ignored */ }
             sttAbortController = null;
@@ -539,6 +689,7 @@ export function createConverseController(options = {}) {
             }
 
             const submitFinalTranscript = async finalText => {
+                callbacks.onTelemetry({ event: 'stt_done', latencyMs: result.latencyMs || lastSttLatencyMs || 0 });
                 audioSession.setGate(false);
                 lastErrorMessage = '';
                 transitionMachine('SUBMITTING', {
@@ -573,6 +724,7 @@ export function createConverseController(options = {}) {
                     await submitFinalTranscript(flushed);
                     return;
                 }
+                callbacks.onInterim('', getState());
                 if (converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                     transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'empty_transcript' } });
                     openListeningGate();
@@ -588,6 +740,7 @@ export function createConverseController(options = {}) {
             if (!hadPendingFragment && continuationGraceMs > 0 && shouldHoldHumanPause(combined)
                 && converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                 pendingFragment = combined;
+                callbacks.onInterim(combined, getState());
                 lastErrorMessage = '';
                 transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'awaiting_continuation' } });
                 openListeningGate();
@@ -611,6 +764,7 @@ export function createConverseController(options = {}) {
                     ? Boolean(options.onBackchannelResume(combined))
                     : Boolean(globalThis.resumeInterruptedConverseSpeech?.());
                 if (resumed) {
+                    callbacks.onInterim('', getState());
                     lastErrorMessage = '';
                     callbacks.onTelemetry({ event: 'backchannel_resumed', text: combined });
                     emitState();
@@ -722,6 +876,7 @@ export function createConverseController(options = {}) {
 
     function pauseForSpeech() {
         if (!converseEnabled) return;
+        clearResumeRetry();
         ttsActive = true;
         clearPendingFragment();
         lastSpeechEndedAt = performance.now();
@@ -767,6 +922,26 @@ export function createConverseController(options = {}) {
         });
     }
 
+    function clearResumeRetry() {
+        if (resumeRetryTimer) { clearTimeout(resumeRetryTimer); resumeRetryTimer = null; }
+        resumeRetryAttempt = 0;
+    }
+
+    function scheduleResumeRetry(opts) {
+        // Bounded retry for a rejected resume (e.g. player still flagged
+        // playing for a tick): without it the gate stayed in interruptible
+        // monitoring forever and later turns were never heard/spoken.
+        if (resumeRetryTimer || resumeRetryAttempt >= 4) return;
+        const delays = [120, 240, 480, 960];
+        const delay = delays[Math.min(resumeRetryAttempt, delays.length - 1)];
+        resumeRetryAttempt += 1;
+        resumeRetryTimer = setTimeout(() => {
+            resumeRetryTimer = null;
+            if (!converseEnabled || muted || recovering) { resumeRetryAttempt = 0; return; }
+            resumeListening({ ...opts, __retry: true });
+        }, delay);
+    }
+
     function resumeListening(opts = {}) {
         if (!converseEnabled) return false;
         if (capturingInterruption) return true;
@@ -778,9 +953,16 @@ export function createConverseController(options = {}) {
             return false;
         }
         if (!opts.ignoreProcessing && (sttTranscribing || isAssistantBusyOrSpeaking())) {
+            callbacks.onTelemetry({
+                event: 'gate_resume_rejected',
+                reason: opts.reason || 'resume_listening',
+                monitoringInterruption
+            });
+            scheduleResumeRetry(opts);
             emitState();
             return false;
         }
+        clearResumeRetry();
 
         const machine = getStateMachine();
         const curState = machine?.getState?.();
@@ -792,6 +974,13 @@ export function createConverseController(options = {}) {
 
         const suppressMs = opts.afterSpeech ? postTtsEchoSuppressionMs : Number(opts.echoSuppressionMs || 0);
         const opened = openListeningGate({ echoSuppressionMs: suppressMs });
+        callbacks.onTelemetry({
+            event: 'gate_resume',
+            reason: opts.reason || 'resume_listening',
+            opened,
+            monitoringInterruption
+        });
+        if (!opened) scheduleResumeRetry(opts);
         void audioSession.verifyAndRepairHealth({ reason: opts.reason || 'post_turn_health' });
         return opened;
     }
@@ -839,6 +1028,9 @@ export function createConverseController(options = {}) {
         );
 
         clearPendingFragment();
+        clearResumeRetry();
+        stopPreviewRequests();
+        callbacks.onInterim('', getState());
         if (tentativeSoftPaused) {
             tentativeSoftPaused = false;
             if (typeof options.onTentativeInterruptCancelled === 'function') options.onTentativeInterruptCancelled({ reason: 'stop' });

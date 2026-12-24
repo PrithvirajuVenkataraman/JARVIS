@@ -14,9 +14,17 @@ import { bindUiEvent } from './trusted-ui.js';
 import { normalizeUserQuery, hasSearchableContent } from './query-normalizer.js?v=2.4.1';
 import { BM25Index, computeBM25Scores, tokenizeText } from './bm25.js?v=2.4.1';
 import { textToEmbeddingVector, vectorCosineSimilarity } from './frontend-routing.js?v=2.4.4';
-import { executeRemoteResearch } from './search/research-stream.mjs';
+import { executeRemoteResearch } from './search/research-stream.mjs?v=2.4.2';
 import { REMOTE_RESEARCH_WATCHDOG_MS } from './search/research-contract.mjs';
-export { streamResearchRequest } from './search/research-stream.mjs';
+export { streamResearchRequest } from './search/research-stream.mjs?v=2.4.2';
+export {
+    RESEARCH_PHASES,
+    RESEARCH_PHASE_LABELS,
+    createResearchPhaseState,
+    reduceResearchPhase,
+    researchPhaseLabel,
+    researchPhaseSteps
+} from './search/research-status.mjs?v=2.4.2';
 export { REMOTE_RESEARCH_WATCHDOG_MS };
 
 
@@ -114,6 +122,7 @@ export const DEEP_LIVE_RESEARCH_BUDGETS = Object.freeze({
 export const RESEARCH_STATES = Object.freeze({
     REQUESTED: 'REQUESTED',
     SEARCHING: 'SEARCHING',
+    READING: 'READING',
     SEARCH_DEADLINE: 'SEARCH_DEADLINE',
     SOURCE_VALIDATION: 'SOURCE_VALIDATION',
     SOURCE_GROUNDED_SYNTHESIS: 'SOURCE_GROUNDED_SYNTHESIS',

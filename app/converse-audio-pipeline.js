@@ -7,7 +7,9 @@ export const CONVERSE_VAD_DEFAULTS = Object.freeze({
     frameDurationMs: 20,
     preSpeechBufferMs: 300,
     minSpeechDurationMs: 200,
-    endOfSpeechSilenceMs: 900,
+    // Balanced pause sensitivity (settings labels: fast 0.4s / balanced
+    // 0.5s / patient 1.0s — one mapping everywhere; 900ms dominated TTFA).
+    endOfSpeechSilenceMs: 500,
     maxUtteranceDurationMs: 60000,
     postTtsEchoSuppressionMs: 420,
     onsetThresholdMin: 0.0085,
@@ -432,6 +434,8 @@ export function createMediaRecorderFallback(options = {}) {
     let warmupTicks = 0;
     let discardNextStop = false;
     let disposed = false;
+    let ttsRefActive = false;
+    let ttsRefRms = 0;
 
     const readCfg = () => (typeof options.getVadConfig === 'function'
         ? { ...cfg, ...(options.getVadConfig() || {}) }
@@ -572,7 +576,10 @@ export function createMediaRecorderFallback(options = {}) {
             if (rms >= onsetThresh) {
                 lastTickVoicedAt = now;
                 onsetVoicedMs += dt;
-                const requiredVoicedMs = interruptible
+                // 450ms only while TTS reference is audibly loud (echo
+                // rejection), like the worklet; quiet TTS pauses and plain
+                // interruptible monitoring keep the fast 200ms breakthrough.
+                const requiredVoicedMs = (interruptible && ttsRefActive && ttsRefRms > 0.01)
                     ? Math.max(liveCfg.interruptSpeechMs, liveCfg.ttsInterruptSpeechMs || 450)
                     : liveCfg.interruptSpeechMs;
                 if ((interruptible || bargeIn) && onsetVoicedMs < requiredVoicedMs) return;
@@ -673,9 +680,18 @@ export function createMediaRecorderFallback(options = {}) {
         chunks = [];
     }
 
+    function setTtsReference(info = {}) {
+        ttsRefActive = info.active === true;
+        const nextRms = ttsRefActive && Number.isFinite(info.rms)
+            ? Math.max(0, Math.min(1, Number(info.rms))) : 0;
+        ttsRefRms = info.ducked === true && ttsRefActive ? Math.max(ttsRefRms, nextRms) : nextRms;
+        return true;
+    }
+
     return {
         start,
         setGate,
+        setTtsReference,
         flush,
         dispose,
         isSpeaking: () => speaking

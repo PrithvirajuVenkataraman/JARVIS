@@ -58,6 +58,7 @@ test('streaming feeder holds short replies for one-shot and never enqueues a tin
             enqueuedSegments: [], spokenSegments: [], pendingSegment: '', planFlushed: false
         },
         getConversationTurn: () => null,
+        logLatencyTrace() {},
         processStreamingSpeechQueue() { spoken.push(...context.streamingConverseSpeech.queue.splice(0)); }
     }, [
         'splitReadableSentences', 'sanitizeTextForConverseSpeech', 'converseOneShotMaxChars',

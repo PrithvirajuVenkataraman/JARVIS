@@ -14,7 +14,7 @@ import { ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isP
 globalThis.JarvisApi = Object.freeze({ ApiError, postJson, prepareRequestPayload, serializeRequestPayload, isPayloadTooLarge, PAYLOAD_TOO_LARGE_MESSAGE });
 import { createApplicationState } from './state.js?v=2.4.1';
 import { createSafeStorage } from './storage.js?v=2.4.1';
-import { installSpeechInputUI } from './speech-input.js?v=2.4.2';
+import { installSpeechInputUI } from './speech-input.js?v=2.4.3';
 import * as JarvisFrontendRouting from './frontend-routing.js?v=2.4.4';
 import * as JarvisFailurePolicy from './failure-policy.js?v=2.4.1';
 import * as JarvisPlaceGrounding from './place-grounding.js?v=2.4.1';
@@ -45,7 +45,7 @@ import * as JarvisAgentOrchestrator from './agent-orchestrator.js?v=2.4.1';
 import * as JarvisLocationSuite from './location-suite.js?v=2.4.3';
 
 import { selfImprovingMemory } from './self-improving-memory.js?v=2.4.3';
-import * as JarvisLiveResearch from './bounded-live-research.js?v=2.4.1';
+import * as JarvisLiveResearch from './bounded-live-research.js?v=2.4.2';
 import * as JarvisQueryNormalizer from './query-normalizer.js?v=2.4.1';
 import * as JarvisUnifiedMemory from './unified-memory.js?v=2.4.2';
 import * as JarvisDocumentExporter from './document-exporter.js?v=2.4.1';
@@ -127,6 +127,13 @@ function initializeSpeechInput() {
         },
         onError(message) {
             globalThis.showTemporaryMessage?.(message);
+        },
+        onTelemetry(info) {
+            // Lightweight Converse latency marks (endpoint/STT/preview/gate).
+            // Never log transcript or response content.
+            if (!info?.event || info.event === 'audio_level') return;
+            const { text, ...safe } = info;
+            console.debug('[JARVIS converse]', safe.event, safe);
         }
     });
     if (controller) {

@@ -3,7 +3,7 @@ import {
     createMediaRecorderFallback,
     encodePcm16ToWav,
     validateSpeechSegment
-} from './converse-audio-pipeline.js?v=2.4.2';
+} from './converse-audio-pipeline.js?v=2.4.3';
 
 /**
  * Dedicated Persistent Audio Session Manager for JARVIS Converse Mode.
@@ -11,7 +11,7 @@ import {
  * across all turns until Converse Mode is disabled or the page unloads.
  */
 export function createConverseAudioSession(options = {}) {
-    const workletUrl = options.workletUrl || '/converse-vad-worklet.js?v=2.4.2';
+    const workletUrl = options.workletUrl || '/converse-vad-worklet.js?v=2.4.3';
     const acquireMicrophone = options.acquireMicrophone || (async () => {
         try {
             return await navigator.mediaDevices.getUserMedia({
@@ -41,6 +41,7 @@ export function createConverseAudioSession(options = {}) {
     const onRecovered = options.onRecovered || (() => {});
     const onStreamChanged = options.onStreamChanged || (() => {});
     const onOffline = options.onOffline || (() => {});
+    const onUtteranceSnapshot = options.onUtteranceSnapshot || (() => {});
     const onOnline = options.onOnline || (() => {});
 
     let active = false;
@@ -396,6 +397,8 @@ export function createConverseAudioSession(options = {}) {
                         if (gateOpen) onSpeechTentativeCancelled(msg);
                     } else if (msg.type === 'speech-start') {
                         if (gateOpen) onSpeechStart(msg);
+                    } else if (msg.type === 'utterance-snapshot') {
+                        onUtteranceSnapshot(msg);
                     } else if (msg.type === 'speech-segment') {
                         handleCompletedSegment(msg);
                     } else if (msg.type === 'speech-rejected') {
@@ -732,6 +735,9 @@ export function createConverseAudioSession(options = {}) {
     }
 
     function setTtsReference(info = {}) {
+        if (pipelineMode === 'mediarecorder' && recorderFallback?.setTtsReference) {
+            return recorderFallback.setTtsReference(info);
+        }
         if (pipelineMode === 'worklet' && workletNode) {
             try {
                 workletNode.port.postMessage({
@@ -766,10 +772,22 @@ export function createConverseAudioSession(options = {}) {
         return { ...vadConfig };
     }
 
+    function requestUtteranceSnapshot(requestId = 0) {
+        if (pipelineMode !== 'worklet' || !workletNode) return false;
+        try {
+            workletNode.port.postMessage({ type: 'snapshot', requestId });
+            return true;
+        } catch { return false; }
+        // MediaRecorder fallback has no PCM frames to snapshot; the
+        // controller shows a Listening bubble and final-only transcript.
+    }
+
     return {
         activateFromGesture,
         setGate,
         setTtsReference,
+        requestUtteranceSnapshot,
+        getPipelineMode: () => pipelineMode,
         flushSpeech,
         updateVadConfig,
         verifyAndRepairHealth,

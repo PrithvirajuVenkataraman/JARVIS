@@ -35,6 +35,7 @@ test('speech strips list markers across every streaming split without losing wor
         const context = loadFunctions({
             streamingConverseSpeech: { active: true, turnId: 't1', rawBuffer: '', tagBuffer: '', queue: [], enqueuedSegments: [] },
             getConversationTurn: () => null,
+            logLatencyTrace() {},
             processStreamingSpeechQueue() { spoken.push(...context.streamingConverseSpeech.queue.splice(0)); }
         }, ['splitReadableSentences', 'sanitizeTextForConverseSpeech', 'splitConverseSpeechSegments', 'feedStreamingConverseDelta', 'finishStreamingConverseSpeech']);
         context.feedStreamingConverseDelta(input.slice(0, split), 't1');
@@ -183,8 +184,10 @@ test('MediaRecorder confirms interruption without restarting or losing opening a
         onSegment: segment => segments.push(segment)
     });
     try {
-        fallback.setGate(true, { interruptible: true }); fallback.start(); level = 0.1;
-        // Interruptible (TTS playing) promotion requires ~450ms sustained
+        fallback.setGate(true, { interruptible: true }); fallback.start();
+        fallback.setTtsReference({ active: true, rms: 0.05 });
+        level = 0.1;
+        // While TTS reference is loud, promotion requires ~450ms sustained
         // voice so speaker echo does not self-interrupt the reply.
         await wait(300); assert.equal(speechStarts, 0);
         await wait(320); assert.equal(speechStarts, 1); assert.equal(starts, 1);

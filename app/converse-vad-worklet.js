@@ -20,7 +20,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
 
         this.preSpeechFramesCount = Math.max(1, Math.round((Number(opts.preSpeechBufferMs ?? 300)) / FRAME_MS));
         this.minSpeechFrames = Math.max(1, Math.round((Number(opts.minSpeechDurationMs ?? 200)) / FRAME_MS));
-        this.endSilenceFrames = Math.max(1, Math.round((Number(opts.endOfSpeechSilenceMs ?? 800)) / FRAME_MS));
+        this.endSilenceFrames = Math.max(1, Math.round((Number(opts.endOfSpeechSilenceMs ?? 500)) / FRAME_MS));
         this.maxUtteranceFrames = Math.max(25, Math.round((Number(opts.maxUtteranceDurationMs ?? 60000)) / FRAME_MS));
         this.defaultEchoSuppressionFrames = Math.max(0, Math.round((Number(opts.postTtsEchoSuppressionMs ?? 220)) / FRAME_MS));
         this.minOnsetFrames = Math.max(2, Number(opts.minOnsetFrames ?? 3));
@@ -124,6 +124,8 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 if (Number.isFinite(msg.onsetThresholdMin)) {
                     this.onsetThresholdMin = msg.onsetThresholdMin;
                 }
+            } else if (msg.type === 'snapshot') {
+                this.postUtteranceSnapshot(msg.requestId);
             } else if (msg.type === 'flush') {
                 if (this.vadState === 'speaking' && this.utteranceVoicedFrames >= this.minSpeechFrames) {
                     this.commitUtterance('manual_flush');
@@ -203,6 +205,29 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             type: 'speech-start',
             noiseFloor: this.noiseFloorRms
         });
+    }
+
+    // Copy current utterance frames for live transcript preview without
+    // disturbing VAD state or the eventual commit: frames are copied into
+    // a fresh buffer (transferred), utteranceFrames stay untouched.
+    postUtteranceSnapshot(requestId = 0) {
+        if (this.vadState !== 'speaking' || this.utteranceFrames.length === 0) {
+            this.port.postMessage({ type: 'utterance-snapshot', requestId, pcm16: null, durationMs: 0, voicedMs: 0 });
+            return;
+        }
+        const frameCount = this.utteranceFrames.length;
+        const pcm16 = new Int16Array(frameCount * this.samplesPerFrame);
+        for (let i = 0; i < frameCount; i++) {
+            pcm16.set(this.utteranceFrames[i], i * this.samplesPerFrame);
+        }
+        this.port.postMessage({
+            type: 'utterance-snapshot',
+            requestId,
+            pcm16,
+            sampleRate: this.targetSampleRate,
+            durationMs: frameCount * FRAME_MS,
+            voicedMs: this.utteranceVoicedFrames * FRAME_MS
+        }, [pcm16.buffer]);
     }
 
     commitUtterance(reason = 'silence') {

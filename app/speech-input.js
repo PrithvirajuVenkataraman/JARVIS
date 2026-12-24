@@ -1,8 +1,8 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
 import { createDictationController, createDictationDraft } from './dictation-session.js';
 import { createDictationWaveform } from './dictation-waveform.js';
-import { createConverseController } from './converse-controller.js?v=2.4.2';
-import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.2';
+import { createConverseController } from './converse-controller.js?v=2.4.3';
+import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.3';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -10,6 +10,15 @@ import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.2';
  * Fallback STT: Serverless MediaRecorder -> /api/stt (Whisper Large).
  * Features: Interim results, spoken punctuation, acronym capitalization and managed audio lifecycles.
  */
+
+// One pause-sensitivity mapping everywhere (settings labels fast 0.4s /
+// balanced 0.5s / patient 1.0s). Balanced 500ms default: the old fresh-
+// session 900ms endpoint silence dominated time-to-first-audio.
+export function conversePauseMsForSensitivity(sensitivity = 'balanced') {
+    if (sensitivity === 'fast') return 400;
+    if (sensitivity === 'patient') return 1000;
+    return 500;
+}
 
 export function evaluateTurnCompleteness(transcript = '', options = {}) {
     const text = String(transcript || '').trim();
@@ -724,10 +733,9 @@ export function createSpeechInputController(options = {}) {
         try {
             const raw = globalThis.localStorage?.getItem('jarvis_voice_prefs_v1');
             const parsed = raw ? JSON.parse(raw) : null;
-            if (parsed?.pauseSensitivity === 'fast') return 600;
-            if (parsed?.pauseSensitivity === 'patient') return 1400;
+            return conversePauseMsForSensitivity(parsed?.pauseSensitivity);
         } catch { /* fallback to default */ }
-        return 900;
+        return conversePauseMsForSensitivity('balanced');
     }
     function getConverseController() {
         converse ||= createConverseController({
@@ -1114,7 +1122,18 @@ export function installSpeechInputUI(options = {}) {
         globalThis.JarvisConverseTts = createConverseTtsPlayer({
             getAudioContext: () => controller.getConverseAudioSession?.()?.getAudioContext?.() || null,
             onOutputLevel: updateConverseOrbOutputLevel,
-            onTtsReference: info => controller.setTtsReference?.(info)
+            onTtsReference: info => controller.setTtsReference?.(info),
+            onStateChange: info => {
+                // Belt and braces for the stuck-gate bug: when neural
+                // playback drains, ensure listening resumes even if the
+                // legacy onEnd resume was rejected a tick too early
+                // (controller retries bounded times).
+                if (info?.playing) return;
+                const state = controller.getState?.() || {};
+                if (!state.converseEnabled || state.muted || state.recovering) return;
+                if (globalThis.JarvisInteractionState?.getState?.() !== 'SPEAKING') return;
+                controller.resumeListening?.({ afterSpeech: true, reason: 'tts_player_idle' });
+            }
         });
     }
 

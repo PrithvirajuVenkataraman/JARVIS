@@ -121,10 +121,17 @@ async function synthesizeWithGroq({ text, langPrefix, voice, apiKeys, deadline, 
 
     let lastStatus = 0;
     let lastRetryAfter = '';
+    // Global Groq deadline: with a Gemini fallback configured, ALL Groq
+    // keys together get at most the attempt cap, reserving the rest of
+    // the budget for Gemini. Per-key caps alone let multiple keys eat
+    // the whole 12s and leave the fallback nothing.
+    const groqDeadline = hasFallback
+        ? Math.min(deadline, performance.now() + GROQ_ATTEMPT_CAP_WITH_FALLBACK_MS)
+        : deadline;
     for (const [index, apiKey] of apiKeys.entries()) {
         const requestSignal = currentRequestSignal();
         if (requestSignal?.aborted) return { aborted: true };
-        const remaining = Math.floor(deadline - performance.now());
+        const remaining = Math.floor(groqDeadline - performance.now());
         if (remaining <= 0) break;
         const remainingKeys = apiKeys.length - index;
         const perKeyMs = remainingKeys > 1 ? Math.min(remaining, Math.max(3500, Math.floor(remaining / remainingKeys))) : remaining;

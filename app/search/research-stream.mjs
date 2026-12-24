@@ -116,7 +116,14 @@ export async function executeRemoteResearch(controller, options, helpers) {
                 if (settled || controller.isTerminal) return;
                 if (event === 'status') {
                     if (controller.streamedText) return;
-                    const nextState = data.status === 'synthesizing' ? states.SOURCE_GROUNDED_SYNTHESIS : states.SEARCHING;
+                    // Preserve the engine's phase: reading must not collapse
+                    // to SEARCHING or the UI can never sequence
+                    // Searching → Reading live sources → answer.
+                    const nextState = data.status === 'synthesizing'
+                        ? states.SOURCE_GROUNDED_SYNTHESIS
+                        : data.status === 'reading'
+                            ? (states.READING || states.SEARCHING)
+                            : states.SEARCHING;
                     controller.transition(nextState, { ...data }, uiCallbacks);
                 } else if (event === 'entity') {
                     if (data?.entity) {

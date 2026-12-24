@@ -46,9 +46,12 @@ export function createConverseTtsPlayer(options = {}) {
     const onTtsReference = options.onTtsReference || (() => {});
     const onStateChange = options.onStateChange || (() => {});
     const endpoint = options.endpoint || '/api/tts';
-    // Prefetch the playing segment plus the next two, so synthesis of
-    // upcoming segments overlaps playback instead of starting after it.
-    const maxPrefetch = Math.max(1, Math.min(4, Number(options.prefetchCount ?? 3)));
+    // Prefetch the playing segment plus the next one (concurrency 2):
+    // three parallel syntheses tripped provider 429s, which then forced
+    // browser fallback for the whole turn.
+    const maxPrefetch = Math.max(1, Math.min(4, Number(options.prefetchCount ?? 2)));
+    const resumeTimeoutMs = Math.max(100, Number(options.resumeTimeoutMs ?? 1200));
+    const decodeTimeoutMs = Math.max(100, Number(options.decodeTimeoutMs ?? 3000));
     // Server synthesis budget is 12s total (Groq attempt capped at 6s when
     // Gemini fallback is configured, see api/tts.js); the client must wait
     // long enough to receive that fallback instead of aborting at 6.5s and
@@ -82,6 +85,27 @@ export function createConverseTtsPlayer(options = {}) {
 
     function prefetchKey(text, language = 'en-US') {
         return `${String(language || 'en-US').trim().toLowerCase()}:${String(text || '').trim()}`;
+    }
+
+    function raceTimeout(promise, ms) {
+        let timer = null;
+        return Promise.race([
+            Promise.resolve(promise),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { code: 'timeout' })), ms);
+            })
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+    }
+
+    async function resumeContextBounded(ctx) {
+        if (!ctx || ctx.state === 'running' || ctx.state === 'closed') return ctx?.state === 'running';
+        if (typeof ctx.resume !== 'function') return false;
+        // iOS leaves the context 'interrupted' (not just 'suspended') after
+        // calls/Siri/route changes, and resume() can hang forever there.
+        // Bound it so the segment fails over to browser speech instead of
+        // dying silently and taking every later turn with it.
+        try { await raceTimeout(ctx.resume(), resumeTimeoutMs); } catch { /* check state below */ }
+        return ctx.state === 'running';
     }
 
     function takePrefetched(text, language) {
@@ -139,10 +163,7 @@ export function createConverseTtsPlayer(options = {}) {
         if (!shared) return false;
         const ctx = ensureAudioGraph();
         if (!ctx) return false;
-        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-            try { await ctx.resume(); } catch { return false; }
-        }
-        return ctx.state === 'running';
+        return resumeContextBounded(ctx);
     }
 
     function computeCurrentRms() {
@@ -254,7 +275,13 @@ export function createConverseTtsPlayer(options = {}) {
                     const data = await res.json().catch(() => ({}));
                     const code = data?.error?.code || 'tts_unavailable';
                     if (res.status === 429) {
-                        cooldownUntil = Date.now() + parseRetryAfterMs(res.headers?.get?.('retry-after'));
+                        // A 429 on a prefetched later segment must not trip
+                        // the breaker for the next turn: the playing segment
+                        // may still succeed, and browser fallback covers the
+                        // remainder of this turn only.
+                        if (!item.isPrefetchOnly) {
+                            cooldownUntil = Date.now() + parseRetryAfterMs(res.headers?.get?.('retry-after'));
+                        }
                     } else if ([401, 403, 404, 503].includes(res.status) || code === 'api_key_missing' || code === 'tts_disabled') {
                         cooldownUntil = Date.now() + AUTH_COOLDOWN_MS;
                     } else {
@@ -344,7 +371,7 @@ export function createConverseTtsPlayer(options = {}) {
             prefetchCache.delete(oldestKey);
             try { oldest?.abortController?.abort('evicted'); } catch { /* ignored */ }
         }
-        const tempItem = { text: cleaned, language, voice, cancelled: false, fetchPromise: null, abortController: null };
+        const tempItem = { text: cleaned, language, voice, cancelled: false, fetchPromise: null, abortController: null, isPrefetchOnly: true };
         startPrefetch(tempItem);
         prefetchCache.set(key, { at: Date.now(), abortController: tempItem.abortController, fetchPromise: tempItem.fetchPromise });
         return true;
@@ -375,9 +402,7 @@ export function createConverseTtsPlayer(options = {}) {
     async function playDecodedItem(item, currentRun) {
         const ctx = ensureAudioGraph();
         if (!ctx) return { ok: false, code: 'audio_context_unavailable', fallbackToBrowser: true };
-        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-            try { await ctx.resume(); } catch { /* continue to check */ }
-        }
+        await resumeContextBounded(ctx);
         if (ctx.state !== 'running') {
             return { ok: false, code: 'audio_context_suspended', fallbackToBrowser: true };
         }
@@ -389,7 +414,7 @@ export function createConverseTtsPlayer(options = {}) {
         let decoded;
         try {
             // Slice to copy buffer because decodeAudioData may detach the ArrayBuffer
-            decoded = await ctx.decodeAudioData(fetched.arrayBuffer.slice(0));
+            decoded = await raceTimeout(ctx.decodeAudioData(fetched.arrayBuffer.slice(0)), decodeTimeoutMs);
         } catch {
             return { ok: false, code: 'decode_failed', fallbackToBrowser: true };
         }
@@ -449,28 +474,55 @@ export function createConverseTtsPlayer(options = {}) {
     async function drainQueue(currentRun) {
         if (draining) return;
         draining = true;
+        let activeItem = null;
         try {
             while (queue.length && currentRun === runSeq) {
                 schedulePrefetches();
                 const item = queue.shift();
                 if (item.cancelled) continue;
+                activeItem = item;
                 const result = await playDecodedItem(item, currentRun);
+                activeItem = null;
                 if (result?.aborted || currentRun !== runSeq) return;
                 if (result?.ok) {
+                    const hasMore = queue.some(queued => !queued.cancelled);
+                    if (!hasMore) {
+                        // Clear playing state BEFORE the final onEnd: the
+                        // legacy onEnd synchronously resumes listening, and
+                        // the controller rejects that while isPlaying is
+                        // still true — which left the gate stuck in
+                        // interruptible monitoring and silenced every
+                        // later turn. Intermediate segments keep playing.
+                        isPlayingFlag = false;
+                        isDuckedFlag = false;
+                        stopMeters(true);
+                        onStateChange({ playing: false, ducked: false, reason: 'queue_empty' });
+                    }
                     item.onEnd?.({ provider: result.provider });
                 } else {
                     isPlayingFlag = false;
                     isDuckedFlag = false;
                     stopMeters(true);
+                    onStateChange({ playing: false, ducked: false, reason: 'error' });
                     item.onError?.(result);
                     return;
                 }
             }
-            if (currentRun === runSeq) {
+            if (currentRun === runSeq && isPlayingFlag) {
                 isPlayingFlag = false;
                 isDuckedFlag = false;
                 stopMeters(true);
                 onStateChange({ playing: false, ducked: false, reason: 'queue_empty' });
+            }
+        } catch (err) {
+            // Never let a segment die silently: any unexpected throw must
+            // reach onError so browser fallback speaks the remainder.
+            isPlayingFlag = false;
+            isDuckedFlag = false;
+            stopMeters(true);
+            onStateChange({ playing: false, ducked: false, reason: 'error' });
+            if (activeItem && currentRun === runSeq && !activeItem.cancelled) {
+                activeItem.onError?.({ ok: false, code: err?.code || 'player_error', fallbackToBrowser: true });
             }
         } finally {
             if (currentRun === runSeq) draining = false;
@@ -479,8 +531,20 @@ export function createConverseTtsPlayer(options = {}) {
 
     function enqueue(text, opts = {}) {
         const cleaned = String(text || '').trim();
-        if (!cleaned || !isAvailable()) return false;
+        if (!cleaned) return false;
+        // New turn, breaker cooldown essentially over: don't let a stale
+        // 429 from the previous turn force browser speech for this one.
+        if (!isPlayingFlag && queue.length === 0 && cooldownUntil > Date.now()
+            && cooldownUntil - Date.now() <= 1500) {
+            cooldownUntil = 0;
+            consecutiveErrors = 0;
+        }
+        if (!isAvailable()) return false;
         const item = {
+            // First segment of a turn (nothing playing/queued/draining):
+            // only its 429 trips the breaker. Later prefetched segments
+            // falling back to browser must not poison the next turn.
+            isPrefetchOnly: Boolean(currentItem) || queue.length > 0 || draining,
             text: cleaned,
             language: opts.language || 'en-US',
             voice: opts.voice || '',

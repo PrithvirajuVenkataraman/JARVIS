@@ -4440,8 +4440,9 @@ async function streamChatCompletion(payload, options = {}) {
             let label = event.data?.label || (nextState === 'SEARCHING' ? 'SEARCHING' : 'Thinking...');
             if (/\banalyz/i.test(label)) label = 'Thinking...';
             window.JarvisInteractionState?.transition?.(['ANALYZING', 'VERIFYING'].includes(nextState) ? 'THINKING' : nextState); if (event.data) updateThinkingSearchTrace(event.data);
-            showThinkingIndicator(label);
-            if (nextState === 'SEARCHING') {
+            if (nextState === 'SEARCHING' || event.data?.stage) {
+                // One sequential status component in the assistant row;
+                // no stacked SEARCHING blinker above it.
                 const id = ensureStreamMessage();
                 if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
                 if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(id);
@@ -4452,9 +4453,19 @@ async function streamChatCompletion(payload, options = {}) {
                 const activeLogoSources = (Array.isArray(options?.sources) && options.sources.length > 0)
                     ? options.sources
                     : (Array.isArray(options?.readingSources) ? options.readingSources : []);
-                if (typeof renderResearchSourcesBar === 'function') {
+                const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
+                if (typeof advanceFn === 'function' && typeof renderResearchSourcesBar === 'function') {
+                    advanceFn(id, {
+                        stage: event.data?.stage || 'searching',
+                        state: nextState,
+                        message: event.data?.label || ''
+                    }, phase => renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true, phase }));
+                } else if (typeof renderResearchSourcesBar === 'function') {
                     renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true });
                 }
+                hideThinkingIndicator(true);
+            } else {
+                showThinkingIndicator(label);
             }
             return;
         }
@@ -4465,7 +4476,13 @@ async function streamChatCompletion(payload, options = {}) {
                 options.sources = sourcesList;
                 const id = ensureStreamMessage();
                 if (firstDeltaLogged) showConsultedSources(id, sourcesList);
-                else renderResearchSourcesBar(id, sourcesList, false, { logosOnly: true });
+                else {
+                    const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
+                    if (typeof advanceFn === 'function') {
+                        advanceFn(id, { type: 'sources' }, phase =>
+                            renderResearchSourcesBar(id, sourcesList, false, { logosOnly: true, phase }));
+                    } else renderResearchSourcesBar(id, sourcesList, false, { logosOnly: true });
+                }
             }
             return;
         }
@@ -4516,6 +4533,7 @@ async function streamChatCompletion(payload, options = {}) {
                     requestId: latencyTrace.requestId || activeResponseRenderContext?.turnId
                 });
                 hideThinkingIndicator();
+                window.__jarvisResearchStatusActive = false;
                 latencyTrace.firstDeltaAt = performance.now();
                 logLatencyTrace('chat_first_delta', {
                     requestId: latencyTrace.requestId || '',
@@ -7529,7 +7547,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!isProc || ['OFF', 'IDLE', 'LISTENING', 'MUTED', 'RECOVERING', 'GENERATING', 'SPEAKING', 'INTERRUPTED', 'CANCELLED', 'ERROR'].includes(state)) {
                 hideThinkingIndicator();
             } else if (state === 'SEARCHING') {
-                showThinkingIndicator('SEARCHING');
+                // Sequential research component owns the status label.
+                if (!window.__jarvisResearchStatusActive) showThinkingIndicator('SEARCHING');
             } else if (['ROUTING', 'ANALYZING', 'THINKING'].includes(state)) {
                 showThinkingIndicator('Thinking...');
             }
@@ -8402,6 +8421,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function showSynthesizingBlinker() {
             const customLabel = arguments[0];
+            if (window.__jarvisResearchStatusActive
+                && /search|sources|retriev/i.test(String(customLabel || ''))) {
+                hideSynthesizingBlinker(true);
+                return;
+            }
             const chatContainer = document.getElementById('chat-container');
             if (!chatContainer) return;
             let blinker = document.getElementById('chat-synthesizing-blinker');
@@ -11329,7 +11353,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             if (key === 'pauseSensitivity') {
                 next.pauseSensitivity = (value === 'fast' || value === 'patient') ? value : 'balanced';
-                const ms = next.pauseSensitivity === 'fast' ? 380 : (next.pauseSensitivity === 'patient' ? 950 : 500);
+                const ms = next.pauseSensitivity === 'fast' ? 400 : (next.pauseSensitivity === 'patient' ? 1000 : 500);
                 window.JarvisSpeechInput?.setConverseVadConfig?.({ endOfSpeechSilenceMs: ms });
             }
             if (key === 'soundEffects') {
@@ -11794,8 +11818,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         function updateLiveSpeechTranscriptionOnScreen(text = '', isInterim = false, source = 'voice') {
-            // Enterprise VTT: Dictation must stream exclusively into the composer chatbox, NEVER into the chat window
-            if (source === 'vtt' || source === 'voice' || source === 'dictation' || source !== 'converse') return;
+            // Converse live transcript preview lives in the CHAT WINDOW.
+            // Dictation (voice-to-text) streams into the prompt box only
+            // and must never render here.
+            if (source !== 'converse') return;
             const chatContainer = document.getElementById('chat-container');
             if (!chatContainer) return;
 
@@ -11807,30 +11833,36 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 return;
             }
 
+            const chatMain = document.getElementById('chat-main');
+            const scrollEl = chatMain || chatContainer;
+            const nearBottom = !scrollEl
+                || (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight) < 180;
+
             if (!liveRow) {
                 liveRow = document.createElement('div');
                 liveRow.id = 'live-speech-transcription-row';
                 liveRow.className = 'chat-row flex justify-end items-start gap-3 fade-in is-live-speech';
+                liveRow.innerHTML = `
+                <div class="chat-bubble-user text-white relative group live-speech-bubble">
+                    <div class="live-speech-label">
+                        <span class="live-speech-dot"></span>
+                        <span>Converse</span>
+                    </div>
+                    <p class="text-sm font-medium leading-relaxed live-speech-text" style="margin:0;"></p>
+                </div>`;
                 chatContainer.appendChild(liveRow);
             }
-
-            const modeLabel = source === 'converse' ? 'Converse' : 'Voice Input';
-            const safeText = escapeHtml(trimmed);
-            liveRow.innerHTML = `
-                <div class="chat-bubble-user text-white relative group" style="border: 1px solid rgba(56, 189, 248, 0.4); box-shadow: 0 4px 20px rgba(14, 165, 233, 0.25);">
-                    <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px; opacity:0.9; font-size:11px; font-weight:600; color:#e0f2fe; text-transform:uppercase; letter-spacing:0.05em;">
-                        <span style="width:7px; height:7px; border-radius:50%; background:#38bdf8; display:inline-block; animation: pulse 1.2s infinite ease-in-out;"></span>
-                        <span>${modeLabel}</span>
-                    </div>
-                    <p class="text-sm font-medium leading-relaxed" style="margin:0;">${safeText}</p>
-                </div>
-            `;
-
-            try {
-                chatContainer.scrollTop = chatContainer.scrollHeight;
-                const chatMain = document.getElementById('chat-main');
-                if (chatMain) chatMain.scrollTop = chatMain.scrollHeight;
-            } catch (_) {}
+            // Update the text node only: rebuilding innerHTML per partial
+            // flickers and loses selection/scroll anchoring.
+            const textEl = liveRow.querySelector('.live-speech-text');
+            if (textEl && textEl.textContent !== trimmed) textEl.textContent = trimmed;
+            liveRow.classList.toggle('is-interim', Boolean(isInterim));
+            if (nearBottom) {
+                try {
+                    if (chatMain) chatMain.scrollTop = chatMain.scrollHeight;
+                    else chatContainer.scrollTop = chatContainer.scrollHeight;
+                } catch (_) {}
+            }
         }
 
         function clearLiveSpeechTranscriptionOnScreen() {
@@ -11900,20 +11932,33 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 prompt = document.createElement('button');
                 prompt.id = 'converse-speech-unlock';
                 prompt.type = 'button';
-                prompt.className = 'fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-white text-black text-sm font-semibold shadow-lg border border-white/20';
+                prompt.className = 'fixed bottom-24 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-white text-black text-sm font-semibold shadow-lg border border-white/20';
+                // Above converse overlays/bars (z up to 10050 in styles.css):
+                // a held reply must never wait behind an invisible prompt.
+                prompt.style.zIndex = '10060';
+                prompt.style.position = 'fixed';
                 prompt.textContent = 'Tap to enable voice replies';
                 prompt.addEventListener('click', () => {
                     try {
+                        // Clear a stuck paused queue first; it silently
+                        // swallows every later utterance on iOS.
+                        if (window.speechSynthesis?.paused) {
+                            try { window.speechSynthesis.cancel(); } catch (_) {}
+                            try { window.speechSynthesis.resume(); } catch (_) {}
+                        }
+                        prompt.remove();
+                        const resumeHeld = globalThis.__jarvisResumeHeldConverseSpeech;
+                        globalThis.__jarvisResumeHeldConverseSpeech = null;
+                        // Held reply first, inside the gesture: speaking a
+                        // confirmation utterance ahead of it queues the
+                        // actual reply behind it.
+                        if (typeof resumeHeld === 'function' && resumeHeld()) return;
                         const utterance = new SpeechSynthesisUtterance('Voice replies enabled.');
                         activeConverseUtterances.add(utterance);
                         utterance.onend = () => activeConverseUtterances.delete(utterance);
                         utterance.onerror = () => activeConverseUtterances.delete(utterance);
                         utterance.volume = 0.75;
                         window.speechSynthesis?.speak?.(utterance);
-                        prompt.remove();
-                        const resumeHeld = globalThis.__jarvisResumeHeldConverseSpeech;
-                        globalThis.__jarvisResumeHeldConverseSpeech = null;
-                        if (typeof resumeHeld === 'function' && resumeHeld()) return;
                         void window.JarvisSpeechInput?.resumeFromGesture?.();
                         setConverseUiState('listening', 'speech_unlocked');
                     } catch (error) {
@@ -12051,7 +12096,34 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 ? converseOneShotMaxChars() : 300;
             if (!streamingConverseSpeech.planFlushed) {
                 const heldSanitized = sanitizeTextForConverseSpeech(streamingConverseSpeech.rawBuffer);
-                if (heldSanitized.length <= oneShotMaxChars) return;
+                if (heldSanitized.length <= oneShotMaxChars) {
+                    // First-sentence release: a complete sentence of at
+                    // least 70 chars with more text already streaming
+                    // starts synthesis now instead of waiting for the
+                    // whole reply. A single-sentence short reply has no
+                    // trailing text, so it stays one-shot; a tiny opener
+                    // ("Hey, …") never releases on its own.
+                    const boundary = heldSanitized.match(/^([\s\S]*?[.?!]+)\s+(\S[\s\S]*)$/);
+                    if (boundary) {
+                        const firstSanitized = boundary[1].trim();
+                        // Validate the boundary is a real sentence end, not
+                        // an abbreviation ("…spoke to Dr. Smith…").
+                        const validated = typeof splitReadableSentences !== 'function'
+                            || splitReadableSentences(`${firstSanitized} Next sentence follows.`).length > 1;
+                        if (validated && firstSanitized.length >= 70) {
+                            streamingConverseSpeech.planFlushed = true;
+                            streamingConverseSpeech.rawBuffer = boundary[2];
+                            for (const seg of splitConverseSpeechSegments(firstSanitized)) {
+                                streamingConverseSpeech.enqueuedSegments.push(seg);
+                                streamingConverseSpeech.queue.push(seg);
+                            }
+                            logLatencyTrace('converse_first_sentence_release', { chars: firstSanitized.length });
+                            processStreamingSpeechQueue();
+                            return;
+                        }
+                    }
+                    return;
+                }
                 streamingConverseSpeech.planFlushed = true;
                 const raw = streamingConverseSpeech.rawBuffer;
                 const boundary = Math.max(
@@ -12153,6 +12225,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 streamingConverseSpeech.pendingSegment = '';
                 streamingConverseSpeech.rawBuffer = '';
             }
+            streamingConverseSpeech.telemetry?.mark?.('llmDone');
+            logLatencyTrace('converse_llm_done', { chars: String(finalFullText || '').length });
             streamingConverseSpeech.completed = true;
             processStreamingSpeechQueue();
         }
@@ -12174,6 +12248,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const neuralQueue = streamingConverseSpeech;
                 const neuralLang = window.JarvisSpeechInput?.getState?.()?.language || 'en-US';
                 const segments = neuralQueue.queue.splice(0);
+                logLatencyTrace('converse_tts_enqueue', { segments: segments.length, provider: 'neural' });
                 neuralQueue.isPlaying = true;
                 window.JarvisSpeechInput?.pauseForSpeech?.();
                 window.JarvisInteractionState?.transition?.('SPEAKING');
@@ -12184,9 +12259,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     neuralQueue.neuralInFlight = (neuralQueue.neuralInFlight || 0) + 1;
                     const started = neuralPlayer.enqueue(segment, {
                         language: neuralLang,
-                        onStart() {
+                        onStart(info) {
                             if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
                             neuralQueue.telemetry?.mark?.('firstTtsAudio');
+                            logLatencyTrace('converse_tts_audio_start', {
+                                provider: info?.provider || 'neural',
+                                gateMonitoringInterruption: window.JarvisSpeechInput?.getState?.()?.monitoringInterruption === true
+                            });
                             window.JarvisInteractionState?.touch?.();
                             // Anchor echo suppression to actual audio start,
                             // not enqueue (synthesis latency expires it).
@@ -12203,8 +12282,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                                 processStreamingSpeechQueue();
                             }
                         },
-                        onError() {
+                        onError(error) {
                             if (streamingConverseSpeech !== neuralQueue || !neuralQueue.active) return;
+                            logLatencyTrace('converse_tts_fallback', {
+                                reason: error?.code || 'neural_error',
+                                status: error?.status || 0
+                            });
                             // Recover segments still queued inside the player
                             // so browser fallback speaks the whole remainder
                             // in order instead of dropping it.
@@ -13221,6 +13304,60 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return merged;
         }
 
+        // Sequential search status: one monotonic phase per message
+        // (Searching… → Reading live sources… → answer). The reducer lives
+        // in app/search/research-status.mjs; rounds repeating searching
+        // only update the detail line, never regress the main label.
+        const researchPhaseEntries = new Map();
+        function advanceResearchPhase(messageId, event, apply) {
+            const key = String(messageId || '').trim();
+            const reducer = window.JarvisLiveResearch?.reduceResearchPhase;
+            const createState = window.JarvisLiveResearch?.createResearchPhaseState;
+            if (!key || typeof reducer !== 'function' || typeof createState !== 'function') {
+                apply?.(null);
+                return null;
+            }
+            let entry = researchPhaseEntries.get(key);
+            if (!entry) {
+                entry = { state: createState(), shownAt: 0, timer: null, pending: null };
+                researchPhaseEntries.set(key, entry);
+            }
+            const next = reducer(entry.state, event || {});
+            const commit = state => {
+                entry.state = state;
+                entry.shownAt = Date.now();
+                entry.pending = null;
+                window.__jarvisResearchStatusActive = ['searching', 'reading', 'synthesizing'].includes(state?.phase);
+                if (window.__jarvisResearchStatusActive) window.hideSynthesizingBlinker?.(true);
+                apply?.(state);
+                if (['done', 'no_sources', 'error'].includes(state?.phase)) {
+                    researchPhaseEntries.delete(key);
+                    window.__jarvisResearchStatusActive = false;
+                }
+                return state;
+            };
+            if (next === entry.state) { apply?.(entry.state); return entry.state; }
+            const immediate = !entry.state.phase
+                || next.phase === entry.state.phase
+                || ['answering', 'done', 'no_sources', 'error'].includes(next.phase);
+            const elapsed = entry.shownAt ? Date.now() - entry.shownAt : 350;
+            if (!immediate && elapsed < 350) {
+                // Minimum phase display so fast/cached turns don't flash;
+                // answering/done always commit immediately (never delay
+                // the answer for the status animation).
+                entry.pending = { state: next, apply };
+                if (entry.timer) clearTimeout(entry.timer);
+                entry.timer = setTimeout(() => {
+                    entry.timer = null;
+                    if (entry.pending) commit(entry.pending.state);
+                }, 350 - elapsed);
+                return entry.state;
+            }
+            if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+            return commit(next);
+        }
+        window.advanceResearchPhase = advanceResearchPhase;
+
         function renderResearchSourcesBar(messageId, sources = [], isSearching = false, renderOptions = {}) {
             const row = findAssistantMessageRow(messageId);
             if (!row) return;
@@ -13233,7 +13370,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const existingLegacy = bubble.querySelector('.chat-source-carousel');
             if (existingLegacy) existingLegacy.remove();
 
-            if (!isSearching && (!Array.isArray(sources) || sources.length === 0)) {
+            const earlyPhaseName = typeof renderOptions?.phase === 'string'
+                ? renderOptions.phase : (renderOptions?.phase?.phase || '');
+            if (!isSearching && (!Array.isArray(sources) || sources.length === 0)
+                && earlyPhaseName !== 'no_sources') {
                 cancelResearchSourcesExpand(messageId);
                 expandedResearchSourceIds.delete(String(messageId || '').trim());
                 if (bar) bar.remove();
@@ -13256,20 +13396,37 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
             }
 
+            if (earlyPhaseName === 'no_sources' && (!Array.isArray(sources) || sources.length === 0)) {
+                bar.classList.add('is-logos-only');
+                bar.dataset.researchPhase = 'no_sources';
+                if (bar.dataset.renderSignature !== 'no-sources') {
+                    bar.dataset.renderSignature = 'no-sources';
+                    bar.innerHTML = '<div class="research-status-header" aria-live="polite"><span class="research-phase-active">No live sources found</span></div>';
+                }
+                return;
+            }
             const consultedLogos = renderOptions.consultedLogos && row.dataset.responseState !== 'complete';
             const logosOnly = consultedLogos || (isReading && Boolean(renderOptions?.logosOnly || isSearching));
             const hasSources = Array.isArray(sources) && sources.length > 0;
+            const phaseName = typeof renderOptions?.phase === 'string'
+                ? renderOptions.phase : (renderOptions?.phase?.phase || '');
+            const phaseDetail = String(renderOptions?.phase?.detail || renderOptions?.detail || '').trim();
+            if (phaseName) bar.dataset.researchPhase = phaseName;
+            const phaseHeaderHtml = activeLabel => {
+                const completedStep = ['reading', 'synthesizing'].includes(phaseName)
+                    ? '<span class="research-phase-complete" aria-hidden="true">✓ Searching</span>' : '';
+                const detailHtml = phaseDetail && phaseDetail !== activeLabel
+                    ? `<span class="research-phase-detail">${escapeHtml(phaseDetail)}</span>` : '';
+                return `<div class="research-status-header" aria-live="polite">${completedStep}<span class="research-status-pulse"></span><span class="research-phase-active">${escapeHtml(activeLabel)}</span>${detailHtml}</div>`;
+            };
 
             if (logosOnly && !hasSources) {
-                const signature = 'logos-placeholder';
+                const signature = 'logos-placeholder:' + phaseName + ':' + phaseDetail;
                 bar.classList.add('is-logos-only');
                 if (bar.dataset.renderSignature === signature) return;
                 bar.dataset.renderSignature = signature;
                 bar.innerHTML = `
-                    <div class="research-status-header">
-                        <span class="research-status-pulse"></span>
-                        <span>Searching live sources...</span>
-                    </div>
+                    ${phaseHeaderHtml('Searching…')}
                     <div class="research-source-logos-strip is-animating" role="list" aria-label="Searching source logos">
                         ${SEARCH_PLACEHOLDER_ORB_SVGS.map((svgMarkup, i) => `
                             <span class="research-source-logo-orb is-placeholder" data-orb-tone="${i}" style="--logo-index:${i}" role="listitem" aria-hidden="true">${svgMarkup}</span>
@@ -13285,21 +13442,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const overflowLogoCount = Math.max(0, sources.length - maxLogoOrbs);
                 const headerLabel = consultedLogos
                     ? `${sources.length} Source${sources.length === 1 ? '' : 's'} Consulted`
-                    : `Reading ${sources.length} source${sources.length === 1 ? '' : 's'}...`;
-                const signature = 'logos:' + visibleSources.map((s) => String(s?.domain || s?.url || '').trim().toLowerCase()).join('|') + ':' + overflowLogoCount;
+                    : phaseName === 'searching'
+                        ? 'Searching…'
+                        : 'Reading live sources…';
+                const signature = 'logos:' + phaseName + ':' + phaseDetail + ':' + visibleSources.map((s) => String(s?.domain || s?.url || '').trim().toLowerCase()).join('|') + ':' + overflowLogoCount;
                 bar.classList.add('is-logos-only');
-                if (bar.dataset.renderSignature === signature) {
-                    const labelEl = bar.querySelector('.research-status-header span:last-child');
-                    if (labelEl) labelEl.textContent = headerLabel;
-                    if (consultedLogos) bar.querySelector('.research-status-pulse')?.remove();
-                    return;
-                }
+                if (bar.dataset.renderSignature === signature) return;
                 bar.dataset.renderSignature = signature;
                 bar.innerHTML = `
-                    <div class="research-status-header">
-                        ${consultedLogos ? '' : '<span class="research-status-pulse"></span>'}
-                        <span>${headerLabel}</span>
-                    </div>
+                    ${consultedLogos
+                        ? `<div class="research-status-header" aria-live="polite"><span class="research-phase-active">${headerLabel}</span></div>`
+                        : phaseHeaderHtml(headerLabel)}
                     <div class="research-source-logos-strip is-animating" role="list" aria-label="Consulted source logos">
                         ${visibleSources.map((s, i) => {
                             const sourceId = Number.isInteger(s.id) ? s.id : i + 1;
@@ -21941,9 +22094,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         hideThinkingIndicator(true);
                         if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
                         if (!isConverseSpeechActive()) window.JarvisInteractionState?.transition?.('IDLE');
-                    } else if (state === 'SEARCHING') {
+                    } else if (state === 'SEARCHING' || state === 'READING' || state === 'SOURCE_GROUNDED_SYNTHESIS') {
                         window.JarvisInteractionState?.transition?.('SEARCHING', researchState);
-                        showThinkingIndicator('SEARCHING');
                         const row = getRow();
                         if (row) row.style.display = '';
                         if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
@@ -21956,14 +22108,19 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                             ? controller.sources
                             : (Array.isArray(controller.readingSources) ? controller.readingSources : []);
                         if (typeof renderResearchSourcesBar === 'function') {
-                            renderResearchSourcesBar(assistantMessageId, activeLogoSources, true, { logosOnly: true });
+                            const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
+                            if (typeof advanceFn === 'function') {
+                                advanceFn(assistantMessageId, {
+                                    state,
+                                    stage: meta?.status || meta?.stage || '',
+                                    message: meta?.message || ''
+                                }, phase => renderResearchSourcesBar(assistantMessageId, activeLogoSources, true, { logosOnly: true, phase }));
+                            } else {
+                                renderResearchSourcesBar(assistantMessageId, activeLogoSources, true, { logosOnly: true });
+                            }
                         }
-                        const label = document.querySelector('#chat-thinking-indicator .thinking-timer');
-                        if (label && meta?.message) label.textContent = meta.message; updateThinkingSearchTrace(meta);
-                    } else if (state === 'SOURCE_GROUNDED_SYNTHESIS') {
-                        showThinkingIndicator('SEARCHING');
-                        const label = document.querySelector('#chat-thinking-indicator .thinking-timer');
-                        if (label) label.textContent = meta?.message || 'Checking the answer against retrieved evidence…';
+                        hideThinkingIndicator(true);
+                        updateThinkingSearchTrace(meta);
                     }
                 },
                 onSourcesValidated: ({ sources, provenance }) => {
@@ -21984,9 +22141,15 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     if (validatedList.length > 0 && typeof renderResearchSourcesBar === 'function') {
                         if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
                         if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(assistantMessageId);
-                        renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: !controller.streamedText });
+                        const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
+                        if (typeof advanceFn === 'function' && !controller.streamedText) {
+                            advanceFn(assistantMessageId, { type: 'sources' }, phase =>
+                                renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: true, phase }));
+                        } else {
+                            renderResearchSourcesBar(assistantMessageId, validatedList, false, { logosOnly: !controller.streamedText });
+                        }
                     }
-                    if (!controller.streamedText) showThinkingIndicator('SEARCHING');
+                    if (!controller.streamedText) hideThinkingIndicator(true);
                 },
                 onToken: ({ streamedText }) => {
                     if (!isCurrentResearch() || controller.isTerminal) return;
@@ -21994,6 +22157,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                     // on token progress cannot hang forever; silence still
                     // recovers through the SEARCHING/GENERATING watchdog.
                     globalThis.__jarvisNoteComposerProgress?.();
+                    window.__jarvisResearchStatusActive = false;
                     const row = getRow();
                     if (row && row.style.display === 'none') {
                         row.style.display = '';
@@ -31196,6 +31360,10 @@ function showThinkingIndicator(message = 'Thinking') {
     updateChatEmptyStateVisibility(true);
 
     const phaseInfo = resolveThinkingPhase(message);
+    if (window.__jarvisResearchStatusActive && ['searching', 'reading'].includes(phaseInfo.key)) {
+        if (typeof hideSynthesizingBlinker === 'function') hideSynthesizingBlinker(true);
+        return;
+    }
     if (typeof showSynthesizingBlinker === 'function') {
         showSynthesizingBlinker(phaseInfo.label);
     }
@@ -31339,6 +31507,9 @@ function startThinkingPhaseTimeline(initialLabel = 'Thinking...') {
 function resolveThinkingPhase(message = '') {
     const raw = String(message || '').trim();
     const lower = raw.toLowerCase();
+    if (/\breading\s+(live\s+)?sources?\b/i.test(lower)) {
+        return { key: 'reading', label: 'Reading live sources…' };
+    }
     if (/\b(searching\s+the\s+web)\b/i.test(lower)) {
         return { key: 'searching', label: 'SEARCHING' };
     }
