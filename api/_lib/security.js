@@ -5,6 +5,17 @@ import net from 'node:net';
 const DEFAULT_RATE_WINDOW_MS = 60 * 1000;
 const DEFAULT_RATE_MAX = 60;
 const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
+// Hard cap on in-instance rate-limit buckets. When the store is full of
+// unexpired buckets, new clients share one overflow bucket per route
+// instead of evicting an active bucket (eviction would let an attacker
+// reset their own limit by flooding the store with fresh IPs).
+const MAX_RATE_LIMIT_BUCKETS = 10000;
+// Anonymous MCP web tools stay open to everyone when JARVIS_MCP_TOKEN is
+// unset, but at a stricter per-IP limit than the public search route:
+// they are a general-purpose search/fetch proxy for arbitrary clients,
+// not just this app's own UI. Authenticated MCP (token configured and
+// presented) keeps the normal route limit.
+export const MCP_ANON_WEB_TOOL_RATE_MAX = 10;
 
 function getRateStore() {
     if (!globalThis.__jarvisRateLimitStore) {
@@ -22,7 +33,18 @@ function getRateStore() {
 // app. JARVIS_ACCESS_TOKEN is deprecated and ignored everywhere, so a stale
 // value left in the deployment environment cannot lock public users out.
 // Abuse control for public routes is per-IP rate limiting, CORS, payload
-// caps and SSRF defences, all of which stay in place.
+// caps and SSRF defences, all of which stay in place. The rate limiter is
+// deliberately best-effort and per-instance: buckets live in this
+// serverless instance's memory, so a deployment scaled to N instances
+// admits up to N times a route limit in aggregate, and a cold start
+// resets every bucket. That is the free-tier trade-off for keeping the
+// app public with no token and no paid/shared store; a hard global limit
+// would need platform WAF rules or an external store (see
+// docs/github-and-vercel.md). Within an instance the limiter is hardened:
+// IPv6 clients are bucketed by /64 (address rotation inside a prefix
+// does not mint fresh buckets), the bucket store is capped without
+// evicting active buckets, and anonymous MCP web_search/web_fetch calls
+// get a stricter limit than the app's own search route.
 //
 // Only two developer/admin surfaces may be gated, and only when the owner
 // explicitly configures a token for them:
@@ -122,16 +144,51 @@ function resolveClientIp(req) {
     return net.isIP(platformIp) ? platformIp : String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || 'unknown');
 }
 
-function parseBodyBytes(req) {
+/**
+ * Bucket key for one client. IPv4-mapped IPv6 collapses to the IPv4
+ * address, and native IPv6 collapses to its /64 prefix: a single
+ * household/attacker prefix can rotate through 2^64 interface IDs, so
+ * per-address buckets would be no limit at all. Non-IP values (local
+ * test sockets, 'unknown') pass through unchanged and share a bucket.
+ */
+export function rateLimitClientKey(ip) {
+    const value = String(ip || 'unknown').trim().toLowerCase();
+    const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(value);
+    if (mapped && net.isIP(mapped[1]) === 4) return mapped[1];
+    if (net.isIP(value) !== 6) return value || 'unknown';
+    const [head, tail] = value.split('::');
+    const headParts = head ? head.split(':') : [];
+    const tailParts = tail ? tail.split(':') : [];
+    const groups = [...headParts, ...Array(Math.max(0, 8 - headParts.length - tailParts.length)).fill('0'), ...tailParts]
+        .slice(0, 8)
+        .map(group => group.replace(/^0+(?=.)/, ''));
+    return `${groups.slice(0, 4).join(':')}::/64`;
+}
+
+/**
+ * Measure the request body that was actually received/parsed. The
+ * Content-Length header is never trusted: a client (or a misbehaving
+ * proxy) can declare a tiny length for a huge parsed body, which used to
+ * bypass maxBodyBytes entirely. Raw bytes win when the platform/local
+ * server captured them; otherwise the parsed body is re-serialised and
+ * measured. Re-serialisation can differ from the wire bytes by whitespace
+ * or escape choices, but it tracks the real payload size, unlike the
+ * header. A body that cannot be measured at all (circular, BigInt) is
+ * reported as infinitely large so it fails closed instead of open.
+ */
+export function measureRequestBodyBytes(req) {
     try {
         if (Buffer.isBuffer(req?.rawBody)) return req.rawBody.byteLength;
-        if (Buffer.isBuffer(req?.body)) return req.body.byteLength;
-        const headerLen = Number(req?.headers?.['content-length'] || 0);
-        if (Number.isFinite(headerLen) && headerLen > 0) return headerLen;
-        const body = req?.body ?? {};
-        return Buffer.byteLength(JSON.stringify(body), 'utf8');
+        if (req?.rawBody instanceof Uint8Array) return req.rawBody.byteLength;
+        if (typeof req?.rawBody === 'string') return Buffer.byteLength(req.rawBody, 'utf8');
+        const body = req?.body;
+        if (body === undefined || body === null) return 0;
+        if (Buffer.isBuffer(body) || body instanceof Uint8Array) return body.byteLength;
+        if (typeof body === 'string') return Buffer.byteLength(body, 'utf8');
+        const serialized = JSON.stringify(body);
+        return serialized === undefined ? 0 : Buffer.byteLength(serialized, 'utf8');
     } catch (_) {
-        return 0;
+        return Number.POSITIVE_INFINITY;
     }
 }
 
@@ -271,15 +328,18 @@ function applyRateLimit(req, res, options = {}) {
     const envMax = Number(process.env.RATE_LIMIT_MAX || '');
     const windowMs = Number(options.windowMs || envWindow || DEFAULT_RATE_WINDOW_MS);
     const max = Number(options.max || envMax || DEFAULT_RATE_MAX);
-    const ip = resolveClientIp(req);
+    const ip = rateLimitClientKey(resolveClientIp(req));
     const now = Date.now();
     const resetAt = now + windowMs;
     const store = getRateStore();
-    if (store.size > 10000) {
+    let key = `${routeKey}:${ip}`;
+    if (!store.has(key) && store.size >= MAX_RATE_LIMIT_BUCKETS) {
         for (const [oldKey, entry] of store) if (entry.resetAt <= now) store.delete(oldKey);
-        if (store.size > 10000) store.delete(store.keys().next().value);
+        // Still full of active buckets: share the route overflow bucket
+        // rather than evicting someone else's (or the attacker's own)
+        // active bucket and resetting its count.
+        if (store.size >= MAX_RATE_LIMIT_BUCKETS) key = `${routeKey}:overflow`;
     }
-    const key = `${routeKey}:${ip}`;
     const existing = store.get(key);
     const current = (!existing || existing.resetAt <= now)
         ? { count: 0, resetAt }
@@ -377,7 +437,7 @@ export function applyApiSecurity(req, res, options = {}) {
     }
 
     const maxBodyBytes = Number(options.maxBodyBytes || DEFAULT_MAX_BODY_BYTES);
-    const actualBytes = parseBodyBytes(req);
+    const actualBytes = measureRequestBodyBytes(req);
     if (actualBytes > maxBodyBytes) {
         sendSecurityError(res, 413, 'request_too_large', 'Request body too large.');
         return { handled: true };

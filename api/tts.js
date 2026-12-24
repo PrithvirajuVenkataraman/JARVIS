@@ -182,12 +182,12 @@ async function synthesizeWithGemini({ text, voice, apiKey, deadline }) {
         .trim()
         .replace(/[^a-zA-Z0-9_-]/g, '') || DEFAULT_GEMINI_VOICE;
 
-    const url = `${GEMINI_TTS_BASE_URL}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const url = `${GEMINI_TTS_BASE_URL}/${encodeURIComponent(model)}:generateContent`;
     try {
         const response = await fetch(url, {
             method: 'POST',
             signal: AbortSignal.timeout(remaining),
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
             body: JSON.stringify({
                 contents: [{ role: 'user', parts: [{ text }] }],
                 generationConfig: {

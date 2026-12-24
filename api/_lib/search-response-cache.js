@@ -14,6 +14,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { queryFingerprint } from './search-telemetry.js';
 
 const DEFAULT_CACHE_TTL_MS = 60 * 1000; // 60 seconds
 const MAX_CACHE_ENTRIES = 200;
@@ -71,7 +72,7 @@ export function getSearchResponseCache(key, query = '', options = {}) {
         if (now < entry.expiresAt) {
             cacheStats.hits++;
             const ageMs = now - entry.storedAt;
-            console.log(`[SearchResponseCache] HIT: "${query.slice(0, 45)}" (age=${ageMs}ms, entries=${SEARCH_RESPONSE_CACHE.size})`);
+            console.log(`[SearchResponseCache] HIT: "${queryFingerprint(query)}" (age=${ageMs}ms, entries=${SEARCH_RESPONSE_CACHE.size})`);
             return {
                 hit: true,
                 ageMs,
@@ -83,7 +84,7 @@ export function getSearchResponseCache(key, query = '', options = {}) {
     }
 
     cacheStats.misses++;
-    console.log(`[SearchResponseCache] MISS: "${query.slice(0, 45)}" (entries=${SEARCH_RESPONSE_CACHE.size})`);
+    console.log(`[SearchResponseCache] MISS: "${queryFingerprint(query)}" (entries=${SEARCH_RESPONSE_CACHE.size})`);
     return null;
 }
 

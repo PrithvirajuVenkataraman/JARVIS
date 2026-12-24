@@ -776,9 +776,10 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
 
     try {
         // Resumable upload protocol -> POST upload/v1beta/files
-        const startRes = await fetch(`https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`, {
+        const startRes = await fetch('https://generativelanguage.googleapis.com/upload/v1beta/files', {
             method: 'POST',
             headers: {
+                'x-goog-api-key': apiKey,
                 'X-Goog-Upload-Protocol': 'resumable',
                 'X-Goog-Upload-Command': 'start',
                 'X-Goog-Upload-Header-Content-Length': String(buffer.byteLength),
@@ -811,10 +812,10 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
         try { allowGenerationAttempts(10); } catch (_) {}
         let lastGenStatus = 0;
         for (const model of candidateModels) {
-            const genRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+            const genRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
                 jarvisBudget: { purpose: 'extraction', responseRequirements: { targetOutputTokens: 8192, minOutputTokens: 256, reasoningEffort: 'none', reasoningFraction: 0 } },
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                 body: JSON.stringify({
                     contents: [{
                         role: 'user',
@@ -841,8 +842,8 @@ async function extractLargeDocumentWithGeminiFilesApi({ buffer, mimeType = 'appl
         if (uploadedName) {
             // Cleanup must finish even after the request signal was cancelled. This DELETE
             // cannot generate tokens and has its own short deadline inside the function limit.
-            await globalThis.fetch(`https://generativelanguage.googleapis.com/v1beta/${uploadedName}?key=${encodeURIComponent(apiKey)}`, {
-                method: 'DELETE', signal: AbortSignal.timeout(1500)
+            await globalThis.fetch(`https://generativelanguage.googleapis.com/v1beta/${uploadedName}`, {
+                method: 'DELETE', signal: AbortSignal.timeout(1500), headers: { 'x-goog-api-key': apiKey }
             }).catch(() => {});
         }
     }

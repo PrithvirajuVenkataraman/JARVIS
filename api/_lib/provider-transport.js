@@ -12,7 +12,7 @@ export function generationRequest(input, init = {}) {
         return { provider: 'groq', model: body.model, body, credential: new Headers(init.headers).get('Authorization')?.replace(/^Bearer\s+/i, '') || '' };
     }
     if (url.hostname === 'generativelanguage.googleapis.com' && /:(?:streamGenerateContent|generateContent)$/.test(url.pathname)) {
-        return { provider: 'gemini', model: decodeURIComponent(/\/models\/([^:]+):/.exec(url.pathname)?.[1] || ''), body, credential: url.searchParams.get('key') || new Headers(init.headers).get('x-goog-api-key') || '' };
+        return { provider: 'gemini', model: decodeURIComponent(/\/models\/([^:]+):/.exec(url.pathname)?.[1] || ''), body, credential: new Headers(init.headers).get('x-goog-api-key') || '' };
     }
     return null;
 }

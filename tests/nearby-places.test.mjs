@@ -653,3 +653,59 @@ test('batch4: chat/legacy wiring - probe leak, multi-intent, verified, resume, T
     assert.match(controller, /saveToHistory\?\.\(query \|\| 'Where am I\?', value\.place/);
     assert.doesNotMatch(controller, /saveToHistory\?\.\(query \|\| 'Where am I\?', text\)/);
 });
+
+test('batch5: web-off cached follow-up executes without lookup; fresh lookup is honestly refused', async () => {
+    const previous = sanitizePlacesContext({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: [], area: '' },
+        areaLabel: 'Bengaluru',
+        origin: ORIGIN,
+        places: parseOverpassElements(overpassFixture().elements, ORIGIN, { category: 'restaurant' }, NOW),
+        savedAt: NOW.getTime()
+    });
+    assert.equal(decidePlacesAction(
+        { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: [], area: '', followUpOfPreviousPlaces: true },
+        { webOff: true, hasLocation: false, hasPrevious: true }
+    ), 'execute', 'cached refinement needs no external lookup');
+    const cached = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['vegetarian'], area: '', followUpOfPreviousPlaces: true },
+        userLocation: null, previousContext: previous, webOff: true,
+        fetchFn: async () => { throw new Error('must not fetch with web off'); },
+        searchFn: async () => { throw new Error('must not search with web off'); },
+        now: NOW
+    });
+    assert.equal(cached.fromCache, true);
+    assert.ok(cached.places.length > 0);
+
+    // Cache cannot satisfy the refinement -> fresh lookup would be
+    // external retrieval, so web off refuses honestly instead.
+    const refused = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['sushi'], area: '', followUpOfPreviousPlaces: true },
+        userLocation: ORIGIN, previousContext: previous, webOff: true,
+        fetchFn: async () => { throw new Error('must not fetch with web off'); },
+        searchFn: async () => { throw new Error('must not search with web off'); },
+        now: NOW
+    });
+    assert.equal(refused.action, 'web_off');
+    assert.match(refused.response, /Web search is off/);
+    assert.deepEqual(refused.places, []);
+});
+
+test('batch5: places search receives the turn AbortSignal so timeouts cancel work', async () => {
+    clearPlacesCache();
+    const controller = new AbortController();
+    let seenSignal = null;
+    const result = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: '' },
+        userLocation: ORIGIN,
+        signal: controller.signal,
+        fetchFn: async () => ({ ok: true, json: async () => overpassFixture() }),
+        searchFn: async (_query, options) => { seenSignal = options?.signal; return { sources: [], ragText: '' }; },
+        now: NOW
+    });
+    assert.equal(result.action, 'execute');
+    assert.equal(seenSignal, controller.signal);
+    const chat = await readFile(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
+    assert.match(chat, /places_search_timeout/);
+    assert.match(chat, /runWithSignal\(searchAbort\.signal/);
+    assert.doesNotMatch(chat, /routerProbeOnly && userWebOff/, 'semantic router probe runs with web off');
+});

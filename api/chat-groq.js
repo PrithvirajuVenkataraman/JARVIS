@@ -1248,7 +1248,14 @@ async function handler(req, res) {
                     strategy: 'live_web', requiredTools: ['nearby_places'], retrievalRequired: true,
                     placeRequest: placesResumeRequest,
                     selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 } }
-                : (!resolvedOfficeholder && !officeCareer && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && !(routerProbeOnly && userWebOff) && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
+                // The semantic router still runs with web off (including
+                // probe-only conversational/voice turns): places and
+                // self-location detection must not depend on the web
+                // toggle. Execution stays gated below - self-location is
+                // device-only, cached places follow-ups need no lookup,
+                // and fresh places get an honest web-off answer instead
+                // of model-invented venues.
+                : (!resolvedOfficeholder && !officeCareer && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(applyLocationToSearchQuery(routingMessage || sanitizedMessage, userLocation).query, {
                     context,
                     attachments: grounding?.attachments,
@@ -1290,12 +1297,16 @@ async function handler(req, res) {
                     hasPrevious: Boolean(sanitizePlacesContext(req.body?.placesContext)?.places?.length)
                 })
                 : 'chat';
+            const webOffPlaces = Boolean(userWebOff && placesAction === 'chat'
+                && llmRoute?.source === 'llm_router' && llmRoute?.strategy !== 'clarify'
+                && !selfLocationWins && placeConf >= 0.4
+                && !hasAttachmentContent && !hasRequestImages && !isInternalSummary);
             const multiIntentPlaces = placesAction !== 'chat' && Boolean(
                 (Array.isArray(llmRoute?.intents) && llmRoute.intents.length > 1)
                 || (Array.isArray(llmRoute?.requiredTools)
                     && llmRoute.requiredTools.some(t => !['nearby_places', 'web_search', 'verify'].includes(t)))
                 || selfLocationAlso);
-            if (routerProbeOnly && placesAction === 'chat'
+            if (routerProbeOnly && placesAction === 'chat' && !webOffPlaces
                 && !(selfLocationConf >= 0.7 && llmRoute?.strategy !== 'clarify')) {
                 // Probe leak guard: a conversational/model-first/voice
                 // turn only acts on a places or confident self-location
@@ -1303,8 +1314,10 @@ async function handler(req, res) {
                 // queries, strategy) is discarded.
                 llmRoute = null;
             } else if (placesAction !== 'chat') {
-                preferences.webMode = hadForcedWebMode ? 'force' : 'auto';
-                preferences.isWebForced = hadForcedWebMode;
+                // A cached follow-up executing with web off must not
+                // silently turn web back on for the rest of the turn.
+                preferences.webMode = userWebOff ? 'off' : hadForcedWebMode ? 'force' : 'auto';
+                preferences.isWebForced = !userWebOff && hadForcedWebMode;
                 conversationalTurn = false;
                 modelFirst = false;
                 skipExternalEnrichment = false;
@@ -1322,6 +1335,32 @@ async function handler(req, res) {
                     return res.end();
                 }
                 return res.status(200).json(publicAnswer(completionMetadata(payload)));
+            }
+            if (webOffPlaces) {
+                const otherIntents = (Array.isArray(llmRoute?.intents) && llmRoute.intents.length > 1)
+                    || (Array.isArray(llmRoute?.requiredTools) && llmRoute.requiredTools.length > 0);
+                if (!otherIntents) {
+                    const response = 'Web search is off, so I cannot look up nearby places right now. Turn Web search on and ask again, and I will find real places near you.';
+                    const payload = { success: true, requestId, response, spokenSummary: response,
+                        places: [], placeRequest: llmRoute.placeRequest, sources: [],
+                        intent: 'nearby_places', provider: 'nearby_places', modelUsed: '',
+                        completionStatus: 'complete', verified: false, verificationScope: 'none',
+                        routing: { strategy: 'device', reason: 'places_web_off', confidence: placeConf } };
+                    if (req.body?.stream === true) {
+                        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                        res.setHeader('Cache-Control', 'no-cache, no-transform');
+                        writeSse(res, 'meta', { requestId });
+                        writeSse(res, 'done', payload);
+                        return res.end();
+                    }
+                    return res.status(200).json(publicAnswer(completionMetadata(payload)));
+                }
+                // Multi-intent: answer the rest, but never invent venues
+                // for the places part while web is off.
+                const placesOffNote = '\n\nWeb search is off, so the nearby-places part of this request cannot be looked up. Say that briefly, do not invent or list any places, and answer only the remaining part(s).';
+                contextBlock = `${contextBlock || ''}${placesOffNote}`;
+                effectiveMessage += placesOffNote;
+                request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage, contextDirective);
             }
             const resolution = interpretClarification(pendingClarification, llmRoute, clarificationChoice);
             const shouldResume = ['select', 'answer'].includes(resolution?.action);
@@ -1380,14 +1419,23 @@ async function handler(req, res) {
                     if (streamingPlaces && !res.writableEnded) {
                         writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources…' });
                     }
-                    let timer = null;
+                    // The 9s cap aborts the search work itself (via the
+                    // request-signal scope every downstream fetch reads),
+                    // not just the wait for it: a bare Promise.race left
+                    // the abandoned search burning provider quota.
+                    const searchAbort = new AbortController();
+                    const timer = setTimeout(() => searchAbort.abort(new Error('places_search_timeout')), 9000);
                     try {
                         return await Promise.race([
-                            buildLiveRagContext(anchoredQuery, req, context, [anchoredQuery]),
-                            new Promise(resolve => { timer = setTimeout(() => resolve({ ragText: '', sources: [] }), 9000); })
+                            runWithSignal(searchAbort.signal, () => buildLiveRagContext(anchoredQuery, req, context, [anchoredQuery])),
+                            new Promise(resolve => {
+                                searchAbort.signal.addEventListener('abort', () => resolve({ ragText: '', sources: [] }), { once: true });
+                            })
                         ]);
+                    } catch {
+                        return { ragText: '', sources: [] };
                     } finally {
-                        if (timer) clearTimeout(timer);
+                        clearTimeout(timer);
                     }
                 };
                 const placesResult = await resolvePlacesTurn({
@@ -3982,10 +4030,10 @@ async function handler(req, res) {
                 try {
                     const apiModel = resolveGeminiApiModel(model);
                     const doGeminiRequest = (bodyObj, cacheBudget = {}) => generationFetch(
-                        `https://generativelanguage.googleapis.com/v1beta/models/${apiModel}:generateContent?key=${geminiApiKey}`,
+                        `https://generativelanguage.googleapis.com/v1beta/models/${apiModel}:generateContent`,
                         {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' }, jarvisBudget: cacheBudget,
+                            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiApiKey }, jarvisBudget: cacheBudget,
                             body: JSON.stringify(bodyObj)
                         },
                         {
@@ -4614,10 +4662,10 @@ async function handler(req, res) {
             }
             const apiModel = resolveGeminiApiModel(model);
             const doStreamFetch = (bodyObj, cacheBudget = {}) => fetch(
-                `https://generativelanguage.googleapis.com/v1beta/models/${apiModel}:streamGenerateContent?alt=sse&key=${apiKey}`,
+                `https://generativelanguage.googleapis.com/v1beta/models/${apiModel}:streamGenerateContent?alt=sse`,
                 {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                     signal: controller.signal,
                     jarvisBudget: { ...(options.tokenProfile || {}), suppressThoughts: suppressGeminiThoughts, ...cacheBudget },
                     body: JSON.stringify(bodyObj)
@@ -5172,7 +5220,7 @@ async function handler(req, res) {
         if (!url || !url.startsWith('http') || !isPublicWebUrl(url)) return '';
         try {
             const fetched = await fetchPublicPage(url, {
-                timeoutMs, maxBytes: 500000,
+                timeoutMs, maxBytes: 500000, signal: currentRequestSignal(),
                 headers: { 'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' }
             });
             const res = fetched?.response;
@@ -6634,10 +6682,10 @@ async function handler(req, res) {
         if (!geminiApiKey) return '';
         const model = String(process.env.GEMINI_QUALITY_MODEL || 'gemini-3.5-flash-lite').trim();
         const response = await fetchModelWithTimeout(
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
             {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiApiKey },
                 body: JSON.stringify({
                     contents: [{ parts: [{ text: prompt }] }],
                     generationConfig: {

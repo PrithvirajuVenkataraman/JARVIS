@@ -293,10 +293,10 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                 }
                 const remaining = Math.max(4000, deadlineAt - Date.now());
                 const makeReq = (gc, compatRetry = false) => fetchWithTimeout(
-                    `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+                    `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent`,
                     {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                         timeoutMs: remaining,
                         body: JSON.stringify({
                             contents: [{

@@ -346,3 +346,119 @@ test('frontend: access-token module, prompt, settings card and wiring are gone',
     // Friendly shared-limit message instead of a token prompt on 429.
     assert.match(read('app/api-client.js'), /shared free limits/);
 });
+
+test('batch5: body cap measures the actual body, never Content-Length', () => {
+    // A tiny declared length must not hide a huge parsed body.
+    const lying = mockRes();
+    const big = applyApiSecurity(mockReq({
+        headers: { 'content-length': '2' },
+        body: { query: 'x'.repeat(5000) }
+    }), lying, { methods: ['POST'], routeKey: `body-lie-${nextIp()}`, maxBodyBytes: 1024 });
+    assert.equal(big.handled, true);
+    assert.equal(lying.statusCode, 413);
+    assert.equal(lying.body.error.code, 'request_too_large');
+    // A huge declared length must not reject a small actual body either.
+    const honest = mockRes();
+    const small = applyApiSecurity(mockReq({
+        headers: { 'content-length': '99999999' },
+        body: { query: 'hi' }
+    }), honest, { methods: ['POST'], routeKey: `body-honest-${nextIp()}`, maxBodyBytes: 1024 });
+    assert.equal(small.handled, false);
+});
+
+test('batch5: IPv6 clients share a /64 rate-limit bucket', () => {
+    const routeKey = `v6-${nextIp()}`;
+    const first = mockRes();
+    assert.equal(applyApiSecurity(mockReq({ ip: '2001:db8:1:2::1' }), first,
+        { methods: ['POST'], routeKey, rateLimit: { max: 1 } }).handled, false);
+    // Rotating the interface ID inside the same /64 mints no fresh bucket.
+    const rotated = mockRes();
+    assert.equal(applyApiSecurity(mockReq({ ip: '2001:db8:1:2:ffff::99' }), rotated,
+        { methods: ['POST'], routeKey, rateLimit: { max: 1 } }).handled, true);
+    assert.equal(rotated.statusCode, 429);
+    // A different /64 is a different client.
+    const other = mockRes();
+    assert.equal(applyApiSecurity(mockReq({ ip: '2001:db8:1:3::1' }), other,
+        { methods: ['POST'], routeKey, rateLimit: { max: 1 } }).handled, false);
+});
+
+test('batch5: anonymous MCP web_search stays open but stricter; authenticated keeps normal limit', async () => {
+    const ip = `198.51.100.${(ipCounter % 200) + 1}-anon-mcp`;
+    const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'web_search', arguments: {} } };
+    let last;
+    for (let i = 0; i < 11; i++) {
+        last = mockRes();
+        await searchHandler(mockReq({ url: '/api/search', body, ip }), last);
+        if (i < 10) assert.notEqual(last.statusCode, 429, `anon call ${i + 1} must stay open`);
+    }
+    assert.equal(last.statusCode, 429);
+    assert.equal(last.body.error.code, 'rate_limited');
+
+    process.env.JARVIS_MCP_TOKEN = MCP_TOKEN;
+    const authIp = `198.51.100.${(ipCounter % 200) + 1}-auth-mcp`;
+    for (let i = 0; i < 11; i++) {
+        last = mockRes();
+        await searchHandler(mockReq({
+            url: '/api/search', body, ip: authIp,
+            headers: { authorization: `Bearer ${MCP_TOKEN}` }
+        }), last);
+        assert.notEqual(last.statusCode, 429, `authenticated call ${i + 1} uses the normal limit`);
+    }
+});
+
+test('batch5: Gemini keys travel in x-goog-api-key header, never the URL query', async () => {
+    const fsPromises = await import('node:fs/promises');
+    const files = [
+        'api/search.js', 'api/chat-groq.js', 'api/vision.js', 'api/tts.js',
+        'api/_lib/attachment-ingest.js', 'api/_lib/media-verifier.js',
+        'api/_lib/prompt-cache.js', 'api/_lib/query-rewriter.js',
+        'api/_lib/research-model.js', 'api/_lib/vision-extract.js',
+        'api/_lib/llm-router.js', 'api/_lib/provider-transport.js'
+    ];
+    for (const file of files) {
+        const source = await fsPromises.readFile(new URL(`../${file}`, import.meta.url), 'utf8');
+        assert.doesNotMatch(source, /[?&]key=/, `${file} must not put a key in a URL query`);
+        if (file !== 'api/_lib/provider-transport.js') {
+            assert.match(source, /x-goog-api-key/, `${file} sends the Gemini key as a header`);
+        }
+    }
+    const { generationRequest } = await import('../api/_lib/provider-transport.js');
+    const fromHeader = generationRequest(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-x:generateContent',
+        { method: 'POST', headers: { 'x-goog-api-key': 'header-key' }, body: '{}' }
+    );
+    assert.equal(fromHeader.credential, 'header-key');
+    const fromQuery = generationRequest(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-x:generateContent?key=query-key',
+        { method: 'POST', headers: {}, body: '{}' }
+    );
+    assert.equal(fromQuery.credential, '', 'query-string keys are no longer read');
+});
+
+test('batch5: search query plaintext never reaches telemetry/cache logs or reports', async () => {
+    const { createSearchTelemetryTracker, queryFingerprint } = await import('../api/_lib/search-telemetry.js');
+    const { getSearchResponseCache, setSearchResponseCache, clearSearchResponseCache } =
+        await import('../api/_lib/search-response-cache.js');
+    const secretQuery = 'my private medical question xyzzy';
+    const tracker = createSearchTelemetryTracker(secretQuery, { observability: true });
+    tracker.startProvider('duckduckgo');
+    tracker.finishProvider('duckduckgo', { resultCount: 1, status: 200 });
+    assert.doesNotMatch(JSON.stringify(tracker.getReport()), /xyzzy|medical/);
+    assert.match(queryFingerprint(secretQuery), /^q#[0-9a-f]{12} len=\d+$/);
+
+    clearSearchResponseCache();
+    const lines = [];
+    const originalLog = console.log;
+    console.log = (...args) => lines.push(args.join(' '));
+    try {
+        tracker.logReport();
+        getSearchResponseCache('batch5-key', secretQuery, { responseCache: true });
+        setSearchResponseCache('batch5-key', { results: [] }, { responseCache: true });
+        getSearchResponseCache('batch5-key', secretQuery, { responseCache: true });
+    } finally {
+        console.log = originalLog;
+        clearSearchResponseCache();
+    }
+    assert.ok(lines.length >= 3);
+    assert.doesNotMatch(lines.join('\n'), /xyzzy|medical/);
+});

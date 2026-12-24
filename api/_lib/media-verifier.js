@@ -439,9 +439,9 @@ export async function verifyThumbnailWithOptionalVlm({ imageUrl, entityTitle, ex
         }
 
         const prompt = `Does this image accurately represent the requested subject "${entityTitle}" (expected type: "${expectedType || 'general'}", user prompt: "${String(query || '').slice(0, 160)}")? Reject movie/TV posters when the subject is a real-world event, person, or place, and reject unrelated logos/maps/diagrams. Reply strictly JSON: {"matches": true, "reason": "short reason"}`;
-        const vRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        const vRes = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
             jarvisBudget: { purpose: 'extraction', complexity: 'instant', deadlineAt: Date.now() + timeoutMs, responseRequirements: { targetOutputTokens: 256, minOutputTokens: 32, reasoningEffort: 'none' } },
             signal: scope.signal,
             body: JSON.stringify({

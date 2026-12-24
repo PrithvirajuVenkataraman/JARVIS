@@ -389,3 +389,54 @@ test('Downstream pipeline (search, research-engine, query-rewriter, factual-answ
         if (origVisionEnv.GEMINI_API_KEY) process.env.GEMINI_API_KEY = origVisionEnv.GEMINI_API_KEY;
     }
 });
+
+test('batch5: router timeout is a total cap across providers, not per-provider stacking', async () => {
+    clearLlmRouterState();
+    const hangUntilAbort = ({ signal }) => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => {
+            const err = new Error('timeout');
+            err.name = 'AbortError';
+            reject(err);
+        }, { once: true });
+    });
+    const started = Date.now();
+    const result = await routeWithLlm('Current weather in Tokyo', {
+        bypassCache: true,
+        timeoutMs: 300,
+        providers: [
+            { name: 'groq', key: 'g-slow', model: 'openai/gpt-oss-20b' },
+            { name: 'gemini', key: 'm-slow', model: 'gemini-2.5-flash-lite' }
+        ],
+        adapter: hangUntilAbort
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(result.apiCalls, 2, 'both providers still get a share of the budget');
+    assert.ok(elapsed < 550, `total router latency ${elapsed}ms must stay near the 300ms cap, not stack to 600ms+`);
+    assert.equal(result.source, 'minimal_fallback');
+});
+
+test('batch5: web-off validation keeps places/self-location signal, strips execution tools', () => {
+    const checked = validateRoutingDecision({
+        intent: 'nearby coffee',
+        intents: ['nearby coffee'],
+        strategy: 'live_web',
+        answerScope: 'overview',
+        entities: [],
+        requiredTools: ['nearby_places', 'web_search'],
+        retrievalRequired: true,
+        freshness: 'current',
+        verticalHint: 'general',
+        slots: { location: '' },
+        standaloneQuery: 'coffee near me',
+        searchQueries: ['coffee near me'],
+        selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 },
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'coffee', constraints: [], area: '', openNow: false, followUpOfPreviousPlaces: false }
+    }, 'coffee near me', { webMode: 'off' });
+    assert.equal(checked.valid, true);
+    assert.equal(checked.decision.verticalHint, 'places', 'semantic places signal survives web off');
+    assert.equal(checked.decision.placeRequest.isLocalPlaceRequest, true);
+    assert.ok(!checked.decision.requiredTools.includes('nearby_places'));
+    assert.ok(!checked.decision.requiredTools.includes('web_search'));
+    assert.equal(checked.decision.retrievalRequired, false);
+    assert.equal(checked.decision.webDisabled, true);
+});

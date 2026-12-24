@@ -2,7 +2,7 @@ import { withRequestLifecycle, fetchWithLifecycle as fetch } from './_lib/reques
 export const config = { maxDuration: 60 };
 
 import { createHash } from 'node:crypto';
-import { applyApiSecurity, isMcpRequestBody, unsealSecret } from './_lib/security.js';
+import { applyApiSecurity, getGateStatus, isMcpRequestBody, MCP_ANON_WEB_TOOL_RATE_MAX, unsealSecret } from './_lib/security.js';
 import { classifyFreeLiveIntent, routeMessage } from './_lib/latest/router.js';
 import { routeWithLlm, isLlmRouterEnabled } from './_lib/llm-router.js';
 import { searchItems } from './_lib/latest/latest-cache.js';
@@ -24,7 +24,7 @@ import { planTemporalSearchQueries, classifyTemporalScope, resolveRegionFromTime
 import { classifyDomainTrustTier, normaliseDomain } from './_lib/domain-trust-registry.js';
 import { annotateCorroboration, shouldCorroborate, corroborationScoreDelta } from './_lib/multi-source-corroboration.js';
 import { validateAndSanitizeTemporalClaims, stripInlineCitationMarkers } from './_lib/entity-verifier.js';
-import { isObservabilityEnabled, createSearchTelemetryTracker } from './_lib/search-telemetry.js';
+import { isObservabilityEnabled, createSearchTelemetryTracker, queryFingerprint } from './_lib/search-telemetry.js';
 import { getSearchResponseCache, setSearchResponseCache, buildSearchCacheKey } from './_lib/search-response-cache.js';
 import { evaluateDeepCorroboration, isEarlyExitEnabled } from '../app/search/corroboration.mjs';
 import { getCircuitBreakerDebugState } from '../app/search/circuitBreaker.mjs';
@@ -764,11 +764,22 @@ async function handler(req, res) {
                 ? payload : normalizeReplyPayload(payload)
         );
     }
+    // Anonymous MCP web_search/web_fetch (and the equivalent public
+    // task=web_fetch shape, which would otherwise bypass the MCP limit)
+    // stay open to everyone when JARVIS_MCP_TOKEN is unset, but at a
+    // stricter per-IP limit in their own bucket: they are a
+    // general-purpose search/fetch proxy for arbitrary clients, not just
+    // this app's UI. Authenticated MCP keeps the normal route limit.
+    const mcpToolName = String(req.body?.params?.name || req.body?.name || '').trim();
+    const isAnonWebTool = !getGateStatus(req, 'mcp').authenticated && (
+        (isMcpRequestBody(req.body) && (mcpToolName === 'web_search' || mcpToolName === 'web_fetch'))
+        || req.body?.task === 'web_fetch' || req.body?.action === 'web_fetch'
+    );
     const guard = applyApiSecurity(req, res, {
         methods: ['POST'],
-        routeKey: 'search',
+        routeKey: isAnonWebTool ? `search:anon-web-tool:${mcpToolName || 'web_fetch'}` : 'search',
         maxBodyBytes: 10 * 1024 * 1024,
-        rateLimit: { max: 60, windowMs: 60 * 1000 },
+        rateLimit: { max: isAnonWebTool ? MCP_ANON_WEB_TOOL_RATE_MAX : 60, windowMs: 60 * 1000 },
         // Public search needs no token. MCP protocol requests multiplexed
         // onto this route are gated only when JARVIS_MCP_TOKEN is set.
         gate: isMcpRequestBody(req.body) ? 'mcp' : 'public'
@@ -968,7 +979,7 @@ async function handler(req, res) {
         const apiKey = getGeminiApiKey();
         if (!apiKey) return res.status(200).json({ success: false, error: 'No GEMINI_API_KEY configured' });
         try {
-            const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
+            const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models', { headers: { 'x-goog-api-key': apiKey } });
             const data = await r.json();
             const models = Array.isArray(data.models) ? data.models.map(m => m.name.replace(/^models\//, '')) : [];
             return res.status(200).json({ success: true, models, rawError: data.error || undefined });
@@ -3140,9 +3151,9 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
     timing.totalMs = Number((performance.now() - totalStart).toFixed(1));
     timing.totalLatencyMs = timing.totalMs;
 
-    console.log(`[Search Latency Breakdown] query="${normalizedQuery}" total=${timing.totalMs}ms | intent=${timing.intentMs}ms planning=${timing.planningMs}ms public=${timing.publicSourcesMs}ms structured=${timing.structuredLookupMs}ms embedding=${timing.embeddingMs}ms rerank=${timing.rerankMs}ms crawl=${timing.crawlMs}ms llm=${timing.llmMs}ms phase=${finalPhase}`);
+    console.log(`[Search Latency Breakdown] query="${queryFingerprint(normalizedQuery)}" total=${timing.totalMs}ms | intent=${timing.intentMs}ms planning=${timing.planningMs}ms public=${timing.publicSourcesMs}ms structured=${timing.structuredLookupMs}ms embedding=${timing.embeddingMs}ms rerank=${timing.rerankMs}ms crawl=${timing.crawlMs}ms llm=${timing.llmMs}ms phase=${finalPhase}`);
     if (roleIntent && isLeadershipOrRoleTerm(roleIntent.role)) {
-        console.log(`[Leadership RAG FastPath] query="${normalizedQuery}" subject="${roleIntent.jurisdiction || roleIntent.subject}" role="${roleIntent.role}" verified=${Boolean(finalAnswer?.verified)} total=${timing.totalMs}ms`);
+        console.log(`[Leadership RAG FastPath] query="${queryFingerprint(normalizedQuery)}" role="${roleIntent.role}" verified=${Boolean(finalAnswer?.verified)} total=${timing.totalMs}ms`);
     }
 
     const results = allResults.slice(0, limit);
@@ -5025,10 +5036,10 @@ async function callGeminiJson(prompt, options = {}) {
         let lastStatus = 0;
         for (const model of candidateModels) {
             try {
-                const response = await fetchWithTimeout(`${GEMINI_GENERATE_URL}/${model}:generateContent?key=${apiKey}`, {
+                const response = await fetchWithTimeout(`${GEMINI_GENERATE_URL}/${model}:generateContent`, {
                     jarvisBudget: { purpose: 'planner', complexity: 'instant', responseRequirements: { targetOutputTokens: options.maxOutputTokens || 1400, minOutputTokens: 32, reasoningEffort: 'none', reasoningFraction: 0 } },
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                     body: JSON.stringify({
                         contents: [{ parts: [{ text: prompt }] }],
                         generationConfig: {
@@ -5207,12 +5218,12 @@ export async function searchGeminiGrounding(query, options = {}) {
             if (attempts >= maxAttempts || deadline - Date.now() < 250 || options.signal?.aborted) break;
             attempts += 1;
             try {
-                const url = `${GEMINI_GENERATE_URL}/${model}:generateContent?key=${apiKey}`;
+                const url = `${GEMINI_GENERATE_URL}/${model}:generateContent`;
                 const response = await fetchWithTimeout(url, {
                     jarvisBudget: { purpose: 'planner', complexity: 'instant', responseRequirements: { targetOutputTokens: options.maxOutputTokens || 1400, minOutputTokens: 32, reasoningEffort: 'none', reasoningFraction: 0 } },
                     signal: options.signal,
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                     body: JSON.stringify({
                         contents: [{
                             parts: [{

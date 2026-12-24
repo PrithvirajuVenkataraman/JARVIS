@@ -497,10 +497,10 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                     baseGenConfig.mediaResolution = 'MEDIA_RESOLUTION_HIGH';
                 }
                 const makeReq = (genConfig, compatRetry = false) => fetchWithTimeout(
-                    `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent?key=${apiKey}`,
+                    `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent`,
                     {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                         body: JSON.stringify({
                             contents: [
                                 {
@@ -636,10 +636,10 @@ async function callGeminiText({ apiKey, configuredModel = '', systemPrompt, user
             if (apiVersion === 'v1' && /^gemini-(?:4|3\.|2\.5)/i.test(model)) continue;
             try {
                 const response = await fetchWithTimeout(
-                    `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent?key=${apiKey}`,
+                    `https://generativelanguage.googleapis.com/${apiVersion}/models/${model}:generateContent`,
                     {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                         body: JSON.stringify({
                             contents: [
                                 {

@@ -121,10 +121,10 @@ export async function getOrCreateGeminiCachedContent({
     };
     try {
         const res = await fetchFn(
-            `https://generativelanguage.googleapis.com/v1beta/cachedContents?key=${encodeURIComponent(apiKey)}`,
+            'https://generativelanguage.googleapis.com/v1beta/cachedContents',
             {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
                 signal,
                 body: JSON.stringify(body)
             }

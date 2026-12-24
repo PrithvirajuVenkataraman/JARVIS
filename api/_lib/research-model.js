@@ -164,7 +164,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                 const streaming = typeof onToken === 'function' && !json;
                 const endpoint = provider.name === 'groq'
                     ? 'https://api.groq.com/openai/v1/chat/completions'
-                    : `https://generativelanguage.googleapis.com/v1beta/models/${provider.model}:${streaming ? 'streamGenerateContent?alt=sse&' : 'generateContent?'}key=${encodeURIComponent(provider.key)}`;
+                    : `https://generativelanguage.googleapis.com/v1beta/models/${provider.model}:${streaming ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
                 const tokens = maxOutputTokens || 16384;
                 const body = provider.name === 'groq'
                     ? { model: provider.model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: tokens, stream: streaming, ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}), ...(json ? { response_format: { type: 'json_object' } } : {}) }
@@ -181,7 +181,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                         reasoningFraction: 0
                     } : requestedTarget ? { targetOutputTokens: Math.max(floorTarget, requestedTarget) } : {})
                 };
-                const response = await fetch(endpoint, { jarvisBudget: { purpose, complexity: options.complexity || 'standard', responseRequirements: mergedResponseRequirements, deadlineAt: deadline }, method: 'POST', signal: scope.signal, headers: { 'Content-Type': 'application/json', ...(provider.name === 'groq' ? { Authorization: `Bearer ${provider.key}` } : {}) }, body: JSON.stringify(body) });
+                const response = await fetch(endpoint, { jarvisBudget: { purpose, complexity: options.complexity || 'standard', responseRequirements: mergedResponseRequirements, deadlineAt: deadline }, method: 'POST', signal: scope.signal, headers: { 'Content-Type': 'application/json', ...(provider.name === 'groq' ? { Authorization: `Bearer ${provider.key}` } : { 'x-goog-api-key': provider.key }) }, body: JSON.stringify(body) });
                 attempt.httpStatus = response.status;
                 if (!response.ok) {
                     attempt.outcome = response.headers?.get('x-jarvis-error-category') || (response.status === 429 ? 'rate_limited' : `http_${response.status}`);

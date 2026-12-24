@@ -2,7 +2,7 @@
 
 JARVIS exposes 11 tools through `tools/list` and `tools/call` on `POST /api/search`. Nine remote MCP servers provide read-only data. The public APIs below are separate sources reached through `integration_lookup`.
 
-Authentication: MCP is a developer surface on an otherwise public app. When `JARVIS_MCP_TOKEN` is set on the server, MCP requests must present it (`x-jarvis-mcp-token` header or `Authorization: Bearer <token>`; the legacy `x-jarvis-access-token` header is also accepted). With it unset, MCP is open and rate-limited. The JARVIS app and public search never need a token; `JARVIS_ACCESS_TOKEN` is deprecated and ignored.
+Authentication: MCP is a developer surface on an otherwise public app. When `JARVIS_MCP_TOKEN` is set on the server, MCP requests must present it (`x-jarvis-mcp-token` header or `Authorization: Bearer <token>`; the legacy `x-jarvis-access-token` header is also accepted). With it unset, MCP is open to everyone and rate-limited: anonymous `web_search`/`web_fetch` calls (including the equivalent `task: "web_fetch"` shape) get a stricter per-IP limit (10/minute) than the app's own search route, while authenticated MCP keeps the normal limit. Rate limits are best-effort per serverless instance (in-memory buckets; N instances admit up to N times a limit in aggregate and cold starts reset them) — that is the free-tier trade-off for a public, tokenless app; a hard global limit needs platform WAF rules or a shared store. The JARVIS app and public search never need a token; `JARVIS_ACCESS_TOKEN` is deprecated and ignored.
 
 ## Remote MCP servers
 

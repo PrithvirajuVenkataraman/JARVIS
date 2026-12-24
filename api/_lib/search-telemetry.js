@@ -15,6 +15,19 @@
  */
 
 import { performance } from 'node:perf_hooks';
+import { createHash } from 'node:crypto';
+
+/**
+ * Non-reversible stand-in for a search query in logs/reports. Queries are
+ * user content (names, places, health/finance questions); plaintext must
+ * never reach server logs, where retention and access are outside the
+ * user's control. The short hash still lets operators correlate the
+ * lines of one search, and the length helps spot truncation bugs.
+ */
+export function queryFingerprint(query = '') {
+    const text = String(query || '');
+    return `q#${createHash('sha256').update(text).digest('hex').slice(0, 12)} len=${text.length}`;
+}
 
 export function isObservabilityEnabled(options = {}) {
     if (options && typeof options.observability === 'boolean') {
@@ -117,7 +130,9 @@ export function createSearchTelemetryTracker(query = '', options = {}) {
         const winningProviders = providerList.filter(p => p.usedInAnswer).map(p => p.provider);
 
         return {
-            query,
+            // Never the plaintext query: reports are attached to results
+            // and logged; a fingerprint is enough to correlate them.
+            query: queryFingerprint(query),
             totalDurationMs,
             providerCount: providerList.length,
             totalResultsCollected: totalResults,
@@ -131,7 +146,7 @@ export function createSearchTelemetryTracker(query = '', options = {}) {
         const report = getReport();
         if (!report) return;
         for (const p of report.providers) {
-            console.log(`[SearchProviderTelemetry] query="${query.slice(0, 40)}" provider=${p.provider} status=${p.status} latency=${p.latencyMs}ms count=${p.resultCount} timedOut=${p.timedOut} usedInAnswer=${p.usedInAnswer}`);
+            console.log(`[SearchProviderTelemetry] query="${queryFingerprint(query)}" provider=${p.provider} status=${p.status} latency=${p.latencyMs}ms count=${p.resultCount} timedOut=${p.timedOut} usedInAnswer=${p.usedInAnswer}`);
         }
     }
 

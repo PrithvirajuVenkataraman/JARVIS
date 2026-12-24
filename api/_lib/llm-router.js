@@ -443,7 +443,11 @@ export function validateRoutingDecision(raw, message, options = {}) {
             postCutoffTriggered: Boolean(forcePostCutoffWeb),
             topicShift,
             needsWebReason,
-            verticalHint: placesActionable && !isWebOff ? 'places' : verticalHint,
+            // Keep the places signal even when web is off: execution is
+            // blocked (nearby_places stripped above), but downstream must
+            // still know this was a places/self-location turn so it can
+            // answer honestly instead of letting the model invent places.
+            verticalHint: placesActionable ? 'places' : verticalHint,
             placeRequest,
             selfLocationRequest,
             slots,
@@ -562,12 +566,9 @@ export function buildRouterSystemPrompt() {
 }
 
 async function invokeRouterProvider(provider, system, prompt, timeoutMs, options = {}) {
-    if (typeof options.adapter === 'function') {
-        return await options.adapter({ provider, system, prompt, timeoutMs, signal: options.signal });
-    }
     const fetchFn = options.fetch || (options.countTowardGenerationBudget ? fetchWithLifecycle : defaultFetch);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error('router_timeout')), Math.max(200, timeoutMs));
+    const timer = setTimeout(() => controller.abort(new Error('router_timeout')), Math.max(1, timeoutMs));
     const onParentAbort = () => controller.abort(options.signal?.reason || new Error('aborted'));
     if (options.signal) {
         if (options.signal.aborted) onParentAbort();
@@ -575,10 +576,21 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
     }
 
     try {
+        if (typeof options.adapter === 'function') {
+            // Adapters get the same deadline signal as real fetches, and
+            // the race enforces it even if an adapter ignores the signal.
+            return await Promise.race([
+                options.adapter({ provider, system, prompt, timeoutMs, signal: controller.signal }),
+                new Promise((_, reject) => {
+                    if (controller.signal.aborted) reject(controller.signal.reason);
+                    else controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+                })
+            ]);
+        }
         const isGroq = provider.name === 'groq';
         const url = isGroq
             ? 'https://api.groq.com/openai/v1/chat/completions'
-            : `https://generativelanguage.googleapis.com/v1beta/models/${provider.model}:generateContent?key=${encodeURIComponent(provider.key)}`;
+            : `https://generativelanguage.googleapis.com/v1beta/models/${provider.model}:generateContent`;
         const payload = isGroq
             ? {
                 model: provider.model,
@@ -608,7 +620,7 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
             signal: controller.signal,
             headers: {
                 'Content-Type': 'application/json',
-                ...(isGroq ? { Authorization: `Bearer ${provider.key}` } : {})
+                ...(isGroq ? { Authorization: `Bearer ${provider.key}` } : { 'x-goog-api-key': provider.key })
             },
             body: JSON.stringify(payload)
         });
@@ -703,17 +715,30 @@ export async function routeWithLlm(message, options = {}) {
         previousPlaces: (() => { const pc = sanitizePlacesContext(options.placesContext); return pc ? { category: pc.placeRequest.category, constraints: pc.placeRequest.constraints, area: pc.areaLabel, names: pc.places.map(pl => pl.name).slice(0, 6) } : undefined; })()
     });
 
+    // timeoutMs is a TOTAL router budget across every provider, not a
+    // per-provider allowance that stacks (Groq timeout + Gemini timeout
+    // used to double the worst-case routing latency). The first provider
+    // gets 60% of what remains so a slow primary still leaves room for
+    // failover; a fast failure hands its unused share to the next one.
     const configuredTimeout = Number(options.timeoutMs || process.env.JARVIS_ROUTER_TIMEOUT_MS || 1600);
     const timeoutMs = Math.max(250, Math.min(8000, Number.isFinite(configuredTimeout) ? configuredTimeout : 1600));
+    const routerDeadlineAt = startedAt + timeoutMs;
 
     let apiCalls = 0;
     const attempts = [];
-    for (const provider of effectiveProviders) {
+    for (let providerIndex = 0; providerIndex < effectiveProviders.length; providerIndex++) {
+        const provider = effectiveProviders[providerIndex];
         if (options.signal?.aborted) break;
+        const remainingMs = routerDeadlineAt - Date.now();
+        if (remainingMs < 50) break;
+        const isLastProvider = providerIndex === effectiveProviders.length - 1;
+        const attemptTimeoutMs = isLastProvider
+            ? remainingMs
+            : Math.max(50, Math.floor(remainingMs * 0.6));
         apiCalls++;
         const attemptStart = Date.now();
         try {
-            const parsed = await invokeRouterProvider(provider, system, prompt, timeoutMs, options);
+            const parsed = await invokeRouterProvider(provider, system, prompt, attemptTimeoutMs, options);
             const checked = validateRoutingDecision(parsed, raw, {
                 ...options,
                 activeModel,

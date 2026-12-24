@@ -733,10 +733,10 @@ export async function geocodeArea(area, { fetchFn = globalThis.fetch, signal } =
     }
 }
 
-async function queryOverpass({ placeRequest, origin, radiusMeters, fetchFn, signal, now, timeZone }) {
+async function queryOverpass({ placeRequest, origin, radiusMeters, fetchFn, signal, now, timeZone, timeoutMs = 4000 }) {
     const query = buildOverpassQuery(placeRequest.category, origin.latitude, origin.longitude, radiusMeters);
     const data = await fetchJsonWithTimeout(fetchFn, OVERPASS_URL, {
-        timeoutMs: 4000,
+        timeoutMs: Math.max(1, timeoutMs),
         signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -791,15 +791,21 @@ export async function fetchNearbyPlaces({
         if (hit) placesCache.delete(cacheKey);
     }
     let widened = false;
+    // One total map-lookup budget: the widen retry shares the first
+    // query's deadline instead of stacking a second full timeout, and
+    // expiry aborts the in-flight fetch rather than abandoning it.
+    const mapDeadlineAt = Date.now() + 4000;
     try {
         let places = dedupePlaces(await queryOverpass({
-            placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now, timeZone: tzInfo.timeZone
+            placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now, timeZone: tzInfo.timeZone,
+            timeoutMs: mapDeadlineAt - Date.now()
         }));
-        if (places.length < 3 && radiusMeters < 15000) {
+        if (places.length < 3 && radiusMeters < 15000 && mapDeadlineAt - Date.now() > 250) {
             const widerRadius = Math.min(15000, radiusMeters * 2);
             try {
                 const wider = dedupePlaces(await queryOverpass({
-                    placeRequest: request, origin: roundedOrigin, radiusMeters: widerRadius, fetchFn, signal, now, timeZone: tzInfo.timeZone
+                    placeRequest: request, origin: roundedOrigin, radiusMeters: widerRadius, fetchFn, signal, now, timeZone: tzInfo.timeZone,
+                    timeoutMs: mapDeadlineAt - Date.now()
                 }));
                 // Merge, never discard: a wider query capped at 60
                 // elements (or partially failing) can omit places the
@@ -926,7 +932,9 @@ export function applyPlacesFollowUp(previous, placeRequest, { now = new Date(), 
 
 /**
  * Guardrail decision. Pure: no raw-text inspection.
- *  - web off / low confidence / not a place request -> chat
+ *  - web off / low confidence / not a place request -> chat, except a
+ *    follow-up refinement of cached results, which needs no external
+ *    lookup and may execute with web off
  *  - high confidence + location or named area (or follow-up cache) -> execute
  *  - actionable confidence, nowhere to anchor -> needs_location
  */
@@ -936,7 +944,9 @@ export function decidePlacesAction(placeRequest, {
     hasPrevious = false
 } = {}) {
     const request = sanitizePlaceRequest(placeRequest);
-    if (!request || !request.isLocalPlaceRequest || webOff) return 'chat';
+    if (!request || !request.isLocalPlaceRequest) return 'chat';
+    if (webOff && !(request.followUpOfPreviousPlaces && hasPrevious
+        && request.confidence >= PLACES_EXECUTE_CONFIDENCE)) return 'chat';
     if (request.confidence >= PLACES_EXECUTE_CONFIDENCE) {
         if (request.followUpOfPreviousPlaces && hasPrevious) return 'execute';
         if (hasLocation || request.area) return 'execute';
@@ -1138,9 +1148,12 @@ export async function resolvePlacesTurn({
         'best rated reviews ratings'
     ].filter(Boolean).join(' ');
     const runSearch = async () => {
-        if (typeof searchFn !== 'function') return { sources: [], ragText: '' };
+        if (webOff || typeof searchFn !== 'function') return { sources: [], ragText: '' };
         try {
-            const result = await searchFn(anchoredQuery);
+            // The turn signal travels with the search so a timeout or
+            // client disconnect cancels the underlying work instead of
+            // leaving it running against provider quota.
+            const result = await searchFn(anchoredQuery, { signal });
             return {
                 sources: Array.isArray(result?.sources) ? result.sources : [],
                 ragText: String(result?.ragText || '')
@@ -1193,6 +1206,12 @@ export async function resolvePlacesTurn({
         }
         // Fall through to a fresh query anchored at the previous origin/area.
         if (!request.area && previous.areaLabel) request.area = previous.areaLabel;
+    }
+    if (webOff) {
+        // Only the cached follow-up above may run with web off; a fresh
+        // map/search lookup is external retrieval the user turned off.
+        const response = 'Web search is off, so I cannot look up nearby places right now. Turn Web search on and ask again, and I will find real places near you.';
+        return { action: 'web_off', placeRequest: request, response, spokenSummary: response, places: [], sources: [] };
     }
 
     // Named area wins over device location and never prompts.
