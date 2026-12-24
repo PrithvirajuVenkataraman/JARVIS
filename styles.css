@@ -6481,8 +6481,8 @@ body:not(.dark) .thinking-header:hover {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #38bdf8;
-    box-shadow: 0 0 8px #38bdf8;
+    background: #a1a1aa;
+    box-shadow: none;
     animation: thinkingDotGlow 1.4s ease-in-out infinite;
     flex-shrink: 0;
 }
@@ -7536,11 +7536,11 @@ body:not(.dark) .thinking-trace-pill.is-reading {
     display: flex;
     align-items: center;
     gap: 0.45rem;
-    font-size: 0.76rem;
-    font-weight: 600;
-    color: #94a3b8;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: #a1a1aa;
+    text-transform: none;
+    letter-spacing: 0;
 }
 
 body:not(.dark) .research-status-header {
@@ -7551,14 +7551,14 @@ body:not(.dark) .research-status-header {
     width: 7px;
     height: 7px;
     border-radius: 9999px;
-    background: #38bdf8;
-    box-shadow: 0 0 8px #38bdf8;
+    background: #a1a1aa;
+    box-shadow: none;
     animation: researchPulse 1.2s infinite ease-in-out;
 }
 
 @keyframes researchPulse {
     0%, 100% { transform: scale(0.9); opacity: 0.7; }
-    50% { transform: scale(1.3); opacity: 1; box-shadow: 0 0 12px #38bdf8; }
+    50% { transform: scale(1.15); opacity: 1; }
 }
 
 .research-sources-carousel {
@@ -7750,6 +7750,7 @@ body:not(.dark) .research-shimmer-line {
     letter-spacing: 0;
 }
 .research-phase-detail {
+    display: none;
     opacity: 0.7;
     font-weight: 500;
     text-transform: none;
@@ -7814,12 +7815,12 @@ body:not(.dark) .research-shimmer-line {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 30px;
-    height: 30px;
+    width: 26px;
+    height: 26px;
     border-radius: 9999px;
-    background: rgba(15, 23, 42, 0.92);
-    border: 2px solid rgba(56, 189, 248, 0.35);
-    box-shadow: 0 2px 10px rgba(2, 132, 199, 0.18);
+    background: #18181b;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: none;
     overflow: hidden;
     flex-shrink: 0;
     margin-left: -8px;
@@ -7894,12 +7895,8 @@ body:not(.dark) .research-source-logo-orb.is-placeholder {
 }
 
 .research-source-logos-strip.is-animating .research-source-logo-orb {
-    animation:
-        researchLogoPopIn 0.35s cubic-bezier(0.22, 1, 0.36, 1) both,
-        researchLogoWave 1.45s ease-in-out infinite;
-    animation-delay:
-        calc(var(--logo-index, 0) * 65ms),
-        calc(var(--logo-index, 0) * 140ms);
+    animation: researchLogoPopIn 0.3s ease-out both;
+    animation-delay: calc(var(--logo-index, 0) * 50ms);
 }
 
 .research-sources-carousel.is-expanding {
@@ -7982,8 +7979,8 @@ body:not(.dark) .is-live-speech-bubble {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #38bdf8;
-    box-shadow: 0 0 8px #38bdf8;
+    background: #a1a1aa;
+    box-shadow: none;
     animation: liveSpeechPulseAnim 1.2s infinite ease-in-out;
     vertical-align: middle;
 }
