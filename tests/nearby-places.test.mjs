@@ -19,7 +19,13 @@ import {
     decidePlacesAction,
     dedupePlaces,
     fetchNearbyPlaces,
+    buildOverpassQuery,
+    countUsablePlaces,
+    geocodeArea,
+    haversineMeters,
+    normalizePlaceCategory,
     parseOpeningHoursOpenNow,
+    resolvePlacesTimeZoneAccurate,
     parseOverpassElements,
     rankPlaces,
     resolvePlacesTurn,
@@ -759,7 +765,8 @@ test('audit batch2 bug2: fresh search never inherits previous area label, query 
     });
     assert.match(named.response, /near Whitefield/);
     assert.doesNotMatch(searched, /Indiranagar/);
-    assert.equal(named.placesContext.areaLabel, 'Whitefield');
+    // Validated geocode label (with city) is used, not discarded.
+    assert.equal(named.placesContext.areaLabel, 'Whitefield, Bengaluru');
 
     // Fresh search with nowhere to anchor asks; it does not silently
     // search the previous origin, and it clears the stale context.
@@ -826,11 +833,11 @@ test('audit batch2 bug2: fresh search never inherits previous area label, query 
     // chat clears; non-places payloads leave the context alone.
     const legacy = await readFile(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
     assert.match(legacy, /'placesContext' in payload/);
-    assert.match(legacy, /__jarvisLastPlacesContext = payload\.placesContext \|\| null/);
+    // Per-chat context map: no single global list leaking across chats.
+    assert.match(legacy, /__jarvisPlacesContextByChat/);
+    assert.doesNotMatch(legacy, /__jarvisLastPlacesContext/);
     assert.match(legacy, /function currentPlacesContext\(\)/);
     assert.match(legacy, /30 \* 60 \* 1000/);
-    assert.match(legacy, /function startNewChatSession\(options = \{\}\) \{\s*\n\s*\/\/ Places context[^\n]*\n\s*globalThis\.__jarvisLastPlacesContext = null;/);
-    assert.match(legacy, /function restoreChatSession\(sessionId\) \{[\s\S]{0,200}__jarvisLastPlacesContext = null;/);
 });
 
 test('audit batch2 bug3: bare decimals and neighbour ratings are not rating evidence', () => {
@@ -891,4 +898,262 @@ test('audit batch2 bug3: bare decimals and neighbour ratings are not rating evid
         { name: 'Beta', rating: 4.9, distanceMeters: 900, openNow: true, _haystack: 'beta' }
     ], { category: 'restaurant', constraints: [] });
     assert.equal(ranked[0].name, 'Beta');
+});
+
+test('audit batch5 bug11: widen keys off usable places, not raw total', async () => {
+    clearPlacesCache();
+    // 5 places close by, but all closed / none vegetarian: 0 usable.
+    const closedNonVeg = [1, 2, 3, 4, 5].map(i => ({
+        type: 'node', id: i, lat: 12.972 + i * 0.001, lon: 77.595,
+        tags: { name: `Closed Meat ${i}`, amenity: 'restaurant', cuisine: 'biryani', opening_hours: 'Mo-Su 18:00-02:00' }
+    }));
+    const request = { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['vegetarian'], openNow: true, area: '' };
+    assert.equal(countUsablePlaces(
+        parseOverpassElements(closedNonVeg, ORIGIN, request, NOW), request), 0);
+    let calls = 0;
+    const result = await fetchNearbyPlaces({
+        placeRequest: request, origin: ORIGIN, now: NOW,
+        fetchFn: async () => {
+            calls++;
+            const elements = calls === 1 ? closedNonVeg : [
+                ...closedNonVeg,
+                { type: 'node', id: 9, lat: 12.985, lon: 77.60, tags: { name: 'Open Veg', amenity: 'restaurant', cuisine: 'vegetarian', opening_hours: '24/7' } }
+            ];
+            return { ok: true, json: async () => ({ elements }) };
+        }
+    });
+    assert.equal(calls, 2, 'widened despite 5 raw results');
+    assert.equal(result.widened, true);
+    assert.ok(result.places.some(pl => pl.name === 'Open Veg'));
+});
+
+test('audit batch5 bug12: follow-up recomputes distances, no sliding freshness, origin ages, moved-far re-queries', async () => {
+    const savedAt = NOW.getTime() - 10 * 60 * 1000;
+    const previous = sanitizePlacesContext({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: [], area: '' },
+        areaLabel: 'Bengaluru',
+        origin: { ...ORIGIN, source: 'browser_geolocation' },
+        originAt: savedAt,
+        places: parseOverpassElements(overpassFixture().elements, ORIGIN, { category: 'restaurant' }, NOW),
+        savedAt
+    });
+    const moved = { latitude: 12.981, longitude: 77.595, label: 'Bengaluru, Karnataka', city: 'Bengaluru', state: 'Karnataka' };
+    const followUp = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['vegetarian'], area: '', followUpOfPreviousPlaces: true },
+        userLocation: moved, previousContext: previous,
+        fetchFn: async () => { throw new Error('must not fetch'); },
+        searchFn: async () => { throw new Error('must not search'); },
+        now: NOW
+    });
+    assert.equal(followUp.fromCache, true);
+    const dosa = followUp.places.find(pl => pl.name === 'Dosa House');
+    assert.equal(dosa.distanceMeters,
+        haversineMeters(moved.latitude, moved.longitude, dosa.latitude, dosa.longitude),
+        'distance recomputed from current location, not stale origin');
+    assert.ok(dosa.distanceMeters > 800, 'was <200m from the old origin');
+    assert.equal(followUp.placesContext.savedAt, savedAt, 'freshness does not slide');
+    assert.equal(followUp.placesContext.origin.latitude, moved.latitude);
+    assert.equal(followUp.placesContext.originAt, NOW.getTime());
+
+    // 31 min after the ORIGINAL search the refined context is stale,
+    // even though it was refined 21 min ago.
+    const staleTurn = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['closer'], area: '', followUpOfPreviousPlaces: true },
+        userLocation: null, previousContext: followUp.placesContext,
+        fetchFn: async () => { throw new Error('must not use stale list'); },
+        searchFn: async () => ({ sources: [], ragText: '' }),
+        now: new Date(savedAt + 31 * 60 * 1000)
+    });
+    assert.equal(staleTurn.action, 'needs_location');
+
+    // Fresh savedAt but an old origin does not anchor either.
+    const oldOrigin = { ...previous, savedAt: NOW.getTime(), originAt: NOW.getTime() - 31 * 60 * 1000 };
+    const oldOriginTurn = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['closer'], area: '', followUpOfPreviousPlaces: true },
+        userLocation: null, previousContext: oldOrigin,
+        fetchFn: async () => { throw new Error('must not use stale origin'); },
+        searchFn: async () => ({ sources: [], ragText: '' }),
+        now: NOW
+    });
+    assert.equal(oldOriginTurn.action, 'needs_location');
+
+    // Moved far from a device-anchored list: fresh query near the
+    // current location instead of refining places left behind.
+    clearPlacesCache();
+    const whitefield = { latitude: 12.969, longitude: 77.75, label: 'Whitefield, Bengaluru', city: 'Bengaluru', state: 'Karnataka' };
+    const requieried = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['vegetarian'], area: '', followUpOfPreviousPlaces: true },
+        userLocation: whitefield, previousContext: previous,
+        fetchFn: async url => {
+            assert.doesNotMatch(String(url), /nominatim/, 'device label is never geocoded');
+            if (String(url).includes('open-meteo')) return { ok: true, json: async () => ({ timezone: 'Asia/Kolkata' }) };
+            return { ok: true, json: async () => ({ elements: [
+                { type: 'node', id: 21, lat: 12.969, lon: 77.75, tags: { name: 'Whitefield Veg', amenity: 'restaurant', cuisine: 'vegetarian' } }
+            ] }) };
+        },
+        searchFn: async () => ({ sources: [], ragText: '' }),
+        now: NOW, timeZone: 'Asia/Kolkata'
+    });
+    assert.notEqual(requieried.fromCache, true);
+    assert.match(requieried.response, /Whitefield Veg/);
+    assert.equal(requieried.placesContext.origin.longitude, 77.75);
+});
+
+test('audit batch5 bug13: geocode failure falls back to known coords or asks with the chip', async () => {
+    clearPlacesCache();
+    const fetchFn = async url => {
+        if (String(url).includes('nominatim')) return { ok: true, json: async () => [] };
+        if (String(url).includes('open-meteo')) return { ok: true, json: async () => ({ timezone: 'Asia/Kolkata' }) };
+        return { ok: true, json: async () => overpassFixture() };
+    };
+    const withDevice = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: 'Nowhereville' },
+        userLocation: ORIGIN, fetchFn,
+        searchFn: async () => ({ sources: [], ragText: '' }),
+        now: NOW, timeZone: 'Asia/Kolkata'
+    });
+    assert.ok(withDevice.places.length >= 1, 'searched around known device coords');
+    assert.match(withDevice.response, /could not find "Nowhereville"[^.]*searched near you instead/);
+    assert.equal(withDevice.placesContext.placeRequest.area, '');
+
+    const noDevice = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: 'Nowhereville' },
+        userLocation: null, fetchFn,
+        searchFn: async () => ({ sources: [], ragText: '' }),
+        now: NOW
+    });
+    assert.equal(noDevice.action, 'needs_location');
+    assert.equal(noDevice.needsLocation, true, 'location chip must render');
+    assert.match(noDevice.response, /Use my location/);
+    assert.equal(noDevice.placesContext, null);
+});
+
+test('audit batch5 bug14: geocode is proximity-biased and city-validated', async () => {
+    let seenUrl = '';
+    const candidates = [
+        { lat: '19.076', lon: '72.877', display_name: 'Indiranagar, Mumbai, Maharashtra', address: { city: 'Mumbai', state: 'Maharashtra' } },
+        { lat: '12.978', lon: '77.640', display_name: 'Indiranagar, Bengaluru, Karnataka', address: { city: 'Bengaluru', state: 'Karnataka' } }
+    ];
+    const geocoded = await geocodeArea('Indiranagar', {
+        biasOrigin: ORIGIN, knownCity: 'Bengaluru',
+        fetchFn: async url => { seenUrl = String(url); return { ok: true, json: async () => candidates }; }
+    });
+    assert.match(seenUrl, /limit=5/);
+    assert.match(seenUrl, /viewbox=/);
+    assert.equal(geocoded.longitude, 77.64, 'Bengaluru candidate wins over same-named Mumbai one');
+    assert.equal(geocoded.label, 'Indiranagar, Bengaluru, Karnataka');
+    assert.equal(geocoded.city, 'Bengaluru');
+
+    // A single far wrong-city hit is rejected, not searched.
+    const rejected = await geocodeArea('Indiranagar', {
+        biasOrigin: ORIGIN, knownCity: 'Bengaluru',
+        fetchFn: async () => ({ ok: true, json: async () => [candidates[0]] })
+    });
+    assert.equal(rejected, null);
+
+    // An explicit city in the query is honoured even when far away.
+    const explicit = await geocodeArea('Indiranagar, Mumbai', {
+        biasOrigin: ORIGIN, knownCity: 'Bengaluru',
+        fetchFn: async () => ({ ok: true, json: async () => [candidates[0]] })
+    });
+    assert.equal(explicit.city, 'Mumbai');
+});
+
+test('audit batch5 bug15: Overpass cap raised; closest and highest-rated survive ranking', async () => {
+    assert.match(buildOverpassQuery('restaurant', 12.972, 77.595, 3000), /out center 200;/);
+    clearPlacesCache();
+    const many = Array.from({ length: 20 }, (_, i) => ({
+        type: 'node', id: i + 1, lat: 12.972 + (i + 1) * 0.001, lon: 77.595,
+        tags: { name: `Place${String(i + 1).padStart(2, '0')}`, amenity: 'restaurant', opening_hours: '24/7' }
+    }));
+    const result = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: '' },
+        userLocation: ORIGIN,
+        fetchFn: async url => {
+            if (String(url).includes('open-meteo')) return { ok: true, json: async () => ({ timezone: 'Asia/Kolkata' }) };
+            // Closest place arrives last in arbitrary Overpass order.
+            return { ok: true, json: async () => ({ elements: [...many].reverse() }) };
+        },
+        searchFn: async () => ({
+            sources: [{ title: 'reviews', description: 'Place15 rated 4.9/5 by diners', url: 'https://reviews.example.com/x', domain: 'reviews.example.com' }],
+            ragText: ''
+        }),
+        now: NOW, timeZone: 'Asia/Kolkata'
+    });
+    assert.equal(result.places[0].name, 'Place15', 'verified highest-rated first, beyond the old nearest-12 slice');
+    assert.equal(result.places[0].rating, 4.9);
+    assert.ok(result.placesContext.places.some(pl => pl.name === 'Place01'), 'closest kept in context set');
+});
+
+test('audit batch5 bug16: open-now uses the exact place timezone', async () => {
+    clearPlacesCache();
+    // 13:00 UTC = 13:00 London (open 09-17) but 18:30 IST (closed).
+    const instant = new Date('2026-12-24T13:00:00Z');
+    const result = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'cafe', constraints: [], area: 'Camden', openNow: true },
+        userLocation: null,
+        fetchFn: async url => {
+            const u = String(url);
+            if (u.includes('nominatim')) return { ok: true, json: async () => [{ lat: '51.539', lon: '-0.143', display_name: 'Camden, London, England', address: { city: 'London' } }] };
+            if (u.includes('open-meteo')) return { ok: true, json: async () => ({ timezone: 'Europe/London' }) };
+            return { ok: true, json: async () => ({ elements: [
+                { type: 'node', id: 31, lat: 51.539, lon: -0.143, tags: { name: 'Camden Cafe', amenity: 'cafe', opening_hours: 'Mo-Su 09:00-17:00' } }
+            ] }) };
+        },
+        searchFn: async () => ({ sources: [], ragText: '' }),
+        now: instant, timeZone: 'Asia/Kolkata'
+    });
+    assert.equal(result.timeZoneInfo.timeZone, 'Europe/London');
+    assert.equal(result.timeZoneInfo.approximate, false);
+    assert.equal(result.places[0].openNow, true, 'evaluated in place time, not asker time');
+
+    // Half-hour zone with no client zone: exact, not whole-hour approx.
+    clearPlacesCache();
+    const exact = await resolvePlacesTimeZoneAccurate({
+        origin: ORIGIN,
+        fetchFn: async () => ({ ok: true, json: async () => ({ timezone: 'Asia/Kolkata' }) }),
+        now: NOW
+    });
+    assert.match(exact.timeZone, /^Asia\/(Kolkata|Calcutta)$/); // Intl canonical form
+    assert.equal(exact.approximate, false);
+});
+
+test('audit batch5 bug17: library/vet/police/school/parking/bookstore etc are real categories', () => {
+    const cases = {
+        library: /"amenity"~"\^\(library\)\$"/,
+        veterinary: /veterinary/,
+        police: /"amenity"~"\^\(police\)\$"/,
+        school: /school\|kindergarten/,
+        parking: /"amenity"~"\^\(parking\)\$"/,
+        bookstore: /"shop"~"\^\(books\)\$"/,
+        university: /university\|college/,
+        post_office: /post_office/,
+        transit: /bus_station/,
+        playground: /playground/,
+        swimming_pool: /swimming_pool/,
+        laundry: /laundry\|dry_cleaning/,
+        car_repair: /car_repair/,
+        pet_store: /"shop"~"\^\(pet\)\$"/,
+        florist: /florist/,
+        optician: /optician/,
+        childcare: /childcare\|kindergarten/,
+        fire_station: /fire_station/,
+        government: /government/,
+        doctor: /healthcare/
+    };
+    for (const [category, pattern] of Object.entries(cases)) {
+        assert.equal(normalizePlaceCategory(category), category, category);
+        assert.match(buildOverpassQuery(category, 12.972, 77.595, 3000), pattern, category);
+    }
+    assert.equal(normalizePlaceCategory('vet'), 'veterinary');
+    assert.equal(normalizePlaceCategory('police station'), 'police');
+    assert.equal(normalizePlaceCategory('book store'), 'bookstore');
+    assert.equal(normalizePlaceCategory('car park'), 'parking');
+    assert.notEqual(normalizePlaceCategory('library'), 'generic');
+    assert.match(buildRouterSystemPrompt(), /library\|veterinary\|police\|school\|university\|parking\|bookstore/);
+    const answer = buildPlacesAnswer({
+        places: [{ name: 'Central Library', kind: 'library', distanceMeters: 400, openNow: true }],
+        placeRequest: { category: 'library', constraints: [] }, areaLabel: 'Bengaluru'
+    });
+    assert.match(answer.response, /libraries near Bengaluru/);
 });

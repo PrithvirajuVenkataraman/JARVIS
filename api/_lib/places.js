@@ -46,6 +46,29 @@ export const PLACE_CATEGORY_TAGS = Object.freeze({
     dentist: { radiusMeters: 5000, selectors: [['amenity', 'dentist'], ['healthcare', 'dentist']] },
     grocery: { radiusMeters: 3000, selectors: [['shop', 'supermarket|convenience|greengrocer|grocery']] },
     place_of_worship: { radiusMeters: 5000, selectors: [['amenity', 'place_of_worship']] },
+    library: { radiusMeters: 5000, selectors: [['amenity', 'library']] },
+    veterinary: { radiusMeters: 5000, selectors: [['amenity', 'veterinary'], ['healthcare', 'veterinary']] },
+    police: { radiusMeters: 5000, selectors: [['amenity', 'police']] },
+    school: { radiusMeters: 5000, selectors: [['amenity', 'school|kindergarten']] },
+    university: { radiusMeters: 8000, selectors: [['amenity', 'university|college']] },
+    parking: { radiusMeters: 2000, selectors: [['amenity', 'parking']] },
+    bookstore: { radiusMeters: 3000, selectors: [['shop', 'books']] },
+    post_office: { radiusMeters: 3000, selectors: [['amenity', 'post_office']] },
+    bank: { radiusMeters: 3000, selectors: [['amenity', 'bank']] },
+    transit: { radiusMeters: 5000, selectors: [['amenity', 'bus_station|ferry_terminal'], ['railway', 'station|halt|tram_stop'], ['public_transport', 'station']] },
+    airport: { radiusMeters: 15000, selectors: [['aeroway', 'aerodrome|terminal']] },
+    playground: { radiusMeters: 3000, selectors: [['leisure', 'playground']] },
+    swimming_pool: { radiusMeters: 5000, selectors: [['leisure', 'swimming_pool'], ['sport', 'swimming']] },
+    spa: { radiusMeters: 5000, selectors: [['leisure', 'spa'], ['amenity', 'spa'], ['shop', 'massage']] },
+    laundry: { radiusMeters: 3000, selectors: [['shop', 'laundry|dry_cleaning']] },
+    car_repair: { radiusMeters: 5000, selectors: [['shop', 'car_repair'], ['amenity', 'car_wash']] },
+    pet_store: { radiusMeters: 5000, selectors: [['shop', 'pet']] },
+    florist: { radiusMeters: 3000, selectors: [['shop', 'florist']] },
+    optician: { radiusMeters: 5000, selectors: [['shop', 'optician'], ['healthcare', 'optometrist']] },
+    childcare: { radiusMeters: 3000, selectors: [['amenity', 'childcare|kindergarten']] },
+    fire_station: { radiusMeters: 8000, selectors: [['amenity', 'fire_station']] },
+    government: { radiusMeters: 8000, selectors: [['office', 'government'], ['amenity', 'townhall|courthouse']] },
+    doctor: { radiusMeters: 5000, selectors: [['healthcare', 'doctor'], ['amenity', 'doctors']] },
     generic: {
         radiusMeters: 4000,
         selectors: [
@@ -72,6 +95,15 @@ const CATEGORY_ALIASES = Object.freeze({
     barber: 'haircut', salon: 'haircut', hairdresser: 'haircut', hair_salon: 'haircut',
     dental: 'dentist', dental_clinic: 'dentist',
     groceries: 'grocery', supermarket: 'grocery', grocery_store: 'grocery', convenience_store: 'grocery',
+    vet: 'veterinary', animal_hospital: 'veterinary', animal_clinic: 'veterinary',
+    police_station: 'police', book_store: 'bookstore', bookshop: 'bookstore', books: 'bookstore',
+    car_park: 'parking', parking_lot: 'parking', college: 'university',
+    bus_station: 'transit', train_station: 'transit', metro_station: 'transit', station: 'transit',
+    pool: 'swimming_pool', massage: 'spa', dry_cleaning: 'laundry', dry_cleaner: 'laundry',
+    mechanic: 'car_repair', pet_shop: 'pet_store', flower_shop: 'florist', flowers: 'florist',
+    kindergarten: 'childcare', daycare: 'childcare', nursery: 'childcare',
+    post: 'post_office', courthouse: 'government', townhall: 'government',
+    physician: 'doctor', general_practitioner: 'doctor', gp: 'doctor',
     other: 'generic', place: 'generic', places: 'generic', venue: 'generic'
 });
 
@@ -453,7 +485,11 @@ export function buildOverpassQuery(category, lat, lon, radiusMeters) {
             clauses.push(`${type}["${key}"~"^(${values})$"]["name"](around:${radius},${lat},${lon});`);
         }
     }
-    return `[out:json][timeout:4];(${clauses.join('')});out center 60;`;
+    // Cap well above the 6 shown / 12 kept: a 60-element arbitrary-order
+    // cap dropped the closest and (once ratings attach) highest-rated
+    // places before ranking ever saw them. 200 named elements parse and
+    // rank in milliseconds; the 4s server timeout is the perf guard.
+    return `[out:json][timeout:4];(${clauses.join('')});out center 200;`;
 }
 
 function placeAddress(tags) {
@@ -479,7 +515,7 @@ function safeHttpUrl(value) {
 
 export function parseOverpassElements(elements, origin, placeRequest = {}, now = new Date(), options) {
     const places = [];
-    for (const el of Array.isArray(elements) ? elements : []) {
+    for (const el of (Array.isArray(elements) ? elements : []).slice(0, 500)) {
         const tags = el?.tags && typeof el.tags === 'object' ? el.tags : {};
         const name = cleanText(tags.name || tags['name:en'], 120);
         if (!name) continue;
@@ -491,7 +527,7 @@ export function parseOverpassElements(elements, origin, placeRequest = {}, now =
         if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
         const openingHours = cleanText(tags.opening_hours, 120);
         const cuisine = cleanText(String(tags.cuisine || '').replace(/;/g, ', '), 80);
-        const kind = cleanText(tags.amenity || tags.tourism || tags.leisure || tags.shop || tags.historic || '', 40).replace(/_/g, ' ');
+        const kind = cleanText(tags.amenity || tags.tourism || tags.leisure || tags.shop || tags.historic || tags.healthcare || tags.office || tags.aeroway || tags.railway || tags.public_transport || tags.sport || '', 40).replace(/_/g, ' ');
         const tagHaystack = Object.entries(tags)
             .filter(([k]) => !k.startsWith('name') && k !== 'website' && k !== 'url')
             .map(([k, v]) => `${k} ${v}`)
@@ -809,9 +845,11 @@ export function attachRatingEvidence(places, sources) {
 }
 
 const placesCache = new Map();
+const timeZoneCache = new Map();
 
 export function clearPlacesCache() {
     placesCache.clear();
+    timeZoneCache.clear();
 }
 
 async function fetchJsonWithTimeout(fetchFn, url, { timeoutMs = 4000, signal, ...init } = {}) {
@@ -840,21 +878,130 @@ async function fetchJsonWithTimeout(fetchFn, url, { timeoutMs = 4000, signal, ..
     }
 }
 
-export async function geocodeArea(area, { fetchFn = globalThis.fetch, signal } = {}) {
+/**
+ * Exact IANA timezone for the search origin via Open-Meteo
+ * timezone=auto (free, no key; same source mcp-tools uses). The sync
+ * longitude estimate is whole-hour only, so a named area 30-60 min
+ * from the client zone (or India/Nepal-style half-hour zones) got
+ * open-now verdicts in the wrong zone under the old >60min threshold.
+ * Fetched only when it can change the answer: a named area (place
+ * zone may differ from the asker's) or no client zone at all. Cached
+ * by ~11km cell; any failure falls back to the labelled sync estimate.
+ */
+export async function resolvePlacesTimeZoneAccurate({
+    timeZone = '',
+    origin = null,
+    areaOrigin = null,
+    fetchFn = globalThis.fetch,
+    signal,
+    now = new Date()
+} = {}) {
+    const fallback = resolvePlacesTimeZone({ timeZone, origin, areaOrigin, now });
+    const target = areaOrigin || (!validateTimeZone(timeZone) ? origin : null);
+    if (!target || typeof fetchFn !== 'function'
+        || !Number.isFinite(Number(target.latitude)) || !Number.isFinite(Number(target.longitude))) {
+        return fallback;
+    }
+    const lat = roundCoord(target.latitude, 3);
+    const lon = roundCoord(target.longitude, 3);
+    const cacheKey = `${roundCoord(lat, 1)},${roundCoord(lon, 1)}`;
+    const cachedZone = timeZoneCache.get(cacheKey);
+    if (cachedZone) {
+        return { timeZone: cachedZone, source: areaOrigin ? 'area' : 'coords', approximate: false, label: cachedZone };
+    }
+    try {
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m&timezone=auto`;
+        const data = await fetchJsonWithTimeout(fetchFn, url, { timeoutMs: 1500, signal });
+        const zone = validateTimeZone(data?.timezone);
+        if (!zone) return fallback;
+        if (timeZoneCache.size >= MAX_CACHE_ENTRIES) {
+            timeZoneCache.delete(timeZoneCache.keys().next().value);
+        }
+        timeZoneCache.set(cacheKey, zone);
+        return { timeZone: zone, source: areaOrigin ? 'area' : 'coords', approximate: false, label: zone };
+    } catch {
+        return fallback;
+    }
+}
+
+function areaTokenKey(value) {
+    return stripCoordinateText(value, 160).toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+/**
+ * Geocode a named area with proximity bias and label/city validation.
+ * A single unbiased Nominatim hit used to win outright (a same-named
+ * neighbourhood in another city) and its display label was discarded.
+ * Now: up to 5 candidates, a viewbox bias around the known origin
+ * (device/previous, unbounded so a genuinely distant area still
+ * resolves), candidates scored on name match, known-city match and
+ * proximity, and a far candidate whose city contradicts the known
+ * city (with no explicit city in the query) is rejected rather than
+ * searched. The validated label is returned for the answer/context.
+ */
+export async function geocodeArea(area, { fetchFn = globalThis.fetch, signal, biasOrigin = null, knownCity = '' } = {}) {
     const query = stripCoordinateText(area, 100);
     if (!query || typeof fetchFn !== 'function') return null;
-    const url = `${NOMINATIM_SEARCH_URL}?format=jsonv2&limit=1&q=${encodeURIComponent(query)}`;
+    const biasLat = biasOrigin?.latitude === null || biasOrigin?.latitude === undefined
+        ? NaN : Number(biasOrigin.latitude);
+    const biasLon = biasOrigin?.longitude === null || biasOrigin?.longitude === undefined
+        ? NaN : Number(biasOrigin.longitude);
+    const hasBias = Number.isFinite(biasLat) && Number.isFinite(biasLon)
+        && Math.abs(biasLat) <= 90 && Math.abs(biasLon) <= 180;
+    const viewbox = hasBias
+        ? `&viewbox=${(biasLon - 0.5).toFixed(3)},${(biasLat + 0.5).toFixed(3)},${(biasLon + 0.5).toFixed(3)},${(biasLat - 0.5).toFixed(3)}&bounded=0`
+        : '';
+    const url = `${NOMINATIM_SEARCH_URL}?format=jsonv2&limit=5&addressdetails=1${viewbox}&q=${encodeURIComponent(query)}`;
     try {
         const data = await fetchJsonWithTimeout(fetchFn, url, { timeoutMs: 4000, signal });
-        const hit = Array.isArray(data) ? data[0] : null;
-        if (hit?.lat === null || hit?.lat === undefined || hit?.lon === null || hit?.lon === undefined) return null;
-        const lat = Number(hit.lat);
-        const lon = Number(hit.lon);
-        if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+        const queryParts = query.split(',').map(part => areaTokenKey(part)).filter(Boolean);
+        const headKey = queryParts[0] || '';
+        const explicitCityKey = queryParts.length > 1 ? queryParts[queryParts.length - 1] : '';
+        const knownCityKey = areaTokenKey(knownCity);
+        const candidates = (Array.isArray(data) ? data : []).map(hit => {
+            if (hit?.lat === null || hit?.lat === undefined || hit?.lon === null || hit?.lon === undefined) return null;
+            const lat = Number(hit.lat);
+            const lon = Number(hit.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+            const display = stripCoordinateText(hit.display_name, 160);
+            const address = hit.address && typeof hit.address === 'object' ? hit.address : {};
+            const city = cleanText(address.city || address.town || address.village || address.county || '', 80);
+            const haystack = ` ${areaTokenKey(`${hit.name || ''} ${display} ${city} ${address.state || ''}`)} `;
+            const nameMatch = Boolean(headKey) && haystack.includes(` ${headKey} `);
+            const cityKey = areaTokenKey(city);
+            const knownCityMatch = Boolean(knownCityKey)
+                && (cityKey === knownCityKey || haystack.includes(` ${knownCityKey} `));
+            const explicitCityMatch = Boolean(explicitCityKey)
+                && (cityKey === explicitCityKey || haystack.includes(` ${explicitCityKey} `));
+            const distanceMeters = hasBias ? haversineMeters(biasLat, biasLon, lat, lon) : null;
+            let score = (nameMatch ? 4 : 0) + (knownCityMatch ? 4 : 0) + (explicitCityMatch ? 4 : 0);
+            if (distanceMeters !== null) {
+                if (distanceMeters <= 10000) score += 2;
+                else if (distanceMeters <= 50000) score += 1;
+            }
+            return { lat, lon, display, city, nameMatch, knownCityMatch, explicitCityMatch, distanceMeters, score };
+        }).filter(Boolean);
+        if (!candidates.length) return null;
+        candidates.sort((a, b) => b.score - a.score
+            || (a.distanceMeters ?? Infinity) - (b.distanceMeters ?? Infinity));
+        const best = candidates[0];
+        // Wrong-city guard: with a known origin/city and no explicit
+        // city in the query, a far hit outside the known city is a
+        // same-named place elsewhere - reject it so the caller can
+        // fall back to the known origin / ask, instead of searching
+        // the wrong city.
+        if (hasBias && knownCityKey && !explicitCityKey
+            && best.distanceMeters > 75000 && !best.knownCityMatch) {
+            return null;
+        }
+        const labelParts = best.display.split(',').map(part => part.trim()).filter(Boolean);
+        const label = stripCoordinateText(labelParts.slice(0, 3).join(', '), 160) || query;
         return {
-            latitude: roundCoord(lat, 3),
-            longitude: roundCoord(lon, 3),
-            label: stripCoordinateText(hit.display_name, 160) || query,
+            latitude: roundCoord(best.lat, 3),
+            longitude: roundCoord(best.lon, 3),
+            label,
+            city: best.city,
             source: 'named_area'
         };
     } catch {
@@ -876,8 +1023,21 @@ async function queryOverpass({ placeRequest, origin, radiusMeters, fetchFn, sign
 
 /**
  * Overpass lookup with in-memory cache (rounded coords + category +
- * radius), one auto-widen retry when fewer than 3 results, ~4s timeout.
+ * radius), one auto-widen retry when fewer than 3 usable results
+ * (after open-now/constraint filtering), ~4s timeout.
  */
+/** Places that actually satisfy the request: open-now excludes
+ *  known-closed, filter constraints must match. Widening keys off
+ *  this, not the raw total (10 closed/non-matching places are not
+ *  3 usable results). */
+export function countUsablePlaces(places, placeRequest = {}) {
+    const constraints = placeRequest.constraints || [];
+    const hasFilter = constraintTokens(constraints).some(t => !CONSTRAINT_SORT[t]);
+    return (Array.isArray(places) ? places : []).filter(place =>
+        (!placeRequest.openNow || place.openNow !== false)
+        && (!hasFilter || constraintMatchScore(place, constraints) > 0)).length;
+}
+
 export async function fetchNearbyPlaces({
     placeRequest,
     origin,
@@ -929,14 +1089,14 @@ export async function fetchNearbyPlaces({
             placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now, timeZone: tzInfo.timeZone,
             timeoutMs: mapDeadlineAt - Date.now()
         }));
-        if (places.length < 3 && radiusMeters < 15000 && mapDeadlineAt - Date.now() > 250) {
+        if (countUsablePlaces(places, request) < 3 && radiusMeters < 15000 && mapDeadlineAt - Date.now() > 250) {
             const widerRadius = Math.min(15000, radiusMeters * 2);
             try {
                 const wider = dedupePlaces(await queryOverpass({
                     placeRequest: request, origin: roundedOrigin, radiusMeters: widerRadius, fetchFn, signal, now, timeZone: tzInfo.timeZone,
                     timeoutMs: mapDeadlineAt - Date.now()
                 }));
-                // Merge, never discard: a wider query capped at 60
+                // Merge, never discard: a wider query capped at 200
                 // elements (or partially failing) can omit places the
                 // first query already verified.
                 places = dedupePlaces([...places, ...wider]);
@@ -949,7 +1109,7 @@ export async function fetchNearbyPlaces({
             }
         }
         const value = {
-            places: rankPlaces(places, request).slice(0, 12),
+            places: rankPlaces(places, request).slice(0, 24),
             radiusMeters,
             widened,
             status: places.length ? 'ok' : 'empty',
@@ -1022,8 +1182,18 @@ export function sanitizePlacesContext(raw) {
         places,
         areaLabel: stripCoordinateText(raw.areaLabel, 160),
         origin: originLat !== null && originLon !== null && Math.abs(originLat) <= 90 && Math.abs(originLon) <= 180
-            ? { latitude: originLat, longitude: originLon, approximate: raw.origin?.approximate === true }
+            ? {
+                latitude: originLat, longitude: originLon,
+                approximate: raw.origin?.approximate === true,
+                // 'named_area' origins stay anchored to that area on
+                // follow-up; device origins are recomputed from the
+                // current location instead of going stale.
+                source: cleanText(raw.origin?.source, 40)
+            }
             : null,
+        // When the origin was captured; freshness is checked against
+        // this as well as savedAt so neither slides forward forever.
+        originAt: raw.originAt !== null && raw.originAt !== undefined && Number.isFinite(Number(raw.originAt)) ? Number(raw.originAt) : 0,
         // Zone the cached open-now verdicts were computed in; validated
         // here and re-resolved against the current client zone on use.
         timeZone: validateTimeZone(raw.timeZone),
@@ -1036,7 +1206,7 @@ export function sanitizePlacesContext(raw) {
  * Returns null when the cached set cannot satisfy the refinement and a
  * fresh query is needed.
  */
-export function applyPlacesFollowUp(previous, placeRequest, { now = new Date(), timeZone = '' } = {}) {
+export function applyPlacesFollowUp(previous, placeRequest, { now = new Date(), timeZone = '', currentOrigin = null } = {}) {
     if (!previous?.places?.length) return null;
     const constraints = placeRequest.constraints || [];
     const filterTokens = constraintTokens(constraints).filter(t => !CONSTRAINT_SORT[t]);
@@ -1045,6 +1215,18 @@ export function applyPlacesFollowUp(previous, placeRequest, { now = new Date(), 
     let places = previous.places.map(p => (timeZone
         ? applyOpeningHours({ ...p }, now, { timeZone })
         : { ...p }));
+    // Distances were computed from the origin at search time; if the
+    // user has moved, recompute from where they are now rather than
+    // reporting stale distances from the old spot.
+    if (currentOrigin && Number.isFinite(Number(currentOrigin.latitude))
+        && Number.isFinite(Number(currentOrigin.longitude))) {
+        places = places.map(place => ({
+            ...place,
+            distanceMeters: haversineMeters(
+                Number(currentOrigin.latitude), Number(currentOrigin.longitude),
+                place.latitude, place.longitude)
+        }));
+    }
     if (filterTokens.length) {
         const matched = places.filter(p => constraintMatchScore(p, constraints) > 0);
         if (matched.length >= 2) places = matched;
@@ -1101,7 +1283,14 @@ const CATEGORY_LABELS = Object.freeze({
     pharmacy: 'pharmacies', hospital: 'clinics and hospitals', atm: 'ATMs and banks',
     fuel: 'fuel and charging stations', cinema: 'cinemas and theatres',
     place_of_worship: 'places of worship', haircut: 'hair salons and barbers',
-    dentist: 'dentists', grocery: 'grocery stores', generic: 'places'
+    dentist: 'dentists', grocery: 'grocery stores', generic: 'places',
+    library: 'libraries', veterinary: 'vets', police: 'police stations', school: 'schools',
+    university: 'universities and colleges', parking: 'parking', bookstore: 'bookstores',
+    post_office: 'post offices', bank: 'banks', transit: 'stations', airport: 'airports',
+    playground: 'playgrounds', swimming_pool: 'swimming pools', spa: 'spas and massage places',
+    laundry: 'laundries and dry cleaners', car_repair: 'car repair places', pet_store: 'pet stores',
+    florist: 'florists', optician: 'opticians', childcare: 'childcare and kindergartens',
+    fire_station: 'fire stations', government: 'government offices', doctor: 'doctors'
 });
 
 export function buildPlacesAnswer({
@@ -1256,8 +1445,13 @@ export function areasMatch(a, b) {
  */
 export function isTruePlacesFollowUp(request, previous, now = new Date()) {
     if (!request?.followUpOfPreviousPlaces || !previous?.places?.length) return false;
-    const ageMs = (now?.getTime?.() || Date.now()) - Number(previous.savedAt || 0);
+    const nowMs = now?.getTime?.() || Date.now();
+    const ageMs = nowMs - Number(previous.savedAt || 0);
     if (!(ageMs >= 0 && ageMs < 30 * 60 * 1000)) return false;
+    // The origin ages too: a context whose list was re-stamped but
+    // whose origin is old must not anchor distances/searches.
+    const originAt = Number(previous.originAt || 0);
+    if (originAt && !(nowMs - originAt >= 0 && nowMs - originAt < 30 * 60 * 1000)) return false;
     if (normalizePlaceCategory(previous.placeRequest?.category)
         !== normalizePlaceCategory(request.category)) return false;
     if (request.area
@@ -1306,20 +1500,43 @@ export async function resolvePlacesTurn({
     }
 
     const trueFollowUp = isTruePlacesFollowUp(request, previous, now);
+    const deviceOrigin = hasLocation ? {
+        latitude: roundCoord(userLocation.latitude, 3),
+        longitude: roundCoord(userLocation.longitude, 3),
+        approximate: userLocation.approximate === true,
+        source: userLocation.source || 'browser_geolocation'
+    } : null;
+    const deviceLabel = stripCoordinateText(
+        userLocation?.label || [userLocation?.city, userLocation?.state].filter(Boolean).join(', '), 160);
+    // A previous list anchored to a named area stays anchored there;
+    // a device-anchored list follows the user. Legacy contexts have
+    // no origin source, so a stored named area implies named anchor.
+    const previousIsNamedArea = Boolean(previous
+        && (previous.origin?.source === 'named_area' || previous.placeRequest?.area));
+    // Moved well beyond the search radius since a device-anchored
+    // list: the cached places are no longer "near you", so re-query
+    // around the current location instead of refining stale results.
+    const movedFar = Boolean(trueFollowUp && !previousIsNamedArea && !request.area
+        && deviceOrigin && previous?.origin
+        && haversineMeters(previous.origin.latitude, previous.origin.longitude,
+            deviceOrigin.latitude, deviceOrigin.longitude)
+            > Math.max(5000, categoryRadiusMeters(request.category, request.radiusMeters)));
     // A true follow-up keeps the previous label (possibly empty =
     // "near you"); the current device label must not relabel a
-    // re-query anchored at the previous origin.
+    // re-query anchored at the previous origin. A moved-far device
+    // follow-up is a fresh near-me search and takes the device label.
     const areaLabel = stripCoordinateText(request.area
-        || (trueFollowUp
+        || (trueFollowUp && !movedFar
             ? previous?.areaLabel
-            : userLocation?.label || [userLocation?.city, userLocation?.state].filter(Boolean).join(', ')), 160);
-    const anchoredQuery = [
+            : deviceLabel), 160);
+    const buildAnchoredQuery = label => [
         CATEGORY_LABELS[request.category] || 'places',
         ...(request.constraints || []),
-        areaLabel ? `in ${areaLabel}` : '',
+        label ? `in ${label}` : '',
         request.openNow ? 'open now' : '',
         'best rated reviews ratings'
     ].filter(Boolean).join(' ');
+    let anchoredQuery = buildAnchoredQuery(areaLabel);
     const runSearch = async () => {
         if (webOff || typeof searchFn !== 'function') return { sources: [], ragText: '' };
         try {
@@ -1339,7 +1556,7 @@ export async function resolvePlacesTurn({
     // Follow-up refinement against cached results first. Only a true
     // follow-up (matching area/category, still fresh) may reuse the
     // cached list, label or origin; anything else is a fresh search.
-    if (trueFollowUp) {
+    if (trueFollowUp && !movedFar) {
         // Prefer the current client zone; fall back to the zone the
         // cached results were computed in, then the cached origin.
         const followUpTz = resolvePlacesTimeZone({
@@ -1347,13 +1564,21 @@ export async function resolvePlacesTurn({
             origin: previous.origin,
             now
         });
-        const refined = applyPlacesFollowUp(previous, request, { now, timeZone: followUpTz.timeZone });
+        // Device-anchored lists recompute distances from the current
+        // location; named-area lists keep distances from that area.
+        const currentOrigin = !previousIsNamedArea && deviceOrigin ? deviceOrigin : null;
+        const refined = applyPlacesFollowUp(previous, request, {
+            now, timeZone: followUpTz.timeZone, currentOrigin
+        });
         if (refined?.length) {
+            const followUpLabel = currentOrigin && deviceLabel
+                ? deviceLabel
+                : previous.areaLabel || areaLabel;
             const answer = buildPlacesAnswer({
                 places: refined,
                 placeRequest: request,
-                areaLabel: previous.areaLabel || areaLabel,
-                approximate: Boolean(previous.origin?.approximate),
+                areaLabel: followUpLabel,
+                approximate: Boolean((currentOrigin || previous.origin)?.approximate),
                 timeZoneInfo: followUpTz
             });
             return {
@@ -1365,18 +1590,36 @@ export async function resolvePlacesTurn({
                     // Preserve the full cached set, not just the refined
                     // subset, so the next refinement ("actually closer")
                     // still answers from cache instead of re-querying
-                    // and re-triggering web search.
-                    places: previous.places,
-                    areaLabel: previous.areaLabel || areaLabel,
-                    origin: previous.origin,
+                    // and re-triggering web search. Distances follow
+                    // the recomputed origin when there is one.
+                    places: currentOrigin
+                        ? previous.places.map(place => ({
+                            ...place,
+                            distanceMeters: haversineMeters(
+                                currentOrigin.latitude, currentOrigin.longitude,
+                                place.latitude, place.longitude)
+                        }))
+                        : previous.places,
+                    areaLabel: followUpLabel,
+                    origin: currentOrigin || previous.origin,
+                    originAt: currentOrigin
+                        ? (now?.getTime?.() || Date.now())
+                        : (previous.originAt || previous.savedAt),
                     timeZone: followUpTz.timeZone,
-                    savedAt: now?.getTime?.() || Date.now()
+                    // No sliding freshness: refining a list does not
+                    // make the underlying results newer, so the 30-min
+                    // window still runs from the original search.
+                    savedAt: previous.savedAt
                 },
                 fromCache: true
             };
         }
-        // Fall through to a fresh query anchored at the previous origin/area.
-        if (!request.area && previous.areaLabel) request.area = previous.areaLabel;
+        // Cache miss: fall through to a fresh query. A named-area list
+        // re-queries that area/origin; a device-anchored list uses the
+        // current device coords, never a geocode of its old label.
+        if (!request.area && previousIsNamedArea && previous.areaLabel) {
+            request.area = previous.areaLabel;
+        }
     }
     if (webOff) {
         // Only the cached follow-up above may run with web off; a fresh
@@ -1389,7 +1632,8 @@ export async function resolvePlacesTurn({
     let origin = null;
     let areaOrigin = null;
     let resolvedAreaLabel = areaLabel;
-    if (request.area && trueFollowUp && previous?.origin) {
+    let disclosurePrefix = '';
+    if (request.area && trueFollowUp && previousIsNamedArea && previous?.origin) {
         // True follow-up re-query: keep the exact previous origin
         // instead of re-geocoding its label to an area centroid,
         // which would recompute every distance from the wrong point.
@@ -1397,26 +1641,40 @@ export async function resolvePlacesTurn({
         areaOrigin = previous.origin;
         resolvedAreaLabel = previous.areaLabel || request.area;
     } else if (request.area) {
-        const geocoded = await geocodeArea(request.area, { fetchFn, signal });
+        const geocoded = await geocodeArea(request.area, {
+            fetchFn, signal,
+            biasOrigin: deviceOrigin || (trueFollowUp ? previous?.origin : null),
+            knownCity: userLocation?.city || ''
+        });
         if (geocoded) {
             origin = geocoded;
             areaOrigin = geocoded;
-            resolvedAreaLabel = request.area;
+            // Use the validated geocode label (city included), not
+            // just the raw area text the router emitted.
+            resolvedAreaLabel = geocoded.label || request.area;
+            anchoredQuery = buildAnchoredQuery(resolvedAreaLabel);
         }
     }
     if (request.area && !origin) {
-        return { action: 'needs_location', placeRequest: request,
-            response: `I could not find the area "${request.area}" on the map, so I have not searched around your current location instead. Please check the area name or share your location.`,
-            spokenSummary: `I could not find ${request.area} on the map. Please check the area name.`, places: [], placesContext: null };
+        // Geocode dead-end must not strand the user: search around a
+        // known origin (current device coords, else the follow-up
+        // origin) with that disclosed, or ask with the location chip.
+        const knownOrigin = deviceOrigin || (trueFollowUp ? previous?.origin : null);
+        if (knownOrigin) {
+            disclosurePrefix = `I could not find "${request.area}" on the map, so I searched near you instead.`;
+            origin = knownOrigin;
+            areaOrigin = null;
+            resolvedAreaLabel = deviceLabel || previous?.areaLabel || '';
+            request.area = '';
+            anchoredQuery = buildAnchoredQuery(resolvedAreaLabel);
+        } else {
+            return { action: 'needs_location', placeRequest: request, needsLocation: true,
+                response: `I could not find the area "${request.area}" on the map. Please check the area name, or tap "Use my location" below and I will search around you.`,
+                spokenSummary: `I could not find ${request.area} on the map. Please check the area name, or share your location.`,
+                places: [], placesContext: null };
+        }
     }
-    if (!origin && hasLocation) {
-        origin = {
-            latitude: roundCoord(userLocation.latitude, 3),
-            longitude: roundCoord(userLocation.longitude, 3),
-            approximate: userLocation.approximate === true,
-            source: userLocation.source || 'browser_geolocation'
-        };
-    }
+    if (!origin && deviceOrigin) origin = deviceOrigin;
     // Previous origin is a follow-up anchor only; a fresh search with
     // no location/area asks instead of silently searching the old area.
     if (!origin && trueFollowUp && previous?.origin) origin = previous.origin;
@@ -1424,24 +1682,29 @@ export async function resolvePlacesTurn({
         return { action: 'needs_location', ...buildNeedsLocationAnswer(request), placeRequest: request, placesContext: null };
     }
 
-    const tzInfo = resolvePlacesTimeZone({ timeZone, origin, areaOrigin, now });
+    const tzInfo = await resolvePlacesTimeZoneAccurate({
+        timeZone, origin, areaOrigin, fetchFn, signal, now
+    });
     const [mapResult, search] = await Promise.all([
         fetchNearbyPlaces({ placeRequest: request, origin, fetchFn, signal, now, timeZoneInfo: tzInfo }),
         runSearch()
     ]);
     let places = mapResult.places;
     let rankedAll = [];
-    let disclosure = '';
+    let disclosure = disclosurePrefix;
     if (places.length) {
         rankedAll = rankPlaces(attachRatingEvidence(places, search.sources), request);
         places = rankedAll.slice(0, 6);
         if (mapResult.widened) {
-            disclosure = `Few results close by, so I widened the search to ${(mapResult.radiusMeters / 1000).toFixed(1)} km.`;
+            disclosure = [disclosure,
+                `Few results close by, so I widened the search to ${(mapResult.radiusMeters / 1000).toFixed(1)} km.`]
+                .filter(Boolean).join(' ');
         }
     } else {
-        disclosure = mapResult.status === 'empty'
+        disclosure = [disclosure, mapResult.status === 'empty'
             ? 'Map data had nothing matching there, so I am not listing unverified names.'
-            : 'Map lookup was unavailable, so I am not listing unverified names.';
+            : 'Map lookup was unavailable, so I am not listing unverified names.']
+            .filter(Boolean).join(' ');
     }
     const answer = buildPlacesAnswer({
         places,
@@ -1464,14 +1727,17 @@ export async function resolvePlacesTurn({
         placesContext: places.length ? {
             placeRequest: request,
             // Keep up to 12 ranked places for follow-up refinements
-            // even though only 6 are shown.
+            // even though only 6 are shown (ratings were attached over
+            // the wider 24-place ranked set before this slice).
             places: rankedAll.slice(0, 12),
             areaLabel: stripCoordinateText(resolvedAreaLabel, 160),
             origin: {
                 latitude: roundCoord(origin.latitude, 3),
                 longitude: roundCoord(origin.longitude, 3),
-                approximate: origin.approximate === true
+                approximate: origin.approximate === true,
+                source: origin.source || ''
             },
+            originAt: now?.getTime?.() || Date.now(),
             timeZone: tzInfo.timeZone,
             savedAt: now?.getTime?.() || Date.now()
         } : null

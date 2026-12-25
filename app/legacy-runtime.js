@@ -15933,26 +15933,46 @@ function getUserLocationForQuery(query, options = {}) {
     };
 }
 
+// Places context is per chat, in-memory only (never persisted): a
+// list from one conversation must never anchor a follow-up in
+// another, and switching back within the freshness window keeps it.
+function placesContextByChat() {
+    if (!(globalThis.__jarvisPlacesContextByChat instanceof Map)) {
+        globalThis.__jarvisPlacesContextByChat = new Map();
+    }
+    return globalThis.__jarvisPlacesContextByChat;
+}
+
+function placesContextChatKey() {
+    return String(typeof activeChatSessionId !== 'undefined' && activeChatSessionId
+        ? activeChatSessionId
+        : '__default__');
+}
+
 function rememberPlacesContext(payload) {
     if (payload && typeof payload === 'object' && 'placesContext' in payload) {
-        // In-memory only (never persisted): lets the next turn refine
-        // these results ("cheaper", "closer", ...) via the router.
-        // A places payload with placesContext null (fresh search found
-        // nothing, needs location, web off) clears the previous list
-        // so a later turn is never anchored to a stale area; payloads
-        // without the field (non-places turns) leave it untouched.
-        globalThis.__jarvisLastPlacesContext = payload.placesContext || null;
+        // Lets the next turn in THIS chat refine these results
+        // ("cheaper", "closer", ...) via the router. A places payload
+        // with placesContext null (fresh search found nothing, needs
+        // location, web off) clears this chat's list so a later turn
+        // is never anchored to a stale area; payloads without the
+        // field (non-places turns) leave it untouched.
+        const byChat = placesContextByChat();
+        if (payload.placesContext) byChat.set(placesContextChatKey(), payload.placesContext);
+        else byChat.delete(placesContextChatKey());
     }
 }
 
 function currentPlacesContext() {
-    const context = globalThis.__jarvisLastPlacesContext || null;
+    const byChat = placesContextByChat();
+    const key = placesContextChatKey();
+    const context = byChat.get(key) || null;
     if (!context) return null;
     const savedAt = Number(context.savedAt || 0);
     // Same 30-minute freshness window the server enforces for
     // follow-ups; an expired context is dropped, never resent.
     if (!savedAt || Date.now() - savedAt >= 30 * 60 * 1000 || savedAt > Date.now() + 60000) {
-        globalThis.__jarvisLastPlacesContext = null;
+        byChat.delete(key);
         return null;
     }
     return context;
@@ -28973,8 +28993,8 @@ function migrateLegacyHistoryToChatSession() {
 }
 
 function startNewChatSession(options = {}) {
-    // Places context belongs to the previous conversation's list.
-    globalThis.__jarvisLastPlacesContext = null;
+    // Places context is keyed by chat id, so a new chat starts with
+    // none and the previous chat keeps its own (freshness-checked).
     window.JarvisSpeechInput?.stop?.({ cancelled: true, disableConverse: true });
     stopActiveGeneration('new_chat');
     conversationContext = [];
@@ -28986,6 +29006,7 @@ function startNewChatSession(options = {}) {
         !chatSessionHasUserMessage(item)
     );
     if (existingEmptySession && options.forceNew !== true) {
+        placesContextByChat().delete(existingEmptySession.id);
         existingEmptySession.webSearchMode = 'auto';
         conversationHistory = [];
         if (!options.keepVisible) {
@@ -29704,7 +29725,8 @@ async function handlePendingChatClarification(text, submission) {
 function restoreChatSession(sessionId) {
     const session = chatSessions.find(item => item.id === sessionId && !item.deleted);
     if (!session) return;
-    globalThis.__jarvisLastPlacesContext = null;
+    // Per-chat places context: this chat's own list (if still fresh)
+    // applies; another chat's list never leaks into it.
     window.JarvisSpeechInput?.stop?.({ cancelled: true, disableConverse: true });
     stopActiveGeneration('switch_chat');
     closeChatSessionMenu();
