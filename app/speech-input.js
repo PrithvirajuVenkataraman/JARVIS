@@ -1221,7 +1221,12 @@ export function installSpeechInputUI(options = {}) {
         visualizer.stop();
     }
     const Recognition = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
-    const dictationDraft = createDictationDraft();
+    const dictationDraft = createDictationDraft({
+        // Wholesale replace discovered by begin()/update() (programmatic
+        // composer replacement with no 'input' event) must cancel the
+        // sessions themselves, not just their draft slots.
+        onCancelled(ids) { for (const id of ids) controller?.cancelDictation(id); }
+    });
     dictationDraft.reset(input.value || '');
     let writingTranscript = false;
 

@@ -522,7 +522,8 @@ export function createDictationController(options) {
 // wholesale replace is different — the user has taken over the draft
 // and replaced what dictation put there, so pending clips are
 // cancelled and their late finals must never append obsolete words.
-export function createDictationDraft() {
+export function createDictationDraft(options = {}) {
+    const onCancelled = typeof options.onCancelled === 'function' ? options.onCancelled : null;
     let prefix = '', rendered = '';
     const slots = new Map();
     let externalSeq = 0;
@@ -549,6 +550,13 @@ export function createDictationDraft() {
             .map(([id]) => id);
         prefix = rendered = String(value);
         slots.clear();
+        // Notify here, not only via noteExternalEdit's return value:
+        // begin()/update() discover a programmatic replacement (history
+        // browsing, slash-command select) that fired no 'input' event,
+        // and they have no channel to report the cancelled ids. Without
+        // this the slot vanished but the session kept uploading /
+        // recognising and its transcript was silently dropped.
+        if (cancelled.length) { try { onCancelled?.(cancelled); } catch { /* caller teardown */ } }
         return cancelled;
     }
     // Returns the ids of pending clips this edit cancelled (wholesale

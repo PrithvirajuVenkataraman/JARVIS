@@ -7,7 +7,10 @@ import {
 import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.5';
 
 const DEFAULT_STT_TIMEOUT_MS = 18000;
-const MAX_SEGMENTS_PER_TURN = 3;
+// Queue, don't drop: a user who keeps speaking in bursts while STT runs
+// can produce many segments. 12 covers long turns; anything beyond is
+// counted and disclosed to the user instead of silently vanishing.
+const MAX_SEGMENTS_PER_TURN = 12;
 const BACKCHANNEL_ONLY_RE = /^(?:yeah|yep|yup|yes|uh[\s-]?huh|mm[\s-]?hmm+|mhm+|hmm+|hm+|ok(?:ay)?|right|sure|got\s+it|aha|ah|oh|i\s+see|alright|cool|nice|great)[.!,\s]*$/i;
 
 export function isBackchannelOnlyTranscript(text = '') {
@@ -97,6 +100,7 @@ export function createConverseController(options = {}) {
     let continuationInProgress = false;
     let notifyContinuation = null;
     const bufferedSegments = [];
+    let overflowSegmentCount = 0;
     const continuationGraceMs = Math.max(0, Math.min(1800, Number(options.continuationGraceMs ?? 950)));
     // Live transcript preview (chat-window bubble): chunked Whisper
     // partials from worklet snapshots while the user is speaking.
@@ -492,6 +496,10 @@ export function createConverseController(options = {}) {
             });
             if (sttTranscribing) {
                 if (segment?.blob?.size && bufferedSegments.length < MAX_SEGMENTS_PER_TURN - 1) bufferedSegments.push(segment);
+                else if (segment?.blob?.size) {
+                    overflowSegmentCount += 1;
+                    callbacks.onTelemetry({ event: 'segment_overflow', buffered: bufferedSegments.length, overflow: overflowSegmentCount });
+                }
                 notifyContinuation?.();
             } else {
                 void handleSpeechSegment(segment);
@@ -1125,6 +1133,7 @@ export function createConverseController(options = {}) {
 
         const mySession = localSessionSeq;
         const myTurn = ++localTurnSeq;
+        overflowSegmentCount = 0;
         const wasInterruptionTurn = capturingInterruption;
         tentativeSoftPaused = false;
         capturingInterruption = false;
@@ -1144,8 +1153,15 @@ export function createConverseController(options = {}) {
             const rawTranscripts = result.ok ? [String(result.text || '')] : [];
             let learnSample = segmentP70 > 0
                 ? { voicedRmsP70: segmentP70, voicedMs: Number(segment.voicedMs) || 0 } : null;
-            for (let index = 1; index < MAX_SEGMENTS_PER_TURN && result.ok && mySession === localSessionSeq && myTurn === localTurnSeq; index++) {
-                const next = await nextBufferedSegment(forceSubmit);
+            // Drain every queued segment (up to the cap), not just the
+            // first two: the 4th+ burst used to be cleared silently.
+            // One segment failing must not discard the rest either;
+            // keep draining already-buffered audio and remember the
+            // failure for the error path below.
+            let segmentFailure = result.ok ? null : result;
+            for (let index = 1; index < MAX_SEGMENTS_PER_TURN && mySession === localSessionSeq && myTurn === localTurnSeq; index++) {
+                if (segmentFailure && !bufferedSegments.length) break;
+                const next = await nextBufferedSegment(forceSubmit || Boolean(segmentFailure));
                 if (!next || mySession !== localSessionSeq || myTurn !== localTurnSeq) break;
                 const nextP70 = Number(next.voicedRmsP70) || 0;
                 if (nearFieldMode !== 'off' && nextP70 > 0 && nextP70 < listeningNearGate() / 2) {
@@ -1159,14 +1175,24 @@ export function createConverseController(options = {}) {
                     if (nextP70 > 0 && Number(next.voicedMs) > (learnSample?.voicedMs || 0)) {
                         learnSample = { voicedRmsP70: nextP70, voicedMs: Number(next.voicedMs) || 0 };
                     }
+                } else if (!result.aborted) {
+                    segmentFailure = result;
                 }
             }
+            if (segmentFailure && !transcripts.some(text => text && hasSpeechContent(text))) result = segmentFailure;
+            else if (transcripts.length) result = { ...result, ok: true };
             if (!converseEnabled || muted || recovering || mySession !== localSessionSeq || myTurn !== localTurnSeq || result.aborted) {
                 return;
             }
 
+            const droppedSegments = overflowSegmentCount + bufferedSegments.length;
+            overflowSegmentCount = 0;
             clearBufferedSegments();
             sttTranscribing = false;
+            if (droppedSegments > 0) {
+                callbacks.onTelemetry({ event: 'segments_dropped_disclosed', count: droppedSegments });
+                callbacks.onError('That was a very long turn and the last part could not be included. Please repeat the last part.');
+            }
 
             const hasValidTranscript = transcripts.some(text => text && hasSpeechContent(text));
             if (!result.ok && !hasValidTranscript) {

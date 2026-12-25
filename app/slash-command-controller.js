@@ -27,7 +27,13 @@ function select(id = activeId) {
     const command = results.find(row => row.id === id);
     if (!command) return;
     close();
-    input.value = command.template; input.dataset.inputSource = 'slash';
+    input.value = command.template;
+    // Programmatic replacement must fire 'input' like typing does, so a
+    // pending dictation clip is cancelled instead of landing late words
+    // into the template (or being silently dropped). Set inputSource
+    // after dispatch: the speech-input listener clears it on real edits.
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dataset.inputSource = 'slash';
     input.focus();
     const placeholder = input.value.indexOf('[language]');
     input.setSelectionRange(placeholder < 0 ? input.value.length : placeholder, placeholder < 0 ? input.value.length : placeholder + 10);

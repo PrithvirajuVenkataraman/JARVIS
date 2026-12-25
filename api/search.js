@@ -865,7 +865,9 @@ async function handler(req, res) {
         }
 
         if (toolName === 'web_search') {
-            const q = String(args.query || args.q || '').trim();
+            // Same 500-char cap as the main search path: MCP/streaming
+            // queries were unbounded into safety/DLP scans and providers.
+            const q = normalizeSearchQuery(args.query || args.q || '');
             const safety = inspectInputSafety(q, { channel: 'search' });
             if (!safety.safe) {
                 return mcpReply({
@@ -908,7 +910,14 @@ async function handler(req, res) {
                 isError: !textContent
             });
         }
-        const queryLikeText = String(args?.query || args?.question || args?.place || args?.location || args?.word || '').trim();
+        const queryLikeText = normalizeSearchQuery(args?.query || args?.question || args?.place || args?.location || args?.word || '');
+        // Preserve non-object args so downstream validation rejects them.
+        const cappedArgs = args && typeof args === 'object' && !Array.isArray(args) ? { ...args } : args;
+        if (cappedArgs && typeof cappedArgs === 'object') {
+            for (const field of ['query', 'question', 'place', 'location', 'word', 'q']) {
+                if (typeof cappedArgs[field] === 'string') cappedArgs[field] = normalizeSearchQuery(cappedArgs[field]);
+            }
+        }
         if (queryLikeText) {
             const safety = inspectInputSafety(queryLikeText, { channel: 'search' });
             if (!safety.safe) {
@@ -920,7 +929,7 @@ async function handler(req, res) {
                 });
             }
         }
-        const delegated = await executeMcpToolCall(toolName, args, { signal: req.signal, webMode });
+        const delegated = await executeMcpToolCall(toolName, cappedArgs, { signal: req.signal, webMode });
         if (delegated.isError && String(delegated.content?.[0]?.text || '').startsWith('Unknown MCP tool:')) {
             return mcpReply({
                 content: [{ type: 'text', text: `Unknown tool: ${toolName}` }],
@@ -932,7 +941,7 @@ async function handler(req, res) {
 
     // ChatGPT-Style Streaming RAG endpoint
     if (req.body?.stream === true) {
-        const rawQ = String(req.body?.query || req.body?.q || req.body?.url || '').trim();
+        const rawQ = normalizeSearchQuery(req.body?.query || req.body?.q || req.body?.url || '');
         if (!rawQ) return res.status(400).json({ success: false, error: { code: 'invalid_request', message: 'Query is required.' }, results: [] });
         const streamSafety = inspectInputSafety(rawQ, { channel: 'search' });
         if (!streamSafety.safe) {
@@ -7358,6 +7367,7 @@ export const __test = {
     cleanSubQueryClause,
     extractTopicAnchors,
     MCP_TOOL_DEFINITIONS,
+    normalizeSearchQuery,
     planDynamicSearchQueries,
     handleStreamingWebRag,
     extractQuestionAspect,

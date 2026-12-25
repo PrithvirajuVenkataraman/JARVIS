@@ -78,6 +78,10 @@ export function createConverseTtsPlayer(options = {}) {
     let draining = false;
     let lastProvider = '';
     let currentItem = null;
+    // Item shifted out of the queue and currently fetching/decoding/
+    // playing. stop() must abort this one too: it is in neither the
+    // queue nor currentItem (set only once playback starts).
+    let activeItem = null;
     const queue = [];
     const prefetchCache = new Map();
     const MAX_PREFETCH_CACHE = 2;
@@ -274,27 +278,30 @@ export function createConverseTtsPlayer(options = {}) {
                 if (!res.ok) {
                     const data = await res.json().catch(() => ({}));
                     const code = data?.error?.code || 'tts_unavailable';
-                    if (res.status === 429) {
-                        // A 429 on a prefetched later segment must not trip
-                        // the breaker for the next turn: the playing segment
-                        // may still succeed, and browser fallback covers the
-                        // remainder of this turn only.
-                        if (!item.isPrefetchOnly) {
+                    // A stopped/cancelled item, or a speculative prefetch /
+                    // later segment, must never trip the breaker and
+                    // degrade the NEXT turn to browser speech. Only the
+                    // first segment of a live turn owns the cooldown.
+                    const ownsBreaker = !item.isPrefetchOnly && !item.cancelled && !controller.signal.aborted;
+                    if (ownsBreaker) {
+                        if (res.status === 429) {
                             cooldownUntil = Date.now() + parseRetryAfterMs(res.headers?.get?.('retry-after'));
+                        } else if ([401, 403, 404, 503].includes(res.status) || code === 'api_key_missing' || code === 'tts_disabled') {
+                            cooldownUntil = Date.now() + AUTH_COOLDOWN_MS;
+                        } else {
+                            consecutiveErrors += 1;
+                            if (consecutiveErrors >= 2) cooldownUntil = Date.now() + 30000;
                         }
-                    } else if ([401, 403, 404, 503].includes(res.status) || code === 'api_key_missing' || code === 'tts_disabled') {
-                        cooldownUntil = Date.now() + AUTH_COOLDOWN_MS;
-                    } else {
-                        consecutiveErrors += 1;
-                        if (consecutiveErrors >= 2) cooldownUntil = Date.now() + 30000;
                     }
+                    if (item.cancelled) return { aborted: true };
                     return { ok: false, status: res.status, code, fallbackToBrowser: data?.fallbackToBrowser !== false };
                 }
                 const arrayBuffer = await res.arrayBuffer();
+                if (item.cancelled) return { aborted: true };
                 if (!arrayBuffer || arrayBuffer.byteLength <= 44) {
                     return { ok: false, status: 502, code: 'empty_audio', fallbackToBrowser: true };
                 }
-                consecutiveErrors = 0;
+                if (!item.isPrefetchOnly) consecutiveErrors = 0;
                 const provider = String(res.headers?.get?.('x-jarvis-tts-provider') || 'neural');
                 lastProvider = provider;
                 return { ok: true, arrayBuffer, provider };
@@ -302,8 +309,10 @@ export function createConverseTtsPlayer(options = {}) {
                 if (item.cancelled || controller.signal.aborted && controller.signal.reason !== 'timeout') {
                     return { aborted: true };
                 }
-                consecutiveErrors += 1;
-                if (consecutiveErrors >= 2) cooldownUntil = Date.now() + 30000;
+                if (!item.isPrefetchOnly) {
+                    consecutiveErrors += 1;
+                    if (consecutiveErrors >= 2) cooldownUntil = Date.now() + 30000;
+                }
                 return { ok: false, status: controller.signal.reason === 'timeout' ? 504 : 0, code: err?.name || 'network_error', fallbackToBrowser: true };
             } finally {
                 clearTimeout(timer);
@@ -380,6 +389,15 @@ export function createConverseTtsPlayer(options = {}) {
     function stop(reason = 'stopped') {
         runSeq += 1;
         draining = false;
+        // Abort the in-flight fetch/decode, not just queued items: the
+        // active item was already shifted out of the queue, and a late
+        // 429 from its fetch used to poison the next turn's cooldown.
+        for (const item of [activeItem, currentItem]) {
+            if (!item) continue;
+            item.cancelled = true;
+            try { item.abortController?.abort(reason); } catch { /* ignored */ }
+        }
+        activeItem = null;
         currentItem = null;
         isPlayingFlag = false;
         isDuckedFlag = false;
@@ -403,6 +421,7 @@ export function createConverseTtsPlayer(options = {}) {
         const ctx = ensureAudioGraph();
         if (!ctx) return { ok: false, code: 'audio_context_unavailable', fallbackToBrowser: true };
         await resumeContextBounded(ctx);
+        if (item.cancelled || currentRun !== runSeq) return { aborted: true };
         if (ctx.state !== 'running') {
             return { ok: false, code: 'audio_context_suspended', fallbackToBrowser: true };
         }
@@ -413,9 +432,19 @@ export function createConverseTtsPlayer(options = {}) {
 
         let decoded;
         try {
-            // Slice to copy buffer because decodeAudioData may detach the ArrayBuffer
-            decoded = await raceTimeout(ctx.decodeAudioData(fetched.arrayBuffer.slice(0)), decodeTimeoutMs);
-        } catch {
+            // Slice to copy buffer because decodeAudioData may detach the ArrayBuffer.
+            // decodeAudioData has no abort, so race it against the item's
+            // abort signal: Stop returns promptly instead of waiting out
+            // the decode (or its timeout) with the queue stalled.
+            const signal = item.abortController?.signal;
+            const aborted = new Promise((_, reject) => {
+                if (!signal) return;
+                if (signal.aborted) reject(Object.assign(new Error('aborted'), { code: 'aborted' }));
+                else signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { code: 'aborted' })), { once: true });
+            });
+            decoded = await raceTimeout(Promise.race([ctx.decodeAudioData(fetched.arrayBuffer.slice(0)), aborted]), decodeTimeoutMs);
+        } catch (err) {
+            if (item.cancelled || currentRun !== runSeq || err?.code === 'aborted') return { aborted: true };
             return { ok: false, code: 'decode_failed', fallbackToBrowser: true };
         }
         if (item.cancelled || currentRun !== runSeq) return { aborted: true };
@@ -474,7 +503,6 @@ export function createConverseTtsPlayer(options = {}) {
     async function drainQueue(currentRun) {
         if (draining) return;
         draining = true;
-        let activeItem = null;
         try {
             while (queue.length && currentRun === runSeq) {
                 schedulePrefetches();
@@ -482,7 +510,7 @@ export function createConverseTtsPlayer(options = {}) {
                 if (item.cancelled) continue;
                 activeItem = item;
                 const result = await playDecodedItem(item, currentRun);
-                activeItem = null;
+                if (activeItem === item) activeItem = null;
                 if (result?.aborted || currentRun !== runSeq) return;
                 if (result?.ok) {
                     const hasMore = queue.some(queued => !queued.cancelled);
@@ -515,6 +543,9 @@ export function createConverseTtsPlayer(options = {}) {
                 onStateChange({ playing: false, ducked: false, reason: 'queue_empty' });
             }
         } catch (err) {
+            // A superseded run (Stop + new turn) must not repaint state
+            // or fire fallback over the new turn.
+            if (currentRun !== runSeq) return;
             // Never let a segment die silently: any unexpected throw must
             // reach onError so browser fallback speaks the remainder.
             isPlayingFlag = false;
@@ -525,7 +556,7 @@ export function createConverseTtsPlayer(options = {}) {
                 activeItem.onError?.({ ok: false, code: err?.code || 'player_error', fallbackToBrowser: true });
             }
         } finally {
-            if (currentRun === runSeq) draining = false;
+            if (currentRun === runSeq) { draining = false; activeItem = null; }
         }
     }
 

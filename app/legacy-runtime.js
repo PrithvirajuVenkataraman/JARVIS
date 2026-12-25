@@ -7202,6 +7202,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         inputHistoryIndex = -1;
                         input.value = inputHistoryDraft;
                         inputHistoryDraft = '';
+                        // Fire 'input' so pending dictation sees the
+                        // wholesale replace and cancels its session.
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
                         autoResizeComposerTextarea();
                         toggleSendButton();
                         return;
@@ -7212,6 +7215,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const idx = inputHistory.length - 1 - inputHistoryIndex;
                 const historyValue = inputHistory[idx] || '';
                 input.value = isInternalPromptText(historyValue) ? '' : historyValue;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
                 autoResizeComposerTextarea();
                 toggleSendButton();
             });
@@ -15723,8 +15727,12 @@ Answer the user directly and conversationally based on the quoted context.`;
                         return;
                     }
                     if (!preserveRejectedDraft) {
+                        // clearSubmittedPromptBox clears the recovery draft
+                        // only when the composer still holds the submitted
+                        // text (or is empty). An unconditional clear here
+                        // erased the recovery copy of a NEW draft typed
+                        // while this generation was running.
                         clearSubmittedPromptBox(outgoingText, normalizedOutgoingText);
-                        window.JarvisSessionRecovery?.clearComposerDraft?.();
                     }
                     restoreResponseRenderContext(previousRenderContext);
                     if (typeof resetCapabilityPillsUi === 'function') {
