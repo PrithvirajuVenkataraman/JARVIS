@@ -44,7 +44,7 @@ test('person lookup verifies human identity and ranks photograph dates instead o
         assert.equal(result.entity.isPerson, true); assert.equal(result.entity.image.imageDate, '2024-06-04');
         assert.match(result.entity.image.url, /New_Photo/); assert.equal(result.entity.image.license, 'CC BY 4.0');
         assert.ok(calls.filter(url => url.hostname === 'commons.wikimedia.org').every(url => url.searchParams.has('titles') || url.searchParams.get('gsrsearch').includes('P180=Q123456')));
-        const before = calls.length; await resolvePersonPhoto('Example Person Alpha'); assert.equal(calls.length, before, 'Only public lookup metadata is cached');
+        const before = calls.length; await resolvePersonPhoto('Example Person Alpha'); assert.ok(calls.length > before, 'realtime policy refetches person lookup, never cached');
     } finally { globalThis.fetch = original; }
 });
 

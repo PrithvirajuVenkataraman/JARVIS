@@ -186,20 +186,11 @@ class FastLRU {
         this.maxSize = maxSize;
         this.cache = new Map();
     }
-    get(key) {
-        if (!this.cache.has(key)) return undefined;
-        const val = this.cache.get(key);
-        this.cache.delete(key);
-        this.cache.set(key, val);
-        return val;
+    get(_key) {
+        return undefined; // Realtime policy: routing/intent decisions are never reused.
     }
-    set(key, val) {
-        if (this.cache.has(key)) this.cache.delete(key);
-        else if (this.cache.size >= this.maxSize) {
-            const first = this.cache.keys().next().value;
-            this.cache.delete(first);
-        }
-        this.cache.set(key, val);
+    set(_key, _val) {
+        // Realtime policy: do not store routing/intent decisions.
     }
 }
 

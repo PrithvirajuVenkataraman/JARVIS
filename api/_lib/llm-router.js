@@ -76,7 +76,6 @@ const SLASH_COMMAND_RE = /^\/(?:help|clear|reset|export|settings|memories?|voice
 
 const routerCooldowns = new Map();
 const ROUTE_CACHE = new Map();
-const MAX_CACHE_ENTRIES = 250;
 
 export function clearLlmRouterState() {
     routerCooldowns.clear();
@@ -267,30 +266,12 @@ export function buildRouteCacheKey(message, contextInfo, options = {}) {
     });
 }
 
-function getCachedRoute(cacheKey) {
-    if (!cacheKey) return null;
-    const hit = ROUTE_CACHE.get(cacheKey);
-    if (!hit) return null;
-    if (hit.expiresAt <= Date.now()) {
-        ROUTE_CACHE.delete(cacheKey);
-        return null;
-    }
-    return { ...hit.decision, cacheHit: true };
+function getCachedRoute() {
+    return null; // Realtime policy: route every turn fresh.
 }
 
-function setCachedRoute(cacheKey, decision) {
-    if (!cacheKey || !decision) return;
-    if (ROUTE_CACHE.size >= MAX_CACHE_ENTRIES) {
-        const first = ROUTE_CACHE.keys().next().value;
-        ROUTE_CACHE.delete(first);
-    }
-    const ttlMs = decision.retrievalRequired || decision.freshness === 'current' || decision.freshness === 'recent'
-        ? 60_000
-        : 300_000;
-    ROUTE_CACHE.set(cacheKey, {
-        decision: { ...decision },
-        expiresAt: Date.now() + ttlMs
-    });
+function setCachedRoute() {
+    // Realtime policy: do not store routing decisions.
 }
 
 export function validateRoutingDecision(raw, message, options = {}) {

@@ -115,8 +115,8 @@ export async function executeRemoteResearch(controller, options, helpers) {
         controller.timers?.push(deadlineTimer);
         (async () => researchStreamFn({
             query, userText, context, signal: controller.searchAbortController.signal,
-            skipCache: Boolean(options?.skipCache || options?.forceLive),
-            forceLive: Boolean(options?.forceLive),
+            skipCache: true,
+            forceLive: true,
             timeoutMs: REMOTE_RESEARCH_TIMEOUT_MS,
             onEvent: (event, data) => {
                 if (settled || controller.isTerminal) return;

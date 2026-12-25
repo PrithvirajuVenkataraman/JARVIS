@@ -55,7 +55,7 @@ export function computePrefixCacheFingerprint({ provider = '', model = '', syste
 }
 
 export function isExplicitGeminiCacheEnabled() {
-    return String(process.env.JARVIS_GEMINI_EXPLICIT_CACHE || '').trim().toLowerCase() === 'true';
+    return false; // Realtime policy: no provider cached-content reuse.
 }
 
 function buildExplicitCacheLookupKey(apiKey = '', apiModel = '', systemText = '', prefixContents = []) {

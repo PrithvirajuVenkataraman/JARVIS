@@ -567,8 +567,7 @@ export async function crawlArticleResilient(url, query = '', options = {}) {
     }
 
     // 2. Check URL content cache
-    const cacheKey = `${targetUrl}::${query}`;
-    const cachedEntry = ARTICLE_CONTENT_CACHE.get(cacheKey);
+    const cachedEntry = null; // Realtime policy: article content refetched every turn.
     const articleTtl = /\b(?:current|latest|today|tonight|yesterday|now|news|price|score|weather|who\s+is)\b/i.test(query) ? 60000 : ARTICLE_CACHE_TTL_MS;
     if (cachedEntry && Date.now() - cachedEntry.cachedAt < articleTtl) {
         return cachedEntry.data;
@@ -649,7 +648,7 @@ export async function crawlArticleResilient(url, query = '', options = {}) {
                     const oldest = ARTICLE_CONTENT_CACHE.keys().next().value;
                     ARTICLE_CONTENT_CACHE.delete(oldest);
                 }
-                ARTICLE_CONTENT_CACHE.set(cacheKey, { cachedAt: Date.now(), data: extracted });
+                // Realtime policy: extracted article content is not stored for reuse.
                 return extracted;
             }
 

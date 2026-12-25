@@ -147,7 +147,7 @@ test('routeWithLlm routes via mocked provider adapter, enforces webMode controls
     assert.equal(docRoute.strategy, 'document_rag');
     assert.equal(docRoute.documentScope, 'exhaustive');
 
-    // Cache hit for same session + history
+    // Realtime policy: same session + history routes fresh, never a cache hit
     const cached = await routeWithLlm('what happened with them this week?', {
         adapter,
         sessionId: 'sess-alpha',
@@ -157,8 +157,8 @@ test('routeWithLlm routes via mocked provider adapter, enforces webMode controls
         ],
         attachments: [{ name: 'q3-report.pdf', mimeType: 'application/pdf', charCount: 4200, kind: 'document' }]
     });
-    assert.equal(cached.cacheHit, true);
-    assert.equal(cached.apiCalls, 0);
+    assert.equal(cached.cacheHit, undefined);
+    assert.equal(cached.apiCalls, 1);
 
     // Different session MUST NOT reuse context-bound cache if history differs (cache isolation)
     const otherSession = await routeWithLlm('what happened with them this week?', {
@@ -442,7 +442,7 @@ test('batch5: web-off validation keeps places/self-location signal, strips execu
     assert.equal(checked.decision.webDisabled, true);
 });
 
-test('B9 router cache key hashes the full message and context, not truncated prefixes', async () => {
+test('B9 realtime routing re-routes identical and diverging messages every turn', async () => {
     clearLlmRouterState();
     let calls = 0;
     const adapter = async ({ prompt }) => {
@@ -465,8 +465,8 @@ test('B9 router cache key hashes the full message and context, not truncated pre
     assert.equal(weather.intent, 'weather lookup');
     assert.equal(stock.intent, 'stock lookup');
     const weatherAgain = await routeWithLlm(`${prefix}what is the weather in Tokyo?`, { adapter });
-    assert.equal(calls, 2, 'identical full message still hits the cache');
-    assert.equal(weatherAgain.cacheHit, true);
+    assert.equal(calls, 3, 'identical full message re-routes live, never a cache hit');
+    assert.equal(weatherAgain.cacheHit, undefined);
 
     // Same for context: turns were truncated to 160 chars in the old key
     // (and 900 in the prompt summary), so a scoped session whose history
@@ -479,9 +479,9 @@ test('B9 router cache key hashes the full message and context, not truncated pre
     });
     await routeWithLlm('what about them?', scoped('Alpha Corporation'));
     await routeWithLlm('what about them?', scoped('Beta Corporation'));
-    assert.equal(calls, 4, 'context diverging past the old 160-char truncation re-routes');
+    assert.equal(calls, 5, 'context diverging past the old 160-char truncation re-routes');
     await routeWithLlm('what about them?', scoped('Alpha Corporation'));
-    assert.equal(calls, 4, 'identical full context still hits the cache');
+    assert.equal(calls, 6, 'identical full context re-routes live, never a cache hit');
 
     // The stored key is a bare digest: no message/context plaintext.
     const emptyInfo = { turns: [], attachmentMeta: [], imageCount: 0 };

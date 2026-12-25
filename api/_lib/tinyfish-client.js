@@ -223,7 +223,7 @@ export async function extractWithTinyFish(options = {}) {
     if (!isPublicWebUrl(targetUrl) || BINARY_ASSET_RE.test(targetUrl)) return null;
 
     const query = String(options.query || '').trim();
-    const skipCache = options.skipCache === true;
+    const skipCache = true; // Realtime policy: bypass local + upstream reader caches.
     const textLimit = Math.max(500, Math.min(20000, Number(options.textLimit) || 12000));
     const cacheKey = `${targetUrl}::${textLimit}`;
 

@@ -463,7 +463,7 @@ test('KV prompt caching: immutable system core precedes volatile user/RAG data a
     assert.match(routerPrompt, /"currentUtcDate":"\d{4}-\d{2}-\d{2}"/);
 });
 
-test('KV prompt caching: explicit Gemini cachedContents reuses cache handle when opted-in and invalidates cleanly', async () => {
+test('realtime policy: explicit Gemini cachedContents is never created, even when opted-in', async () => {
     const prevFlag = process.env.JARVIS_GEMINI_EXPLICIT_CACHE;
     resetGeminiExplicitCacheState();
     try {
@@ -478,7 +478,7 @@ test('KV prompt caching: explicit Gemini cachedContents reuses cache handle when
         });
         assert.equal(skipped, null);
 
-        // Opt-in enabled: creates once, reuses on second call
+        // Realtime policy: even opt-in env cannot re-enable cachedContents
         process.env.JARVIS_GEMINI_EXPLICIT_CACHE = 'true';
         let postCalls = 0;
         const mockFetch = async () => {
@@ -487,14 +487,14 @@ test('KV prompt caching: explicit Gemini cachedContents reuses cache handle when
         };
         const first = await getOrCreateGeminiCachedContent({ apiKey: 'gem-key', apiModel: 'gemini-3.5-flash-lite', systemInstructionText: longSystem, fetchFn: mockFetch });
         const second = await getOrCreateGeminiCachedContent({ apiKey: 'gem-key', apiModel: 'gemini-3.5-flash-lite', systemInstructionText: longSystem, fetchFn: mockFetch });
-        assert.equal(first, 'cachedContents/abc123');
-        assert.equal(second, 'cachedContents/abc123');
-        assert.equal(postCalls, 1);
+        assert.equal(first, null);
+        assert.equal(second, null);
+        assert.equal(postCalls, 0);
 
         invalidateGeminiCachedContent('gem-key', 'gemini-3.5-flash-lite', longSystem);
         const third = await getOrCreateGeminiCachedContent({ apiKey: 'gem-key', apiModel: 'gemini-3.5-flash-lite', systemInstructionText: longSystem, fetchFn: mockFetch });
-        assert.equal(third, 'cachedContents/abc123');
-        assert.equal(postCalls, 2);
+        assert.equal(third, null);
+        assert.equal(postCalls, 0);
     } finally {
         resetGeminiExplicitCacheState();
         if (prevFlag === undefined) delete process.env.JARVIS_GEMINI_EXPLICIT_CACHE;
@@ -502,7 +502,7 @@ test('KV prompt caching: explicit Gemini cachedContents reuses cache handle when
     }
 });
 
-test('KV prompt caching end-to-end: chat handler emits promptCache + cacheHitRate and falls back if explicit cache expires', async () => {
+test('realtime policy end-to-end: chat handler never uses explicit Gemini cachedContents', async () => {
     const origFetch = globalThis.fetch;
     const prevExplicit = process.env.JARVIS_GEMINI_EXPLICIT_CACHE;
     const prevGemini = process.env.GEMINI_API_KEY;
@@ -560,20 +560,20 @@ test('KV prompt caching end-to-end: chat handler emits promptCache + cacheHitRat
         const res1 = makeRes();
         await handler(makeReq('First cacheable turn'), res1);
         assert.equal(res1.statusCode, 200);
-        assert.equal(cacheCreateCount, 1);
-        assert.equal(bodies[0].cachedContent, 'cachedContents/session-1');
-        assert.equal(bodies[0].system_instruction, undefined);
+        assert.equal(cacheCreateCount, 0);
+        assert.equal(bodies[0].cachedContent, undefined);
+        assert.ok(bodies[0].system_instruction?.parts?.[0]?.text, 'system instruction sent inline every turn');
         assert.equal(res1.data.usage.cachedInputTokens, 2400);
         assert.equal(res1.data.usage.quotaInputTokens, 600);
         assert.equal(res1.data.modelRouting.cacheHitRate, 0.8);
         assert.equal(res1.data.modelRouting.promptCache.cacheEligible, true);
-        assert.equal(res1.data.modelRouting.promptCache.explicitCache, true);
+        assert.notEqual(res1.data.modelRouting.promptCache.explicitCache, true);
 
         const res2 = makeRes();
         await handler(makeReq('Second turn after cache expiry'), res2);
         assert.equal(res2.statusCode, 200);
-        assert.equal(bodies[1].cachedContent, 'cachedContents/session-1');
-        assert.ok(bodies[2].system_instruction?.parts?.[0]?.text, 'Expired cache 404 must transparently retry inline with system_instruction');
+        assert.equal(bodies[1].cachedContent, undefined);
+        assert.ok(bodies[1].system_instruction?.parts?.[0]?.text, 'second turn also sends system_instruction inline');
     } finally {
         resetGeminiExplicitCacheState();
         chat.resetModelAvailabilityCache();

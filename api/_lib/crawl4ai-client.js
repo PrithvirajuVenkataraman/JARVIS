@@ -7,8 +7,6 @@ const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_TEXT_LIMIT = 12000;
 const MAX_TEXT_LIMIT = 40000;
 const MAX_URL_LENGTH = 2048;
-const CACHE_TTL_MS = 15 * 60 * 1000;
-const MEMORY_CACHE = new Map();
 
 export default async function extractUrlHandler(req, res) {
     const guard = applyApiSecurity(req, res, {
@@ -81,9 +79,8 @@ export async function extractWithCrawl4Ai(options = {}) {
     }
 
     const request = normalized.value;
-    const cacheKey = buildCacheKey(baseUrl, request);
-    const cached = cacheGet(cacheKey);
-    if (cached) return { ...cached, cached: true };
+    // Realtime policy: no extraction cache key/result reuse.
+    // Realtime policy: extraction always runs live; no cached result is served.
 
     const endpoint = buildCrawl4AiEndpoint(baseUrl);
     let response;
@@ -130,7 +127,7 @@ export async function extractWithCrawl4Ai(options = {}) {
             retryable: true
         });
     }
-    cacheSet(cacheKey, result);
+    // Realtime policy: extraction result is not stored for reuse.
     return result;
 }
 
@@ -148,7 +145,7 @@ export function normalizeExtractRequest(body = {}) {
             textLimit,
             timeoutMs: clampInt(body.timeoutMs, DEFAULT_TIMEOUT_MS, 100, 30000),
             respectRobots: body.respectRobots !== false,
-            skipCache: body.skipCache === true
+            skipCache: true, // Realtime policy: bypass local + upstream extraction cache
         }
     };
 }
@@ -328,26 +325,7 @@ async function fetchWithTimeout(url, init, timeoutMs, signal) {
     }
 }
 
-function cacheGet(key) {
-    const item = MEMORY_CACHE.get(key);
-    if (!item) return null;
-    if (item.expiresAt <= Date.now()) {
-        MEMORY_CACHE.delete(key);
-        return null;
-    }
-    return item.value;
-}
 
-function cacheSet(key, value) {
-    MEMORY_CACHE.set(key, {
-        value,
-        expiresAt: Date.now() + CACHE_TTL_MS
-    });
-}
-
-function buildCacheKey(baseUrl, request) {
-    return `${baseUrl}|${request.url}|${request.textLimit}|${request.respectRobots}`;
-}
 
 function firstString(...values) {
     for (const value of values) {

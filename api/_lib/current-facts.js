@@ -22,8 +22,8 @@ export const CACHE_EMPTY_RESPONSE = Object.freeze({
     answer: '',
     sources: [],
     error: Object.freeze({
-        code: 'cache_miss',
-        message: 'No cached freshness articles matched this request.'
+        code: 'no_live_match',
+        message: 'No live freshness articles matched this request.'
     })
 });
 
@@ -84,7 +84,7 @@ export function rankCurrentFactItems(query, items = []) {
 
 function buildCachedAnswer(query, sources) {
     const top = sources[0];
-    return `I found cached freshness articles for "${query}". Most relevant: ${top.title}${top.source ? ` (${top.source})` : ''}.`;
+    return `I found live freshness articles for "${query}". Most relevant: ${top.title}${top.source ? ` (${top.source})` : ''}.`;
 }
 
 function scoreCurrentFactItem(item, terms) {

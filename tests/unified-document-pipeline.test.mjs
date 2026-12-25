@@ -304,7 +304,7 @@ describe('JARVIS Unified Document Pipeline & Large File Architecture', () => {
         assert.equal(bombRes.ok, false);
     });
 
-    test('SHA-256 content-addressable cache deduplicates & persists extracted documents without re-parsing', async () => {
+    test('realtime policy: extracted documents are never persisted or deduplicated from cache', async () => {
         await clearDocumentCache();
         const bytes = new TextEncoder().encode('Contract Agreement Clause 7: Liability limited to zero cost.');
         const hash1 = await computeFileSha256(bytes);
@@ -323,10 +323,9 @@ describe('JARVIS Unified Document Pipeline & Large File Architecture', () => {
         });
 
         const hit = await getCachedDocument(hash1);
-        assert.ok(hit);
-        assert.equal(hit.name, 'contract.txt');
+        assert.equal(hit, null, 'realtime policy: document extraction is never reused');
         const stats = await getDocumentCacheStats();
-        assert.equal(stats.count, 1);
+        assert.equal(stats.count, 0);
 
         await deleteCachedDocument(hash1);
         assert.equal(await getCachedDocument(hash1), null);

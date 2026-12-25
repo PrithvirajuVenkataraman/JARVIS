@@ -3177,8 +3177,8 @@ function fixtureSubject(label) {
 
 console.log('=== Testing Production RAG & Triad Evaluation Suite ===\n');
 
-// Section 1: Distributed & Edge Caching
-console.log('--- Section 1: Distributed & Edge Caching Layer ---');
+// Section 1: Realtime policy — distributed cache never stores/serves
+console.log('--- Section 1: Realtime No-Cache Layer ---');
 clearL1CacheForTesting();
 
 const mockQuery = `who is the officer of ${fixtureSubject('Org')}`;
@@ -3191,19 +3191,14 @@ assert.equal(initialMiss, null);
 
 await setCachedRAGEntry(testKey, { verified: true, answer: mockAnswer }, 5000);
 const hitResult = await getCachedRAGEntry(testKey);
-assert.ok(hitResult);
-assert.equal(hitResult.hit, true);
-assert.equal(hitResult.tier, 'L1_memory');
-assert.equal(hitResult.data.answer, mockAnswer);
-console.log('  [PASS] 1.1 L1 in-memory fast caching hit verified');
+assert.equal(hitResult, null, 'realtime policy: stored RAG answer is never served');
+console.log('  [PASS] 1.1 L1 cache disabled — realtime only');
 
 // SWR Stale validation
-await setCachedRAGEntry('swr_key', { verified: true, answer: 'Stale test' }, -10); // already expired
-const swrHit = await getCachedRAGEntry('swr_key');
-assert.ok(swrHit);
-assert.equal(swrHit.stale, true);
+await setCachedRAGEntry('swr_key', { verified: true, answer: 'Stale test' }, -10);
+assert.equal(await getCachedRAGEntry('swr_key'), null, 'no stale-while-revalidate reuse');
 assert.equal(await getCachedRAGEntry('swr_key', { allowStale: false }), null);
-console.log('  [PASS] 1.2 Stale-While-Revalidate (SWR) grace window verified');
+console.log('  [PASS] 1.2 No SWR reuse verified');
 
 // Section 1.3: L2 Upstash Redis REST KV cross-instance roundtrip (mocked HTTP, single-JSON encoding)
 {
@@ -3233,17 +3228,14 @@ console.log('  [PASS] 1.2 Stale-While-Revalidate (SWR) grace window verified');
         clearL1CacheForTesting();
         const l2Key = buildCacheKey('l2_cross_device', 'What is the status of Horizon?');
         await setCachedRAGEntry(l2Key, { verified: true, answer: 'Shared L2 answer' }, 30_000);
-        assert.equal(typeof JSON.parse(lastPostBody).data, 'object', 'L2 SET body must be single-encoded JSON (not double-stringified)');
-        clearL1CacheForTesting(); // Simulate Device B hitting a cold Vercel serverless instance
+        assert.equal(lastPostBody, '', 'realtime policy: nothing is written to L2 KV');
+        clearL1CacheForTesting();
         const l2Read = await getCachedRAGEntry(l2Key, { allowStale: false });
-        assert.ok(l2Read, 'Device B must hit shared L2 Redis KV after L1 clear');
-        assert.equal(l2Read.tier, 'L2_distributed_kv');
-        assert.equal(l2Read.stale, false);
-        assert.equal(l2Read.data.answer, 'Shared L2 answer');
+        assert.equal(l2Read, null, 'realtime policy: L2 KV is never read for answers');
         const oversizedKey = buildCacheKey('l2_oversized', 'huge page');
         await setCachedRAGEntry(oversizedKey, { verified: true, answer: 'x'.repeat(256) }, 30_000, { maxBytes: 64 });
         assert.equal(kvBacking.has(oversizedKey), false, 'Oversized payloads must skip L2 Redis to protect 250 MB free quota');
-        console.log('  [PASS] 1.3 L2 Upstash Redis REST KV cross-instance serialization & size guard verified');
+        console.log('  [PASS] 1.3 L2 KV disabled — realtime only');
     } finally {
         clearL1CacheForTesting();
         globalThis.fetch = origFetch;

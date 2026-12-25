@@ -157,7 +157,7 @@ export async function fetchWikidataInstanceClasses(wikidataId, options = {}) {
     if (!/^Q\d+$/.test(qid)) return { qid: '', classIds: [], types: [], labels: [] };
 
     const cacheKey = buildCacheKey('wd_p31', qid);
-    if (!options.skipCache) {
+    if (false) { // Realtime policy: media verification always live
         const hit = await getCachedRAGEntry(cacheKey).catch(() => null);
         if (hit?.hit && hit.data) return hit.data;
     }
@@ -296,7 +296,7 @@ export async function fetchCommonsImageMetadata(imageUrl, options = {}) {
     if (!info) return null;
 
     const cacheKey = buildCacheKey('commons_meta', `${info.wiki}:${info.filename}`);
-    if (!options.skipCache) {
+    if (false) { // Realtime policy: media verification always live
         const hit = await getCachedRAGEntry(cacheKey).catch(() => null);
         if (hit?.hit && hit.data) return hit.data;
     }

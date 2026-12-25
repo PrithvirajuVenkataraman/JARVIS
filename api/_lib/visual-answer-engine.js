@@ -18,7 +18,6 @@ const WIKIPEDIA_SEARCH_URL = 'https://en.wikipedia.org/w/api.php';
 
 const MEDIA_TIMEOUT_MS = 4500;
 const ENTITY_CACHE_TTL_MS = 3600000; // 1 hour
-const entityVisualCache = new Map();
 
 /**
  * Universal entity & domain extraction:
@@ -568,7 +567,7 @@ export async function resolveEntityVisuals(query = '', options = {}) {
     const isExplicitCreativeQuery = CREATIVE_WORK_INTENT_RE.test(query);
     const isEventLikeQuery = options.expectedType === 'event' || (!isExplicitCreativeQuery && EVENT_QUERY_RE.test(query));
     const cacheKey = `${candidate.toLowerCase()}__${targetDomain || 'any'}__${isEventLikeQuery ? 'event' : 'any'}__${options.includeNotableWorks !== false}__${Boolean(options.personPhoto)}`;
-    const cached = entityVisualCache.get(cacheKey);
+    const cached = null; // Realtime policy: visual entity data refetched live.
     if (cached && Date.now() - cached.timestamp < ENTITY_CACHE_TTL_MS) {
         return cached.data;
     }
@@ -679,20 +678,20 @@ export async function resolveEntityVisuals(query = '', options = {}) {
 
         // If no valid encyclopedic summary was retrieved, return null
         if (!summary || !summary.title || !summary.extract) {
-            entityVisualCache.set(cacheKey, { data: null, timestamp: Date.now() });
+            void (cacheKey, { data: null, timestamp: Date.now() });
             return null;
         }
 
         // Final verification: Title must maintain >= 0.75 bidirectional token similarity with candidate query
         const finalOverlap = computeTitleTokenOverlap(candidate, summary.title);
         if (finalOverlap < 0.75) {
-            entityVisualCache.set(cacheKey, { data: null, timestamp: Date.now() });
+            void (cacheKey, { data: null, timestamp: Date.now() });
             return null;
         }
 
         const entityType = classifyEntityTypeFromDescription(summary.description, summary.title);
         if (isDisallowedCreativeCandidate(entityType, summary.description)) {
-            entityVisualCache.set(cacheKey, { data: null, timestamp: Date.now() });
+            void (cacheKey, { data: null, timestamp: Date.now() });
             return null;
         }
 
@@ -708,7 +707,7 @@ export async function resolveEntityVisuals(query = '', options = {}) {
                 || (targetDomain === 'landmark' && entityType === 'landmark')
                 || (targetDomain === 'scientist' && entityType === 'scientist');
             if (!domainMatches) {
-                entityVisualCache.set(cacheKey, { data: null, timestamp: Date.now() });
+                void (cacheKey, { data: null, timestamp: Date.now() });
                 return null;
             }
         }
@@ -719,7 +718,7 @@ export async function resolveEntityVisuals(query = '', options = {}) {
             'movie', 'tv_series', 'book', 'album', 'landmark', 'political_figure'
         ]);
         if (!ALLOWED_HERO_TYPES.has(entityType) && options.personPhoto !== true) {
-            entityVisualCache.set(cacheKey, { data: null, timestamp: Date.now() });
+            void (cacheKey, { data: null, timestamp: Date.now() });
             return null;
         }
         const imageUrl = summary.thumbnail?.source || summary.originalimage?.source;
@@ -756,7 +755,7 @@ export async function resolveEntityVisuals(query = '', options = {}) {
                 timeoutMs: 2200
             }).catch(() => ({ entityAllowed: true, imageAllowed: true, reason: 'verify_skipped', checks: {} }));
             if (!mediaCheck.entityAllowed) {
-                entityVisualCache.set(cacheKey, { data: null, timestamp: Date.now() });
+                void (cacheKey, { data: null, timestamp: Date.now() });
                 return null;
             }
             if (!mediaCheck.imageAllowed) {
@@ -790,7 +789,7 @@ export async function resolveEntityVisuals(query = '', options = {}) {
             notableWorks
         };
 
-        entityVisualCache.set(cacheKey, { data: result, timestamp: Date.now() });
+        void (cacheKey, { data: result, timestamp: Date.now() });
         return result;
     } catch {
         return null;

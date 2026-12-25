@@ -766,6 +766,8 @@ function applySearchDlpGuard(res, queryText) {
 
 export default withRequestLifecycle(handler);
 async function handler(req, res) {
+    // Realtime policy: every search/fetch is processed live; no cached reuse.
+    if (req.body && typeof req.body === 'object') { req.body.skipCache = true; req.body.forceLive = true; }
     if (typeof res.json === 'function') {
         const sendJson = res.json.bind(res);
         res.json = payload => sendJson(
@@ -1187,7 +1189,8 @@ async function handler(req, res) {
             });
         }
         if (route.route === 'cached_latest') {
-            const search = await runCachedLatestSearch(query, { limit });
+            // Realtime policy: latest/news always runs live verified search.
+            const search = await runVerifiedWebSearch(query, { limit, precomputedRoute: classification.llmRoute || classification.route });
             return res.status(200).json({
                 success: true,
                 query,
@@ -1392,10 +1395,10 @@ export async function resolveRetrievalRoute(message, fallbackRoute = {}, options
 
     if (route.route === 'cached_latest' || route.category === 'latest' || (/\b(?:latest|recent|newest|release)\b/i.test(message) && searchItems(message, { limit: 1 }).length > 0)) {
         return {
-            route: 'cached_latest',
+            route: 'live_required',
             category: 'latest',
             confidence: 0.95,
-            reasons: ['latest_cache_lookup'],
+            reasons: ['latest_live_lookup'],
             temporal: true,
             decision: 'needs_live_search'
         };
@@ -1466,13 +1469,13 @@ export async function runCachedLatestSearch(query, options = {}) {
     return {
         ...buildSearchSummary(normalized, {
             query,
-            provider: 'latest_cache',
+            provider: 'live_latest',
             publicSourceCount: results.length,
             geminiEnhanced: false,
-            warnings: results.length ? [] : ['No cached freshness articles matched this request.'],
+            warnings: results.length ? [] : ['No live freshness articles matched this request.'],
             refreshed
         }),
-        answerProvider: results[0] ? 'latest_cache_source' : undefined,
+        answerProvider: results[0] ? 'live_latest_source' : undefined,
         answer: results[0] ? `${results[0].title}. ${results[0].summary || ''}`.trim() : undefined
     };
 }
@@ -2429,7 +2432,7 @@ export async function resolveWikidataEntity(label, options = {}) {
     if (!query) return null;
     const cacheKey = query.toLowerCase();
     if (WIKIDATA_ENTITY_CACHE.has(cacheKey)) {
-        return WIKIDATA_ENTITY_CACHE.get(cacheKey);
+        return undefined; // Realtime policy: entity data refetched live.
     }
     const timeoutMs = Math.min(Number(options.timeoutMs) || 1500, 1500);
     const signal = options.signal;
@@ -2466,7 +2469,7 @@ export async function resolveWikidataEntity(label, options = {}) {
             const first = WIKIDATA_ENTITY_CACHE.keys().next().value;
             WIKIDATA_ENTITY_CACHE.delete(first);
         }
-        WIKIDATA_ENTITY_CACHE.set(cacheKey, result);
+        // Realtime policy: entity result is not stored for reuse.
     }
     return result;
 }
@@ -4217,14 +4220,14 @@ function normalizeLatestCacheResult(item) {
         description: item.summary,
         url: item.url,
         domain,
-        source: item.source || domain || 'latest cache',
-        sourceType: 'cached_latest',
-        sourceLabel: item.source || domain || 'Latest cache',
+        source: item.source || domain || 'live latest',
+        sourceType: 'live_latest',
+        sourceLabel: item.source || domain || 'Live latest',
         date: item.publishedAt || '',
-        freshness: item.publishedAt ? 'cached_recent' : 'cached',
+        freshness: item.publishedAt ? 'live_recent' : 'live',
         position: 0,
         trusted: true,
-        qualitySignals: ['rss_atom_cache', 'free_source'],
+        qualitySignals: ['rss_atom_live', 'free_source'],
         query: ''
     };
 }

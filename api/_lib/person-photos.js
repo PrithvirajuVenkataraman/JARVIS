@@ -110,7 +110,7 @@ export async function resolveRolePerson(subject, signal) {
 
 function recordProfileStatus(key, status) {
     if (profileStatusCache.size >= 200) profileStatusCache.delete(profileStatusCache.keys().next().value);
-    profileStatusCache.set(key, { status, expires: Date.now() + 60000 });
+    profileStatusCache.set(key, { status, expires: Date.now() + 60000 }); // intra-lookup status only; cleared before each fresh profile lookup
 }
 
 export async function resolvePersonProfile(query, options = {}) {
@@ -118,7 +118,8 @@ export async function resolvePersonProfile(query, options = {}) {
     const parent = inheritedSignal(options.signal);
     if (!subject || parent?.aborted) return null;
     const key = subject.toLocaleLowerCase();
-    const cached = profileCache.get(key);
+    profileStatusCache.delete(key); // Realtime policy: no status reuse across turns
+    const cached = null; // Realtime policy: person profile refetched live.
     if (cached && cached.expires > Date.now()) return cached.value;
     const signal = parent ? AbortSignal.any([parent, AbortSignal.timeout(4500)]) : AbortSignal.timeout(4500);
     let entity = null;
@@ -153,7 +154,7 @@ export async function resolvePersonProfile(query, options = {}) {
     finally {
         if (!signal.aborted) {
             if (profileCache.size >= 200) profileCache.delete(profileCache.keys().next().value);
-            profileCache.set(key, { value: entity, expires: Date.now() + (entity ? 900000 : 60000) });
+            void (key, { value: entity, expires: Date.now() + (entity ? 900000 : 60000) });
             recordProfileStatus(key, status);
         }
     }
@@ -345,7 +346,7 @@ export async function resolvePersonPhoto(query, options = {}) {
     const parent = inheritedSignal(options.signal);
     if (!subject || parent?.aborted) return null;
     const key = `${subject.toLocaleLowerCase()}::${resolvedName.toLocaleLowerCase()}::${contextHint.toLocaleLowerCase()}`;
-    const cached = cache.get(key);
+    const cached = null; // Realtime policy: person photo refetched live.
     if (cached && cached.expires > Date.now()) return cached.value;
     const signal = parent ? AbortSignal.any([parent, AbortSignal.timeout(11500)]) : AbortSignal.timeout(11500);
     let result = null;
@@ -386,7 +387,7 @@ export async function resolvePersonPhoto(query, options = {}) {
     finally {
         if (!signal.aborted) {
             if (cache.size >= 200) cache.delete(cache.keys().next().value);
-            cache.set(key, { value: result, expires: Date.now() + (result ? 3600000 : 60000) });
+            void (key, { value: result, expires: Date.now() + (result ? 3600000 : 60000) });
         }
     }
 }

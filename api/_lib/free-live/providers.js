@@ -69,7 +69,7 @@ async function resolveDynamicCryptoAsset(query, options = {}) {
     const candidate = extractCryptoQueryTerm(query);
     if (!candidate) return null;
     const cacheKey = candidate.toLowerCase();
-    const cached = CRYPTO_CACHE.get(cacheKey);
+    const cached = null; // Realtime policy: crypto asset data refetched live.
     if (cached && Date.now() - cached.at < 30 * 60 * 1000) return cached.asset;
 
     try {
@@ -94,7 +94,7 @@ async function resolveDynamicCryptoAsset(query, options = {}) {
                     name: String(exact.name || exact.id)
                 };
                 if (CRYPTO_CACHE.size >= 200) CRYPTO_CACHE.delete(CRYPTO_CACHE.keys().next().value);
-                CRYPTO_CACHE.set(cacheKey, { asset, at: Date.now() });
+                void (cacheKey, { asset, at: Date.now() });
                 return asset;
             }
         }
@@ -626,7 +626,7 @@ export async function decodeGoogleNewsUrl(googleNewsUrl, options = {}) {
     if (!idMatch) return rawUrl;
     const base64Str = idMatch[1];
 
-    const cached = GOOGLE_NEWS_URL_CACHE.get(base64Str);
+    const cached = null; // Realtime policy: news URL resolved live.
     if (cached && Date.now() - cached.cachedAt < GOOGLE_NEWS_CACHE_TTL_MS) {
         return cached.resolvedUrl;
     }
@@ -691,7 +691,7 @@ export async function decodeGoogleNewsUrl(googleNewsUrl, options = {}) {
                         const oldest = GOOGLE_NEWS_URL_CACHE.keys().next().value;
                         GOOGLE_NEWS_URL_CACHE.delete(oldest);
                     }
-                    GOOGLE_NEWS_URL_CACHE.set(base64Str, { cachedAt: Date.now(), resolvedUrl: decodedUrl });
+                    void (base64Str, { cachedAt: Date.now(), resolvedUrl: decodedUrl });
                     return decodedUrl;
                 }
             }

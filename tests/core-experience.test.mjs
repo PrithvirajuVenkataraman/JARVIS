@@ -71,24 +71,19 @@ test('location uses one device fix and one name lookup; failure retains coordina
     await assert.rejects(resolveDeviceLocation({ nav: { geolocation: { getCurrentPosition: (_ok, fail) => fail({ code: 1 }) } }, fetchFn: () => { throw new Error('No network call expected'); } }));
 });
 
-test('location reuses a fresh labelled fix from the same turn without a second lookup', async () => {
+test('location resolves a fresh fix every request, never reusing a stored fix', async () => {
     globalThis.__jarvisLastResolvedLocation = {
         latitude: 12.97, longitude: 77.59, label: 'Example City, Example State, Example Country',
         accuracy: 20, approximate: false, updatedAt: Date.now()
     };
+    let fixes = 0;
+    const nav = { geolocation: { getCurrentPosition: ok => { fixes++; ok({ coords: { latitude: 12.97, longitude: 77.59, accuracy: 20 } }); } } };
+    const fetchFn = async () => ({ ok: true, json: async () => ({ address: { city: 'Example City', state: 'Example State', country: 'Example Country' } }) });
     try {
-        const value = await resolveDeviceLocation({
-            nav: { geolocation: { getCurrentPosition: () => { throw new Error('No second fix expected'); } } },
-            reverseUrl: 'https://example.test/reverse',
-            fetchFn: () => { throw new Error('No second reverse lookup expected'); }
-        });
+        const value = await resolveDeviceLocation({ nav, reverseUrl: 'https://example.test/reverse', fetchFn });
         assert.equal(formatLocation(value), 'Example City, Example State, Example Country\nLatitude 12.97000, Longitude 77.59000');
-        // A stale fix is not reused: it resolves fresh instead.
-        globalThis.__jarvisLastResolvedLocation.updatedAt = Date.now() - 120000;
-        await assert.rejects(resolveDeviceLocation({
-            nav: { geolocation: { getCurrentPosition: (_ok, fail) => fail({ code: 1 }) } },
-            fetchFn: () => { throw new Error('No network call expected'); }
-        }));
+        await resolveDeviceLocation({ nav, reverseUrl: 'https://example.test/reverse', fetchFn });
+        assert.equal(fixes, 2, 'second request geolocates again instead of reusing the stored fix');
     } finally {
         delete globalThis.__jarvisLastResolvedLocation;
     }

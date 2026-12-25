@@ -40,7 +40,7 @@ export const APP_CONFIG = Object.freeze({
     thinkingFloorMs: 500,
     thinkingCeilingMs: 60000,
     geolocationMs: 6000,
-    geolocationCacheMs: 300000,
+    geolocationCacheMs: 0, // Realtime policy: fresh location every turn.
     visionContextTtlMs: 600000,
     multimodalContextTtlMs: 1200000,
     assistantRecoveryMs: 20000,

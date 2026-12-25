@@ -149,8 +149,8 @@ const CATEGORY_PATTERNS = Object.freeze([
     },
     {
         category: 'news',
-        route: 'cached_latest',
-        reason: 'freshness_news_query',
+        route: 'live_required',
+        reason: 'freshness_news_query_live',
         pattern: /\b(?:news|headline|press\s+release|breaking(?:\s+news)?|top\s+stories|bulletin|current\s+events)\b/i,
         vector: textToEmbeddingVector('breaking journalism reporting periodic publications announcements press releases news updates dispatches current events')
     }

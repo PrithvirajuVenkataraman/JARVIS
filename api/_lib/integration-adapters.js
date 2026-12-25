@@ -996,7 +996,7 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
             provider: entry.id, countries: geography.countries, regions: geography.regions,
             ...(['sunrise-sunset', 'met-norway'].includes(entry.id) ? { coordinateTarget: requestSpec.url } : {})
         });
-        const useCache = !options.fetchFn || options.fetchFn === globalThis.fetch;
+        const useCache = false; // Realtime policy: integration data fetched live every turn.
         if (useCache && !options.skipCache) {
             const cached = await getCachedRAGEntry(cacheKey, { allowStale: false, timeoutMs: 300, signal: options.signal });
             if (cached?.data) return { ...cached.data, cached: true };

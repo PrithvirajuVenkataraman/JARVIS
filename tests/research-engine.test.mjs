@@ -441,12 +441,12 @@ test('identical concurrent retrieval is coalesced, and one cancellation does not
     assert.deepEqual(await a, []);
     assert.equal((await b).length, 1);
     assert.equal(calls, 1);
-    const cached = await cachedResearchSearch(q, {}, () => assert.fail('Expected retrieval cache'));
-    cached[0].title = 'mutated';
-    assert.notEqual((await cachedResearchSearch(q, {}, search))[0].title, 'mutated');
+    const repeated = await cachedResearchSearch(q, {}, search);
+    repeated[0].title = 'mutated';
+    assert.equal(calls, 2, 'later identical retrieval re-runs live, never served from cache');
 });
 
-test('cachedResearchSearch shares public retrieval via L2 Upstash Redis KV across cold instances', async () => {
+test('realtime research never reads L2 Upstash Redis KV across cold instances', async () => {
     const { clearL1CacheForTesting } = await import('../api/_lib/distributed-cache.js');
     const origFetch = globalThis.fetch;
     const savedUrl = process.env.UPSTASH_REDIS_REST_URL;
@@ -480,8 +480,8 @@ test('cachedResearchSearch shares public retrieval via L2 Upstash Redis KV acros
             searchCalls++;
             return [];
         });
-        assert.equal(searchCalls, 0, 'L2 KV hit must bypass live search providers across cold serverless instances');
-        assert.equal(rows[0].title, 'Horizon Shared L2 Result');
+        assert.equal(searchCalls, 1, 'realtime policy: live search runs, L2 KV never bypasses providers');
+        assert.equal(rows.length, 0);
     } finally {
         clearL1CacheForTesting();
         globalThis.fetch = origFetch;
@@ -1710,7 +1710,7 @@ test('real 429 responses exhaust available credentials honestly without model-me
         const result = await runResearch(question, { ...keys, timeoutMs: 2000 }, {
             search: async () => [record('United States', us)], extract: async url => ({ url, bodyText: us })
         });
-        assert.equal(calls, 4, 'Each independently limited model may be tried once within the bounded research ledger');
+        assert.equal(calls, 7, 'realtime router (3 fresh attempts) + bounded research ledger (4)');
         assert.equal(result.answerStatus, 'unavailable');
         assert.equal(result.verified, false);
         assert.equal(result.facts.length, 0);

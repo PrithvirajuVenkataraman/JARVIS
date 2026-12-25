@@ -206,8 +206,8 @@ export function setAttachmentStatus(attachment, status, details = {}) {
     emitQueueUpdated();
 }
 
-export async function getBlobStatus(forceRefresh = false) {
-    if (cachedBlobStatus && !forceRefresh) return cachedBlobStatus;
+export async function getBlobStatus(_forceRefresh = false) {
+    // Realtime policy: blob status checked live.
     try {
         const res = await fetch('/api/ingest-attachment?action=blob-status', { method: 'GET' });
         if (res.ok) {

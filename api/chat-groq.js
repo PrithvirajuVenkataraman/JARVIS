@@ -924,6 +924,8 @@ async function getCrawl4AiHelper() {
    ========================================================================== */
 export default withRequestLifecycle(handler);
 async function handler(req, res) {
+ // Realtime policy: every turn is processed live; no cached answer/search reuse.
+ if (req.body && typeof req.body === 'object') { req.body.skipCache = true; req.body.forceLive = true; }
  if (typeof res.json === 'function') { const sendJson = res.json.bind(res); res.json = payload => sendJson(publicAnswer(completionMetadata(withPlacesPayload(res, withClarificationResolution(res, payload))))); }
 
         try {

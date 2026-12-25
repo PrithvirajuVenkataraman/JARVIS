@@ -27,11 +27,10 @@ let cacheStats = {
     evictions: 0
 };
 
-export function isResponseCacheEnabled(options = {}) {
-    if (options && typeof options.responseCache === 'boolean') {
-        return options.responseCache;
-    }
-    return String(process.env.SEARCH_STAGE0_CACHE_ENABLED || process.env.SEARCH_RESPONSE_CACHE_ENABLED || '').trim().toLowerCase() === 'true';
+export function isResponseCacheEnabled() {
+    // Realtime policy: search responses are never reused, regardless of
+    // caller options or environment flags.
+    return false;
 }
 
 function cacheLocationSignature(options = {}) {

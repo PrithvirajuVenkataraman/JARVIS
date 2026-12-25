@@ -1,23 +1,13 @@
 const ITEMS = new Map();
 const MAX_ITEMS = 500;
 
-export function saveItems(items = []) {
-    let saved = 0;
-    for (const item of Array.isArray(items) ? items : []) {
-        const normalized = normalizeItem(item);
-        if (!normalized.url) continue;
-        ITEMS.set(normalized.url, normalized);
-        saved += 1;
-    }
-    trimCache();
-    return { saved, total: ITEMS.size };
+export function saveItems() {
+    // Realtime policy: latest/news items are not stored for later answers.
+    return { saved: 0, total: 0 };
 }
 
-export function getItems(options = {}) {
-    const limit = clampInt(options.limit, 100, 1, MAX_ITEMS);
-    return [...ITEMS.values()]
-        .sort((a, b) => toTime(b.publishedAt) - toTime(a.publishedAt))
-        .slice(0, limit);
+export function getItems() {
+    return []; // Realtime policy: no stored latest items are served.
 }
 
 export function searchItems(query, options = {}) {
@@ -66,15 +56,6 @@ function scoreItem(item, terms) {
     if (matches === 0) return 0;
     const recencyBonus = Math.max(0, 20 - ageDays(item.publishedAt)) / 4;
     return termScore + recencyBonus;
-}
-
-function trimCache() {
-    if (ITEMS.size <= MAX_ITEMS) return;
-    const sorted = [...ITEMS.values()].sort((a, b) => toTime(b.publishedAt) - toTime(a.publishedAt));
-    ITEMS.clear();
-    for (const item of sorted.slice(0, MAX_ITEMS)) {
-        ITEMS.set(item.url, item);
-    }
 }
 
 function tokenize(text) {

@@ -101,7 +101,7 @@ const APP_CONFIG = Object.freeze({
         verificationExtractMs: 3000,
         thinkingCeilingMs: 55000,
         geolocationMs: 6000,
-        geolocationCacheMs: 300000,
+        geolocationCacheMs: 0,
         visionContextTtlMs: 600000,
         multimodalContextTtlMs: 1200000,
         assistantRecoveryMs: 20000,
@@ -5257,7 +5257,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             isWebForced: requestWebMode === 'force',
             intent: requestOptions?.intent || (isDeepReasoningActive ? 'deep_reasoning' : (requestOptions?.fastExplainer === true ? 'fast_explainer' : (isFastSimpleRequest ? 'fast_simple' : 'chat'))),
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            skipCache: Boolean(requestOptions?.skipCache || requestOptions?.isRetry || requestOptions?.grounding?.kind === 'attachment' || (Array.isArray(requestOptions?.grounding?.attachments) && requestOptions.grounding.attachments.length) || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
+            skipCache: true, forceLive: true, // Realtime policy: never reuse a cached answer/search.
             forceLive: Boolean(requestOptions?.forceLive || requestOptions?.isRetry || requestOptions?.grounding?.kind === 'attachment' || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
             tier: effectiveTier,
             forceReasoning: shouldForceReasoning,
@@ -15747,7 +15747,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                                 hasHistory: activeHistoryTurns.length > 0
                             });
                             if (execMode === 'hybrid_live_and_llm') {
-                                const hybridHandled = await handleHybridWebAndLlmQuery(searchSubject, completionCheck?.remainder || outgoingText, { submission, isWebForced: true, isRetry: submission?.isRetry === true, skipCache: submission?.isRetry === true });
+                                const hybridHandled = await handleHybridWebAndLlmQuery(searchSubject, completionCheck?.remainder || outgoingText, { submission, isWebForced: true, isRetry: submission?.isRetry === true, skipCache: true });
                                 if (hybridHandled) {
                                     sendTrace.routeEndedAt = performance.now();
                                     return;
@@ -15762,7 +15762,7 @@ Answer the user directly and conversationally based on the quoted context.`;
                                 sendTrace.routeEndedAt = performance.now();
                                 return;
                             } else {
-                                const webHandled = await handleBoundedLiveResearchQuery(searchSubject, outgoingText, { submission, searchQuery: webDirective ? searchSubject : '', isWebForced: effectiveWebForced, isRetry: submission?.isRetry === true, skipCache: submission?.isRetry === true });
+                                const webHandled = await handleBoundedLiveResearchQuery(searchSubject, outgoingText, { submission, searchQuery: webDirective ? searchSubject : '', isWebForced: effectiveWebForced, isRetry: submission?.isRetry === true, skipCache: true });
                                 if (webHandled) {
                                     sendTrace.routeEndedAt = performance.now();
                                     return;
@@ -15970,14 +15970,7 @@ function isLocationDependentQueryText(text) {
 }
 
 function getCachedUserLocationSnapshot() {
-    if (window.JarvisPermissions?.getPermissionChoices?.()?.geolocation === false) return null;
-    const cacheTtlMs = (window.APP_CONFIG || APP_CONFIG)?.timeouts?.geolocationCacheMs || 300000;
-    const cached = globalThis.__jarvisLastResolvedLocation;
-    if (!cached || typeof cached !== 'object') return null;
-    if ((Date.now() - Number(cached.updatedAt || 0)) >= cacheTtlMs) return null;
-    if (cached.latitude == null || cached.longitude == null || !Number.isFinite(Number(cached.latitude)) || !Number.isFinite(Number(cached.longitude))) return null;
-    if (Math.abs(Number(cached.latitude)) > 90 || Math.abs(Number(cached.longitude)) > 180) return null;
-    return { ...cached };
+    return null; // Realtime policy: location is never reused across turns.
 }
 
 function getUserLocationForQuery(query, options = {}) {
@@ -16083,7 +16076,7 @@ async function resolveBestEffortUserLocation({ allowPrompt = false, forceFresh =
         const position = cached ? { coords: cached, ipFallback: cached.approximate, ipCity: cached.city, ipRegion: cached.state, ipCountry: cached.country } : await getCurrentPositionAsync({
             enableHighAccuracy: true,
             timeout: Math.max(3000, Number((window.APP_CONFIG || APP_CONFIG)?.timeouts?.geolocationMs || 4500)),
-            maximumAge: (window.APP_CONFIG || APP_CONFIG)?.timeouts?.geolocationCacheMs || 300000
+            maximumAge: 0
         });
         if (position?.coords?.latitude === null || position?.coords?.latitude === undefined
             || position?.coords?.longitude === null || position?.coords?.longitude === undefined) return null;
@@ -16604,11 +16597,7 @@ function isInvalidLocationCandidate(candidate) {
 }
 
 function getLocationFromRecentContext() {
-    const cachedLocation = lastResolvedTravelLocation || window.lastResolvedTravelLocation;
-    if (cachedLocation && !isInvalidLocationCandidate(cachedLocation)) {
-        return cachedLocation;
-    }
-
+    // Realtime policy: no stored travel-location reuse; use current thread context only.
     const threadPlace = String(
         window.JarvisConversation?.getState?.()?.activeThread?.entity ||
         window.JarvisConversation?.getState?.()?.activeThread?.topic ||
@@ -22778,7 +22767,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
 
     const isWebForced = Boolean(options?.isWebForced ?? (typeof getWebSearchMode === 'function' ? getWebSearchMode() === 'force' : _composerWebMode === 'force'));
     const isDeepReasoning = Boolean(options?.forceReasoning ?? (typeof isDeepReasoningActive === 'function' ? isDeepReasoningActive() : false));
-    const shouldBypassSearchCache = Boolean(options?.skipCache || options?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress));
+    const shouldBypassSearchCache = true; // Realtime policy: always live.
     return new Promise((resolve) => {
         controller.execute({
             query,
@@ -23165,8 +23154,8 @@ async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) 
         forceReasoning: typeof isDeepReasoningActive === 'function' ? isDeepReasoningActive() : Boolean(options?.forceReasoning),
         tier: (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ? 'deep' : undefined,
         webMode: 'force',
-        skipCache: Boolean(options?.skipCache || options?.isRetry),
-        forceLive: Boolean(options?.skipCache || options?.isRetry),
+        skipCache: true,
+        forceLive: true,
         isRetry: Boolean(options?.isRetry),
         displayUserMessage: rawUserText || query,
         routingMessage: query,
@@ -25744,7 +25733,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                 const position = await getCurrentPositionAsync({
                     enableHighAccuracy: action.type === 'whereami',
                     timeout: action.type === 'whereami' ? 4500 : 15000,
-                    maximumAge: action.type === 'whereami' ? 60000 : 300000
+                    maximumAge: 0
                 });
                 hideThinkingIndicator();
                 await continuePendingLocationAction(position);
@@ -25865,7 +25854,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                 const position = await getCurrentPositionAsync({
                     enableHighAccuracy: action?.type === 'whereami',
                     timeout: action?.type === 'whereami' ? 4500 : 15000,
-                    maximumAge: action?.type === 'whereami' ? 60000 : 300000
+                    maximumAge: 0
                 });
                 hideThinkingIndicator();
                 window.__jarvisPendingLocationAction = action;
@@ -26496,7 +26485,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                         navigator.geolocation.getCurrentPosition(resolve, reject, {
                             enableHighAccuracy: options.enableHighAccuracy !== false,
                             timeout: options.timeout || 1500,
-                            maximumAge: options.maximumAge || 60000,
+                            maximumAge: 0,
                             ...options
                         });
                     });
@@ -26508,7 +26497,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                             navigator.geolocation.getCurrentPosition(resolve, reject, {
                                 enableHighAccuracy: false,
                                 timeout: 1000,
-                                maximumAge: 120000
+                                maximumAge: 0
                             });
                         });
                     } catch (fallbackError) {

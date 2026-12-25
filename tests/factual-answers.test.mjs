@@ -1398,7 +1398,7 @@ test('prepareParallelHybridContext executes LLM background draft and live web co
 });
 
 
-test('audit fixes: latest router/cache, corroboration penalty, safety-guard fields, DLP obfuscation mask, circuitBreaker, and research XSS escaping', async () => {
+test('audit fixes: latest router realtime, corroboration penalty, safety-guard fields, DLP obfuscation mask, circuitBreaker, and research XSS escaping', async () => {
     const { routeMessageJson } = await import('../api/_lib/latest/router.js');
     const latestCache = await import('../api/_lib/latest/latest-cache.js');
     const { corroborationScoreDelta } = await import('../api/_lib/multi-source-corroboration.js');
@@ -1412,11 +1412,12 @@ test('audit fixes: latest router/cache, corroboration penalty, safety-guard fiel
     const parsedRoute = JSON.parse(routeMessageJson('current Bitcoin price'));
     assert.equal(typeof parsedRoute, 'object');
 
-    // 2. latest-cache trims cleanly past 500 items
+    // 2. Realtime policy: latest items are never stored or served from cache
     latestCache.clearItems();
     const bulk = Array.from({ length: 510 }, (_, i) => ({ url: `https://example.com/item-${i}`, title: `Item ${i}`, publishedAt: new Date(1700000000000 + i * 1000).toISOString() }));
     const saved = latestCache.saveItems(bulk);
-    assert.equal(saved.total, 500);
+    assert.equal(saved.total, 0);
+    assert.deepEqual(latestCache.searchItems('Item'), []);
     latestCache.clearItems();
 
     // 3. syndicatedContent penalty runs before positive bonuses

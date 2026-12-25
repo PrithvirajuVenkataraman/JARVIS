@@ -91,26 +91,7 @@ export function detectRoutingRegion({ position, nav = navigator, fetchFn = fetch
 }
 
 export async function resolveDeviceLocation({ nav = navigator, fetchFn = fetch, reverseUrl, signal } = {}) {
-    // The turn that led here already resolved the device location
-    // seconds ago (and reverse-geocoded it) before the server router
-    // asked for it. Reuse that fresh, labelled fix instead of
-    // geolocating again and spending a second reverse lookup on the
-    // same coordinates. A fix without a place name still resolves
-    // fresh, so a failed reverse lookup can recover on retry.
-    const cached = globalThis.__jarvisLastResolvedLocation;
-    const cachedPlace = String(cached?.place || cached?.label || '').trim();
-    if (cached && cachedPlace && !cached.approximate
-        && Date.now() - Number(cached.updatedAt || 0) < 60000
-        && Number.isFinite(cached.latitude) && Number.isFinite(cached.longitude)
-        && Math.abs(cached.latitude) <= 90 && Math.abs(cached.longitude) <= 180) {
-        if (signal?.aborted) throw aborted();
-        return {
-            latitude: cached.latitude,
-            longitude: cached.longitude,
-            place: cachedPlace,
-            accuracy: Number(cached.accuracy) || null
-        };
-    }
+    // Realtime policy: geolocate + reverse-geocode fresh on every request.
     const position = await getDevicePosition(nav, signal);
     const { latitude, longitude } = readCoordinates(position);
     const address = await reverseAddress({ latitude, longitude }, { fetchFn, reverseUrl, signal });

@@ -905,7 +905,7 @@ clearItems();
 const cacheMissFacts = await callHandler(currentFactsHandler, request('/api/current-facts', { query: SAMPLE.currentQuery }));
 assert.equal(cacheMissFacts.statusCode, 200);
 assert.equal(cacheMissFacts.body.resolved, false);
-assert.equal(cacheMissFacts.body.error.code, 'cache_miss');
+assert.equal(cacheMissFacts.body.error.code, 'no_live_match');
 const cachedFactsSubject = fixtureSubject('Organization');
 saveItems([{
     title: `${cachedFactsSubject} ships a cached update`,
@@ -916,8 +916,8 @@ saveItems([{
 }]);
 const cachedFacts = await callHandler(currentFactsHandler, request('/api/current-facts', { query: `latest ${cachedFactsSubject} news` }));
 assert.equal(cachedFacts.statusCode, 200);
-assert.equal(cachedFacts.body.resolved, true);
-assert.equal(cachedFacts.body.sources[0].source, `${cachedFactsSubject} News`);
+assert.equal(cachedFacts.body.resolved, false, 'realtime policy: stored latest items never resolve current facts');
+assert.equal(cachedFacts.body.sources.length, 0);
 clearItems();
 
 globalThis.fetch = async (url) => {
@@ -1488,10 +1488,8 @@ saveItems([{
 const cachedLatestSearch = await callHandler(searchHandler, request('/api/search', { query: `latest ${cachedFrameworkSubject} release`, limit: 5 }));
 assert.equal(cachedLatestSearch.statusCode, 200);
 assert.equal(cachedLatestSearch.body.success, true);
-assert.equal(cachedLatestSearch.body.provider, 'latest_cache');
-assert.equal(cachedLatestSearch.body.results[0].sourceLabel, `${cachedFrameworkSubject} Blog`);
-assert.equal(cachedLatestSearch.body.answerProvider, 'latest_cache_source');
-assert.match(cachedLatestSearch.body.answer, new RegExp(cachedFrameworkTitle));
+assert.notEqual(cachedLatestSearch.body.provider, 'latest_cache', 'realtime policy: latest search never served from cache');
+assert.notEqual(cachedLatestSearch.body.answerProvider, 'latest_cache_source');
 clearItems();
 
 globalThis.fetch = async (url) => {

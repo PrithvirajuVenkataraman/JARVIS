@@ -1547,19 +1547,19 @@ export function researchSearchCacheKey(query, options = {}) {
     return hashCacheKeyPayload({ v: 5, query: String(query ?? ''), options: fields });
 }
 
-// Only public retrieval is cached: no personal history, credentials, generated answer, or stale live claims.
+// Realtime policy: retrieval always runs live; only identical concurrent calls coalesce.
 export async function cachedResearchSearch(query, options = {}, search) {
     const safeOptions = options && typeof options === 'object' ? options : {};
     const cleanQuery = clean(query);
     const key = researchSearchCacheKey(query, safeOptions);
     const ttl = /\b(today|latest|current|news|price|weather|score|now|yesterday)\b/i.test(cleanQuery) ? 60000 : 300000;
-    const bypassCache = safeOptions.skipCache === true || safeOptions.forceLive === true;
+    const bypassCache = true; // Realtime policy: research always runs live.
     if (!bypassCache) {
         const entry = cache.get(key);
         if (entry && Date.now() < entry.expiresAt) return structuredClone(entry.results);
     }
     if (safeOptions.signal?.aborted) return [];
-    let work = !bypassCache ? inFlight.get(key) : null;
+    let work = inFlight.get(key); // identical concurrent live retrieval coalesces; nothing stored for later
     if (!work) {
         const scope = researchTimeoutSignal(safeOptions.timeoutMs || RESEARCH_PROVIDER_MS);
         // v5: entries written under the old query+location+tz key may hold
@@ -1590,8 +1590,8 @@ export async function cachedResearchSearch(query, options = {}, search) {
                 }
             }
             return results || [];
-        }).finally(() => { scope.dispose(); if (!bypassCache && inFlight.get(key) === work) inFlight.delete(key); });
-        if (!bypassCache) inFlight.set(key, work);
+        }).finally(() => { scope.dispose(); if (inFlight.get(key) === work) inFlight.delete(key); });
+        inFlight.set(key, work);
     }
     work.users++;
     let abort;

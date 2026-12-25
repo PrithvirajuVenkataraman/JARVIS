@@ -229,7 +229,7 @@ test('opening hours parser handles ranges, days, overnight, unknown', () => {
     assert.equal(parseOpeningHoursOpenNow('', NOW), null);
 });
 
-test('fetchNearbyPlaces widens once, caches, and survives timeout/empty', async () => {
+test('fetchNearbyPlaces widens once, never caches, and survives timeout/empty', async () => {
     clearPlacesCache();
     const request = { isLocalPlaceRequest: true, confidence: 0.9, category: 'coffee', constraints: [], area: '' };
     let calls = 0;
@@ -249,9 +249,9 @@ test('fetchNearbyPlaces widens once, caches, and survives timeout/empty', async 
     assert.equal(widened.radiusMeters, 3000);
     assert.ok(widened.places.length >= 3);
 
-    const cached = await fetchNearbyPlaces({ placeRequest: request, origin: ORIGIN, fetchFn: wideningFetch, now: NOW });
-    assert.equal(cached.cached, true);
-    assert.equal(calls, 2, 'cache hit must not refetch');
+    const repeated = await fetchNearbyPlaces({ placeRequest: request, origin: ORIGIN, fetchFn: wideningFetch, now: NOW });
+    assert.equal(repeated.cached, undefined);
+    assert.ok(calls > 2, 'realtime policy: repeat places lookup refetches live');
 
     clearPlacesCache();
     const empty = await fetchNearbyPlaces({

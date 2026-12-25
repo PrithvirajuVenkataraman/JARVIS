@@ -146,12 +146,12 @@ test('A2/B3 identical provider+query runs once; DDG 202 reports bot_blocked', as
     });
 });
 
-test('A3 response cache: skipCache/forceLive bypass reads; location separates keys', () => {
+test('A3 realtime policy: response cache never serves, even when explicitly enabled', () => {
     clearSearchResponseCache();
     const options = { responseCache: true };
     const key = buildSearchCacheKey('frobnicate widget', options);
     setSearchResponseCache(key, { results: [1] }, options, 'frobnicate widget');
-    assert.ok(getSearchResponseCache(key, 'frobnicate widget', options), 'normal read hits');
+    assert.equal(getSearchResponseCache(key, 'frobnicate widget', options), null, 'realtime policy: normal read never hits');
     assert.equal(getSearchResponseCache(key, 'frobnicate widget', { ...options, skipCache: true }), null);
     assert.equal(getSearchResponseCache(key, 'frobnicate widget', { ...options, forceLive: true }), null);
     const located = buildSearchCacheKey('frobnicate widget', { ...options, userLocation: { city: 'Exampletown', country: 'Exampleland' } });
@@ -159,22 +159,22 @@ test('A3 response cache: skipCache/forceLive bypass reads; location separates ke
     clearSearchResponseCache();
 });
 
-test('A3 cachedResearchSearch: forceLive and location changes re-run retrieval', async () => {
+test('A3 realtime research: every call re-runs retrieval live', async () => {
     let calls = 0;
     const search = async () => { calls++; return [{ title: 'Frobnicate widget', url: 'https://example.test/widget', snippet: 'Frobnicate widget reference.' }]; };
     const query = `frobnicate widget cache probe ${Date.now()}`;
     await cachedResearchSearch(query, { timeoutMs: 1000 }, search);
     await cachedResearchSearch(query, { timeoutMs: 1000 }, search);
-    assert.equal(calls, 1, 'second identical call is cached');
+    assert.equal(calls, 2, 'second identical call re-runs live, never cached');
     await cachedResearchSearch(query, { timeoutMs: 1000, forceLive: true }, search);
-    assert.equal(calls, 2, 'forceLive bypasses the cache');
+    assert.equal(calls, 3, 'forceLive re-runs live');
     await cachedResearchSearch(query, { timeoutMs: 1000, skipCache: true }, search);
-    assert.equal(calls, 3, 'skipCache bypasses the cache');
+    assert.equal(calls, 4, 'skipCache re-runs live');
     await cachedResearchSearch(query, { timeoutMs: 1000, userLocation: { city: 'Exampletown', country: 'Exampleland' } }, search);
-    assert.equal(calls, 4, 'a different location is a different cache entry');
+    assert.equal(calls, 5, 'a different location re-runs live');
 });
 
-test('B8 cachedResearchSearch key includes every result-affecting context field', async () => {
+test('B8 realtime research re-runs for identical and changed context alike', async () => {
     let calls = 0;
     const search = async () => { calls++; return [{ title: `result ${calls}`, url: 'https://example.test/widget', snippet: 'Frobnicate widget reference.' }]; };
     const query = `frobnicate widget context probe ${Date.now()}`;
@@ -191,7 +191,7 @@ test('B8 cachedResearchSearch key includes every result-affecting context field'
     };
     await cachedResearchSearch(query, base, search);
     await cachedResearchSearch(query, base, search);
-    assert.equal(calls, 1, 'identical context is cached');
+    assert.equal(calls, 2, 'identical context re-runs live, never cached');
     // Equivalent call: different key order, irrelevant route wording, and a
     // non-exhausted grounding budget must not fragment the entry.
     await cachedResearchSearch(query, {
@@ -201,7 +201,7 @@ test('B8 cachedResearchSearch key includes every result-affecting context field'
         entities: base.entities,
         timeoutMs: 1000
     }, search);
-    assert.equal(calls, 1, 'equivalent context still hits the cache');
+    assert.equal(calls, 3, 'equivalent context re-runs live, never cached');
 
     const variants = [
         ['entities', { ...base, entities: [{ name: 'Beta Person', type: 'person', roleOrContext: 'actor' }] }],
@@ -218,7 +218,7 @@ test('B8 cachedResearchSearch key includes every result-affecting context field'
     for (const [label, options] of variants) {
         const before = calls;
         await cachedResearchSearch(query, options, search);
-        assert.equal(calls, before + 1, `changing ${label} must not serve another context's cached results`);
+        assert.equal(calls, before + 1, `changing ${label} re-runs live`);
     }
 
     // Queries diverging only past the old 500-char clean() truncation are

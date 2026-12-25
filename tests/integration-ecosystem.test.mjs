@@ -124,7 +124,7 @@ test('a named ephemeris destination takes precedence over authorized coordinates
     assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near me', { ...context, userLocation: { latitude: null, longitude: null } }), /City or authorized coordinates/);
 });
 
-test('ephemeris caching follows the resolved coordinates and invalid locations preserve provider health', async t => {
+test('ephemeris realtime lookup follows the resolved coordinates and invalid locations preserve provider health', async t => {
     resetIntegrationHealth();
     const lookedUp = [];
     t.mock.method(globalThis, 'fetch', async target => {
@@ -143,9 +143,9 @@ test('ephemeris caching follows the resolved coordinates and invalid locations p
     const first = await lookup(13.08);
     const second = await lookup(18.52);
     const repeated = await lookup(13.08);
-    assert.deepEqual(lookedUp, ['13.08', '18.52']);
+    assert.deepEqual(lookedUp, ['13.08', '18.52', '13.08'], 'repeat lookup refetches live, never cached');
     assert.notEqual(first.structuredContent.records[0].summary, second.structuredContent.records[0].summary);
-    assert.equal(repeated.cached, true);
+    assert.equal(repeated.cached, undefined);
     const invalid = await lookup(13.08, 'Sunrise near Osaka');
     assert.equal(invalid.isError, true);
     assert.equal(getIntegrationHealth('sunrise-sunset').status, 'healthy');

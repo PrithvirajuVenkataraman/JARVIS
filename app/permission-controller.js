@@ -102,7 +102,7 @@ export async function requestPermissions({ nav = navigator, onState = () => {}, 
         try {
             if (name === 'geolocation') {
                 requestingLocation = true;
-                const pos = await new Promise((resolve, reject) => nav.geolocation.getCurrentPosition(resolve, reject, { timeout: 15000, maximumAge: 30000 }));
+                const pos = await new Promise((resolve, reject) => nav.geolocation.getCurrentPosition(resolve, reject, { timeout: 15000, maximumAge: 0}));
                 const lat = pos?.coords?.latitude === null || pos?.coords?.latitude === undefined ? NaN : Number(pos.coords.latitude);
                 const lon = pos?.coords?.longitude === null || pos?.coords?.longitude === undefined ? NaN : Number(pos.coords.longitude);
                 if (active() && getPermissionChoices().geolocation && Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {

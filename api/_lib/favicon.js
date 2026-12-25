@@ -15,8 +15,6 @@
 import { applyApiSecurity } from './security.js';
 import { isPublicWebUrl, resolvePublicFetch } from './public-web-url.js';
 
-const faviconCache = new Map();
-const MAX_CACHE = 500;
 const UPSTREAM_TIMEOUT_MS = 1500;
 const MAX_FAVICON_BYTES = 64 * 1024;
 const MAX_REDIRECTS = 3;
@@ -135,7 +133,7 @@ export async function fetchUpstreamFavicon(domain, { fetchFn = null, timeoutMs =
 function sendFavicon(res, { contentType, body }) {
     res.setHeader('Content-Type', contentType);
     // Public route: icons are the same for everyone, so shared caching is fine.
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', 'no-store'); // Realtime policy
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.status(200).send(body);
@@ -166,15 +164,9 @@ export default async function faviconHandler(req, res, deps = {}) {
         return sendFavicon(res, { contentType: 'image/svg+xml', body: generateMonogramSvg('web') });
     }
 
-    if (faviconCache.has(domain)) {
-        return sendFavicon(res, faviconCache.get(domain));
-    }
+    // Realtime policy: favicon fetched live.
 
     const upstream = await fetchUpstreamFavicon(domain, { fetchFn: deps.fetchFn || null });
     const result = upstream || { contentType: 'image/svg+xml', body: generateMonogramSvg(domain) };
-    if (faviconCache.size >= MAX_CACHE) {
-        faviconCache.delete(faviconCache.keys().next().value);
-    }
-    faviconCache.set(domain, result);
     return sendFavicon(res, result);
 }

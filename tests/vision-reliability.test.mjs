@@ -356,7 +356,7 @@ test('LlamaParse v2 upload/poll runs before Gemini/local OCR when configured and
     assert.match(fallbackRes.text, /Fallback Gemini PDF content verified/);
 }));
 
-test('attachments declares PDF_DIGITAL_PAGE_LIMIT and document-cache round-trips extractedImages', async () => {
+test('attachments declares PDF_DIGITAL_PAGE_LIMIT and document cache never round-trips extractedImages', async () => {
     const fs = await import('node:fs');
     const attSrc = fs.readFileSync(new URL('../app/attachments.js', import.meta.url), 'utf8');
     assert.match(attSrc, /const\s+PDF_DIGITAL_PAGE_LIMIT\s*=\s*\d+/);
@@ -374,7 +374,7 @@ test('attachments declares PDF_DIGITAL_PAGE_LIMIT and document-cache round-trips
         extractedImages: sampleImages
     });
     const cached = await getCachedDocument(hash);
-    assert.deepEqual(cached?.extractedImages, sampleImages);
+    assert.equal(cached, null, 'realtime policy: extracted document images are not stored for reuse');
 });
 
 test('OCR enforces a 100-page cap across client and server PDF pipelines and supports 100-page /api/vision bursts', async () => environment(async () => {

@@ -132,11 +132,7 @@ function bindLocationAutocomplete(modal) {
     const fetchSuggestions = raw => {
         const query = String(raw || '').trim();
         if (query.length < 2) { closeList(); return; }
-        const cacheKey = query.toLowerCase();
-        if (locationSuggestionCache.has(cacheKey)) {
-            renderList(locationSuggestionCache.get(cacheKey));
-            return;
-        }
+        const cacheKey = query.toLowerCase(); // Realtime policy: suggestions fetched live.
         controller?.abort();
         const reqController = new AbortController();
         controller = reqController;
@@ -145,8 +141,6 @@ function bindLocationAutocomplete(modal) {
         Promise.resolve(lookup(query, { signal: reqController.signal, limit: 6 })).then(results => {
             if (controller !== reqController || reqController.signal.aborted || !input.isConnected) return;
             const listData = Array.isArray(results) ? results : [];
-            if (locationSuggestionCache.size > 40) locationSuggestionCache.clear();
-            locationSuggestionCache.set(cacheKey, listData);
             if (input.value.trim().toLowerCase() === cacheKey) renderList(listData);
         }).catch(() => {});
     };

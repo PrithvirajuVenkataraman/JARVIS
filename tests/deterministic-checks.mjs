@@ -174,14 +174,14 @@ console.log('--- Section 2: Diagnostics & System Health (api/diagnostics.js) ---
     console.log('  [PASS] Diagnostics handler reports public subset, full detail admin-only');
 }
 
-console.log('--- Section 3: Current Facts & Cache Layer (api/current-facts.js) ---');
+console.log('--- Section 3: Current Facts Realtime (api/current-facts.js) ---');
 {
     // Empty request validation
     const emptyRes = await callHandler(currentFactsHandler, { method: 'POST', body: {} });
     assert.equal(emptyRes.statusCode, 400);
     assert.equal(emptyRes.body?.error?.code, 'invalid_request');
 
-    // Cache hit resolution
+    // Realtime policy: stored items must never resolve a current-facts request
     clearItems();
     saveItems([{
         title: 'Release update announcement',
@@ -196,9 +196,9 @@ console.log('--- Section 3: Current Facts & Cache Layer (api/current-facts.js) -
         body: { query: 'release update' }
     });
     assert.equal(hitRes.statusCode, 200);
-    assert.equal(hitRes.body?.resolved, true);
-    assert.equal(hitRes.body?.sources[0]?.source, 'Reference');
-    console.log('  [PASS] Current facts API enforces request validation and serves cached items');
+    assert.equal(hitRes.body?.resolved, false);
+    assert.equal(hitRes.body?.sources.length, 0);
+    console.log('  [PASS] Current facts API enforces validation and never serves stored items');
 }
 
 console.log('--- Section 4: Chat Groq API & Reasoning Protocols (api/chat-groq.js) ---');

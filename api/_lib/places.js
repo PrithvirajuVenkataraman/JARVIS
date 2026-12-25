@@ -1110,10 +1110,11 @@ export async function fetchNearbyPlaces({
     fetchFn = globalThis.fetch,
     signal,
     now = new Date(),
-    useCache = true,
+    useCache = false, // Realtime policy: places always queried live; caller cannot re-enable reuse.
     timeZone = '',
     timeZoneInfo = null
 } = {}) {
+    useCache = false; // ignore any caller request to reuse places
     const request = sanitizePlaceRequest(placeRequest) || placeRequest;
     if (!origin || origin.latitude === null || origin.latitude === undefined
         || origin.longitude === null || origin.longitude === undefined

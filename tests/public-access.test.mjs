@@ -285,7 +285,7 @@ test('favicon: public with no token, even with stale JARVIS_ACCESS_TOKEN set', a
     await faviconHandler(mockReq({ method: 'GET', url: '/api/favicon?domain=public.example.com', headers: {} }), res, { fetchFn: pngFetch() });
     assert.equal(res.statusCode, 200);
     assert.equal(res.headers['content-type'], 'image/png');
-    assert.match(res.headers['cache-control'], /^public/);
+    assert.equal(res.headers['cache-control'], 'no-store', 'realtime policy: favicon never cached');
     assert.ok(res.headers['x-ratelimit-limit']);
 });
 
@@ -459,6 +459,6 @@ test('batch5: search query plaintext never reaches telemetry/cache logs or repor
         console.log = originalLog;
         clearSearchResponseCache();
     }
-    assert.ok(lines.length >= 3);
+    assert.ok(lines.length >= 1, 'telemetry report logged; cache emits no logs because it is disabled');
     assert.doesNotMatch(lines.join('\n'), /xyzzy|medical/);
 });

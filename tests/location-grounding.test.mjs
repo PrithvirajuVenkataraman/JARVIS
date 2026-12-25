@@ -88,21 +88,21 @@ function locationRuntime({ permission = 'granted', cached = null, geolocation, f
     return context;
 }
 
-test('coordinates obtained during permission setup are reused even when reverse geocoding fails', async () => {
+test('fresh coordinates are used even when reverse geocoding fails, stored fix never reused', async () => {
     let gpsCalls = 0, nameCalls = 0;
     const context = locationRuntime({
         cached: { ...location, updatedAt: Date.now(), label: '', city: '', state: '', country: '' },
-        geolocation: { getCurrentPosition() { gpsCalls++; } },
+        geolocation: { getCurrentPosition(ok) { gpsCalls++; ok({ coords: { latitude: location.latitude, longitude: location.longitude, accuracy: 20 } }); } },
         fetchFn: async () => { nameCalls++; throw new Error('Offline'); }
     });
     const resolved = await context.resolveBestEffortUserLocation({ allowPrompt: true });
-    assert.equal(gpsCalls, 0);
+    assert.equal(gpsCalls, 1, 'realtime policy geolocates fresh instead of reusing stored coordinates');
     assert.equal(nameCalls, 1);
     assert.equal(resolved.latitude, location.latitude);
     assert.equal(resolved.label, '', 'labels must never be raw coordinates');
 });
 
-test('location cache cannot bypass a disabled or denied location permission', async () => {
+test('stored location cannot bypass a disabled or denied location permission', async () => {
     for (const permission of ['disabled_by_user', 'denied']) {
         const context = locationRuntime({ permission, cached: { ...location, label: 'Bengaluru', updatedAt: Date.now() },
             geolocation: { getCurrentPosition() { assert.fail('Must not request location'); } },

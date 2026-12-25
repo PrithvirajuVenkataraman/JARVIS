@@ -220,7 +220,7 @@ test('Commons extmetadata parsing & alignment reject film posters, maps, flags, 
     assert.equal(verifyCommonsMetadataAlignment({ metadata: { mime: 'image/jpeg', width: 800, height: 533, aspectRatio: 1.5, isPoster: false, description: 'Taj Mahal Palace Hotel in Mumbai', categories: 'Buildings in Mumbai' }, expectedType: 'event' }).aligned, true);
 });
 
-test('verifyEntityMedia runs tiered Wikidata P31 -> Commons extmetadata -> optional cached VLM gate', async () => {
+test('verifyEntityMedia runs tiered Wikidata P31 -> Commons extmetadata -> optional realtime VLM gate', async () => {
     clearCache();
     const prevFetch = globalThis.fetch;
     const prevKey = process.env.GEMINI_API_KEY;
@@ -291,15 +291,15 @@ test('verifyEntityMedia runs tiered Wikidata P31 -> Commons extmetadata -> optio
         assert.equal(validEvent.imageAllowed, true);
         assert.equal(vlmCalls, 0);
 
-        // 5. Optional VLM gate rejects mismatched image and caches verdict
+        // 5. Optional VLM gate rejects mismatched image and re-verifies live
         const vlm1 = await verifyThumbnailWithOptionalVlm({ imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/a/ab/Real_Event.jpg', entityTitle: 'Real Attack', expectedType: 'event', query: '26/11 attack', forceVlm: true });
         const vlm2 = await verifyThumbnailWithOptionalVlm({ imageUrl: 'https://upload.wikimedia.org/wikipedia/commons/a/ab/Real_Event.jpg', entityTitle: 'Real Attack', expectedType: 'event', query: '26/11 attack', forceVlm: true });
         assert.equal(vlm1.aligned, false);
         assert.equal(vlm2.aligned, false);
-        assert.equal(vlm2.cacheHit, true);
-        assert.equal(vlmCalls, 1);
+        assert.equal(vlm2.cacheHit, undefined);
+        assert.equal(vlmCalls, 2);
 
-        // 6. Commons metadata helper caches cleanly
+        // 6. Commons metadata helper fetches live
         const meta = await fetchCommonsImageMetadata('https://upload.wikimedia.org/wikipedia/commons/a/ab/Real_Event.jpg');
         assert.equal(meta.width, 800);
     } finally {

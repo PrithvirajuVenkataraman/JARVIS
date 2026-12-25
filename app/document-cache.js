@@ -6,8 +6,6 @@
 const DB_NAME = 'jarvis_document_cache_v1';
 const STORE_NAME = 'documents';
 const DB_VERSION = 1;
-const MAX_CACHE_ENTRIES = 80;
-const MAX_CACHE_TEXT_BYTES = 35 * 1024 * 1024; // 35 MB extracted text quota safety bound
 
 const memoryFallbackStore = new Map();
 
@@ -65,36 +63,8 @@ export async function computeFileSha256(fileOrBytes) {
     }
 }
 
-export async function getCachedDocument(hash) {
-    const key = String(hash || '').trim();
-    if (!key) return null;
-
-    const db = await openCacheDb().catch(() => null);
-    if (!db) {
-        const hit = memoryFallbackStore.get(key) || null;
-        if (hit) hit.lastAccessedAt = Date.now();
-        return hit ? { ...hit } : null;
-    }
-
-    try {
-        const record = await new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            const store = tx.objectStore(STORE_NAME);
-            const getReq = store.get(key);
-            getReq.onsuccess = () => {
-                const value = getReq.result || null;
-                if (value) {
-                    value.lastAccessedAt = Date.now();
-                    try { store.put(value); } catch { /* ignore read/put race */ }
-                }
-                resolve(value);
-            };
-            getReq.onerror = () => reject(getReq.error);
-        });
-        return record;
-    } finally {
-        db.close();
-    }
+export async function getCachedDocument() {
+    return null; // Realtime policy: documents are extracted fresh every upload.
 }
 
 function estimateRecordBytes(record) {
@@ -108,95 +78,8 @@ function estimateRecordBytes(record) {
     return textBytes + Math.min(textBytes, sectionBytes) + imageBytes;
 }
 
-async function enforceCacheQuota(db) {
-    if (!db) {
-        if (memoryFallbackStore.size <= MAX_CACHE_ENTRIES) {
-            let total = 0;
-            for (const entry of memoryFallbackStore.values()) total += estimateRecordBytes(entry);
-            if (total <= MAX_CACHE_TEXT_BYTES) return;
-        }
-        const sorted = [...memoryFallbackStore.values()].sort((a, b) => (a.lastAccessedAt || 0) - (b.lastAccessedAt || 0));
-        let total = sorted.reduce((s, e) => s + estimateRecordBytes(e), 0);
-        let count = sorted.length;
-        for (const old of sorted) {
-            if (count <= MAX_CACHE_ENTRIES && total <= MAX_CACHE_TEXT_BYTES) break;
-            memoryFallbackStore.delete(old.hash);
-            total -= estimateRecordBytes(old);
-            count -= 1;
-        }
-        return;
-    }
-
-    const entries = await new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const store = tx.objectStore(STORE_NAME);
-        const req = store.getAll();
-        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
-        req.onerror = () => reject(req.error);
-    });
-
-    let totalBytes = entries.reduce((sum, e) => sum + estimateRecordBytes(e), 0);
-    if (entries.length <= MAX_CACHE_ENTRIES && totalBytes <= MAX_CACHE_TEXT_BYTES) return;
-
-    entries.sort((a, b) => (a.lastAccessedAt || 0) - (b.lastAccessedAt || 0));
-    const toDelete = [];
-    let remainingCount = entries.length;
-    for (const item of entries) {
-        if (remainingCount <= MAX_CACHE_ENTRIES && totalBytes <= MAX_CACHE_TEXT_BYTES) break;
-        toDelete.push(item.hash);
-        totalBytes -= estimateRecordBytes(item);
-        remainingCount -= 1;
-    }
-
-    if (toDelete.length > 0) {
-        await new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            const store = tx.objectStore(STORE_NAME);
-            for (const hash of toDelete) store.delete(hash);
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
-        });
-    }
-}
-
-export async function putCachedDocument(record) {
-    const hash = String(record?.hash || '').trim();
-    if (!hash) return null;
-    const now = Date.now();
-    const sanitized = {
-        hash,
-        name: String(record?.name || 'Document'),
-        mimeType: String(record?.mimeType || ''),
-        size: Number(record?.size || 0),
-        pageCount: Number(record?.pageCount || 0),
-        parser: String(record?.parser || record?.ocrMethod || 'cached'),
-        ocrMethod: String(record?.ocrMethod || record?.parser || 'cached'),
-        extractedText: String(record?.extractedText || ''),
-        sections: Array.isArray(record?.sections) ? record.sections : [],
-        extractedImages: Array.isArray(record?.extractedImages) ? record.extractedImages : undefined,
-        createdAt: Number(record?.createdAt || now),
-        lastAccessedAt: now
-    };
-
-    const db = await openCacheDb().catch(() => null);
-    if (!db) {
-        memoryFallbackStore.set(hash, sanitized);
-        await enforceCacheQuota(null);
-        return sanitized;
-    }
-
-    try {
-        await new Promise((resolve, reject) => {
-            const tx = db.transaction(STORE_NAME, 'readwrite');
-            tx.objectStore(STORE_NAME).put(sanitized);
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
-        });
-        await enforceCacheQuota(db).catch(() => {});
-        return sanitized;
-    } finally {
-        db.close();
-    }
+export async function putCachedDocument() {
+    return null; // Realtime policy: extracted document text is not stored for reuse.
 }
 
 export async function deleteCachedDocument(hash) {
