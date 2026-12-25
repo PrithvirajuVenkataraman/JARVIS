@@ -367,9 +367,9 @@ function showHelpModal() {
                                     </div>
                                     <div class="settings-row-right">
                                         <select id="settings-converse-pause" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('pauseSensitivity', this.value) })} aria-labelledby="settings-converse-pause-label">
-                                            <option value="fast" ${voicePrefs.pauseSensitivity === 'fast' ? 'selected' : ''}>Fast (0.4s)</option>
-                                            <option value="balanced" ${voicePrefs.pauseSensitivity === 'balanced' ? 'selected' : ''}>Balanced (0.5s)</option>
-                                            <option value="patient" ${voicePrefs.pauseSensitivity === 'patient' ? 'selected' : ''}>Patient (1.0s)</option>
+                                            <option value="fast" ${voicePrefs.pauseSensitivity === 'fast' ? 'selected' : ''}>Fast (0.7s)</option>
+                                            <option value="balanced" ${voicePrefs.pauseSensitivity === 'balanced' ? 'selected' : ''}>Balanced (1.1s)</option>
+                                            <option value="patient" ${voicePrefs.pauseSensitivity === 'patient' ? 'selected' : ''}>Patient (1.6s)</option>
                                         </select>
                                     </div>
                                 </div>

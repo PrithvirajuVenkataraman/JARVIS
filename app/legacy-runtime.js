@@ -11913,7 +11913,27 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return (maxSegments > 0) ? segments.slice(0, maxSegments) : segments;
         }
 
-        function detectScriptLanguage(text) { return 'en-US'; }
+        // English by default: only a reply whose text is clearly in
+        // another script (dominant, not a stray name/word) speaks that
+        // language. Mirrors resolveTtsLanguageCode in api/tts.js so the
+        // browser-speech fallback matches the neural route.
+        function detectScriptLanguage(text) {
+            const raw = String(text || '');
+            const latin = (raw.match(/[A-Za-z]/g) || []).length;
+            const scriptLanguages = [
+                [/[\u0B80-\u0BFF]/g, 'ta-IN'],
+                [/[\u0C00-\u0C7F]/g, 'te-IN'],
+                [/[\u0C80-\u0CFF]/g, 'kn-IN'],
+                [/[\u0D00-\u0D7F]/g, 'ml-IN'],
+                [/[\u0900-\u097F]/g, 'hi-IN'],
+                [/[\u0600-\u06FF]/g, 'ar-SA']
+            ];
+            for (const [pattern, code] of scriptLanguages) {
+                const scripted = (raw.match(pattern) || []).length;
+                if (scripted >= 4 && scripted > latin) return code;
+            }
+            return 'en-US';
+        }
 
         function getBestVoiceForLanguage(lang = 'en-US') {
             if (!('speechSynthesis' in window)) return null;
@@ -11959,7 +11979,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function createConverseUtterance(spokenText, index, total, turnTelemetry = null) {
             const utterance = new SpeechSynthesisUtterance(spokenText);
             const text = String(spokenText || '').trim();
-            const lang = window.JarvisSpeechInput?.getState?.()?.language || 'en-US';
+            // Browser fallback must speak the reply's actual language:
+            // en-US by default, the script language only when the text
+            // is clearly in it (state language is pinned to en-US).
+            const scriptLang = detectScriptLanguage(text);
+            const lang = scriptLang !== 'en-US'
+                ? scriptLang
+                : (window.JarvisSpeechInput?.getState?.()?.language || 'en-US');
             utterance.lang = lang;
             const voice = getBestVoiceForLanguage(lang);
             if (voice) {
@@ -12115,6 +12141,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             if (!trimmed) {
                 if (liveRow) liveRow.remove();
+                // The intentional scroll-up latch is per utterance: the
+                // next live transcript pins to the bottom again instead
+                // of staying unpinned for the rest of the session.
+                const scrollEl = document.getElementById('chat-main') || chatContainer;
+                if (scrollEl?.dataset) scrollEl.dataset.converseUserScrolledUp = '';
                 return;
             }
 
@@ -12171,6 +12202,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function clearLiveSpeechTranscriptionOnScreen() {
             const liveRow = document.getElementById('live-speech-transcription-row');
             if (liveRow) liveRow.remove();
+            // Per-utterance scroll latch (see update above): clearing the
+            // transcript re-arms pinning for the next utterance.
+            const scrollEl = document.getElementById('chat-main')
+                || document.getElementById('chat-container');
+            if (scrollEl?.dataset) scrollEl.dataset.converseUserScrolledUp = '';
         }
 
         globalThis.updateLiveSpeechTranscriptionOnScreen = updateLiveSpeechTranscriptionOnScreen;
@@ -12401,11 +12437,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const heldSanitized = sanitizeTextForConverseSpeech(streamingConverseSpeech.rawBuffer);
                 if (heldSanitized.length <= oneShotMaxChars) {
                     // First-sentence release: a complete sentence of at
-                    // least 70 chars with more text already streaming
-                    // starts synthesis now instead of waiting for the
-                    // whole reply. A single-sentence short reply has no
-                    // trailing text, so it stays one-shot; a tiny opener
-                    // ("Hey, …") never releases on its own.
+                    // least 45 chars (~3s of speech, enough to cover the
+                    // next segment's prefetched synthesis) with more text
+                    // already streaming starts synthesis now instead of
+                    // waiting for the whole reply. A single-sentence short
+                    // reply has no trailing text, so it stays one-shot; a
+                    // tiny opener ("Hey, …") never releases on its own.
                     const boundary = heldSanitized.match(/^([\s\S]*?[.?!]+)\s+(\S[\s\S]*)$/);
                     if (boundary) {
                         const firstSanitized = boundary[1].trim();
@@ -12413,7 +12450,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         // an abbreviation ("…spoke to Dr. Smith…").
                         const validated = typeof splitReadableSentences !== 'function'
                             || splitReadableSentences(`${firstSanitized} Next sentence follows.`).length > 1;
-                        if (validated && firstSanitized.length >= 70) {
+                        if (validated && firstSanitized.length >= 45) {
                             streamingConverseSpeech.planFlushed = true;
                             streamingConverseSpeech.rawBuffer = boundary[2];
                             for (const seg of splitConverseSpeechSegments(firstSanitized)) {

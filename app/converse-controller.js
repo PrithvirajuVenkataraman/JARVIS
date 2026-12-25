@@ -167,16 +167,25 @@ export function createConverseController(options = {}) {
         utteranceActive = false;
     }
 
-    function shouldHoldHumanPause(text = '') {
-        const trimmed = String(text || '').trim();
-        if (/[?!]$/u.test(trimmed)) return false;
-        const wordsOnly = trimmed.replace(/[.,…]+$/u, '').trimEnd();
-        if (!wordsOnly) return false;
-        const endsWithIncompleteConnector = /\s/.test(wordsOnly) && /\b(?:and|or|but|so|because|since|while|though|although|if|when|where|which|who|whom|whose|that|about|for|from|with|into|onto|to|of|in|on|at|between|versus|vs|like|actually|mean)$/i.test(wordsOnly);
-        const endsWithOpenLeadIn = /(?:[,\u2026]|\.{3})$/u.test(trimmed) || /^(?:wait|sorry|actually|no)[,\s]+(?:i\s+mean|actually|wait)$/i.test(wordsOnly)
-            || /\b(?:um+|uh+|er+|hmm+|like|you know|i mean|sort of|kind of)$/i.test(wordsOnly);
-        if (!endsWithIncompleteConnector && !endsWithOpenLeadIn) return false;
-        return evaluateCompleteness ? evaluateCompleteness(wordsOnly)?.isComplete !== true : true;
+    function shouldHoldHumanPause(text = '', rawText = '') {
+        // Check the RAW transcript too: filler stripping removes a
+        // trailing "um"/"uh"/"you know" from the cleaned text, so a
+        // cleaned-only check submitted "I was thinking um" as a complete
+        // utterance instead of holding for the continuation the filler
+        // was signalling.
+        const holds = value => {
+            const trimmed = String(value || '').trim();
+            if (/[?!]$/u.test(trimmed)) return false;
+            const wordsOnly = trimmed.replace(/[.,…]+$/u, '').trimEnd();
+            if (!wordsOnly) return false;
+            const endsWithIncompleteConnector = /\s/.test(wordsOnly) && /\b(?:and|or|but|so|because|since|while|though|although|if|when|where|which|who|whom|whose|that|about|for|from|with|into|onto|to|of|in|on|at|between|versus|vs|like|actually|mean)$/i.test(wordsOnly);
+            const endsWithOpenLeadIn = /(?:[,\u2026]|\.{3})$/u.test(trimmed) || /^(?:wait|sorry|actually|no|well)[,\s]+(?:i\s+mean|actually|wait)$/i.test(wordsOnly)
+                || /^(?:well|so|wait|sorry)$/i.test(wordsOnly)
+                || /\b(?:um+|uh+|er+|hmm+|like|you know|i mean|sort of|kind of|basically|literally)$/i.test(wordsOnly);
+            if (!endsWithIncompleteConnector && !endsWithOpenLeadIn) return false;
+            return evaluateCompleteness ? evaluateCompleteness(wordsOnly)?.isComplete !== true : true;
+        };
+        return holds(text) || (rawText && rawText !== text && holds(rawText));
     }
 
 
@@ -1293,7 +1302,7 @@ export function createConverseController(options = {}) {
             const combined = hadPendingFragment ? `${pendingFragment.replace(/[.,…]+$/u, '').trimEnd()} ${cleaned}` : cleaned;
             clearPendingFragment();
 
-            if (!forceSubmit && !hadPendingFragment && continuationGraceMs > 0 && shouldHoldHumanPause(combined)
+            if (!forceSubmit && !hadPendingFragment && continuationGraceMs > 0 && shouldHoldHumanPause(combined, rawCombined)
                 && converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                 pendingFragment = combined;
                 pendingLearnSample = learnSample;

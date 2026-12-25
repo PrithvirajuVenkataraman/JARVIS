@@ -305,9 +305,15 @@ async function handler(req, res) {
     const groqKeys = customGroqKey ? [customGroqKey, ...serverGroqKeys.filter(k => k !== customGroqKey)] : serverGroqKeys;
     const geminiKey = getGeminiApiKey(customGeminiKey);
     const language = String(body.language || 'en-US').trim();
-    const langPrefix = normalizeLanguagePrefix(language);
+    // Route on the language the text will actually be spoken in, not
+    // just the requested default: the client always sends en-US, so a
+    // reply the user clearly asked for in Tamil script used to hit the
+    // English Groq model first and only fall back on failure. English
+    // text still resolves to en-US and keeps the Groq-first order.
+    const effectiveLanguage = resolveTtsLanguageCode(text, language);
+    const langPrefix = normalizeLanguagePrefix(effectiveLanguage);
     const providerOrder = resolveTtsProviderOrder({
-        language,
+        language: effectiveLanguage,
         hasGroq: groqKeys.length > 0,
         hasGemini: Boolean(geminiKey),
         preference: body.provider
@@ -327,13 +333,14 @@ async function handler(req, res) {
     for (const provider of providerOrder) {
         const result = provider === 'groq'
             ? await synthesizeWithGroq({ text, langPrefix, voice: body.voice, apiKeys: groqKeys, deadline, hasFallback: providerOrder.includes('gemini') })
-            : await synthesizeWithGemini({ text, voice: body.geminiVoice || body.voice, apiKey: geminiKey, deadline, language });
+            : await synthesizeWithGemini({ text, voice: body.geminiVoice || body.voice, apiKey: geminiKey, deadline, language: effectiveLanguage });
         if (result?.aborted) return;
         if (result?.ok) {
             res.setHeader('Content-Type', result.contentType || 'audio/wav');
             res.setHeader('Content-Length', String(result.audioBuffer.length));
             res.setHeader('Cache-Control', 'no-store');
             res.setHeader('X-Jarvis-TTS-Provider', result.provider);
+            res.setHeader('X-Jarvis-TTS-Language', effectiveLanguage);
             res.setHeader('X-Jarvis-TTS-Model', result.model);
             res.setHeader('X-Jarvis-TTS-Latency-Ms', String(Math.round(performance.now() - start)));
             if (typeof res.send === 'function') return res.status(200).send(result.audioBuffer);
