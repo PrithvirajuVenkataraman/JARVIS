@@ -21,6 +21,7 @@ import { isStrictSourceOnlyRequest } from './_lib/source-policy.js';
 import { asksForLyricist, includesSongCredit, classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './_lib/work-attribution.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
+import { trimPromptSection, recordLatency } from './_lib/latency.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
 import { decidePlacesAction, resolvePlacesTurn, sanitizePlaceRequest, sanitizePlacesContext } from './_lib/places.js';
 import { planAndRunMcpToolsForQuery } from './_lib/mcp-tools.js';
@@ -942,6 +943,7 @@ async function handler(req, res) {
                 startedAt: Date.now(),
                 safetyMs: 0,
                 searchMs: 0,
+                routeMs: 0,
                 ttftMs: 0,
                 modelMs: 0,
                 qualityMs: 0,
@@ -1263,6 +1265,14 @@ async function handler(req, res) {
             const isPlacesResume = Boolean(placesResumeRequest?.isLocalPlaceRequest
                 && placesResumeRequest.confidence >= 0.4 && !userWebOff && hasValidUserCoords
                 && !hasAttachmentContent && !hasRequestImages && !isInternalSummary);
+            // Tier-1 latency: when web is forced and no attachment/image
+            // grounding is involved, start live retrieval in parallel with
+            // semantic routing. Discarded if router decides places,
+            // self-location, clarify or no-search (never cached/reused).
+            const speculativeSearchPromise = (hadForcedWebMode && !hasPreloadedHybridEvidence && !(grounding?.sources?.length) && !isPlacesResume && !hasAttachmentContent && !hasRequestImages && !isInternalSummary && !needsContextClarification)
+                ? buildLiveRagContext(applyLocationToSearchQuery(routingMessage, userLocation).query || routingMessage, req, context, null).catch(() => null)
+                : null;
+            const routeStartedAt = Date.now();
             let llmRoute = isPlacesResume
                 ? { source: 'places_resume', intent: 'nearby places', intents: ['nearby places'],
                     strategy: 'live_web', requiredTools: ['nearby_places'], retrievalRequired: true,
@@ -1302,6 +1312,7 @@ async function handler(req, res) {
                     pendingClarification, clarificationChoice
                 })
                 : null;
+            timing.routeMs = Date.now() - routeStartedAt;
             if (llmRoute && hasAttachmentContent && !attachmentSearchPolicy?.includeAttachmentText) {
                 llmRoute = { ...llmRoute, searchQueries: [], queryInterpretation: '', standaloneQuery: '' };
             }
@@ -1843,7 +1854,8 @@ async function handler(req, res) {
                     hasAttachmentContent,
                     userLocation,
                     customGroqKey,
-                    customGeminiKey
+                    customGeminiKey,
+                    speculativeSearchPromise: (placesAction === 'chat' && llmRoute?.strategy !== 'clarify') ? speculativeSearchPromise : null
                 });
             }
 
@@ -1919,7 +1931,7 @@ async function handler(req, res) {
                         customGeminiKey,
                         mediaQuery: isAttachmentGrounding || hasRequestImages ? locSearchTarget || mediaQuery : ''
                     })
-                    : await buildLiveRagContext(locSearchTarget || mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), req, hasAttachmentContent ? [] : context, hasAttachmentContent ? [locSearchTarget].filter(Boolean) : routeDecision?.llmRoute?.searchQueries);
+                    : await ((speculativeSearchPromise && placesAction === 'chat' && llmRoute?.strategy !== 'clarify' && !hasAttachmentContent) ? speculativeSearchPromise.then(r => r || buildLiveRagContext(locSearchTarget || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries)) : buildLiveRagContext(locSearchTarget || mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), req, hasAttachmentContent ? [] : context, hasAttachmentContent ? [locSearchTarget].filter(Boolean) : routeDecision?.llmRoute?.searchQueries));
                 timing.searchMs = Date.now() - searchStart;
             }
 
@@ -2245,7 +2257,7 @@ async function handler(req, res) {
                     if (typeof finalParsed.text === 'string') finalParsed.text = outGuard.text;
                 }
             }
-            timing.totalMs = Date.now() - timing.startedAt;
+            timing.totalMs = Date.now() - timing.startedAt; recordLatency(timing);
             exportTraceSpan({
                 traceId: requestId,
                 route: 'chat-groq',
@@ -2298,6 +2310,7 @@ async function handler(req, res) {
                 timing: {
                     safetyMs: timing.safetyMs || 0,
                     searchMs: timing.searchMs || 0,
+                    routeMs: timing.routeMs || 0,
                     modelMs: timing.modelMs,
                     qualityMs: timing.qualityMs,
                     refinementMs: timing.refinementMs || 0,
@@ -2409,8 +2422,8 @@ async function handler(req, res) {
     function composeFinalPrompt(systemPrompt, ragBlock, contextBlock, message, lengthGuidance = '', intent = 'chat', model = '', userSelectedModel = null, options = {}) {
         return [
             systemPrompt,
-            ragBlock ? `Retrieved context (RAG):\n${ragBlock}` : '',
-            contextBlock ? `Recent turns:\n${contextBlock}` : '',
+            ragBlock ? `Retrieved context (RAG):\n${trimPromptSection(ragBlock, 60000, { keep: 'both' })}` : '',
+            contextBlock ? `Recent turns:\n${trimPromptSection(contextBlock, 30000, { keep: 'tail' })}` : '',
             buildIntentPromptHint(intent, options.routingMessage || message, { ...options, ragText: ragBlock }),
             `User message: ${message}`,
             lengthGuidance ? `Length guidance:\n${lengthGuidance}` : '',
@@ -2888,7 +2901,7 @@ async function handler(req, res) {
                     customGeminiKey,
                     mediaQuery: hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent) ? streamSearchTarget || mediaQuery : ''
                 })
-                : await buildLiveRagContext(streamSearchTarget || mediaQuery || (options?.hasAttachmentContent ? '' : effectiveMessage), req, options?.hasAttachmentContent ? [] : context, options?.hasAttachmentContent ? [streamSearchTarget].filter(Boolean) : options?.routeDecision?.llmRoute?.searchQueries);
+                : await ((options?.speculativeSearchPromise && !options?.hasAttachmentContent) ? options.speculativeSearchPromise.then(r => r || buildLiveRagContext(streamSearchTarget || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries)) : buildLiveRagContext(streamSearchTarget || mediaQuery || (options?.hasAttachmentContent ? '' : effectiveMessage), req, options?.hasAttachmentContent ? [] : context, options?.hasAttachmentContent ? [streamSearchTarget].filter(Boolean) : options?.routeDecision?.llmRoute?.searchQueries));
             timing.searchMs = Date.now() - searchStartedAt;
             // Searching → Reading live sources → Synthesizing → answer
             // (sources re-emitted below the answer at done). The old
@@ -3212,7 +3225,7 @@ async function handler(req, res) {
                 writeSse(res, 'delta', { text: streamTip });
             }
             if (finalText !== streamedText) writeSse(res, 'correction', { text: finalText });
-            timing.totalMs = Date.now() - timing.startedAt;
+            timing.totalMs = Date.now() - timing.startedAt; recordLatency(timing);
             const visualData = resolvedVisualData;
             enrichment.abort();
             if (Array.isArray(liveRag.sources) && liveRag.sources.length > 0) {
@@ -3265,6 +3278,7 @@ async function handler(req, res) {
                 timing: {
                     ttftMs: timing.ttftMs || 0,
                     searchMs: timing.searchMs || 0,
+                    routeMs: timing.routeMs || 0,
                     modelMs: timing.modelMs,
                     qualityMs: timing.qualityMs,
                     totalMs: timing.totalMs
