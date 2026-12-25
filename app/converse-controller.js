@@ -68,7 +68,8 @@ export function createConverseController(options = {}) {
     const hasSpeechContent = options.isGenuineSpeech || (text => Boolean(String(text || '').trim()));
     const fetchImpl = options.fetch || globalThis.fetch;
 
-    let language = options.language || 'en-US';
+    const normalizeLanguage = typeof options.normalizeLanguage === 'function' ? options.normalizeLanguage : (lang => String(lang || 'en-US').trim() || 'en-US');
+    let language = normalizeLanguage(options.language || 'en-US');
     let converseEnabled = false;
     let muted = false;
     let recovering = false;
@@ -1642,7 +1643,7 @@ export function createConverseController(options = {}) {
     }
 
     function setLanguage(lang) {
-        language = String(lang || 'en-US').trim() || 'en-US';
+        language = normalizeLanguage(lang || 'en-US');
         emitState();
         return language;
     }

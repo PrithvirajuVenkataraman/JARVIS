@@ -93,6 +93,35 @@ function normalizeLanguagePrefix(language = '') {
     return String(language || 'en-US').trim().toLowerCase().split(/[-_]/)[0] || 'en';
 }
 
+// Gemini TTS is generative and, without an explicit languageCode, infers
+// the spoken language from the text — short or name-heavy English replies
+// were being read aloud in another language. Always pin a BCP-47 code:
+// the requested language when it is non-English, otherwise the script of
+// the text itself (a Tamil-script reply the user asked for still speaks
+// Tamil), defaulting to en-US.
+const TTS_SCRIPT_LANGUAGES = [
+    [/[\u0B80-\u0BFF]/, 'ta-IN'],
+    [/[\u0C00-\u0C7F]/, 'te-IN'],
+    [/[\u0C80-\u0CFF]/, 'kn-IN'],
+    [/[\u0D00-\u0D7F]/, 'ml-IN'],
+    [/[\u0900-\u097F]/, 'hi-IN'],
+    [/[\u0600-\u06FF]/, 'ar-SA']
+];
+export function resolveTtsLanguageCode(text = '', language = 'en-US') {
+    const requested = String(language || '').trim();
+    if (/^[a-z]{2,3}(-[a-z]{2})?$/i.test(requested) && normalizeLanguagePrefix(requested) !== 'en') {
+        const [lang, region] = requested.split('-');
+        return region ? `${lang.toLowerCase()}-${region.toUpperCase()}` : lang.toLowerCase();
+    }
+    const raw = String(text || '');
+    const latin = (raw.match(/[A-Za-z]/g) || []).length;
+    for (const [pattern, code] of TTS_SCRIPT_LANGUAGES) {
+        const scripted = (raw.match(new RegExp(pattern.source, 'g')) || []).length;
+        if (scripted >= 4 && scripted > latin) return code;
+    }
+    return 'en-US';
+}
+
 function isNeuralTtsEnabled() {
     const flag = String(process.env.JARVIS_NEURAL_TTS || '').trim().toLowerCase();
     return !['0', 'false', 'no', 'off'].includes(flag);
@@ -113,7 +142,12 @@ export function resolveTtsProviderOrder({ language = 'en-US', hasGroq = false, h
 
 async function synthesizeWithGroq({ text, langPrefix, voice, apiKeys, deadline, hasFallback = false }) {
     const isArabic = langPrefix === 'ar';
-    const model = String(process.env.TTS_GROQ_MODEL || (isArabic ? DEFAULT_GROQ_AR_MODEL : DEFAULT_GROQ_EN_MODEL)).trim();
+    const envModel = String(process.env.TTS_GROQ_MODEL || '').trim();
+    // A stale env override must never make English text speak through the
+    // Arabic model (or vice versa).
+    const model = envModel && (isArabic === /arabic/i.test(envModel))
+        ? envModel
+        : (isArabic ? DEFAULT_GROQ_AR_MODEL : DEFAULT_GROQ_EN_MODEL);
     const allowedVoice = String(voice || process.env.TTS_GROQ_VOICE || (isArabic ? DEFAULT_GROQ_AR_VOICE : DEFAULT_GROQ_EN_VOICE))
         .trim()
         .toLowerCase()
@@ -172,7 +206,7 @@ async function synthesizeWithGroq({ text, langPrefix, voice, apiKeys, deadline, 
     return { ok: false, provider: 'groq', status: lastStatus || 502, retryAfter: lastRetryAfter };
 }
 
-async function synthesizeWithGemini({ text, voice, apiKey, deadline }) {
+async function synthesizeWithGemini({ text, voice, apiKey, deadline, language = 'en-US' }) {
     const requestSignal = currentRequestSignal();
     if (requestSignal?.aborted) return { aborted: true };
     const remaining = Math.floor(deadline - performance.now());
@@ -193,6 +227,7 @@ async function synthesizeWithGemini({ text, voice, apiKey, deadline }) {
                 generationConfig: {
                     responseModalities: ['AUDIO'],
                     speechConfig: {
+                        languageCode: resolveTtsLanguageCode(text, language),
                         voiceConfig: {
                             prebuiltVoiceConfig: { voiceName: chosenVoice }
                         }
@@ -292,7 +327,7 @@ async function handler(req, res) {
     for (const provider of providerOrder) {
         const result = provider === 'groq'
             ? await synthesizeWithGroq({ text, langPrefix, voice: body.voice, apiKeys: groqKeys, deadline, hasFallback: providerOrder.includes('gemini') })
-            : await synthesizeWithGemini({ text, voice: body.geminiVoice || body.voice, apiKey: geminiKey, deadline });
+            : await synthesizeWithGemini({ text, voice: body.geminiVoice || body.voice, apiKey: geminiKey, deadline, language });
         if (result?.aborted) return;
         if (result?.ok) {
             res.setHeader('Content-Type', result.contentType || 'audio/wav');

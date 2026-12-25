@@ -11888,21 +11888,29 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const voices = refreshAvailableVoices();
             if (!voices.length) return null;
 
+            const normalized = String(lang || 'en-US').toLowerCase().replace('_', '-');
+            const prefix = normalized.split('-')[0];
+
             const preferredUri = getVoicePreferences().voiceURI;
             if (preferredUri) {
                 const chosen = voices.find(v => String(v.voiceURI || v.name || '') === preferredUri);
-                if (chosen && (!converseRemoteVoiceBroken || chosen.localService !== false)) return chosen;
+                // A saved voice in another language reading English text
+                // sounds like a different language entirely — only honour
+                // the preference when its language matches the utterance.
+                const chosenLang = String(chosen?.lang || '').toLowerCase().replace('_', '-');
+                if (chosen && chosenLang.startsWith(prefix) && (!converseRemoteVoiceBroken || chosen.localService !== false)) return chosen;
             }
-
-            const normalized = String(lang || 'en-US').toLowerCase().replace('_', '-');
-            const prefix = normalized.split('-')[0];
 
             const langVoices = voices.filter(v => {
                 const vl = String(v.lang || '').toLowerCase().replace('_', '-');
                 return vl === normalized || vl.startsWith(prefix);
             });
 
-            const allCandidates = langVoices.length > 0 ? langVoices : voices;
+            // No voice in the utterance language: return null so the
+            // browser default for utterance.lang speaks, instead of a
+            // random other-language voice mangling the text.
+            if (!langVoices.length) return null;
+            const allCandidates = langVoices;
             const localCandidates = allCandidates.filter(v => v.localService === true);
             // Local OS voices start instantaneously and never hit Chrome/Edge remote TTS turn-2+ stalls.
             const candidates = localCandidates.length > 0 ? localCandidates : allCandidates;
@@ -23611,14 +23619,19 @@ function detectInputLanguageHint(text) {
         { name: 'Malayalam', mixed: 'English-Malayalam', pattern: /[\u0D00-\u0D7F]/ },
         { name: 'Hindi', mixed: 'English-Hindi', pattern: /[\u0900-\u097F]/ }
     ];
+    const latinCount = (raw.match(/[A-Za-z]/g) || []).length;
     for (const language of scriptedLanguages) {
-        if (language.pattern.test(raw)) {
-            return hasEnglish
+        const scriptCount = (raw.match(new RegExp(language.pattern.source, 'g')) || []).length;
+        // A stray scripted word/name inside an English sentence must not
+        // flip the whole reply language.
+        if (scriptCount >= 4 && scriptCount > latinCount * 0.25) {
+            return hasEnglish && latinCount > scriptCount
                 ? `the user's mixed ${language.mixed} style, preserving code-mixed terms where natural`
                 : language.name;
         }
     }
-    if (hasSpanish) {
+    const spanishMarkers = (raw.match(/\b(hola|gracias|por favor|como|c[oó]mo|que|qu[eé]|porque|necesito|quiero|puedes|ayuda|espa[nñ]ol|amigo|buenos|buenas)\b/gi) || []).length;
+    if (hasSpanish && (!hasEnglish || spanishMarkers >= 2)) {
         return hasEnglish
             ? 'the user\'s mixed English-Spanish style, preserving code-mixed terms where natural'
             : 'Spanish';

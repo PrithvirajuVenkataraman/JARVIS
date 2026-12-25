@@ -7,7 +7,8 @@ import ttsHandler, {
     sanitizeTtsInput,
     parsePcmSampleRate,
     wrapPcm16InWav,
-    resolveTtsProviderOrder
+    resolveTtsProviderOrder,
+    resolveTtsLanguageCode
 } from '../api/tts.js';
 import { resolveRequestPath } from '../api/_lib/api-router.js';
 import { createConverseTtsPlayer } from '../app/converse-tts-player.js';
@@ -73,6 +74,15 @@ test('api/tts helpers sanitize markdown/stage tags, select providers by language
     assert.deepEqual(resolveTtsProviderOrder({ language: 'ta-IN', hasGroq: true, hasGemini: true }), ['gemini']);
     assert.deepEqual(resolveTtsProviderOrder({ language: 'ta-IN', hasGroq: true, hasGemini: false }), []);
     assert.equal(resolveRequestPath({ headers: { 'x-matched-path': '/api/[...path]' }, url: '/api/tts' }), '/api/tts');
+
+    // Converse speaks English by default: Gemini TTS language is pinned,
+    // never inferred from names/location; a reply the user actually asked
+    // for in another script still speaks that language.
+    assert.equal(resolveTtsLanguageCode('Hey Prithvi, you are in Bengaluru. How are you?', 'en-US'), 'en-US');
+    assert.equal(resolveTtsLanguageCode('Hello there.', ''), 'en-US');
+    assert.equal(resolveTtsLanguageCode('வணக்கம், நீங்கள் எப்படி இருக்கிறீர்கள்?', 'en-US'), 'ta-IN');
+    assert.equal(resolveTtsLanguageCode('Hello there.', 'ta-IN'), 'ta-IN');
+    assert.equal(resolveTtsLanguageCode('Hello there.', 'not a language!!'), 'en-US');
 });
 
 test('api/tts serves Groq WAV audio, falls back to Gemini PCM->WAV on Groq failure, and returns fallbackToBrowser when unconfigured', async t => {
@@ -113,8 +123,10 @@ test('api/tts serves Groq WAV audio, falls back to Gemini PCM->WAV on Groq failu
 
     // 3) Groq 429 -> seamless failover to Gemini TTS with PCM16 wrapped into WAV
     const fakePcmBase64 = Buffer.alloc(480, 3).toString('base64');
-    globalThis.fetch = async url => {
+    let geminiRequestBody = null;
+    globalThis.fetch = async (url, init) => {
         if (String(url).includes('api.groq.com')) return new Response('rate limit', { status: 429, headers: { 'retry-after': '7' } });
+        geminiRequestBody = JSON.parse(init.body);
         return Response.json({
             candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;codec=pcm;rate=24000', data: fakePcmBase64 } }] } }]
         });
@@ -125,6 +137,11 @@ test('api/tts serves Groq WAV audio, falls back to Gemini PCM->WAV on Groq failu
     assert.equal(resGemini.getHeader('x-jarvis-tts-provider'), 'gemini');
     assert.equal(resGemini.body.subarray(0, 4).toString('ascii'), 'RIFF');
     assert.equal(resGemini.body.length, 44 + 480);
+    assert.equal(
+        geminiRequestBody.generationConfig.speechConfig.languageCode,
+        'en-US',
+        'Gemini TTS must pin languageCode so English replies are not read in another language'
+    );
 });
 
 test('converse-tts-player prefetches, emits live output waveform & AEC reference, ducks smoothly, and circuit-breaks on 429', async () => {
