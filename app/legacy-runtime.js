@@ -5483,11 +5483,20 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         window.__jarvisServiceUnavailable = false;
         return data;
     } catch (error) {
+        const abortReason = String(controller.jarvisAbortReason || '');
+        const isTimeoutAbort = error?.code === 'timeout' || error?.name === 'TimeoutError' || /stream timed out|deadline_timeout|idle_timeout/i.test(String(error?.message || ''));
+        if (isTimeoutAbort && abortReason !== 'manual') {
+            // Deadline/idle timeout is not the user pressing Stop: surface
+            // it so callers disclose + offer retry instead of silently
+            // stopping after e.g. PDF OCR extraction.
+            return { response: '', intent: 'timeout', code: 'timeout', timedOut: true, assistantMessageId: error?.assistantMessageId || '' };
+        }
         if (controller.signal.aborted || isAbortError(error)) {
             return {
                 response: '',
                 intent: 'aborted',
-                aborted: true
+                aborted: true,
+                abortedReason: abortReason || (controller.signal.aborted ? 'manual' : '')
             };
         }
         if (data && (data.streamedToChat || data.assistantMessageId) && (data.response || data.text)) {
@@ -13222,6 +13231,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (attachmentsForSend.length) {
                     const tray = document.getElementById('composer-attachment-tray');
                     window.JarvisAttachments?.setAttachmentTrayReading?.(tray, true);
+                    window.JarvisInteractionState?.transition?.('ANALYZING', { metadata: { task: 'attachment_ingest' } });
+                    showThinkingIndicator('Reading attached file (extracting text)...');
                     let attachmentContext = null;
                     try {
                         attachmentContext = await window.JarvisAttachments?.ingestAllForMessage?.(
@@ -13251,12 +13262,21 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     return true;
                 }
             }
+            if (grounding) showThinkingIndicator('Text extracted — answering your question...');
             const result = await askGeminiAI(workflow.prompt, {
                 intent: grounding ? 'selection_custom' : 'chat',
                 grounding,
-                stream: true
+                stream: true,
+                timeoutMs: grounding ? 90000 : undefined
             });
-            if (result?.aborted) return true;
+            if (result?.aborted) {
+                if (result.abortedReason && result.abortedReason !== 'manual') addChatMessage('I extracted the file text but the answer step was interrupted. Please send your question again.', false);
+                return true;
+            }
+            if (result?.timedOut || result?.code === 'timeout') {
+                addChatMessage('I extracted the file text, but answering timed out. Please retry or ask about a specific section/page.', false);
+                return true;
+            }
             const answer = `${String(result?.response || result?.text || '').trim()}${stepLine}`.trim();
             await publishResolvedModelMessage(userText, answer, {
                 label: workflow.label || 'Workflow',
@@ -15225,13 +15245,18 @@ async function sendTextInput(submission = {}) {
                         }
                         // ── End data-file path ──────────────────────────────────────
 
-                        hideThinkingIndicator();
                         const tray = document.getElementById('composer-attachment-tray');
                         if (tray) {
                             tray.innerHTML = '';
                             tray.classList.add('hidden');
                         }
                         const attachmentRequest = effectiveOutgoingText || attachmentDefaultPrompt || 'Please analyze the attached file(s).';
+                        // ANALYZING carries a 120s watchdog (vs 35s SUBMITTING):
+                        // PDF OCR/extraction legitimately exceeds 35s and the
+                        // watchdog used to stop the turn silently after OCR.
+                        window.JarvisInteractionState?.transition?.('ANALYZING', { requestId: sendTrace.requestId, turnId: turn.id, metadata: { task: 'attachment_ingest' } });
+                        showThinkingIndicator('Reading attached file (extracting text)...');
+                        const attachmentHeartbeat = setInterval(() => { noteComposerProgress(); window.JarvisInteractionState?.touch?.(); }, 8000);
                         let attachmentContext = null;
                         try {
                             attachmentContext = await window.JarvisAttachments?.ingestAllForMessage?.(
@@ -15239,6 +15264,7 @@ async function sendTextInput(submission = {}) {
                                 attachmentRequest
                             );
                         } finally {
+                            clearInterval(attachmentHeartbeat);
                             window.JarvisAttachments?.setAttachmentTrayReading?.(tray, false);
                             refreshComposerAttachmentTray();
                         }
@@ -15294,6 +15320,8 @@ async function sendTextInput(submission = {}) {
                             return;
                         }
                         const hasImageAttachments = Array.isArray(attachmentContext?.grounding?.images) && attachmentContext.grounding.images.length > 0;
+                        showThinkingIndicator('Text extracted — answering your question...');
+                        noteComposerProgress();
 
                         let webSearchContext = '';
                         let liveSearchSources = [];
@@ -15399,7 +15427,11 @@ async function sendTextInput(submission = {}) {
                             docs: docList,
                             provider: routePlan.provider,
                             model: activeModelSelection === 'auto' ? '' : activeModelSelection,
-                            imageCount: attachmentContext?.grounding?.images?.length || 0
+                            imageCount: attachmentContext?.grounding?.images?.length || 0,
+                            // Latency cap: sending up to ~1M chars of OCR text
+                            // made provider synthesis exceed the stream deadline.
+                            // Selective QA ranks chunks; exhaustive map-reduces.
+                            maxInputTokens: 28000
                         }) || { coverage: 'full', text: attachmentContext.combinedText || '', batches: [] };
 
                         let finalGroundedText = docBudget.text || attachmentContext.combinedText || '';
@@ -15423,7 +15455,7 @@ async function sendTextInput(submission = {}) {
                                             originalRequest: attachmentRequest,
                                             customInstruction: 'Extract concise, faithful notes preserving Page/Slide/Sheet labels from this document segment.'
                                         },
-                                        timeoutMs: 30000,
+                                        timeoutMs: 60000,
                                         stream: false
                                     }
                                 ).catch(() => null);
@@ -15482,10 +15514,17 @@ async function sendTextInput(submission = {}) {
                             routingMessage: attachmentRequest,
                             displayUserMessage: displayOutgoingText,
                             clarification: getPendingChatClarification(),
-                            timeoutMs: hasMediaPayloads ? 60000 : 35000,
+                            timeoutMs: hasMediaPayloads ? 120000 : 90000,
                             stream: true
                         });
-                        if (result?.aborted) return;
+                        if (result?.aborted) {
+                            if (result.abortedReason && result.abortedReason !== 'manual') {
+                                window.JarvisAttachments?.restorePendingAttachments?.(attachmentsForSend);
+                                refreshComposerAttachmentTray();
+                                addChatMessage('I extracted the file text but the answer step was interrupted before it finished. Your file is restored above — press Send to retry your question.', false);
+                            }
+                            return;
+                        }
                         let answer = String(result?.response || result?.text || '').trim();
                         if (result?.code === 'request_too_large') {
                             preserveRejectedDraft = true;
@@ -15531,7 +15570,7 @@ async function sendTextInput(submission = {}) {
                                     routingMessage: attachmentRequest,
                                     displayUserMessage: displayOutgoingText,
                                     clarification: getPendingChatClarification(),
-                                timeoutMs: 15000,
+                                timeoutMs: 60000,
                                 stream: true
                                 });
                                 if (result?.aborted) return;
@@ -15569,7 +15608,9 @@ async function sendTextInput(submission = {}) {
                             });
                         } else {
                             if (result?.timedOut || result?.code === 'timeout' || result?.error?.code === 'timeout') {
-                                addChatMessage('The request timed out while analyzing the attachment. Please try again with a clearer prompt or lighter file.', false);
+                                window.JarvisAttachments?.restorePendingAttachments?.(attachmentsForSend);
+                                refreshComposerAttachmentTray();
+                                addChatMessage('I extracted the file text, but answering timed out. Your file is restored above — press Send to retry, or ask a more specific question about a section/page.', false);
                             } else if (result?.code === 'unsupported_media' || result?.error?.code === 'unsupported_media') {
                                 addChatMessage('This attachment format is not supported for visual reasoning. Please upload a standard JPG, PNG, or WebP image.', false);
                             } else if (result?.error?.message) {

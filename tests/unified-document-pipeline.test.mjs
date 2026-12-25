@@ -507,3 +507,19 @@ describe('JARVIS Unified Document Pipeline & Large File Architecture', () => {
         }
     });
 });
+
+test('PDF OCR turn cannot silently stop: ANALYZING watchdog, capped budget, timeout disclosure', async () => {
+    const runtime = fs.readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    assert.match(runtime, /transition\?\.\('ANALYZING'[^)]*attachment_ingest/);
+    assert.match(runtime, /Reading attached file \(extracting text\)/);
+    assert.match(runtime, /Text extracted — answering your question/);
+    assert.match(runtime, /maxInputTokens: 28000/);
+    assert.match(runtime, /timeoutMs: hasMediaPayloads \? 120000 : 90000/);
+    assert.match(runtime, /isTimeoutAbort && abortReason !== 'manual'/);
+    assert.match(runtime, /extracted the file text, but answering timed out/);
+    assert.match(runtime, /restorePendingAttachments\?\.\(attachmentsForSend\)/);
+    const big = Array.from({length:60},(_,i)=>`--- Page ${i+1} ---\n${'alpha beta gamma delta '.repeat(400)}`).join('\n');
+    const capped = buildDocumentGroundingBudget({query:'What does page 3 say about alpha?',docs:[{name:'big.pdf',extractedText:big}],provider:'gemini',maxInputTokens:28000});
+    assert.ok(capped.estimatedTokens <= 28000, `capped ${capped.estimatedTokens}`);
+    assert.ok(capped.text.length < big.length);
+});
