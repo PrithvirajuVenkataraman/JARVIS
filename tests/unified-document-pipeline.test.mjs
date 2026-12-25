@@ -523,3 +523,17 @@ test('PDF OCR turn cannot silently stop: ANALYZING watchdog, capped budget, time
     assert.ok(capped.estimatedTokens <= 28000, `capped ${capped.estimatedTokens}`);
     assert.ok(capped.text.length < big.length);
 });
+
+test('PDF name in acknowledgements is mandatory grounding; attachments never cached', () => {
+    const filler = Array.from({length:40},(_,i)=>`--- Page ${i+1} ---\n${'retrieval generation datasets experiments '.repeat(300)}`).join('\n');
+    const doc = filler + '\n--- Page 41 ---\nAcknowledgements\nWe thank Prithviraju Venkataraman, research assistant, for data curation.';
+    const grounded = buildDocumentGroundingBudget({query:'What did Prithviraju do in the paper?',docs:[{name:'paper.pdf',extractedText:doc}],provider:'gemini',maxInputTokens:28000});
+    assert.match(grounded.text, /Prithviraju Venkataraman, research assistant/);
+    const attachments = fs.readFileSync(new URL('../app/attachments.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(attachments, /getCachedDocument|putCachedDocument|Checking cache|Cached/);
+    assert.match(attachments, /Real-time processing: every upload is extracted fresh/);
+    const runtime = fs.readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    assert.match(runtime, /signal\?\.jarvisAbortReason === 'manual' \? 'cancelled'/);
+    assert.match(runtime, /reason === 'manual' \? `Thought for/);
+    assert.match(runtime, /grounding\?\.kind === 'attachment'/);
+});

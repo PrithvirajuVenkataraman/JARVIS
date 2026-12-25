@@ -255,6 +255,29 @@ function formatDocumentBlock(doc, bodyText) {
     return `${headerParts.join(' | ')}\n${String(bodyText || '').trim()}`;
 }
 
+const ACK_SECTION_RE = /\b(acknowledg(?:e)?ments?|acknowledgements?)\b/i;
+export function exactEntityPhrases(query = '') {
+    const phrases = new Set();
+    const q = String(query || '');
+    for (const m of q.matchAll(/["'“]([^"'”]{2,80})["'”]/g)) phrases.add(m[1].trim());
+    // Capitalised name phrases anywhere in the question (e.g. Prithviraju,
+    // Julian Wang) — exact-entity evidence must never be ranked away.
+    for (const m of q.matchAll(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3})\b/g)) {
+        if (!/^(What|Who|When|Where|Why|How|Did|Does|The|This|That|Paper|Document)$/.test(m[1])) phrases.add(m[1]);
+    }
+    return [...phrases].filter(Boolean);
+}
+export function chunkExactEntityScore(query = '', chunk = {}) {
+    const text = `${chunk.label || ''} ${chunk.heading || ''} ${chunk.text || ''}`;
+    const lower = text.toLowerCase();
+    let score = 0;
+    for (const phrase of exactEntityPhrases(query)) {
+        if (lower.includes(phrase.toLowerCase())) score += 1000;
+        for (const part of phrase.split(/\s+/)) if (part.length > 2 && lower.includes(part.toLowerCase())) score += 120;
+    }
+    if (ACK_SECTION_RE.test(text)) score += 500;
+    return score;
+}
 function formatChunkBlock(chunk) {
     const loc = [chunk.docName || 'Document', chunk.label || ''].filter(Boolean).join(' — ');
     return `[Source: ${loc}]\n${String(chunk.text || '').trim()}`;
@@ -375,6 +398,11 @@ export function buildDocumentGroundingBudget({
         const previewBudget = budget.availableDocTokens;
         const selected = [];
         let used = 0;
+        // Exact-entity / acknowledgement chunks are mandatory in preview too.
+        for (const chunk of chunks.filter(c => chunkExactEntityScore(query, c) > 0)) {
+            const t = estimateTokens(formatChunkBlock(chunk)) + 12;
+            if (used + t <= previewBudget && !selected.includes(chunk)) { selected.push(chunk); used += t; }
+        }
         let round = 0;
         while (used < previewBudget) {
             let addedInRound = false;
@@ -408,7 +436,7 @@ export function buildDocumentGroundingBudget({
     // Selective QA: BM25 + section/page metadata ranking within available token budget
     const corpusStats = buildCorpusStats(chunks);
     const ranked = chunks
-        .map((chunk, idx) => ({ chunk, idx, score: scoreSectionRelevance(query, chunk, corpusStats) }))
+        .map((chunk, idx) => ({ chunk, idx, score: scoreSectionRelevance(query, chunk, corpusStats) + chunkExactEntityScore(query, chunk) }))
         .sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
 
     const chosen = [];

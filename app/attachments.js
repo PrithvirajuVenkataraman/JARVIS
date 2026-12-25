@@ -5,9 +5,6 @@ import { postJson as postApiJson } from './api-client.js';
 import { payloadSizeError } from './request-payload.js';
 import * as BM25Module from './bm25.js?v=2.0.5';
 import {
-    computeFileSha256,
-    getCachedDocument,
-    putCachedDocument,
     clearDocumentCache,
     getDocumentCacheStats
 } from './document-cache.js';
@@ -366,64 +363,10 @@ async function prepareDocumentAttachment(attachment, options = {}) {
     const signal = attachment?.abortController?.signal;
     if (!file) return { ok: false, text: '', method: 'none', provider: 'none' };
 
-    // Stage 1: SHA-256 + IndexedDB cache & same-tray duplicate check
-    setAttachmentStatus(attachment, 'hashing', { progress: 10, statusText: `Checking cache for ${attachment.name}...` });
-    let hash = attachment.sha256 || '';
-    if (!hash) {
-        try {
-            hash = await computeFileSha256(file);
-            attachment.sha256 = hash;
-        } catch (_) {}
-    }
+    // Real-time processing: every upload is extracted fresh. No IndexedDB
+    // document cache, no same-tray sibling reuse, no cached label.
+    setAttachmentStatus(attachment, 'parsing', { progress: 10, statusText: `Processing ${attachment.name}...` });
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-
-    if (hash) {
-        // Reuse ready sibling in the same composer tray if duplicate uploaded
-        const siblingHit = pendingAttachments.find(other =>
-            other.id !== attachment.id &&
-            other.sha256 === hash &&
-            (other.extractedText || (Array.isArray(other.extractedImages) && other.extractedImages.length)) &&
-            ['cached', 'ready'].includes(other.status)
-        );
-        if (siblingHit) {
-            attachment.extractedText = siblingHit.extractedText || '';
-            attachment.extractedImages = Array.isArray(siblingHit.extractedImages) ? siblingHit.extractedImages : undefined;
-            attachment.sections = siblingHit.sections;
-            attachment.pageCount = siblingHit.pageCount;
-            attachment.ocrMethod = siblingHit.ocrMethod || 'cached';
-            setAttachmentStatus(attachment, 'cached', { progress: 100 });
-            return {
-                ok: true,
-                cached: true,
-                text: attachment.extractedText,
-                images: attachment.extractedImages,
-                sections: attachment.sections,
-                pageCount: attachment.pageCount,
-                method: `cached:${attachment.ocrMethod}`,
-                provider: 'cache'
-            };
-        }
-
-        const cached = await getCachedDocument(hash).catch(() => null);
-        if (cached && (cached.extractedText || (Array.isArray(cached.extractedImages) && cached.extractedImages.length))) {
-            attachment.extractedText = cached.extractedText || '';
-            attachment.extractedImages = Array.isArray(cached.extractedImages) ? cached.extractedImages : undefined;
-            attachment.sections = Array.isArray(cached.sections) ? cached.sections : (cached.extractedText ? parseDocumentSections(cached.extractedText, { name: attachment.name }) : []);
-            attachment.pageCount = cached.pageCount || attachment.sections.length || undefined;
-            attachment.ocrMethod = cached.ocrMethod || 'cached';
-            setAttachmentStatus(attachment, 'cached', { progress: 100 });
-            return {
-                ok: true,
-                cached: true,
-                text: attachment.extractedText,
-                images: attachment.extractedImages,
-                sections: attachment.sections,
-                pageCount: attachment.pageCount,
-                method: `cached:${attachment.ocrMethod}`,
-                provider: 'cache'
-            };
-        }
-    }
 
     // Stage 2: Extract via unified pipeline (local plain-text -> binary FormData -> Vercel Blob -> visual page snapshot fallback)
     const res = await ingestAttachmentWithFallback(attachment, options.query || '');
@@ -440,20 +383,6 @@ async function prepareDocumentAttachment(attachment, options = {}) {
         attachment.ocrMethod = res.method || 'server';
         setAttachmentStatus(attachment, 'ready', { progress: 100, errorMessage: '' });
 
-        if (hash) {
-            await putCachedDocument({
-                hash,
-                name: attachment.name,
-                mimeType: attachment.mimeType,
-                size: attachment.size,
-                pageCount: attachment.pageCount,
-                parser: res.provider || res.method,
-                ocrMethod: res.method,
-                extractedText: cleanText,
-                sections,
-                extractedImages: hasExtractedImages ? res.images : undefined
-            }).catch(() => {});
-        }
         return { ...res, text: cleanText, sections };
     }
 
@@ -543,8 +472,8 @@ export async function ingestAllForMessage(attachments = [], userText = '') {
             return { attachment, isImg, isPdfNative: false, imagePayload, result };
         }
 
-        // Reuse pre-prepared / cached result (text and/or visual page images) when ready
-        if ((attachment.extractedText || (Array.isArray(attachment.extractedImages) && attachment.extractedImages.length)) && ['cached', 'ready'].includes(attachment.status)) {
+        // Use this upload's real-time prepared result (text and/or visual page images) when ready
+        if ((attachment.extractedText || (Array.isArray(attachment.extractedImages) && attachment.extractedImages.length)) && attachment.status === 'ready') {
             return {
                 attachment,
                 isImg: false,
@@ -556,8 +485,8 @@ export async function ingestAllForMessage(attachments = [], userText = '') {
                     images: attachment.extractedImages,
                     sections: attachment.sections,
                     pageCount: attachment.pageCount,
-                    method: attachment.ocrMethod || 'cached',
-                    provider: 'cache'
+                    method: attachment.ocrMethod || 'realtime',
+                    provider: 'realtime'
                 }
             };
         }
@@ -2111,10 +2040,9 @@ export { formatBytes } from './file-format.js';
 
 const STATUS_LABELS = Object.freeze({
     queued: 'Queued',
-    hashing: 'Checking cache...',
+    hashing: 'Processing...',
     uploading: 'Uploading',
     parsing: 'Extracting...',
-    cached: 'Cached',
     ready: 'Ready',
     failed: 'Failed',
     cancelled: 'Cancelled'

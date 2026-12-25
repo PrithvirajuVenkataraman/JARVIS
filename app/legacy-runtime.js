@@ -4769,7 +4769,7 @@ async function streamChatCompletion(payload, options = {}) {
             parser.push(value);
         }
         if (donePayload) void reader.cancel().catch(() => {});
-        else if (accumulated.trim()) return preservePartial(signal?.aborted ? 'cancelled' : streamTimedOut ? 'timeout' : 'interrupted');
+        else if (accumulated.trim()) return preservePartial(signal?.jarvisAbortReason === 'manual' ? 'cancelled' : streamTimedOut || signal?.jarvisAbortReason === 'watchdog_timeout' ? 'timeout' : 'interrupted');
         else if (signal?.aborted) signal.throwIfAborted();
         else throw Object.assign(new Error(streamTimedOut ? 'Stream timed out.' : 'The streamed answer ended before completion.'), {
             code: streamTimedOut ? 'timeout' : 'incomplete_response'
@@ -5257,8 +5257,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             isWebForced: requestWebMode === 'force',
             intent: requestOptions?.intent || (isDeepReasoningActive ? 'deep_reasoning' : (requestOptions?.fastExplainer === true ? 'fast_explainer' : (isFastSimpleRequest ? 'fast_simple' : 'chat'))),
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            skipCache: Boolean(requestOptions?.skipCache || requestOptions?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
-            forceLive: Boolean(requestOptions?.forceLive || requestOptions?.isRetry || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
+            skipCache: Boolean(requestOptions?.skipCache || requestOptions?.isRetry || requestOptions?.grounding?.kind === 'attachment' || (Array.isArray(requestOptions?.grounding?.attachments) && requestOptions.grounding.attachments.length) || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
+            forceLive: Boolean(requestOptions?.forceLive || requestOptions?.isRetry || requestOptions?.grounding?.kind === 'attachment' || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
             tier: effectiveTier,
             forceReasoning: shouldForceReasoning,
             grounding: (requestOptions?.grounding && Array.isArray(requestOptions.grounding.images) && (Array.isArray(requestOptions?.images) || Array.isArray(requestOptions?.grounding?.images)))
@@ -8161,7 +8161,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const liveResearch = window.JarvisLiveResearch?.activeController;
             const hadLiveResearch = Boolean(liveResearch && !liveResearch.isTerminal);
             if (hadLiveResearch) {
-                liveResearch.jarvisAbortReason = reason;
+                liveResearch.jarvisAbortReason = reason; try { liveResearch.signal.jarvisAbortReason = reason; } catch (_) {}
                 try { liveResearch.abort(); } catch (_) {}
             }
             const hadRequest = activeRequestControllers.size > 0 || !!activeRequestController;
@@ -8185,14 +8185,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 window.JarvisInteractionState?.transition?.('INTERRUPTED', { metadata: { reason } });
             }
             for (const controller of activeRequestControllers) {
-                controller.jarvisAbortReason = reason;
+                controller.jarvisAbortReason = reason; try { controller.signal.jarvisAbortReason = reason; } catch (_) {}
                 if (reason === 'converse_interruption') markTurnInterrupted(controller.jarvisTurnId);
                 try {
                     controller.abort();
                 } catch (e) {}
             }
             if (activeRequestController) {
-                activeRequestController.jarvisAbortReason = reason;
+                activeRequestController.jarvisAbortReason = reason; try { activeRequestController.signal.jarvisAbortReason = reason; } catch (_) {}
                 if (reason === 'converse_interruption') markTurnInterrupted(activeRequestController.jarvisTurnId);
                 try {
                     activeRequestController.abort();
@@ -8213,7 +8213,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const timerEl = card.querySelector('.thinking-timer');
                 if (timerEl) {
                     const rawTime = timerEl.textContent.replace(/^Thinking\.\.\.\s*/i, '').replace(/^Thought for\s*/i, '').replace(/\s*\(Stopped\)/i, '').trim();
-                    timerEl.textContent = `Thought for ${rawTime || '0.0s'} (Stopped)`;
+                    timerEl.textContent = reason === 'manual' ? `Thought for ${rawTime || '0.0s'} (Stopped)` : `Thought for ${rawTime || '0.0s'}`;
                 }
                 const header = card.querySelector('.thinking-header');
                 if (header && typeof header.setAttribute === 'function') {
@@ -11253,7 +11253,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                             if (timerEl) {
                                 if (isStopped) {
                                     timerEl.textContent = `Thought for ${elapsed}s (Stopped)`;
-                                } else if (!timerEl.textContent.startsWith('Thought for')) {
+                                } else {
                                     timerEl.textContent = `Thought for ${elapsed}s`;
                                 }
                             }
