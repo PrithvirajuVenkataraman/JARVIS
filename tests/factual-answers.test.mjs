@@ -379,8 +379,8 @@ test('streaming fallback from Gemini to Groq marks failover accurately', async (
         const payload = res.chunks.flatMap(chunk => String(chunk).split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))).find(row => row.success === true);
         assert.equal(payload.provider, 'groq');
         assert.equal(payload.failover, true);
-        assert.equal(payload.upstreamAttempts[0].model, 'gemini-3.6-flash');
-        assert.equal(payload.upstreamAttempts[1].model, 'gemini-3.5-flash-lite');
+        assert.equal(payload.upstreamAttempts[0].model, 'gemini-3.8-flash');
+        assert.equal(payload.upstreamAttempts[1].model, 'gemini-3.6-flash');
     } finally { globalThis.fetch = original; for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 });
 
@@ -1069,7 +1069,7 @@ test('callResearchModel excludes failed primary models so backup Groq/Gemini mod
         const u = String(url);
         const model = u.includes('googleapis.com') ? (/\/models\/([^:]+):/.exec(u)?.[1] || '') : JSON.parse(init.body).model;
         triedModels.push(model);
-        if (model === 'openai/gpt-oss-120b' || model === 'gemini-3.6-flash') {
+        if (model === 'openai/gpt-oss-120b' || model === 'gemini-3.8-flash') {
             return u.includes('groq.com')
                 ? Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'not-valid-json' } }] })
                 : Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'not-valid-json' }] } }] });
@@ -1088,8 +1088,8 @@ test('callResearchModel excludes failed primary models so backup Groq/Gemini mod
         });
         assert.equal(result?.ok, true);
         assert.ok(triedModels.includes('openai/gpt-oss-120b'));
-        assert.ok(triedModels.includes('gemini-3.6-flash'));
-        assert.ok(triedModels.some(m => m === 'gemini-3.5-flash-lite' || m === 'qwen/qwen3.8-27b'));
+        assert.ok(triedModels.includes('gemini-3.8-flash'));
+        assert.ok(triedModels.some(m => m === 'gemini-3.6-flash' || m === 'gemini-3.5-flash-lite' || m === 'qwen/qwen3.8-27b'));
     } finally {
         globalThis.fetch = original;
         clearResearchModelHealth();

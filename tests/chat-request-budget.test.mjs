@@ -78,10 +78,11 @@ test('chat reserves both model attempts for the answer instead of consuming them
                 continue;
             }
             assert.ok(routerCalls.length <= 1, `At most one centralized routing decision per request (${webMode}/${stream})`);
-            assert.equal(generations.length, 3, `Two Gemini answer attempts plus one Groq failover remain reserved for ${webMode}/${stream}`);
-            assert.match(generations[0].path, /gemini-3\.6-flash/);
-            assert.match(generations[1].path, /gemini-3\.5-flash-lite/);
-            assert.equal(generations[2].host, 'api.groq.com');
+            assert.equal(generations.length, 4, `Three Gemini answer attempts (3.8, 3.6, Lite) plus one Groq failover remain reserved for ${webMode}/${stream}`);
+            assert.match(generations[0].path, /gemini-3\.8-flash/);
+            assert.match(generations[1].path, /gemini-3\.6-flash/);
+            assert.match(generations[2].path, /gemini-3\.5-flash-lite/);
+            assert.equal(generations[3].host, 'api.groq.com');
             assert.equal(generations[0].body.tools, undefined, 'Chat retrieval must not spend quota on Google Search grounding');
             if (webMode === 'off') {
                 assert.ok(routerCalls.length <= 1, 'Web off uses a semantic complexity decision, including cached routes, without retrieval');

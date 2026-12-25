@@ -45,7 +45,7 @@ export function researchModelProviders(options = {}) {
         || (options?.complexity === 'instant' && (!isAnswerStage || options?.narrowExtraction === true));
     const defaultGeminiOrder = isFastResearch
         ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']
-        : ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+        : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
     const geminiModels = gemini
         ? [...new Set([
             allowedGemini.includes(selected) ? selected : '',

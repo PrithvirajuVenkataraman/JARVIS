@@ -1248,12 +1248,12 @@ test('Edge 53: researchModelProviders never downgrades full research extraction/
     const keys = { customGroqKey: 'gsk_test_key', customGeminiKey: 'AIza_test_key' };
 
     const extraction = researchModelProviders({ ...keys, complexity: 'instant', stage: 'initial_answer', promptChars: 14000 });
-    assert.equal(extraction[0]?.model, 'gemini-3.6-flash', `Full research extraction must use strong Gemini model even when router tags instant, got ${extraction[0]?.model}`);
+    assert.equal(extraction[0]?.model, 'gemini-3.8-flash', `Full research extraction must use strong Gemini model even when router tags instant, got ${extraction[0]?.model}`);
     const groqExt = extraction.find(p => p.name === 'groq');
     assert.equal(groqExt?.model, 'openai/gpt-oss-120b', `Full research extraction must use strong Groq model, got ${groqExt?.model}`);
 
     const fluent = researchModelProviders({ ...keys, complexity: 'instant', stage: 'fluent_answer', promptChars: 5500 });
-    assert.equal(fluent[0]?.model, 'gemini-3.6-flash', `Full fluent synthesis must use strong Gemini model, got ${fluent[0]?.model}`);
+    assert.equal(fluent[0]?.model, 'gemini-3.8-flash', `Full fluent synthesis must use strong Gemini model, got ${fluent[0]?.model}`);
 
     // Planning stage still keeps fast lite model for low latency
     const plan = researchModelProviders({ ...keys, complexity: 'instant', stage: 'plan', promptChars: 800 });
@@ -1591,7 +1591,7 @@ test('Edge 63: exhausted extraction cannot trigger model knowledge and quota exh
     let firstModelHit = 0;
     globalThis.fetch = async url => {
         const href = String(url);
-        if (href.includes('gemini-3.6-flash')) {
+        if (href.includes('gemini-3.8-flash')) {
             firstModelHit++;
             return new Response('quota', {
                 status: 429,
@@ -1622,7 +1622,7 @@ test('Edge 63: exhausted extraction cannot trigger model knowledge and quota exh
             stage: 'final_answer',
             promptChars: 12000
         });
-        assert.notEqual(nextProviders.find(p => p.name === 'gemini')?.model, 'gemini-3.6-flash', 'quota_exhausted model must cool down immediately');
+        assert.notEqual(nextProviders.find(p => p.name === 'gemini')?.model, 'gemini-3.8-flash', 'quota_exhausted model must cool down immediately');
     } finally {
         globalThis.fetch = origFetch;
     }

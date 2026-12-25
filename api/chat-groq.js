@@ -673,11 +673,12 @@ async function getCrawl4AiHelper() {
             ? ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', ...GEMMA_CHAT_MODELS]
             : (tier === 'instant' || preferSpeed)
                 ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', ...GEMMA_CHAT_MODELS]
-                : ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash', ...GEMMA_CHAT_MODELS];
+                : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', ...GEMMA_CHAT_MODELS];
+        // Automatic: best free model for the tier first. A configured
+        // GEMINI_MODEL (often pinned to Flash-Lite) is only a fallback,
+        // never a pin ahead of 3.8 Flash on standard/deep turns.
         const geminiList = !userSelected || userSelected === 'auto'
-            ? answerInferenceMode() === 'native'
-                ? [configured, ...tierFallbacks]
-                : [...tierFallbacks, configured]
+            ? [...tierFallbacks, configured]
             : [mappedGemini, configured, ...tierFallbacks];
         return [...new Set(geminiList.filter(Boolean))];
     }

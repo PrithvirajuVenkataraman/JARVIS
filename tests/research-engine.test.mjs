@@ -946,7 +946,7 @@ test('Automatic research uses GPT-OSS 120B first and recovers through Gemini wit
         assert.equal(providers[0].name, 'groq'); assert.equal(providers[0].model, 'openai/gpt-oss-120b');
         assert.equal(researchModelProviders({ ...keys, selectedModel: 'gemini-2.5-flash' })[0].name, 'gemini');
         assert.deepEqual(await invoke({ selectedModel: 'auto', budget: { calls: 0, maxCalls: 2 } }), body);
-        assert.equal(calls.length, 2); assert.match(calls[0].url, /groq\.com/); assert.match(calls[1].url, /gemini-3\.6-flash/);
+        assert.equal(calls.length, 2); assert.match(calls[0].url, /groq\.com/); assert.match(calls[1].url, /gemini-3\.8-flash/);
         assert.equal(calls[0].body.tools, undefined);
     } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
@@ -1070,7 +1070,7 @@ test('already-cancelled request starts no provider work', async () => {
 
 test('paid/unknown selected models never replace the allowed existing text models', () => {
     const providers = researchModelProviders({ ...keys, selectedModel: 'gemini-unrecognized-pro' });
-    assert.equal(providers[0].model, 'gemini-3.6-flash');
+    assert.equal(providers[0].model, 'gemini-3.8-flash');
     assert.equal(researchModelProviders({ ...keys, complexity: 'instant' }).find(p => p.name === 'gemini').model, 'gemini-3.5-flash-lite');
     assert.equal(researchModelProviders({ ...keys, stage: 'plan' }).find(p => p.name === 'gemini').model, 'gemini-3.5-flash-lite');
     assert.equal(researchModelProviders({ ...keys, complexity: 'instant' }).find(p => p.name === 'groq').model, 'openai/gpt-oss-20b');
@@ -1086,7 +1086,7 @@ test('503 transient failure puts failing research model on cooldown and retries 
         const u = String(url);
         const model = u.includes('googleapis.com') ? (/\/models\/([^:]+):/.exec(u)?.[1] || 'gemini') : JSON.parse(init.body).model;
         calledModels.push(model);
-        if (model === 'gemini-3.6-flash' || model === 'openai/gpt-oss-120b') {
+        if (model === 'gemini-3.8-flash' || model === 'openai/gpt-oss-120b') {
             return Response.json({}, { status: 503 });
         }
         return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ facts: [], gaps: [] }) }] } }] });
@@ -1102,11 +1102,11 @@ test('503 transient failure puts failing research model on cooldown and retries 
             customGroqKey: 'groq-key'
         });
         assert.deepEqual(result, { facts: [], gaps: [] });
-        assert.ok(calledModels.includes('gemini-3.6-flash'));
+        assert.ok(calledModels.includes('gemini-3.8-flash'));
         assert.ok(calledModels.includes('openai/gpt-oss-120b'));
-        assert.ok(calledModels.includes('gemini-3.5-flash-lite'));
+        assert.ok(calledModels.includes('gemini-3.6-flash'));
         const afterCooldown = researchModelProviders({ customGeminiKey: 'gem-key', customGroqKey: 'groq-key' });
-        assert.ok(!afterCooldown.some(p => p.model === 'gemini-3.6-flash'), '503 failing Gemini model must stay in cooldown');
+        assert.ok(!afterCooldown.some(p => p.model === 'gemini-3.8-flash'), '503 failing Gemini model must stay in cooldown');
         assert.ok(!afterCooldown.some(p => p.model === 'openai/gpt-oss-120b'), '503 failing Groq model must stay in cooldown');
     } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
 });
