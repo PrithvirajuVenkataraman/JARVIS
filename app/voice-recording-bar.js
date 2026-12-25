@@ -179,8 +179,12 @@ export function createVoiceRecordingBar(options = {}) {
             stateLabel.textContent = view.stateLabel ?? PHASE_LABELS[phase] ?? '';
             stateLabel.hidden = !stateLabel.textContent;
         }
-        const settledText = String(view.settled || '');
-        const interimText = String(view.interim || '');
+        // Transcript preview is dictation-only. Converse transcript lives
+        // directly in the chat window, never duplicated in this bar.
+        const showTranscript = mode !== 'converse';
+        if (transcript) transcript.hidden = !showTranscript;
+        const settledText = showTranscript ? String(view.settled || '') : '';
+        const interimText = showTranscript ? String(view.interim || '') : '';
         if (settled) settled.textContent = settledText;
         if (interim) {
             interim.textContent = interimText
@@ -188,7 +192,7 @@ export function createVoiceRecordingBar(options = {}) {
                 : '';
         }
         if (placeholder) {
-            placeholder.textContent = !settledText && !interimText
+            placeholder.textContent = showTranscript && !settledText && !interimText
                 ? String(view.placeholder || '') : '';
             placeholder.hidden = !placeholder.textContent;
         }

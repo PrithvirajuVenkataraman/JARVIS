@@ -238,15 +238,15 @@ test('turn-2 429 on prefetched segment does not poison the next turn', async () 
     player.stop('test_done');
 });
 
-test('endpoint pause mapping aligned: fast 400 / balanced 500 / patient 1000', () => {
-    assert.equal(conversePauseMsForSensitivity('fast'), 400);
-    assert.equal(conversePauseMsForSensitivity('balanced'), 500);
-    assert.equal(conversePauseMsForSensitivity('patient'), 1000);
-    assert.equal(conversePauseMsForSensitivity(undefined), 500);
-    assert.equal(CONVERSE_VAD_DEFAULTS.endOfSpeechSilenceMs, 500, 'pipeline default is balanced');
+test('endpoint pause mapping aligned: fast 700 / balanced 1100 / patient 1600', () => {
+    assert.equal(conversePauseMsForSensitivity('fast'), 700);
+    assert.equal(conversePauseMsForSensitivity('balanced'), 1100);
+    assert.equal(conversePauseMsForSensitivity('patient'), 1600);
+    assert.equal(conversePauseMsForSensitivity(undefined), 1100);
+    assert.equal(CONVERSE_VAD_DEFAULTS.endOfSpeechSilenceMs, 1100, 'pipeline default is balanced');
     const speechInput = fs.readFileSync('app/speech-input.js', 'utf8');
     assert.ok(!/return 900|return 1400|return 600/.test(speechInput), 'no stale fresh-session mapping');
-    assert.match(runtime, /pauseSensitivity === 'fast' \? 400/, 'live setting uses same mapping');
+    assert.match(runtime, /pauseSensitivity === 'fast' \? 700/, 'live setting uses same mapping');
 });
 
 test('first-sentence release: >=70 char sentence streams early, single sentence stays one-shot', () => {
@@ -418,4 +418,17 @@ test('dictation prompt-box path untouched; converse bubble is chat-window only',
     assert.match(speechInput, /updateLiveSpeechTranscriptionOnScreen\?\.\(cleaned, true, 'converse'\)/);
     assert.match(runtime, /if \(source !== 'converse'\) return;/, 'bubble converse-only');
     assert.match(runtime, /live-speech-text/, 'bubble text node updated in place');
+});
+
+test('converse transcript preview chat-only, scroll pinned, waits for complete utterance', () => {
+    const bar = fs.readFileSync('app/voice-recording-bar.js', 'utf8');
+    assert.match(bar, /showTranscript = mode !== 'converse'/);
+    assert.match(bar, /transcript\.hidden = !showTranscript/);
+    const speech = fs.readFileSync('app/speech-input.js', 'utf8');
+    assert.match(speech, /No transcript preview in Converse: chat window only/);
+    assert.match(runtime, /converseUserScrolledUp/);
+    assert.match(runtime, /Pin to bottom during Converse unless the user intentionally/);
+    const controller = fs.readFileSync('app/converse-controller.js', 'utf8');
+    assert.match(controller, /continuationGraceMs \?\? 1800/);
+    assert.match(controller, /um\+|uh\+/);
 });

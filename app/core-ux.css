@@ -954,3 +954,5 @@ body #help-modal .settings-location-suggestion-detail { font-size:12px; line-hei
     border: 0;
     border-radius: .6rem;
 }
+
+.voice-recording-bar[data-mode="converse"] .voice-bar-transcript{display:none!important}

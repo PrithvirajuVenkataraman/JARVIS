@@ -548,7 +548,7 @@ test('ConverseAudioSession falls back to MediaRecorder after repeated worklet st
 
 test('Converse defaults use natural silence/echo windows, latch workletDisabled on addModule failure, and preserve partial multi-segment transcripts', async () => {
     const { CONVERSE_VAD_DEFAULTS } = await import('../app/converse-audio-pipeline.js');
-    assert.equal(CONVERSE_VAD_DEFAULTS.endOfSpeechSilenceMs, 500, 'balanced pause default (TTFA)');
+    assert.equal(CONVERSE_VAD_DEFAULTS.endOfSpeechSilenceMs, 1100, 'balanced pause waits for complete utterance');
     assert.equal(CONVERSE_VAD_DEFAULTS.postTtsEchoSuppressionMs, 420);
 
     let addModuleCalls = 0;

@@ -7,9 +7,9 @@ export const CONVERSE_VAD_DEFAULTS = Object.freeze({
     frameDurationMs: 20,
     preSpeechBufferMs: 300,
     minSpeechDurationMs: 200,
-    // Balanced pause sensitivity (settings labels: fast 0.4s / balanced
-    // 0.5s / patient 1.0s — one mapping everywhere; 900ms dominated TTFA).
-    endOfSpeechSilenceMs: 500,
+    // Balanced pause sensitivity (fast 0.7s / balanced 1.1s / patient
+    // 1.6s — one mapping everywhere; 500ms cut users off mid-thought).
+    endOfSpeechSilenceMs: 1100,
     maxUtteranceDurationMs: 60000,
     postTtsEchoSuppressionMs: 420,
     onsetThresholdMin: 0.0085,

@@ -102,7 +102,7 @@ export function createConverseController(options = {}) {
     let notifyContinuation = null;
     const bufferedSegments = [];
     let overflowSegmentCount = 0;
-    const continuationGraceMs = Math.max(0, Math.min(1800, Number(options.continuationGraceMs ?? 950)));
+    const continuationGraceMs = Math.max(0, Math.min(3000, Number(options.continuationGraceMs ?? 1800)));
     // Live transcript preview (chat-window bubble): chunked Whisper
     // partials from worklet snapshots while the user is speaking.
     const previewConfig = {
@@ -173,7 +173,8 @@ export function createConverseController(options = {}) {
         const wordsOnly = trimmed.replace(/[.,…]+$/u, '').trimEnd();
         if (!wordsOnly) return false;
         const endsWithIncompleteConnector = /\s/.test(wordsOnly) && /\b(?:and|or|but|so|because|since|while|though|although|if|when|where|which|who|whom|whose|that|about|for|from|with|into|onto|to|of|in|on|at|between|versus|vs|like|actually|mean)$/i.test(wordsOnly);
-        const endsWithOpenLeadIn = /(?:[,\u2026]|\.{3})$/u.test(trimmed) || /^(?:wait|sorry|actually|no)[,\s]+(?:i\s+mean|actually|wait)$/i.test(wordsOnly);
+        const endsWithOpenLeadIn = /(?:[,\u2026]|\.{3})$/u.test(trimmed) || /^(?:wait|sorry|actually|no)[,\s]+(?:i\s+mean|actually|wait)$/i.test(wordsOnly)
+            || /\b(?:um+|uh+|er+|hmm+|like|you know|i mean|sort of|kind of)$/i.test(wordsOnly);
         if (!endsWithIncompleteConnector && !endsWithOpenLeadIn) return false;
         return evaluateCompleteness ? evaluateCompleteness(wordsOnly)?.isComplete !== true : true;
     }

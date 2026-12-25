@@ -143,7 +143,7 @@ test('worklet near confirms fast, loud faster, burst only tentative, hysteresis 
     assert.equal(types(burst).filter(t => t === 'speech-start').length, 0);
 
     const dip = workletHarness({ userLevelRms: 0.08 });
-    feedRms(dip, 60, 0.05); feedRms(dip, 100, 0.012); feedRms(dip, 800, 0.05); feedRms(dip, 600, 0);
+    feedRms(dip, 60, 0.05); feedRms(dip, 100, 0.012); feedRms(dip, 800, 0.05); feedRms(dip, 1200, 0);
     const seg = dip.sent.find(m => m.type === 'speech-segment');
     assert.ok(seg, 'hysteresis dip still segments');
     assert.ok(seg.voicedRmsP70 > 0.03, `p70 ${seg.voicedRmsP70}`);
@@ -166,7 +166,7 @@ test('worklet uncalibrated floors, strict boundary, off legacy', () => {
     assert.equal(types(strictNear).filter(t => t === 'speech-start').length, 1);
 
     const off = workletHarness({ nearFieldMode: 'off', userLevelRms: 0.08 });
-    feedRms(off, 800, 0.015); feedRms(off, 600, 0);
+    feedRms(off, 800, 0.015); feedRms(off, 1200, 0);
     assert.equal(types(off).filter(t => t === 'speech-segment').length, 1, 'off keeps legacy listening sensitivity');
 });
 
@@ -392,7 +392,7 @@ test('MediaRecorder fallback parity: far candidate rejected, near confirms, stat
         await wait(500);
         assert.ok(events.some(e => e.startsWith('start:')), JSON.stringify(events));
         level = 0;
-        await wait(800);
+        await wait(1400);
         assert.equal(segments.length, 1);
         assert.ok(segments[0].voicedRmsP70 > 0.03, 'fallback segment p70 reported');
     } finally { fallback.dispose(); }

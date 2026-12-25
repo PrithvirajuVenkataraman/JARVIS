@@ -509,7 +509,7 @@ async function startConverse({ sttTexts, onSubmit }) {
     return { els, fake, machine, bubble, controller };
 }
 
-test('converse: bar mirrors bubble, delete discards utterance and keeps listening', async () => {
+test('converse: transcript in chat bubble only, not bar, delete discards utterance and keeps listening', async () => {
     const submits = [];
     const { els, fake, bubble, controller } = await startConverse({
         sttTexts: ['hello converse'],
@@ -518,7 +518,7 @@ test('converse: bar mirrors bubble, delete discards utterance and keeps listenin
     try {
         assert.equal(els['voice-recording-bar'].dataset.mode, 'converse');
         assert.equal(els['voice-recording-bar'].dataset.phase, 'recording');
-        assert.equal(els['voice-bar-placeholder'].textContent, 'Listening…');
+        assert.equal(els['voice-bar-placeholder'].textContent, '');
         assert.equal(els['voice-bar-timer'].textContent, '00:00');
         assert.equal(els['voice-bar-send'].disabled, true, 'nothing to send yet');
         assert.equal(els['voice-bar-delete'].disabled, true, 'nothing to discard yet');
@@ -535,7 +535,7 @@ test('converse: bar mirrors bubble, delete discards utterance and keeps listenin
         fake.snapshot();
         await wait(30);
         assert.equal(bubble.text, 'Hello converse');
-        assert.equal(barText(els), bubble.text, 'bar mirror stays in sync with the chat bubble');
+        assert.equal(barText(els), '', 'transcript in chat bubble only, not bar');
 
         els['voice-bar-delete'].click();
         assert.deepEqual(fake.calls.discard, [{ suppressGateRms: 0, suppressMs: 0 }],
@@ -546,7 +546,7 @@ test('converse: bar mirrors bubble, delete discards utterance and keeps listenin
         assert.equal(submits.length, 0, 'discarded utterance never submits');
         assert.equal(bubble.text, null, 'bubble cleared');
         assert.equal(barText(els), '');
-        assert.equal(els['voice-bar-placeholder'].textContent, 'Listening…');
+        assert.equal(els['voice-bar-placeholder'].textContent, '');
         assert.equal(els['voice-bar-timer'].textContent, '00:00', 'timer reset');
         assert.equal(els['voice-bar-send'].disabled, true);
     } finally {
@@ -598,7 +598,7 @@ test('converse: held fragment sends immediately from the bar', async () => {
         await wait(60);
         assert.equal(submits.length, 0, 'fragment held for continuation');
         assert.equal(controller.getState().hasPendingFragment, true);
-        assert.equal(barText(els), 'I want to go and');
+        assert.equal(barText(els), '', 'held fragment transcript stays in chat, not bar');
         assert.equal(els['voice-bar-send'].disabled, false);
         els['voice-bar-send'].click();
         await wait(40);

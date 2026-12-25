@@ -11593,7 +11593,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             if (key === 'pauseSensitivity') {
                 next.pauseSensitivity = (value === 'fast' || value === 'patient') ? value : 'balanced';
-                const ms = next.pauseSensitivity === 'fast' ? 400 : (next.pauseSensitivity === 'patient' ? 1000 : 500);
+                const ms = next.pauseSensitivity === 'fast' ? 700 : (next.pauseSensitivity === 'patient' ? 1600 : 1100);
                 window.JarvisSpeechInput?.setConverseVadConfig?.({ endOfSpeechSilenceMs: ms });
             }
             if (key === 'soundEffects') {
@@ -12088,8 +12088,24 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             const chatMain = document.getElementById('chat-main');
             const scrollEl = chatMain || chatContainer;
-            const nearBottom = !scrollEl
-                || (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight) < 180;
+            // Pin to bottom during Converse unless the user intentionally
+            // scrolled up. Layout shifts (bar/keyboard) used to push the
+            // view >180px from bottom, autoScrollLocked latched, and the
+            // live transcript scrolled away above the fold.
+            if (scrollEl && !scrollEl.dataset.conversePinBound) {
+                scrollEl.dataset.conversePinBound = '1';
+                let lastTop = scrollEl.scrollTop;
+                scrollEl.addEventListener('scroll', () => {
+                    const dist = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+                    if (dist < 120) scrollEl.dataset.converseUserScrolledUp = '';
+                    else if (scrollEl.scrollTop < lastTop - 24 && dist > 240
+                        && document.getElementById('live-speech-transcription-row')) {
+                        scrollEl.dataset.converseUserScrolledUp = '1';
+                    }
+                    lastTop = scrollEl.scrollTop;
+                }, { passive: true });
+            }
+            const nearBottom = !scrollEl?.dataset?.converseUserScrolledUp;
 
             if (!liveRow) {
                 liveRow = document.createElement('div');
@@ -12111,10 +12127,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (textEl && textEl.textContent !== trimmed) textEl.textContent = trimmed;
             liveRow.classList.toggle('is-interim', Boolean(isInterim));
             if (nearBottom) {
-                try {
+                const pin = () => { try {
                     if (chatMain) chatMain.scrollTop = chatMain.scrollHeight;
                     else chatContainer.scrollTop = chatContainer.scrollHeight;
-                } catch (_) {}
+                } catch (_) {} };
+                pin();
+                requestAnimationFrame?.(pin);
             }
         }
 

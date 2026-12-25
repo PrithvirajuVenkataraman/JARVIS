@@ -12,13 +12,13 @@ import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.5';
  * Features: Interim results, spoken punctuation, acronym capitalization and managed audio lifecycles.
  */
 
-// One pause-sensitivity mapping everywhere (settings labels fast 0.4s /
-// balanced 0.5s / patient 1.0s). Balanced 500ms default: the old fresh-
-// session 900ms endpoint silence dominated time-to-first-audio.
+// One pause-sensitivity mapping everywhere (fast 0.7s / balanced 1.1s /
+// patient 1.6s). 500ms cut users off mid-thought; natural pauses while
+// thinking are commonly ~1s, so balanced waits for a complete utterance.
 export function conversePauseMsForSensitivity(sensitivity = 'balanced') {
-    if (sensitivity === 'fast') return 400;
-    if (sensitivity === 'patient') return 1000;
-    return 500;
+    if (sensitivity === 'fast') return 700;
+    if (sensitivity === 'patient') return 1600;
+    return 1100;
 }
 
 export function evaluateTurnCompleteness(transcript = '', options = {}) {
@@ -1446,8 +1446,8 @@ export function installSpeechInputUI(options = {}) {
             const hasText = Boolean(converseSettled.trim() || converseInterim.trim());
             updateVoiceBar({
                 mode: 'converse', phase,
-                settled: converseSettled, interim: converseInterim,
-                placeholder: hasText ? '' : (phase === 'recording' || phase === 'starting' ? 'Listening…' : ''),
+                // No transcript preview in Converse: chat window only.
+                settled: '', interim: '', placeholder: '',
                 stateLabel: transientBarLabel || undefined,
                 startedAt: state.utteranceActive ? state.utteranceStartedAt : 0,
                 frozenMs: state.utteranceActive ? null : (Number(state.utteranceDurationMs) || 0),
