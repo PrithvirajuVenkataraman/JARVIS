@@ -25,6 +25,7 @@
 
 
 import { fetchRouterWithLifecycle as fetch } from './request-lifecycle.js';
+import { groqApiKeys } from './groq-keys.js';
 
 // =========================================================================
 // Model Whitelist & Configuration (STRICT: NO LLAMA ON GROQ)
@@ -476,8 +477,7 @@ export async function rewriteSearchPrompt(rawQuery, options = {}) {
         };
     }
 
-    const rawGroqKeys = String(options.customGroqKey || process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || '').trim();
-    const groqKey = rawGroqKeys.split(/[\s,]+/).find(Boolean) || '';
+    const groqKeys = groqApiKeys(options.customGroqKey);
     const geminiKey = options.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
     const deterministicIntent = classifySearchIntent(query, options.contextTurns);
 
@@ -497,12 +497,14 @@ export async function rewriteSearchPrompt(rawQuery, options = {}) {
     const t0 = performance.now();
     let modelResult = null;
 
-    if (groqKey) {
+    // BYOK Groq first, platform Groq as fallback — same order as chat.
+    for (const groqKey of groqKeys) {
         try {
             modelResult = await callGroqRewriter(query, groqKey, options);
         } catch (_) {
             modelResult = null;
         }
+        if (modelResult) break;
     }
 
     if (!modelResult && geminiKey) {

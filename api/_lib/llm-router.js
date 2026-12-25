@@ -7,6 +7,7 @@ import { hasHistoricalOfficeholderScope, parseCurrentOfficeholderQuery } from '.
 import { getModelKnowledgeCutoff, evaluateKnowledgeCutoff, isValidYearMonth } from '../../app/model-capabilities.js';
 import { isExplicitLatestOrFreshnessRequest } from '../../app/frontend-routing.js';
 import { sanitizePlaceRequest, sanitizePlacesContext, PLACES_EXECUTE_CONFIDENCE } from './places.js';
+import { groqApiKeys } from './groq-keys.js';
 
 export const REGISTERED_TOOLS = Object.freeze([
     'web_search',
@@ -119,10 +120,6 @@ export function shouldBypassRouter(message = '', options = {}) {
     return { bypass: false, reason: '' };
 }
 
-function firstKey(value) {
-    return String(value || '').split(/[,;\s]+/).find(Boolean) || '';
-}
-
 function isCoolingDown(key) {
     const until = routerCooldowns.get(key) || 0;
     if (until <= Date.now()) {
@@ -142,14 +139,16 @@ function setCooldown(key, ms) {
 }
 
 export function resolveRouterProviders(options = {}) {
-    const groqKey = firstKey(options.customGroqKey || process.env.GROQ_API_KEY || process.env.GROQ_API_KEYS || process.env.GROQ_KEY);
     const geminiKey = String(options.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
     const providers = [];
 
-    if (groqKey && !isCoolingDown(`provider:groq:${groqKey.slice(0, 8)}`)) {
-        const groqModel = String(process.env.JARVIS_ROUTER_GROQ_MODEL || 'openai/gpt-oss-20b').trim();
-        if (!isCoolingDown(`model:groq:${groqModel}`)) {
-            providers.push({ name: 'groq', key: groqKey, model: groqModel });
+    // BYOK Groq first, platform Groq as fallback — same order as chat.
+    const groqModel = String(process.env.JARVIS_ROUTER_GROQ_MODEL || 'openai/gpt-oss-20b').trim();
+    if (!isCoolingDown(`model:groq:${groqModel}`)) {
+        for (const groqKey of groqApiKeys(options.customGroqKey)) {
+            if (!isCoolingDown(`provider:groq:${groqKey.slice(0, 8)}`)) {
+                providers.push({ name: 'groq', key: groqKey, model: groqModel });
+            }
         }
     }
     if (geminiKey && !isCoolingDown(`provider:gemini:${geminiKey.slice(0, 8)}`)) {
@@ -158,8 +157,8 @@ export function resolveRouterProviders(options = {}) {
             providers.push({ name: 'gemini', key: geminiKey, model: geminiModel });
         }
     }
-    if (options.preferGemini && providers.length === 2 && providers[0].name !== 'gemini') {
-        providers.reverse();
+    if (options.preferGemini && providers.length > 1 && providers[0].name !== 'gemini') {
+        providers.sort((a, b) => (a.name === 'gemini' ? 0 : 1) - (b.name === 'gemini' ? 0 : 1));
     }
     return providers;
 }

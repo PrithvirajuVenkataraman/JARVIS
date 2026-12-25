@@ -200,9 +200,12 @@ export default async function handler(req, res) {
                 : buildPublicDiagnosticsStatus()
         });
     } catch (err) {
+        // Public surface: never echo raw internal error text (paths,
+        // provider detail) to unauthenticated callers.
+        console.error('[diagnostics]', err?.code || err?.name || 'diagnostics_error');
         return res.status(500).json({
             ok: false,
-            error: { code: 'diagnostics_error', message: err?.message || 'Failed to inspect diagnostics.' }
+            error: { code: 'diagnostics_error', message: 'Failed to inspect diagnostics.' }
         });
     }
 }

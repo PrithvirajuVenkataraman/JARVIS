@@ -5,11 +5,11 @@ import { createHash } from 'node:crypto';
 import { researchTimeoutSignal, RESEARCH_LIMITS } from '../../app/search/research-contract.mjs';
 import { createSseDecoder } from '../../app/sse-decoder.js';
 import { readStreamChunk, releaseStreamReader } from '../../app/stream-reader.js';
+import { groqApiKeys } from './groq-keys.js';
 
 const cooldowns = new Map();
 const TRANSIENT_COOLDOWN_MS = 90_000;
 const DEPRECATED_COOLDOWN_MS = 10 * 60_000;
-const firstKey = value => String(value || '').split(/[,;\s]+/).find(Boolean) || '';
 const providerHealthKey = provider => createHash('sha256').update(`provider:${provider.name}:${provider.key}`).digest('hex');
 const modelHealthKey = provider => createHash('sha256').update(`model:${provider.name}:${provider.model}:${provider.key}`).digest('hex');
 
@@ -31,7 +31,8 @@ function recordCooldown(key, durationMs) {
 export function clearResearchModelHealth() { cooldowns.clear(); }
 
 export function researchModelProviders(options = {}) {
-    const groq = firstKey(options.customGroqKey || process.env.GROQ_API_KEY || process.env.GROQ_API_KEYS || process.env.GROQ_KEY);
+    const groqKeys = groqApiKeys(options.customGroqKey);
+    const groq = groqKeys[0] || '';
     const gemini = String(options.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
     const selected = String(options.selectedModel || '').trim();
     const configuredGemini = String(process.env.GEMINI_MODEL || '').trim();
@@ -66,9 +67,11 @@ export function researchModelProviders(options = {}) {
     const exclude = options.excludeModels instanceof Set ? options.excludeModels : null;
     const isExcluded = (name, model, key) => Boolean(exclude && (exclude.has(`${name}:${model}:${key}`) || exclude.has(`${name}:${model}`)));
     const providers = [];
-    if (groqModels.length && !isCoolingDown(providerHealthKey({ name: 'groq', key: groq }))) {
-        const activeGroq = groqModels.find(model => !isCoolingDown(modelHealthKey({ name: 'groq', key: groq, model })) && !isExcluded('groq', model, groq));
-        if (activeGroq) providers.push({ name: 'groq', key: groq, model: activeGroq });
+    // BYOK Groq first, platform Groq as fallback — same order as chat.
+    for (const groqKey of groqKeys) {
+        if (!groqModels.length || isCoolingDown(providerHealthKey({ name: 'groq', key: groqKey }))) continue;
+        const activeGroq = groqModels.find(model => !isCoolingDown(modelHealthKey({ name: 'groq', key: groqKey, model })) && !isExcluded('groq', model, groqKey));
+        if (activeGroq) providers.push({ name: 'groq', key: groqKey, model: activeGroq });
     }
     if (geminiModels.length && !isCoolingDown(providerHealthKey({ name: 'gemini', key: gemini }))) {
         const activeGemini = geminiModels.find(model => !isCoolingDown(modelHealthKey({ name: 'gemini', key: gemini, model })) && !isExcluded('gemini', model, gemini));
@@ -81,7 +84,10 @@ export function researchModelProviders(options = {}) {
     const explicitGroqModel = allowedGroq.includes(selected);
     const largeThreshold = options?.stage === 'fluent_answer' ? 4000 : 10000;
     const preferGeminiForLargeContext = promptChars >= largeThreshold && !explicitGroqModel;
-    if (isGoogleChatModel(selected) || preferGeminiForLargeContext) providers.reverse();
+    if (isGoogleChatModel(selected) || preferGeminiForLargeContext) {
+        // Stable: Gemini first, Groq BYOK before Groq platform.
+        providers.sort((a, b) => (a.name === 'gemini' ? 0 : 1) - (b.name === 'gemini' ? 0 : 1));
+    }
     return providers;
 }
 

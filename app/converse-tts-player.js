@@ -87,8 +87,10 @@ export function createConverseTtsPlayer(options = {}) {
     const MAX_PREFETCH_CACHE = 2;
     const PREFETCH_TTL_MS = 30000;
 
-    function prefetchKey(text, language = 'en-US') {
-        return `${String(language || 'en-US').trim().toLowerCase()}:${String(text || '').trim()}`;
+    function prefetchKey(text, language = 'en-US', voice = '') {
+        // Voice is part of the synthesis identity: the same text
+        // prefetched for one voice must never be served for another.
+        return `${String(language || 'en-US').trim().toLowerCase()}:${String(voice || '').trim()}:${String(text || '').trim()}`;
     }
 
     function raceTimeout(promise, ms) {
@@ -112,8 +114,8 @@ export function createConverseTtsPlayer(options = {}) {
         return ctx.state === 'running';
     }
 
-    function takePrefetched(text, language) {
-        const key = prefetchKey(text, language);
+    function takePrefetched(text, language, voice) {
+        const key = prefetchKey(text, language, voice);
         const entry = prefetchCache.get(key);
         if (!entry) return null;
         prefetchCache.delete(key);
@@ -254,7 +256,7 @@ export function createConverseTtsPlayer(options = {}) {
 
     function startPrefetch(item) {
         if (item.fetchPromise || item.cancelled) return;
-        const cached = takePrefetched(item.text, item.language);
+        const cached = takePrefetched(item.text, item.language, item.voice);
         if (cached) {
             item.abortController = cached.abortController;
             item.fetchPromise = cached.fetchPromise;
@@ -372,7 +374,7 @@ export function createConverseTtsPlayer(options = {}) {
     function prefetch(text, language = 'en-US', voice = '') {
         const cleaned = String(text || '').trim();
         if (!cleaned || !isAvailable()) return false;
-        const key = prefetchKey(cleaned, language);
+        const key = prefetchKey(cleaned, language, voice);
         if (prefetchCache.has(key)) return true;
         while (prefetchCache.size >= MAX_PREFETCH_CACHE) {
             const oldestKey = prefetchCache.keys().next().value;

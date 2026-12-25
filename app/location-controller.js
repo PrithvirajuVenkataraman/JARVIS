@@ -155,6 +155,12 @@ export async function request(query = '') {
         // Exact coordinates are shown live only; history/context keep
         // the place name, never the coordinate pair.
         window.saveToHistory?.(query || 'Where am I?', value.place || 'Location shared');
+        // Converse asked out loud, so answer out loud (place name
+        // only, never coordinates). speakConverseReply no-ops when
+        // Converse is not active.
+        globalThis.speakConverseReply?.(value.place
+            ? `You are in ${value.place}.`
+            : 'I found your device location, but I could not name the place.');
     } catch (error) {
         if (controller.signal.aborted || active !== controller) return;
         const text = error?.permissionDenied
@@ -165,6 +171,7 @@ export async function request(query = '') {
         const host = document.createElement('div'); host.className = 'location-reply'; host.textContent = text;
         const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.locationRetry = ''; retry.textContent = 'Retry location'; host.append(document.createElement('br'), retry);
         window.addChatMessage?.(host.outerHTML, false, false);
+        globalThis.speakConverseReply?.(text);
     } finally { if (active === controller) { active = null; window.hideThinkingIndicator?.(); } }
 }
 export async function searchLocationSuggestions(query, {

@@ -3,19 +3,40 @@
 import { getKvConfig } from './distributed-cache.js';
 const CAS = "if (redis.call('GET',KEYS[1]) or '') ~= ARGV[1] then return 0 end redis.call('SET',KEYS[1],ARGV[2],'PX',ARGV[3]) return 1";
 
-export function createMemoryQuotaStore() {
+export function createMemoryQuotaStore({ maxEntries = 2000 } = {}) {
     const records = new Map();
+    const cap = Math.max(1, Math.floor(Number(maxEntries) || 2000));
+    // Evictable only when nothing is in flight (no live reservation
+    // lease). Evicting an idle entry resets that bucket's counters,
+    // which under fill pressure beats refusing every new bucket: a
+    // BYOK-key fill used to DoS platform keys because the old code
+    // only evicted >48h-old entries and then threw.
+    const evictable = (entry, now) => !Object.values(entry?.active || {})
+        .some(reservation => Number(reservation?.leaseUntil || 0) > now);
     return {
         mode: 'instance',
         async read(key) { return structuredClone(records.get(key) || {}); },
         async transact(key, operation) {
             // The operation runs synchronously before yielding, including the capacity check and reservation.
-            if (!records.has(key) && records.size >= 2000) {
-                const expired = [...records].find(([, entry]) => !Object.keys(entry.active || {}).length && (entry.updatedAt || 0) < Date.now() - 172800000);
-                if (expired) records.delete(expired[0]);
-                else throw Object.assign(new Error('Quota coordinator capacity is exhausted.'), { code: 'quota_coordination_unavailable' });
+            if (!records.has(key) && records.size >= cap) {
+                const now = Date.now();
+                // LRU order (transact refreshes recency below):
+                // prefer long-expired idle entries, else oldest idle.
+                // Frequently used platform/integration buckets stay
+                // recent and are not the eviction victims.
+                let victim = null;
+                for (const [candidateKey, entry] of records) {
+                    if (!evictable(entry, now)) continue;
+                    if ((entry.updatedAt || 0) < now - 172800000) { victim = candidateKey; break; }
+                    victim ??= candidateKey;
+                }
+                if (victim === null) {
+                    throw Object.assign(new Error('Quota coordinator capacity is exhausted.'), { code: 'quota_coordination_unavailable' });
+                }
+                records.delete(victim);
             }
             const { state, value } = operation(structuredClone(records.get(key) || {}));
+            records.delete(key);
             records.set(key, state);
             return value;
         },
@@ -28,7 +49,35 @@ export function createRedisQuotaStore({ url, token, fetch: fetchFn = (...args) =
         try {
             const response = await fetchFn(url, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
             if (!response.ok) throw new Error('quota_store_unavailable');
-            const payload = await response.json();
+            // Byte-bounded: a quota record is small; never buffer an
+            // unbounded store response.
+            const MAX_QUOTA_RESPONSE_BYTES = 1024 * 1024;
+            let payload;
+            if (response.body?.getReader) {
+                const reader = response.body.getReader();
+                const chunks = [];
+                let size = 0;
+                try {
+                    while (true) {
+                        const chunk = await reader.read();
+                        if (chunk.done) break;
+                        size += chunk.value.byteLength;
+                        if (size > MAX_QUOTA_RESPONSE_BYTES) {
+                            try { await reader.cancel(); } catch { /* ignored */ }
+                            throw new Error('quota_store_unavailable');
+                        }
+                        chunks.push(chunk.value);
+                    }
+                } finally {
+                    try { reader.releaseLock(); } catch { /* ignored */ }
+                }
+                const bytes = new Uint8Array(size);
+                let offset = 0;
+                for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+                payload = JSON.parse(new TextDecoder().decode(bytes));
+            } else {
+                payload = await response.json();
+            }
             if (payload.error) throw new Error('quota_store_unavailable');
             return payload.result;
         } catch { throw Object.assign(new Error('Shared quota coordination is unavailable.'), { code: 'quota_coordination_unavailable' }); }

@@ -563,7 +563,8 @@ test('batch4: opening hours overnight spill and Sunday off', async () => {
     const { evaluateOpeningHours } = await import('../api/_lib/places.js');
     const sundayEarly = new Date('2026-12-27T01:00:00'); // Sunday (24th is Thursday)
     assert.equal(evaluateOpeningHours('Sa 18:00-02:00', sundayEarly).openNow, true);
-    assert.equal(evaluateOpeningHours('Sa 18:00-02:00; Su off', sundayEarly).openNow, false);
+    // Batch7 (26): Su off closes Sunday's own sessions, not Saturday's spill.
+    assert.equal(evaluateOpeningHours('Sa 18:00-02:00; Su off', sundayEarly).openNow, true);
     assert.equal(evaluateOpeningHours('Mo-Su 09:00-22:00; Su off', new Date('2026-12-27T13:00:00')).openNow, false);
     assert.equal(evaluateOpeningHours('PH off', sundayEarly).openNow, null);
     assert.equal(evaluateOpeningHours('18:00-02:00', new Date('2026-12-24T23:00:00')).openTill, '2:00 am');

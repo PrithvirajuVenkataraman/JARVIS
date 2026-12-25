@@ -66,3 +66,48 @@ Address privacy first, followed by evidence validation, geographic fallback, and
 | GitHub Quality on `b8d0430` | 462 browser tests passed, with zero skips or failures in [Quality run #178](https://github.com/PrithvirajuVenkataraman/JARVIS/actions/runs/50043056104). |
 
 Controlled reproductions used fixtures and injected adapters. The deployed text and voice observations came from earlier synthetic smoke tests. This audit made no new live provider requests and did not measure the accuracy of every configured model, production latency distributions, or physical microphone behavior across devices.
+
+## Batch 7 low-bug pass (25-31) and documented remainders
+
+Fixed: constraint fit now outranks closer/cheaper in places ranking,
+multi-word constraints require every token, cheaper ordering uses
+price tiers with unknown prices disclosed instead of claimed
+cheapest (25); a closed day no longer kills the previous day's
+overnight opening-hours spill (26); self-location replies are never
+blank or silent in Converse/streaming/non-streaming, places search
+ends on client disconnect, and empty-result disclosures are kept
+(27); empty/punctuation-only Enter no longer stops generation or
+erases the draft (28); the TTS prefetch cache key includes voice
+(29); superseded research cancels the consulted-logo expansion hold
+(30). Hardening (31): provider/places/quota response bodies are
+byte-bounded, public diagnostics/current-facts/rank errors no longer
+echo raw provider messages, SSE writers drop coalescible progress
+events past 1 MiB buffered (terminal/source events are never
+dropped), MCP tools receive the request-lifecycle disconnect signal,
+the in-memory quota store evicts idle LRU entries under fill instead
+of refusing new buckets, and every Groq path (chat, router,
+research, query rewrite, search) shares one BYOK-first,
+platform-fallback key order including the SECONDARY/FALLBACK env
+names.
+
+Not fixed here, deliberately:
+
+- **24 (Node/CI):** `package.json` engines require Node
+  `>=26.15.1 <27.0.0`, but `.github/workflows/quality.yml` still
+  pins `actions/setup-node@v4` with Node `22.23.4`. Workflow files
+  are outside the connector's push permission, so this needs a
+  maintainer edit: bump setup-node and set `node-version: 26.15.1`
+  (or relax engines) so CI tests the runtime the package declares.
+- **SSE backpressure** is bounded dropping of coalescible events,
+  not true drain-based pausing of upstream generation; a stalled
+  client can still hold a generation open until its deadline.
+- **Redis quota store** cannot evict locally; keys expire after
+  48 h and responses are now byte-bounded, but a distributed fill
+  still depends on the store's own limits.
+- **Provider bodies** are bounded on the central generation,
+  places, and quota paths; provider-specific integration bodies
+  outside those paths were not all re-audited in this pass.
+- **BYOK fallback** intentionally keeps platform Groq keys as
+  fallback after a BYOK failure on every path (existing product
+  behaviour, now consistent); a BYOK failure can therefore still
+  consume platform quota.

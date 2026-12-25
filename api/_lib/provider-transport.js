@@ -96,19 +96,84 @@ function safeError(category, status = 503, { local = false, retryAt, dimension, 
     });
 }
 
-async function readError(response, signal) {
-    if (!response.body) return {};
+export const MAX_PROVIDER_JSON_BYTES = 8 * 1024 * 1024;
+export const MAX_PROVIDER_ERROR_BYTES = 8192;
+
+/**
+ * Byte-bounded provider body read. response.json()/text() buffer an
+ * unbounded upstream body before any slice can apply; a hostile or
+ * broken provider could exhaust the function memory. Reads at most
+ * maxBytes, cancels the reader past the cap, and honours abort.
+ */
+export async function readBoundedProviderBytes(response, signal, maxBytes = MAX_PROVIDER_JSON_BYTES, { truncate = false } = {}) {
+    const declared = Number(response.headers?.get?.('content-length'));
+    if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
+        try { await response.body?.cancel?.(); } catch { /* ignored */ }
+        throw Object.assign(new Error('Provider response exceeds the supported size.'), { code: 'provider_body_too_large' });
+    }
+    if (!response.body?.getReader) {
+        // Non-standard fetch doubles without a stream: fall back to
+        // text() but still enforce the cap on what was returned.
+        let text = typeof response.text === 'function' ? await response.text() : '';
+        if (!text && typeof response.json === 'function') {
+            // Doubles may carry the payload only on json() with an
+            // empty text(); a real empty body makes json() throw.
+            try { text = JSON.stringify(await response.json()); } catch { text = ''; }
+        }
+        const bytes = new TextEncoder().encode(String(text || ''));
+        if (truncate) return bytes.slice(0, maxBytes);
+        if (bytes.byteLength > maxBytes) {
+            throw Object.assign(new Error('Provider response exceeds the supported size.'), { code: 'provider_body_too_large' });
+        }
+        return bytes;
+    }
     const reader = response.body.getReader();
     const abort = () => { void reader.cancel().catch(() => {}); };
     signal?.addEventListener('abort', abort, { once: true });
-    let text = '';
+    const chunks = [];
+    let size = 0;
     try {
-        while (text.length < 8192 && !signal?.aborted) {
-            const chunk = await reader.read(); if (chunk.done) break;
-            text += new TextDecoder().decode(chunk.value).slice(0, 8192 - text.length);
+        while (!signal?.aborted) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            if (size + chunk.value.byteLength > maxBytes) {
+                if (!truncate) {
+                    try { await reader.cancel(); } catch { /* ignored */ }
+                    throw Object.assign(new Error('Provider response exceeds the supported size.'), { code: 'provider_body_too_large' });
+                }
+                chunks.push(chunk.value.slice(0, maxBytes - size));
+                size = maxBytes;
+                try { await reader.cancel(); } catch { /* ignored */ }
+                break;
+            }
+            size += chunk.value.byteLength;
+            chunks.push(chunk.value);
         }
-        try { return JSON.parse(text); } catch { return text; }
+        if (signal?.aborted) throw signal.reason || new Error('aborted');
+        const out = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength; }
+        return out;
     } finally { releaseStreamReader(reader); signal?.removeEventListener('abort', abort); }
+}
+
+export async function readBoundedProviderJson(response, signal, maxBytes = MAX_PROVIDER_JSON_BYTES) {
+    const bytes = await readBoundedProviderBytes(response, signal, maxBytes);
+    return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+async function readError(response, signal) {
+    if (!response.body) return {};
+    try {
+        const bytes = await readBoundedProviderBytes(response, signal, MAX_PROVIDER_ERROR_BYTES, { truncate: true });
+        const text = new TextDecoder().decode(bytes);
+        try { return JSON.parse(text); } catch { return text; }
+    } catch (error) {
+        if (signal?.aborted) throw error;
+        // Oversized/unreadable error body: classify from status and
+        // headers alone rather than buffering it.
+        return {};
+    }
 }
 
 function finishReason(payload) {
@@ -183,7 +248,7 @@ export async function fetchWithTokenBudget(input, init = {}, context = {}, rawFe
             const structured = Boolean(request.body.response_format || request.body.generationConfig?.responseMimeType === 'application/json');
             if (!/text\/event-stream/i.test(headers.get('content-type') || '') && (headers.has('content-type') || (!request.body.stream && !String(input).includes(':streamGenerateContent')))) {
                 let data;
-                try { data = await abortable(response.json(), signal); } catch (error) {
+                try { data = await abortable(readBoundedProviderJson(response, signal), signal); } catch (error) {
                     if (signal.aborted) throw error;
                     await safeUpdate(() => manager.settle(receipt));
                     attempt({ status: 'failed', reason: 'incomplete_response' });

@@ -365,9 +365,9 @@ export function evaluateOpeningHours(openingHours, now = new Date(), options) {
     const yesterday = order[(order.indexOf(today) + 6) % 7];
     const validDay = d => order.includes(d);
     // Parse rules first: an explicit "off" for today (e.g. "Su off"
-    // after a generic range) overrides ranges, and an overnight range
-    // that started yesterday still covers the early hours of today
-    // unless today is explicitly off.
+    // after a generic range) overrides today's ranges, while an
+    // overnight range that started yesterday still covers the early
+    // hours of today.
     const rules = [];
     for (const part of raw.split(';')) {
         const rule = part.trim();
@@ -413,9 +413,11 @@ export function evaluateOpeningHours(openingHours, now = new Date(), options) {
     }
     if (!rules.length) return { ...UNKNOWN_HOURS };
     const appliesOn = (rule, day) => !rule.days || rule.days.has(day);
-    if (rules.some(rule => rule.off && appliesOn(rule, today))) {
-        return { ...UNKNOWN_HOURS, openNow: false };
-    }
+    // "Su off" closes Sunday's own sessions; it must not kill a
+    // Saturday 18:00-02:00 session still spilling into Sunday 01:00.
+    // A day that was itself off, however, starts no overnight session.
+    const todayOff = rules.some(rule => rule.off && appliesOn(rule, today));
+    const yesterdayOff = rules.some(rule => rule.off && appliesOn(rule, yesterday));
     let closesAtMinutes = null;
     let opensAtMinutes = null;
     for (const rule of rules) {
@@ -424,8 +426,8 @@ export function evaluateOpeningHours(openingHours, now = new Date(), options) {
             let end = rawEnd;
             if (end === 0 && start > 0) end = 24 * 60;
             const overnight = end <= start;
-            // Today's session.
-            if (appliesOn(rule, today)) {
+            // Today's session (suppressed when today is explicitly off).
+            if (!todayOff && appliesOn(rule, today)) {
                 const isOpen = overnight
                     ? minutes >= start
                     : minutes >= start && minutes < end;
@@ -436,8 +438,9 @@ export function evaluateOpeningHours(openingHours, now = new Date(), options) {
                     opensAtMinutes = start;
                 }
             }
-            // Yesterday's overnight session spilling into today.
-            if (overnight && appliesOn(rule, yesterday) && minutes < end) {
+            // Yesterday's overnight session spilling into today, even
+            // when today is off; not when yesterday itself was off.
+            if (overnight && !yesterdayOff && appliesOn(rule, yesterday) && minutes < end) {
                 if (closesAtMinutes === null || end > closesAtMinutes) closesAtMinutes = end;
             }
         }
@@ -609,10 +612,17 @@ const CONSTRAINT_SORT = Object.freeze({
 const CONSTRAINT_SYNONYMS = Object.freeze({ veg: 'vegetarian' });
 
 export function constraintMatchScore(place, constraints) {
-    const tokens = constraintTokens(constraints)
-        .filter(t => !CONSTRAINT_SORT[t])
-        .map(t => CONSTRAINT_SYNONYMS[t] || t);
-    if (!tokens.length) return 0;
+    // Score per constraint, not per token: a multi-word constraint
+    // ("north indian", "gluten free") only counts when every token
+    // matches. Partial token matches used to score > 0, which made
+    // countUsablePlaces stop widening and the answer claim "matching
+    // north indian" for a place that only matched "north".
+    const groups = (Array.isArray(constraints) ? constraints : [])
+        .map(c => constraintTokens([c])
+            .filter(t => !CONSTRAINT_SORT[t])
+            .map(t => CONSTRAINT_SYNONYMS[t] || t))
+        .filter(tokens => tokens.length);
+    if (!groups.length) return 0;
     const haystack = place._haystack || `${place.name} ${place.kind || ''} ${place.cuisine || ''}`.toLowerCase();
     const words = haystack.split(/[^a-z0-9]+/).filter(Boolean);
     // Whole-word matching only ("bar" must not match "barbecue"), and a
@@ -627,7 +637,27 @@ export function constraintMatchScore(place, constraints) {
         if (after === 'no' || after === 'false') return false;
         return true;
     });
-    return tokens.filter(matches).length / tokens.length;
+    return groups.filter(tokens => tokens.every(matches)).length / groups.length;
+}
+
+/**
+ * Numeric price tier (1 = cheapest) or null when unknown. Only
+ * symbol runs ($, ₹₹, €€€), a bare 1-4 level, or an explicit
+ * cheap/moderate/expensive word count; anything else ("$$-$$$",
+ * free text) is unknown rather than ranked by string length, which
+ * sorted "expensive" (9) ahead of "cheap" (5) under "cheaper".
+ */
+export function priceTier(place) {
+    const raw = String(place?.priceLevel || '').trim().toLowerCase();
+    if (!raw) return null;
+    const symbols = raw.match(/^([$₹€£])\1{0,3}$/);
+    if (symbols) return raw.length;
+    if (/^[1-4]$/.test(raw)) return Number(raw);
+    if (/^(cheap|inexpensive|budget|low)$/.test(raw)) return 1;
+    if (/^(moderate|medium|mid-range|midrange)$/.test(raw)) return 2;
+    if (/^(expensive|pricey|high)$/.test(raw)) return 3;
+    if (/^(very expensive|fine dining|luxury)$/.test(raw)) return 4;
+    return null;
 }
 
 export function rankPlaces(places, placeRequest = {}) {
@@ -652,20 +682,26 @@ export function rankPlaces(places, placeRequest = {}) {
         // unknown hours sit between known-open and known-closed.
         const tierDiff = openTier(a.place) - openTier(b.place);
         if (tierDiff) return tierDiff;
-        if (sortMode === 'distance') {
-            return (a.place.distanceMeters ?? Infinity) - (b.place.distanceMeters ?? Infinity);
-        }
-        if (sortMode === 'price') {
-            const pa = a.place.priceLevel ? a.place.priceLevel.length : 99;
-            const pb = b.place.priceLevel ? b.place.priceLevel.length : 99;
-            if (pa !== pb) return pa - pb;
-        }
-        // Constraint fit outranks rating too: highest-rated only breaks
-        // ties among places that match what was asked for.
+        // Constraint fit outranks closer/cheaper and rating: "closer
+        // vegetarian" must not lead with the nearest non-vegetarian
+        // place, and "cheaper vegetarian" must not lead with a cheap
+        // place that does not match. Closer/cheaper orders the places
+        // that match equally well.
         if (hasFilterConstraints) {
             const fitDiff = constraintMatchScore(b.place, constraints)
                 - constraintMatchScore(a.place, constraints);
             if (fitDiff) return fitDiff;
+        }
+        if (sortMode === 'distance') {
+            const distDiff = (a.place.distanceMeters ?? Infinity) - (b.place.distanceMeters ?? Infinity);
+            if (distDiff) return distDiff;
+        }
+        if (sortMode === 'price') {
+            // Unknown price sorts after every known tier; two unknowns
+            // fall through to rating/distance instead of string length.
+            const pa = priceTier(a.place) ?? 99;
+            const pb = priceTier(b.place) ?? 99;
+            if (pa !== pb) return pa - pb;
         }
         const ra = Number(a.place.rating) || 0, rb = Number(b.place.rating) || 0;
         if (rb !== ra) return rb - ra;
@@ -871,7 +907,37 @@ async function fetchJsonWithTimeout(fetchFn, url, { timeoutMs = 4000, signal, ..
             err.status = response?.status;
             throw err;
         }
-        return await response.json();
+        // Byte-bounded body: Overpass/Nominatim JSON for <=200
+        // elements is far below 2 MiB; response.json() would buffer
+        // an unbounded upstream body first.
+        const MAX_PLACES_JSON_BYTES = 2 * 1024 * 1024;
+        const declared = Number(response.headers?.get?.('content-length'));
+        if (Number.isFinite(declared) && declared > MAX_PLACES_JSON_BYTES) {
+            try { await response.body?.cancel?.(); } catch { /* ignored */ }
+            throw new Error('places_body_too_large');
+        }
+        if (!response.body?.getReader) return await response.json();
+        const reader = response.body.getReader();
+        const chunks = [];
+        let size = 0;
+        try {
+            while (true) {
+                const chunk = await reader.read();
+                if (chunk.done) break;
+                size += chunk.value.byteLength;
+                if (size > MAX_PLACES_JSON_BYTES) {
+                    try { await reader.cancel(); } catch { /* ignored */ }
+                    throw new Error('places_body_too_large');
+                }
+                chunks.push(chunk.value);
+            }
+        } finally {
+            try { reader.releaseLock(); } catch { /* ignored */ }
+        }
+        const bytes = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+        return JSON.parse(new TextDecoder().decode(bytes));
     } finally {
         clearTimeout(timer);
         if (signal) signal.removeEventListener('abort', onAbort);
@@ -1324,14 +1390,27 @@ export function buildPlacesAnswer({
     const topIsHighestRated = topRating > 0
         && shown.every(pl => topRating >= (Number(pl.rating) || 0));
     // Copy must describe the ordering rankPlaces actually applied:
-    // open-now tier, then explicit closer/cheaper, then constraint
-    // fit, then rating. "Highest-rated" / "Closest" are only claimed
-    // when the lead place really is that.
+    // open-now tier, then constraint fit, then explicit
+    // closer/cheaper, then rating. "Highest-rated" / "Closest" /
+    // "Cheapest" are only claimed when the lead place really is
+    // that; an unknown price is never "cheapest".
+    const topPriceTier = shown.length ? priceTier(shown[0]) : null;
+    const topIsCheapest = topPriceTier !== null
+        && shown.every(pl => (priceTier(pl) ?? Infinity) >= topPriceTier);
+    const hasKnownPrice = shown.some(pl => priceTier(pl) !== null);
     let orderPhrase = 'best-matching first';
     let spokenLead = 'Best match is';
-    if (sortMode === 'distance' && topIsClosest) {
+    if (placeRequest.openNow && shown.some(pl => pl.openNow === true)
+        && filterConstraints.length && matchedCount) {
+        orderPhrase = 'open-now, best-matching options first';
+        spokenLead = shown[0].openNow === true ? 'Open now, first is' : 'Best match is';
+    } else if (filterConstraints.length && matchedCount && sortMode === 'distance') {
+        orderPhrase = 'best-matching first, then closest';
+    } else if (filterConstraints.length && matchedCount && sortMode === 'price' && hasKnownPrice) {
+        orderPhrase = 'best-matching first, then cheapest with known prices';
+    } else if (sortMode === 'distance' && topIsClosest && !filterConstraints.length) {
         orderPhrase = 'closest first'; spokenLead = 'Closest is';
-    } else if (sortMode === 'price' && shown.some(pl => pl.priceLevel)) {
+    } else if (sortMode === 'price' && topIsCheapest) {
         orderPhrase = 'cheapest first'; spokenLead = 'Cheapest is';
     } else if (placeRequest.openNow && shown.some(pl => pl.openNow === true)) {
         orderPhrase = 'open-now options first';
@@ -1370,6 +1449,11 @@ export function buildPlacesAnswer({
         placeRequest.openNow && shown.some(pl => pl.openNow === null)
             ? 'Opening hours are unknown for some of these, so I cannot confirm they are open now.'
             : '',
+        sortMode === 'price' && shown.length && !hasKnownPrice
+            ? 'I could not verify prices for these from map data, so I cannot confirm which is cheapest.'
+            : sortMode === 'price' && shown.some(pl => priceTier(pl) === null)
+                ? 'Prices are unknown for some of these, so the cheapest ordering only covers places with known prices.'
+                : '',
         approximate ? 'Your location looks approximate, so I searched a wider radius - distances are rough.' : '',
         timeZoneInfo?.source === 'utc_fallback' && shown.length
             ? 'Opening times are checked in UTC because your timezone was unavailable, so "open now" may be off.'

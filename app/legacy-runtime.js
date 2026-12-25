@@ -4622,7 +4622,14 @@ async function streamChatCompletion(payload, options = {}) {
                 rememberClarificationFiles(requestSessionId, donePayload.clarification.id, payload);
             }
             const completionStatus = window.JarvisResponseProtocol.publicCompletion(donePayload);
-            const doneResponse = typeof donePayload.response === 'string' ? donePayload.response : accumulated;
+            // A self-location done with no text (older server) must
+            // still render and speak something while the device
+            // location request runs; never a blank bubble / silence.
+            const deviceLocationLine = donePayload.needsDeviceLocation === true
+                && !String(donePayload.response || '').trim() && !accumulated.trim()
+                ? 'Let me check your device location.' : '';
+            const doneResponse = (typeof donePayload.response === 'string' && donePayload.response.trim())
+                ? donePayload.response : (accumulated || deviceLocationLine);
             const id = ensureStreamMessage();
 
             rememberPlacesContext(donePayload);
@@ -4662,10 +4669,9 @@ async function streamChatCompletion(payload, options = {}) {
                 ? donePayload.notableWorks
                 : (pendingEntityPayload?.notableWorks || []);
             pendingEntityPayload = null;
-            if (donePayload.needsDeviceLocation === true && !doneResponse && !donePayload.places?.length) {
-                void window.JarvisLocation?.request?.(userMessage);
-                return;
-            }
+            // Render first (above fallback guarantees non-blank text),
+            // then request the device location below; the old early
+            // return left the streaming placeholder blank forever.
             updateStreamingAssistantMessage(id, doneResponse, {
                 userMessage,
                 streaming: false,
@@ -5326,6 +5332,20 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                     signal: controller.signal
                 }).then(r => r.json()));
         rememberPlacesContext(data);
+        if (requestOptions?.stream !== true && data?.needsDeviceLocation === true) {
+            // Non-streaming self-location: fill a blank payload and
+            // actually start the device-location request (only the
+            // streaming done handler did), after the caller renders
+            // this line. Without it the turn was blank and fell into
+            // weak-answer/search fallbacks for "where am I?".
+            if (!String(data.response || data.text || '').trim()) {
+                data.response = 'Let me check your device location.';
+                data.spokenSummary = data.spokenSummary || data.response;
+            }
+            const locationQuery = normalizedUserMessage || userMessage;
+            setTimeout(() => { void window.JarvisLocation?.request?.(locationQuery); }, 0);
+            return data;
+        }
         latencyTrace.apiEndedAt = performance.now();
         logLatencyTrace('chat_api_complete', {
             requestId: latencyTrace.requestId,
@@ -14841,21 +14861,15 @@ async function sendTextInput(submission = {}) {
                 } else if (activeRequestController?.signal?.aborted) {
                     clearActiveRequest(activeRequestController);
                 }
-                if (submission?.isRetry !== true && (activeRequestController || isAssistantProcessing())) {
-                    if (!hasText && !pendingAttachments.length) {
-                        stopActiveGeneration();
-                        return;
-                    }
-                    stopActiveGeneration('superseded');
-                }
+                // Empty / punctuation-only Enter is a no-op: it must
+                // not stop a running generation (the explicit Stop
+                // button does that) and must not erase the draft.
                 if (!hasText && !pendingAttachments.length) {
-                    if (input) {
-                        input.value = '';
-                        input.style.height = '';
-                        autoResizeComposerTextarea();
-                    }
                     toggleSendButton();
                     return;
+                }
+                if (submission?.isRetry !== true && (activeRequestController || isAssistantProcessing())) {
+                    stopActiveGeneration('superseded');
                 }
 
                 const compShell = document.getElementById('input-bar-inner');
@@ -22611,9 +22625,19 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
     const userDisplayQuery = normalizeUserQuery(rawUserText || cleanText);
     if (!hasSearchableContent(userDisplayQuery)) return false;
 
-    // Abort any existing active live research controller to prevent races
+    // Abort any existing active live research controller to prevent races.
+    // Superseding also cancels its consulted-logo expansion hold: the
+    // 1s timer otherwise fired later and expanded source cards on the
+    // superseded row, over the new turn.
     if (window.JarvisLiveResearch?.activeController) {
-        try { window.JarvisLiveResearch.activeController.abort(); } catch (_) {}
+        const previous = window.JarvisLiveResearch.activeController;
+        if (previous.__assistantMessageId && typeof cancelResearchSourcesExpand === 'function') {
+            cancelResearchSourcesExpand(previous.__assistantMessageId);
+            if (typeof expandedResearchSourceIds !== 'undefined') {
+                expandedResearchSourceIds.delete(String(previous.__assistantMessageId));
+            }
+        }
+        try { previous.abort(); } catch (_) {}
     }
 
     const ControllerClass = window.JarvisLiveResearch?.BoundedLiveResearchController ||
@@ -22660,6 +22684,12 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
         turnId: controller.turnId,
         sourceType: 'model'
     });
+    controller.__assistantMessageId = assistantMessageId;
+    const cancelSupersededLogoHold = () => {
+        if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
+        if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(String(assistantMessageId));
+        if (typeof clearResearchPhase === 'function') clearResearchPhase(assistantMessageId);
+    };
     const replacement = renderContext?.replacementCandidate;
     if (replacement?.messageId === assistantMessageId) replacement.requiresEvidenceValidation = true;
     // A reused/regenerated message id starts from a clean phase, hold and
@@ -22781,7 +22811,11 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         if (typeof finishResearchStatus === 'function') finishResearchStatus(assistantMessageId, 'no_sources', []);
                     } else if (state === 'ABORTED') {
                         hideThinkingIndicator(true);
-                        if (typeof finishResearchStatus === 'function') {
+                        if (!isCurrentResearch()) {
+                            // Superseded: cancel the logo hold instead
+                            // of finishing (which respects/expands it).
+                            cancelSupersededLogoHold();
+                        } else if (typeof finishResearchStatus === 'function') {
                             finishResearchStatus(assistantMessageId, 'aborted', controller.sources || []);
                         }
                     } else if (state === 'COMPLETE') {
@@ -22908,7 +22942,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         ? notableWorks
                         : (bufferedVisuals?.notableWorks || []);
                     if (!isCurrentResearch() || controller.searchAbortController.signal.aborted) {
-                        if (typeof clearResearchPhase === 'function') clearResearchPhase(assistantMessageId);
+                        cancelSupersededLogoHold();
                         resolve(!replacement?.requiresEvidenceValidation);
                         return;
                     }
@@ -22983,11 +23017,15 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 }
             }
         }).then(async (result) => {
-            // Never cancel a running consulted-logo hold here: completion
-            // can land inside the 1s hold and the timer owns expansion.
+            // Never cancel a running consulted-logo hold for the
+            // current turn: completion can land inside the 1s hold
+            // and the timer owns expansion. A superseded turn's hold
+            // is cancelled so it cannot expand over the new turn.
             if (result?.aborted) {
                 const currentRow = getRow();
-                if (typeof finishResearchStatus === 'function') {
+                if (!isCurrentResearch()) {
+                    cancelSupersededLogoHold();
+                } else if (typeof finishResearchStatus === 'function') {
                     finishResearchStatus(assistantMessageId, 'aborted', controller.sources || []);
                 }
                 if (isCurrentResearch()) {
@@ -23002,7 +23040,9 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
             // A started submission owns its turn, including cancellation. Regeneration still requires a valid replacement.
             resolve(!replacement?.requiresEvidenceValidation || (!result?.aborted && isCurrentResearch()));
         }).catch((err) => {
-            if (typeof finishResearchStatus === 'function') {
+            if (!isCurrentResearch()) {
+                cancelSupersededLogoHold();
+            } else if (typeof finishResearchStatus === 'function') {
                 finishResearchStatus(assistantMessageId, controller.searchAbortController.signal.aborted ? 'aborted' : 'error', controller.sources || []);
             }
             if (isCurrentResearch()) {

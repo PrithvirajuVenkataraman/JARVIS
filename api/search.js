@@ -1,4 +1,5 @@
-import { withRequestLifecycle, fetchWithLifecycle as fetch } from './_lib/request-lifecycle.js';
+import { withRequestLifecycle, fetchWithLifecycle as fetch, currentRequestSignal } from './_lib/request-lifecycle.js';
+import { firstGroqApiKey } from './_lib/groq-keys.js';
 export const config = { maxDuration: 60 };
 
 import { createHash } from 'node:crypto';
@@ -384,8 +385,7 @@ const TOPIC_AUTHORITY_REGISTRY = Object.freeze({
 // MCP_TOOL_DEFINITIONS is imported from ./_lib/mcp-tools.js and re-exported below.
 
 export function getGroqApiKey() {
-    const raw = String(process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || process.env.GROQ_KEY || '').trim();
-    return raw.split(/[\s,]+/).map(k => k.trim()).find(Boolean) || '';
+    return firstGroqApiKey();
 }
 
 export async function planDynamicSearchQueries(rawQuery) {
@@ -612,9 +612,16 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
     req.on?.('aborted', abort);
     res.on?.('close', close);
     const send = (event, data) => {
-        if (!controller.signal.aborted && !res.writableEnded) res.write('event: ' + event + '\ndata: ' + JSON.stringify(normalizeReplyPayload(data)) + '\n\n');
+        if (controller.signal.aborted || res.writableEnded) return;
+        // Backpressure: drop coalescible progress events when the
+        // client is >1 MiB behind; terminal events never drop.
+        if ((Number(res.writableLength) || 0) > 1024 * 1024
+            && ['token', 'delta', 'status', 'ping', 'thinking'].includes(event)) return;
+        res.write('event: ' + event + '\ndata: ' + JSON.stringify(normalizeReplyPayload(data)) + '\n\n');
     };
-    const heartbeat = setInterval(() => { if (!controller.signal.aborted) res.write(': heartbeat\n\n'); }, 10000);
+    const heartbeat = setInterval(() => {
+        if (!controller.signal.aborted && !res.writableEnded && (Number(res.writableLength) || 0) <= 1024 * 1024) res.write(': heartbeat\n\n');
+    }, 10000);
 
     let resolvedVisuals = null;
     let entityEmitted = false;
@@ -881,7 +888,7 @@ async function handler(req, res) {
             if (dlpCheck.blocked) return;
             const lim = clampInt(args.limit, 8, 1, 20);
             try {
-                const search = await runVerifiedWebSearch(dlpCheck.text, { limit: lim, customGeminiKey: customGemini, customGroqKey: customGroq });
+                const search = await runVerifiedWebSearch(dlpCheck.text, { limit: lim, customGeminiKey: customGemini, customGroqKey: customGroq, signal: currentRequestSignal() });
                 const safeResults = filterSearchResultsSafety(search?.results || []);
                 return mcpReply({
                     content: [{ type: 'text', text: JSON.stringify(safeResults, null, 2) }],
@@ -889,7 +896,7 @@ async function handler(req, res) {
                 });
             } catch (err) {
                 return mcpReply({
-                    content: [{ type: 'text', text: String(err?.message || err) }],
+                    content: [{ type: 'text', text: 'Web search failed. Please try again.' }],
                     isError: true
                 });
             }
@@ -903,7 +910,7 @@ async function handler(req, res) {
                     isError: true
                 });
             }
-            const extracted = await crawlArticleBody(fetchUrl, { timeoutMs: 8000, signal: req.signal }).catch(() => null);
+            const extracted = await crawlArticleBody(fetchUrl, { timeoutMs: 8000, signal: currentRequestSignal() }).catch(() => null);
             const textContent = extracted?.bodyText || '';
             return mcpReply({
                 content: [{ type: 'text', text: textContent }],
@@ -929,7 +936,7 @@ async function handler(req, res) {
                 });
             }
         }
-        const delegated = await executeMcpToolCall(toolName, cappedArgs, { signal: req.signal, webMode });
+        const delegated = await executeMcpToolCall(toolName, cappedArgs, { signal: currentRequestSignal(), webMode });
         if (delegated.isError && String(delegated.content?.[0]?.text || '').startsWith('Unknown MCP tool:')) {
             return mcpReply({
                 content: [{ type: 'text', text: `Unknown tool: ${toolName}` }],
@@ -975,7 +982,7 @@ async function handler(req, res) {
                 markdown: ''
             });
         }
-        const extracted = await crawlArticleBody(fetchUrl, { timeoutMs: 8000 }).catch(() => null);
+        const extracted = await crawlArticleBody(fetchUrl, { timeoutMs: 8000, signal: currentRequestSignal() }).catch(() => null);
         if (!extracted?.bodyText) return res.status(502).json({ success: false, error: { code: 'extraction_unavailable', message: 'The page could not be read.' }, content: '', markdown: '' });
         return res.status(200).json({
             success: true,

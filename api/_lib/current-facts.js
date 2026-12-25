@@ -67,7 +67,7 @@ export default async function handler(req, res) {
         return res.status(500).json({
             success: false,
             resolved: false,
-            error: { code: 'internal_error', message: err?.message || 'Internal server error.' },
+            error: { code: 'internal_error', message: 'Internal server error.' },
             sources: []
         });
     }

@@ -81,7 +81,7 @@ export default async function handler(req, res) {
             success: false,
             error: {
                 code: 'rank_failed',
-                message: String(error?.message || 'Text ranking failed.')
+                message: 'Text ranking failed.'
             }
         });
     }

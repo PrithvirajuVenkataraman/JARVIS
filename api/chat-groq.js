@@ -3,6 +3,7 @@ import { GEMMA_CHAT_MODELS, getModelKnowledgeCutoff, isGoogleChatModel } from '.
 import { buildAttachmentSearchQuery, classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isPossibleWorkTitle, parseCurrentOfficeholderQuery, requiresTurnSearch, resolveAttachmentSearchPolicy, resolveConverseWebMode } from '../app/frontend-routing.js';
 import { resolveCareerFollowup } from './_lib/research-engine.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
+import { groqApiKeys } from './_lib/groq-keys.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
 import { classifyCompletion } from '../app/response-completion.js';
 import { orderQualityCandidates, ORGANIZATION_GUIDANCE, qualityContext } from '../app/quality-policy.js';
@@ -378,13 +379,8 @@ async function getCrawl4AiHelper() {
     const USER_SELECTABLE_GROQ_MODELS = USER_SELECTABLE_MODELS;
     let __groqKeyRotationIdx = 0;
     function getGroqApiKeys(customKey = '') {
-        const custom = String(customKey || '').trim();
-        const raw = String(process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || process.env.GROQ_KEY || '').trim();
-        const envKeys = raw ? raw.split(/[\s,]+/).map(k => k.trim()).filter(Boolean) : [];
-        if (custom) {
-            return [custom, ...envKeys.filter(k => k !== custom)];
-        }
-        return envKeys;
+        // Shared BYOK-first, platform-fallback order (groq-keys.js).
+        return groqApiKeys(customKey);
     }
 
     function getAllGroqApiKeys(customKey = '') {
@@ -1349,7 +1345,12 @@ async function handler(req, res) {
             }
             if (placesAction === 'chat' && selfLocationConf >= 0.7 && llmRoute?.strategy !== 'clarify'
                 && !hasAttachmentContent && !hasRequestImages && !isInternalSummary) {
-                const payload = { success: true, requestId, response: '', spokenSummary: '', needsDeviceLocation: true,
+                // Never a blank payload: streaming Converse spoke
+                // silence and non-streaming clients rendered an empty
+                // bubble (then weak-answer/search fallbacks) while the
+                // device-location request ran. The client renders and
+                // speaks this line, then the location result follows.
+                const payload = { success: true, requestId, response: 'Let me check your device location.', spokenSummary: 'Let me check your device location.', needsDeviceLocation: true,
                     intent: 'self_location', provider: 'device_location', modelUsed: '',
                     completionStatus: 'complete', routing: { strategy: 'device', reason: 'self_location', confidence: llmRoute.selfLocationRequest.confidence } };
                 if (req.body?.stream === true) {
@@ -1450,6 +1451,14 @@ async function handler(req, res) {
                     // the abandoned search burning provider quota.
                     const searchAbort = new AbortController();
                     const timer = setTimeout(() => searchAbort.abort(new Error('places_search_timeout')), 9000);
+                    // Client disconnect must end the wait immediately,
+                    // not only reach downstream fetches that honour a
+                    // signal: providers that ignore it kept the places
+                    // turn (and its quota) running after disconnect.
+                    const parentSignal = currentRequestSignal();
+                    const onParentAbort = () => searchAbort.abort(parentSignal.reason || new Error('client_disconnected'));
+                    if (parentSignal?.aborted) onParentAbort();
+                    else parentSignal?.addEventListener('abort', onParentAbort, { once: true });
                     try {
                         return await Promise.race([
                             runWithSignal(searchAbort.signal, () => buildLiveRagContext(anchoredQuery, req, context, [anchoredQuery])),
@@ -1461,6 +1470,7 @@ async function handler(req, res) {
                         return { ragText: '', sources: [] };
                     } finally {
                         clearTimeout(timer);
+                        parentSignal?.removeEventListener('abort', onParentAbort);
                     }
                 };
                 const placesResult = await resolvePlacesTurn({
@@ -1481,7 +1491,12 @@ async function handler(req, res) {
                     if (!responseText) {
                         responseText = placesResult.disclosure || 'I could not find matching places just now. Try naming a nearby area.';
                         spokenSummary = spokenSummary || responseText;
-                    } else if (placesResult.disclosure && placesResult.places?.length) {
+                    } else if (placesResult.disclosure && !responseText.includes(placesResult.disclosure)) {
+                        // Empty results carry the disclosure too (map
+                        // lookup unavailable / nothing matching / area
+                        // not found): appending only when places exist
+                        // dropped exactly the explanation the user
+                        // needed for an empty list.
                         responseText = `${responseText}\n${placesResult.disclosure}`;
                     }
                     const payload = {
@@ -2590,12 +2605,18 @@ async function handler(req, res) {
 
     function writeSse(res, eventName, payload = {}) {
         if (res?.writableEnded || res?.destroyed) return;
+        // Backpressure: a slow/stalled client must not buffer an
+        // unbounded stream in memory. Coalescible progress events
+        // (thinking/delta/status/ping) are dropped once >1 MiB is
+        // queued — the terminal done event carries the full answer,
+        // so no content is lost. Terminal/source events never drop.
+        const buffered = Number(res?.writableLength) || 0;
+        if (buffered > 1024 * 1024 && ['thinking', 'delta', 'status', 'ping'].includes(eventName)) return;
         if (eventName === 'thinking') {
             const thoughtText = typeof payload?.text === 'string' ? payload.text : '';
             if (!thoughtText) return;
             if (typeof res?.write === 'function') {
-                res.write('event: thinking\n');
-                res.write(`data: ${JSON.stringify({ text: thoughtText })}\n\n`);
+                res.write(`event: thinking\ndata: ${JSON.stringify({ text: thoughtText })}\n\n`);
             }
             if (typeof res?.flush === 'function') {
                 try { res.flush(); } catch (_) {}
@@ -2606,8 +2627,7 @@ async function handler(req, res) {
         else payload = normalizeReplyPayload(payload);
 
         if (typeof res?.write === 'function') {
-            res.write(`event: ${eventName}\n`);
-            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+            res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
         }
         if (typeof res?.flush === 'function') {
             try { res.flush(); } catch (_) {}
