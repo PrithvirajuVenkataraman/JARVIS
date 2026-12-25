@@ -176,7 +176,7 @@ test('hybrid: uncited stale prose claim is labelled', () => {
         message: 'latest Acme Corp funding', sources: hybridSources, now: NOW
     });
     assert.equal(out.ok, false);
-    assert.match(out.text, /Not verified against fresh cited sources/);
+    assert.match(out.text, /Not fully verified against the cited sources/);
 });
 
 test('hybrid: source-only phrasing is strict, never hybrid', () => {
@@ -198,4 +198,11 @@ test('hybrid: source-only phrasing is strict, never hybrid', () => {
         'evidence_unavailable');
     // Ordinary hybrid requests still route hybrid.
     assert.equal(answerEvidencePolicy({ message: 'make a table of the latest Acme funding', webMode: 'auto' }).hybrid, true);
+});
+
+test('trust: general sourced prose with invented name is flagged, supported passes', () => {
+  const sources=[{id:1,title:'Acme report',snippet:'Acme Corp raised 10 million in 2026.'}];
+  assert.equal(enforceHybridCitationPolicy('Acme Corp raised 10 million [1].',{message:'Acme funding',sources}).ok,true);
+  const bad=enforceHybridCitationPolicy('Zylith Labs raised 99 million [1].',{message:'Acme funding',sources});
+  assert.equal(bad.ok,false); assert.match(bad.text,/Not fully verified/);
 });

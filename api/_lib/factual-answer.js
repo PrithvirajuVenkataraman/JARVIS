@@ -122,7 +122,7 @@ export async function factualAnswer(message, { context = [], preferences = {}, s
     return { ...result, response: result.content, intent: 'factual_answer', provider: 'public_sources', sourceBased: Boolean(result.facts?.length), verificationScope: 'retrieved_passages', modelUsed: result.research?.modelAttempts?.findLast(attempt => attempt.outcome === 'success')?.model };
 }
 
-const HYBRID_UNVERIFIED_LABEL = '*Not verified against fresh cited sources: treat the dates and figures below as unconfirmed.*';
+const HYBRID_UNVERIFIED_LABEL = '*Not fully verified against the cited sources: treat unsupported names, dates and figures below as unconfirmed.*';
 
 /**
  * Hybrid-path citation policy (P1-03): the same strict source/date/
@@ -138,7 +138,7 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
     const list = (Array.isArray(sources) ? sources : []).filter(s => s && (s.id ?? s.sourceId) != null);
     const recent = wantsRecentSearchNews(message);
     const hasTableRows = /^\s*\|.*\|\s*$/m.test(body);
-    if (!body.trim() || !list.length || (!recent && !hasTableRows)) {
+    if (!body.trim() || !list.length) {
         return { text: body, ok: true, removed: 0, labelled: false, reasons: [] };
     }
     const freshIds = recent
@@ -151,7 +151,7 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
         quote: ''
     }));
     const validate = candidate => validateClaimBindings(candidate, facts, message, {
-        sources: list, requireCitations: true, freshSourceIds: freshIds
+        sources: list, requireCitations: recent || hasTableRows, freshSourceIds: freshIds
     });
     const initial = validate(body);
     if (initial.ok) return { text: body, ok: true, removed: 0, labelled: false, reasons: [] };
