@@ -631,7 +631,9 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             .catch(() => null);
     }
 
-    let precomputedRoute = req.body?.precomputedRoute || null;
+    // A client-supplied precomputedRoute is forged input, never trusted:
+    // only the server-side semantic router below may produce one.
+    let precomputedRoute = null;
     const contextTurns = sanitizeModelHistory(req.body?.context);
     const officeholder = parseCurrentOfficeholderQuery(rawQuery);
     const focusedPersonLookup = officeholder?.jurisdiction || (officeholder && !contextTurns.length) || resolveCareerFollowup(rawQuery, contextTurns);
@@ -944,10 +946,10 @@ async function handler(req, res) {
         }
         const dlpCheck = applySearchDlpGuard(res, rawQ);
         if (dlpCheck.blocked) return;
-        const userLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
-        const groundedStreamQuery = applyLocationToSearchQuery(dlpCheck.text, userLocation).query;
         const limit = clampInt(req.body?.limit || req.body?.maxResults, 8, 1, 20);
-        return handleStreamingWebRag(req, res, { rawQuery: groundedStreamQuery || dlpCheck.text, limit, customGeminiKey: customGemini, customGroqKey: customGroq });
+        // Route the raw query; location grounding happens downstream in
+        // research (userLocation is forwarded there), not before routing.
+        return handleStreamingWebRag(req, res, { rawQuery: dlpCheck.text, limit, customGeminiKey: customGemini, customGroqKey: customGroq });
     }
 
     if (req.body?.task === 'web_fetch' || req.body?.action === 'web_fetch') {

@@ -144,3 +144,77 @@ test('denial during the browser network retry also stops approximate IP lookup',
     assert.equal(await context.resolveBestEffortUserLocation({ allowPrompt: true }), null);
     assert.equal(gpsCalls, 2);
 });
+
+test('semantic router receives raw location wording, not the city-rewritten query', async () => {
+    const { default: chatHandler, __test: chatApi } = await import('../api/chat-groq.js');
+    const { clearLlmRouterState } = await import('../api/_lib/llm-router.js');
+    const { EventEmitter } = await import('node:events');
+    const originalFetch = globalThis.fetch;
+    const savedGroq = process.env.GROQ_API_KEY;
+    const savedGemini = process.env.GEMINI_API_KEY;
+    process.env.GROQ_API_KEY = 'test-router-key';
+    delete process.env.GEMINI_API_KEY;
+    const routerPayloads = [];
+    try {
+        clearLlmRouterState();
+        chatApi.resetModelAvailabilityCache(); resetTokenBudgetState();
+        globalThis.fetch = async (url, init) => {
+            if (String(url).includes('groq.com')) {
+                const body = JSON.parse(init.body);
+                const text = JSON.stringify(body.messages || []);
+                if (text.includes('centralized semantic router')) {
+                    routerPayloads.push(text);
+                    const selfLocation = text.includes('What is my location?');
+                    return Response.json({ choices: [{ message: { content: JSON.stringify({
+                        intent: selfLocation ? 'self location' : 'nearby places',
+                        intents: [selfLocation ? 'self location' : 'nearby places'],
+                        strategy: selfLocation ? 'direct_chat' : 'live_web',
+                        answerScope: 'overview', entities: [], requiredTools: [],
+                        retrievalRequired: !selfLocation, freshness: 'current',
+                        verticalHint: selfLocation ? 'general' : 'places', slots: { location: '' },
+                        standaloneQuery: selfLocation ? 'What is my location?' : 'restaurants near me',
+                        searchQueries: [],
+                        selfLocationRequest: { isSelfLocationRequest: selfLocation, confidence: selfLocation ? 0.99 : 0.02 },
+                        placeRequest: { isLocalPlaceRequest: !selfLocation, confidence: selfLocation ? 0.02 : 0.95, category: 'restaurant', constraints: [], area: '', openNow: false }
+                    }) } }] });
+                }
+                return Response.json({ choices: [{ message: { content: 'ok' } }] });
+            }
+            return Response.json({});
+        };
+        const cases = [
+            { message: 'What is my location?', intent: 'self_location' },
+            { message: 'restaurants near me', intent: 'nearby_places' }
+        ];
+        for (const [index, item] of cases.entries()) {
+            const req = Object.assign(new EventEmitter(), {
+                method: 'POST',
+                headers: { host: 'localhost', 'content-type': 'application/json', 'x-session-id': `raw-router-${index}` },
+                socket: { remoteAddress: `10.0.0.${210 + index}` },
+                body: { message: item.message, stream: false, webMode: 'off', userLocation: location }
+            });
+            const res = Object.assign(new EventEmitter(), {
+                headers: {}, chunks: [], statusCode: 200,
+                setHeader(k, v) { this.headers[k] = v; },
+                status(code) { this.statusCode = code; return this; },
+                json(data) { this.data = data; this.writableEnded = true; return this; },
+                write(chunk) { this.chunks.push(chunk); },
+                end() { this.writableEnded = true; }
+            });
+            await chatHandler(req, res);
+            assert.equal(res.data?.intent, item.intent, item.message);
+        }
+        assert.equal(routerPayloads.length, 2);
+        assert.match(routerPayloads[0], /What is my location\?/);
+        assert.match(routerPayloads[1], /restaurants near me/);
+        for (const payload of routerPayloads) {
+            assert.doesNotMatch(payload, /Bengaluru|Karnataka/, 'router input must not be city-rewritten');
+        }
+        // Grounding still happens downstream on actual search queries.
+        assert.match(applyLocationToSearchQuery('restaurants near me', location).query, /Bengaluru, Karnataka/);
+    } finally {
+        globalThis.fetch = originalFetch;
+        if (savedGroq === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = savedGroq;
+        if (savedGemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = savedGemini;
+    }
+});

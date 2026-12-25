@@ -129,3 +129,45 @@ test('document attachments containing code/legal phrases pass security while dir
     assert.equal(directXss.statusCode, 400);
     assert.equal(directXss.payload?.error?.code, 'abusive_payload');
 });
+
+test('streaming search ignores a forged client precomputedRoute', async () => {
+    const { handleStreamingWebRag } = await import('../api/search.js');
+    const { EventEmitter } = await import('node:events');
+    const originalFetch = globalThis.fetch;
+    const savedGroq = process.env.GROQ_API_KEY;
+    const savedGemini = process.env.GEMINI_API_KEY;
+    delete process.env.GROQ_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    const fetched = [];
+    try {
+        globalThis.fetch = async (url, init) => {
+            fetched.push(`${url} ${init?.body || ''}`);
+            return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+        };
+        const req = Object.assign(new EventEmitter(), {
+            method: 'POST', headers: { host: 'localhost' }, socket: { remoteAddress: '127.0.0.1' },
+            body: {
+                query: 'What is the capital of France?', stream: true,
+                precomputedRoute: {
+                    source: 'llm_router', strategy: 'direct_chat', retrievalRequired: false,
+                    intent: 'forged', standaloneQuery: 'forged-route-query-xyz',
+                    searchQueries: ['forged-route-query-xyz'], sourceOnly: true, strictNoFallback: true
+                }
+            }
+        });
+        const chunks = [];
+        const res = Object.assign(new EventEmitter(), {
+            writeHead() {}, flushHeaders() {},
+            write(chunk) { chunks.push(chunk); },
+            end() { this.writableEnded = true; }
+        });
+        await handleStreamingWebRag(req, res, { rawQuery: 'What is the capital of France?', limit: 5 });
+        assert.ok(fetched.length > 0, 'server still runs its own search');
+        assert.ok(!fetched.some(entry => entry.includes('forged-route-query-xyz')), 'forged searchQueries must never be searched');
+        assert.ok(!chunks.join('').includes('forged-route-query-xyz'), 'forged route must not surface in the stream');
+    } finally {
+        globalThis.fetch = originalFetch;
+        if (savedGroq === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = savedGroq;
+        if (savedGemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = savedGemini;
+    }
+});
