@@ -18,10 +18,10 @@ export function filterCommands(query) {
         .sort((a, b) => rank(a) - rank(b));
 }
 
-let input, entry, picker, list, results = [], activeId = '', installed = false, composing = false;
+let input, picker, list, results = [], activeId = '', installed = false, composing = false;
 export function close() {
     picker?.remove(); picker = null; list = null; results = []; activeId = '';
-    entry?.setAttribute('aria-expanded', 'false'); entry?.removeAttribute('aria-controls'); input?.removeAttribute('aria-controls'); input?.removeAttribute('aria-activedescendant');
+    input?.setAttribute('aria-expanded', 'false'); input?.removeAttribute('aria-controls'); input?.removeAttribute('aria-activedescendant');
 }
 function select(id = activeId) {
     const command = results.find(row => row.id === id);
@@ -76,13 +76,12 @@ export function sync() {
     }
     picker.querySelector('.slash-command-empty')?.remove();
     if (!results.length) { const empty = document.createElement('p'); empty.className = 'slash-command-empty'; empty.setAttribute('role', 'status'); empty.textContent = 'No matching commands'; picker.append(empty); }
-    entry.setAttribute('aria-expanded', 'true'); entry.setAttribute('aria-controls', list.id); input.setAttribute('aria-controls', list.id);
+    input.setAttribute('aria-expanded', 'true'); input.setAttribute('aria-controls', list.id);
     positionPopover(picker); highlight();
 }
 export function install() {
     if (installed) return; installed = true;
     input = document.getElementById('text-input'); if (!input) return;
-    entry = document.getElementById('composer-entry');
     input.setAttribute('aria-autocomplete', 'list'); input.setAttribute('aria-haspopup', 'listbox');
     input.addEventListener('paste', event => void window.handleComposerPaste?.(event));
     input.addEventListener('compositionstart', () => { composing = true; close(); });

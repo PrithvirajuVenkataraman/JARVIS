@@ -1,5 +1,5 @@
 /* Trusted shell actions; assistant content cannot register these bindings. */
-/* global closeChatSidebar, startNewChatSession, focusChatSidebarSearch, openSidebarQuickAction, onChatSidebarSearchInput, handleChatSessionMenuAction, closeChatDeleteDialog, confirmChatDeleteDialog, closeConfirmActionDialog, handleTextInputDialogBackdropClick, handleTextInputDialogCardClick, closeTextInputDialog, submitTextInputDialog, handleImageLightboxBackdropClick, closeImageLightbox, downloadLightboxImage, toggleChatSidebar, toggleForecast, setEnterprisePersona, jumpToLatest, scrollToBottom, toggleComposerActionsMenu, cycleWebSearchMode, handleComposerKeydown, handleComposerInput, toggleDeepReasoningMode, toggleVoiceToText, handlePrimaryActionButtonClick, openImportantInfoModal */
+/* global closeChatSidebar, startNewChatSession, focusChatSidebarSearch, openSidebarQuickAction, onChatSidebarSearchInput, handleChatSessionMenuAction, closeChatDeleteDialog, confirmChatDeleteDialog, closeConfirmActionDialog, handleTextInputDialogBackdropClick, handleTextInputDialogCardClick, closeTextInputDialog, submitTextInputDialog, handleImageLightboxBackdropClick, closeImageLightbox, downloadLightboxImage, toggleChatSidebar, toggleForecast, setEnterprisePersona, scrollToBottom, toggleComposerActionsMenu, cycleWebSearchMode, handleComposerKeydown, handleComposerInput, toggleDeepReasoningMode, toggleVoiceToText, handlePrimaryActionButtonClick, openImportantInfoModal */
 export const staticActions = {
     "shell-1": [["click", function(event) { closeChatSidebar() }]],
     "shell-2": [["click", function(event) { closeChatSidebar() }]],
@@ -27,7 +27,6 @@ export const staticActions = {
     "shell-27": [["click", function(event) { toggleChatSidebar() }]],
     "shell-28": [["click", function(event) { toggleForecast() }]],
     "shell-29": [["change", function(event) { setEnterprisePersona(this.value) }]],
-    "shell-30": [["click", function(event) { jumpToLatest() }]],
     "shell-31": [["click", function(event) { scrollToBottom() }]],
     "shell-32": [["click", function(event) { toggleComposerActionsMenu() }]],
     "shell-34": [["click", function(event) { cycleWebSearchMode() }]],

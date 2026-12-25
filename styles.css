@@ -1297,36 +1297,6 @@ option {
     overflow: visible !important;
 }
 
-.chat-scroll-jump {
-    display: none !important;
-}
-
-.chat-scroll-jump:hover {
-    background: rgba(30, 30, 38, 0.98);
-    transform: translateY(-2px);
-    border-color: rgba(56, 189, 248, 0.5);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-}
-
-.chat-scroll-jump.hidden {
-    display: none !important;
-}
-
-.chat-scroll-jump-dot {
-    position: absolute;
-    top: 7px;
-    right: 7px;
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: var(--ui-primary);
-    opacity: 0;
-}
-
-.chat-scroll-jump.has-unread .chat-scroll-jump-dot {
-    opacity: 1;
-}
-
 #input-bar-container {
     position: fixed !important;
     left: 0;
@@ -3765,10 +3735,6 @@ body.dark .footer-action-btn-primary:hover {
 }
 
 @media (max-width: 640px) {
-    .chat-scroll-jump {
-        right: 10px;
-    }
-
     .help-response-grid {
         grid-template-columns: 1fr;
     }
@@ -6274,10 +6240,10 @@ body:not(.dark) .agent-dag-pill.is-completed {
 
 .synthesizing-blinker-text {
     font-size: 13px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    line-height: 1;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+    line-height: 1.4;
     white-space: nowrap;
     background: linear-gradient(
         90deg,
@@ -6365,9 +6331,9 @@ body:not(.dark) .synthesizing-blinker-dot {
 
 #chat-thinking-indicator[data-phase="searching"] .thinking-timer {
     font-size: 13px !important;
-    font-weight: 600 !important;
-    letter-spacing: 0.08em !important;
-    text-transform: uppercase !important;
+    font-weight: 500 !important;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
     background: linear-gradient(
         90deg,
         rgba(148, 163, 184, 0.35) 0%,
@@ -8934,7 +8900,6 @@ body:not(.dark) .assistant-followup-chip:hover {
     #chat-sidebar-toggle,
     #input-bar-container,
     #scroll-to-bottom-btn,
-    #jump-to-latest-btn,
     .assistant-action-bar,
     .chat-sidebar-close,
     .header-enhanced,
@@ -10698,7 +10663,6 @@ body:not(.dark) .jarvis-toast-pill {
     /* Touch target minimum 44px per Apple Human Interface Guidelines */
     .header-icon-btn,
     .chat-sidebar-close,
-    .chat-scroll-jump,
     .scroll-to-bottom-pill,
     .composer-plus-btn,
     .composer-icon-btn.speech-input-btn,

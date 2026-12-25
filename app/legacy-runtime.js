@@ -8562,6 +8562,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 chatContainer.addEventListener('scroll', handleScroll, { passive: true });
             }
 
+            updateJumpToLatestButton();
             const inputBar = document.getElementById('input-bar-container');
             if (inputBar && inputBar.dataset.wheelBound !== '1') {
                 inputBar.dataset.wheelBound = '1';
@@ -8607,8 +8608,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             chatUnreadWhileScrolledUp = false;
             updateJumpToLatestButton();
-            const scrollBtn = document.getElementById('scroll-to-bottom-btn');
-            if (scrollBtn) scrollBtn.classList.remove('is-visible');
         }
 
         function jumpToLatest() {
@@ -8623,22 +8622,31 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 chatContainer.scrollTop = chatContainer.scrollHeight;
             }
             updateJumpToLatestButton();
-            const scrollBtn = document.getElementById('scroll-to-bottom-btn');
-            if (scrollBtn) scrollBtn.classList.remove('is-visible');
         }
 
         function updateJumpToLatestButton() {
-            const btn = document.getElementById('jump-to-latest-btn');
+            const btn = document.getElementById('scroll-to-bottom-btn');
             if (!btn) return;
             const scrollEl = document.getElementById('chat-main') || document.getElementById('chat-container');
-            const show = autoScrollLocked && scrollEl && !isChatNearBottom(scrollEl);
-            btn.classList.toggle('hidden', !show);
-            btn.classList.toggle('has-unread', !!chatUnreadWhileScrolledUp);
+            const show = Boolean(scrollEl) && !isChatNearBottom(scrollEl);
+            btn.classList.toggle('is-visible', show);
+            btn.classList.toggle('has-unread', show && !!chatUnreadWhileScrolledUp);
         }
 
         window.scrollToBottom = function() {
             jumpToLatest();
         };
+
+        function normalizeStatusLabel(rawLabel) {
+            const label = String(rawLabel || '').trim();
+            if (/\bsynthesiz/i.test(label)) return 'Synthesizing…';
+            if (/\bsearch(?:ing)?\b/i.test(label) || /\b(searching the web|sources?|retriev|web search)\b/i.test(label)) {
+                return 'Searching…';
+            }
+            if (/\brecall/i.test(label)) return 'Recalling what you said…';
+            if (/\banalyz/i.test(label)) return 'Thinking…';
+            return label.replace(/\.\.\.$/, '…');
+        }
 
         function showSynthesizingBlinker() {
             const customLabel = arguments[0];
@@ -8651,19 +8659,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!chatContainer) return;
             let blinker = document.getElementById('chat-synthesizing-blinker');
             const existingTextEl = blinker ? blinker.querySelector('.synthesizing-blinker-text') : null;
-            const fallback = (existingTextEl && existingTextEl.textContent.trim()) ? existingTextEl.textContent.trim() : 'Thinking...';
-            let label = (typeof customLabel === 'string' && customLabel.trim()) ? customLabel.trim() : fallback;
-            if (/\bsearch(?:ing)?\b/i.test(label) || /\b(searching the web|sources?|retriev|web search|synthesiz)\b/i.test(label)) {
-                label = 'SEARCHING';
-            } else if (/\brecall/i.test(label)) {
-                label = 'Recalling what you said...';
-            } else if (/\banalyz/i.test(label)) {
-                label = 'Thinking...';
-            }
+            const fallback = (existingTextEl && existingTextEl.textContent.trim()) ? existingTextEl.textContent.trim() : 'Thinking…';
+            const label = normalizeStatusLabel((typeof customLabel === 'string' && customLabel.trim()) ? customLabel : fallback);
             if (blinker) {
                 blinker.classList.remove('chat-synthesizing-blinker-leaving');
                 blinker.style.display = '';
-                blinker.setAttribute('aria-label', label);
                 if (existingTextEl) {
                     existingTextEl.textContent = label;
                 }
@@ -8674,7 +8674,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             blinker.className = 'chat-row flex justify-start items-center gap-3 fade-in';
             blinker.dataset.role = 'assistant';
             blinker.setAttribute('role', 'status');
-            blinker.setAttribute('aria-label', label);
+            blinker.setAttribute('aria-live', 'polite');
             const safeLabel = (typeof escapeHtml === 'function') ? escapeHtml(label) : label;
             blinker.innerHTML = `
                 <div class="synthesizing-blinker-wrapper">
@@ -8692,20 +8692,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function updateSynthesizingBlinker(newLabel) {
             if (!newLabel) return;
-            let label = String(newLabel).trim();
-            if (/\bsearch(?:ing)?\b/i.test(label) || /\b(searching the web|sources?|retriev|web search|synthesiz)\b/i.test(label)) {
-                label = 'SEARCHING';
-            } else if (/\brecall/i.test(label)) {
-                label = 'Recalling what you said...';
-            } else if (/\banalyz/i.test(label)) {
-                label = 'Thinking...';
-            }
+            const label = normalizeStatusLabel(newLabel);
             const blinker = document.getElementById('chat-synthesizing-blinker');
             if (!blinker) {
                 showSynthesizingBlinker(label);
                 return;
             }
-            blinker.setAttribute('aria-label', label);
             const textEl = blinker.querySelector('.synthesizing-blinker-text');
             if (textEl) {
                 textEl.textContent = label;
@@ -31127,43 +31119,6 @@ if (typeof window !== 'undefined') {
 }
 
 /* ==========================================================================
-   Smart Scroll-To-Bottom Floating Button Controller
-   ========================================================================== */
-function initScrollToBottomWatchdog() {
-    const scrollEl = document.getElementById('chat-main') || document.getElementById('chat-container');
-    const scrollBtn = document.getElementById('scroll-to-bottom-btn');
-    if (!scrollEl || !scrollBtn) return;
-
-    const updateVisibility = () => {
-        const threshold = 240;
-        const distanceFromBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-        if (distanceFromBottom > threshold) {
-            scrollBtn.classList.add('is-visible');
-            scrollBtn.classList.toggle('has-unread', Boolean(chatUnreadWhileScrolledUp));
-        } else {
-            scrollBtn.classList.remove('is-visible');
-            scrollBtn.classList.remove('has-unread');
-            chatUnreadWhileScrolledUp = false;
-        }
-    };
-
-    scrollEl.addEventListener('scroll', updateVisibility, { passive: true });
-    const chatContainer = document.getElementById('chat-container');
-    if (chatContainer && chatContainer !== scrollEl) {
-        chatContainer.addEventListener('scroll', updateVisibility, { passive: true });
-    }
-    updateVisibility();
-}
-
-if (typeof window !== 'undefined') {
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', initScrollToBottomWatchdog);
-    } else {
-        initScrollToBottomWatchdog();
-    }
-}
-
-/* ==========================================================================
    Code Block Copy Controller
    ========================================================================== */
 function toggleCodeBlockWrap(btn, blockId) {
@@ -32425,49 +32380,52 @@ function resolveThinkingPhase(message = '') {
     if (/\breading\s+(live\s+)?sources?\b/i.test(lower)) {
         return { key: 'reading', label: 'Reading live sources…' };
     }
-    if (/\b(searching\s+the\s+web)\b/i.test(lower)) {
-        return { key: 'searching', label: 'SEARCHING' };
+    if (/\bsynthesiz/i.test(lower)) {
+        return { key: 'synthesizing', label: 'Synthesizing…' };
     }
-    if (/\b(web search|search(?:ing)?|sources?|retriev|fetch|look(?:ing)?\s+up|checking verified|checking reliable|checking current|finding|lookup|synthesiz)\b/i.test(lower)) {
-        return { key: 'searching', label: 'SEARCHING' };
+    if (/\b(searching\s+the\s+web)\b/i.test(lower)) {
+        return { key: 'searching', label: 'Searching…' };
+    }
+    if (/\b(web search|search(?:ing)?|sources?|retriev|fetch|look(?:ing)?\s+up|checking verified|checking reliable|checking current|finding|lookup)\b/i.test(lower)) {
+        return { key: 'searching', label: 'Searching…' };
     }
     if (/\brecall/i.test(lower)) {
-        return { key: 'recalling', label: 'Recalling what you said...' };
+        return { key: 'recalling', label: 'Recalling what you said…' };
     }
     if (/\b(generating|drafting|writing)\b/i.test(lower)) {
-        return { key: 'generating', label: 'Generating...' };
+        return { key: 'generating', label: 'Generating…' };
     }
     if (/\b(speaking)\b/i.test(lower)) {
-        return { key: 'speaking', label: 'Speaking...' };
+        return { key: 'speaking', label: 'Speaking…' };
     }
     if (/\b(listening)\b/i.test(lower)) {
-        return { key: 'listening', label: 'Listening...' };
+        return { key: 'listening', label: 'Listening…' };
     }
     if (/\b(transcrib)\b/i.test(lower)) {
-        return { key: 'transcribing', label: 'Transcribing...' };
+        return { key: 'transcribing', label: 'Transcribing…' };
     }
     if (/\b(image|pic|photo|picture)\b/i.test(lower)) {
-        return { key: 'reading', label: 'Reading image...' };
+        return { key: 'reading', label: 'Reading image…' };
     }
     if (/\b(document|pdf|docx?|sheet|xlsx?|csv|reading attachments)\b/i.test(lower)) {
-        return { key: 'reading', label: 'Reading document...' };
+        return { key: 'reading', label: 'Reading document…' };
     }
     if (/\b(attachment|reading|file|view)\b/i.test(lower)) {
-        return { key: 'reading', label: 'Reading attached file...' };
+        return { key: 'reading', label: 'Reading attached file…' };
     }
     if (/\b(analyzing|analyz)\b/i.test(lower)) {
-        return { key: 'thinking', label: 'Thinking...' };
+        return { key: 'thinking', label: 'Thinking…' };
     }
     if (/\b(thinking)\b/i.test(lower)) {
-        return { key: 'thinking', label: raw.includes('...') ? raw : 'Thinking...' };
+        return { key: 'thinking', label: 'Thinking…' };
     }
     if (/\b(translat|language)\b/i.test(lower)) {
-        return { key: 'translating', label: 'Translating text...' };
+        return { key: 'translating', label: 'Translating text…' };
     }
     if (/\b(verif|critic|fact-check|checking\s+facts?)\b/i.test(lower)) {
-        return { key: 'verifying', label: raw.includes('...') ? raw : 'Verifying answer facts...' };
+        return { key: 'verifying', label: raw.includes('...') ? raw.replace(/\.\.\.$/, '…') : 'Verifying answer facts…' };
     }
-    return { key: 'thinking', label: 'Thinking...' };
+    return { key: 'thinking', label: 'Thinking…' };
 }
 
 function hideThinkingIndicator(immediate = false) {

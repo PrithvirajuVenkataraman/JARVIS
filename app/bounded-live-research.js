@@ -1195,7 +1195,7 @@ export function highlightSourceCard(sourceId, container = document) {
     cards.forEach(card => {
         card.classList.add('is-highlighted');
         try {
-            card.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+            card.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest', inline: 'center' });
         } catch (_) {}
         setTimeout(() => {
             card.classList.remove('is-highlighted');

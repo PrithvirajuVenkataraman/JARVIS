@@ -91,7 +91,9 @@ export function createVoiceRecordingBar(options = {}) {
     const motion = typeof options.reducedMotion === 'boolean'
         ? { matches: options.reducedMotion }
         : globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
-    if (root.dataset) root.dataset.reducedMotion = motion?.matches ? 'true' : 'false';
+    const syncReducedMotion = () => { if (root.dataset) root.dataset.reducedMotion = motion?.matches ? 'true' : 'false'; };
+    syncReducedMotion();
+    motion?.addEventListener?.('change', syncReducedMotion);
 
     function renderTimer() {
         if (!timer) return;

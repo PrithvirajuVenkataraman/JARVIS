@@ -131,7 +131,7 @@ body #input-bar-inner #text-input { font-weight:400; min-height:28px; padding:6p
 .converse-live-orb.is-recovering { background:#ef4444; box-shadow:0 0 0 3px rgba(239,68,68,0.25); transform:none; }
 .converse-live-orb.is-initializing { background:#38bdf8; opacity:0.65; transform:none; }
 @media (prefers-reduced-motion: reduce) { .converse-live-orb { transform:none !important; } }
-.converse-bar-btn { min-height:32px; padding:0 10px; border-radius:999px; border:1px solid rgba(255,255,255,0.16); background:rgba(255,255,255,0.08); color:inherit; font-size:12px; font-weight:600; cursor:pointer; }
+.converse-bar-btn { min-height:var(--core-hit-area,44px); min-width:var(--core-hit-area,44px); padding:0 10px; border-radius:999px; border:1px solid rgba(255,255,255,0.16); background:rgba(255,255,255,0.08); color:inherit; font-size:12px; font-weight:600; cursor:pointer; }
 body:not(.dark) .converse-bar-btn { border-color:rgba(15,23,42,0.16); background:rgba(15,23,42,0.06); }
 .converse-bar-btn.is-muted { border-color:rgba(245,158,11,0.5); color:#fbbf24; }
 .converse-bar-end { border-color:rgba(239,68,68,0.45); color:#fca5a5; }
@@ -216,7 +216,7 @@ body.jarvis-dictating #input-bar-inner { display:none !important; }
 }
 .voice-bar-settled { color:var(--voice-text); }
 .voice-bar-interim, .voice-bar-placeholder { color:var(--voice-muted); }
-.voice-bar-placeholder[hidden] { display:none; }
+.voice-bar-placeholder[hidden], .voice-bar-transcript[hidden] { display:none; }
 .voice-bar-controls {
     display:grid;
     grid-template-columns:44px auto minmax(0,1fr) 44px 44px;
@@ -577,7 +577,7 @@ body .assistant-action-icon { width:44px; height:44px; min-width:44px; min-heigh
 body .assistant-action-icon:focus,
 body .assistant-action-icon:focus:not(:focus-visible),
 body .assistant-action-icon:active { outline:none; box-shadow:none; }
-body .assistant-action-icon:focus-visible { outline:1.5px solid rgba(255,255,255,0.28); outline-offset:-6px; border-radius:10px; }
+body .assistant-action-icon:focus-visible { outline:2px solid #d8d8d8; outline-offset:-6px; border-radius:10px; }
 body .assistant-action-icon svg { width:18px; height:18px; }
 body .assistant-action-menu-wrap { width:44px; }
 body .composer-disclaimer { margin-top:6px; font-size:11.5px; line-height:1.4; color:var(--core-muted); opacity:0.76; }

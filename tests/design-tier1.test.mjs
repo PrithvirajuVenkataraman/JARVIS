@@ -1,0 +1,70 @@
+// Tier-1 Batch 4 (design language): one control per action, one status
+// vocabulary, combobox state on the focusable element, 44px voice
+// controls, and reduced-motion honoured by JS scrolling too.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const read = path => fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+const index = read('index.html');
+const legacy = read('app/legacy-runtime.js');
+const styles = read('styles.css');
+const coreUx = read('app/core-ux.css');
+
+test('exactly one jump-to-latest control, driven by one controller', () => {
+    assert.equal((index.match(/aria-label="Jump to latest message"/g) || []).length, 1);
+    assert.ok(!index.includes('jump-to-latest-btn'));
+    assert.ok(!legacy.includes('jump-to-latest-btn'));
+    assert.ok(!legacy.includes('initScrollToBottomWatchdog'), 'second scroll controller removed');
+    assert.ok(!styles.includes('chat-scroll-jump'));
+    assert.match(legacy, /function updateJumpToLatestButton\(\) \{\s+const btn = document\.getElementById\('scroll-to-bottom-btn'\)/);
+    assert.match(legacy, /btn\.classList\.toggle\('is-visible', show\)/);
+});
+
+test('composer menu has no unreachable duplicate groups', () => {
+    assert.ok(!index.includes('data-composer-group="photos"'));
+    assert.ok(!index.includes('data-composer-group="files"'));
+    assert.equal((index.match(/data-composer-action="file-browse"/g) || []).length, 1);
+});
+
+test('status labels use one sentence-case vocabulary', () => {
+    assert.ok(!legacy.includes("label = 'SEARCHING'"));
+    assert.ok(!legacy.includes("label: 'SEARCHING'"));
+    assert.match(legacy, /function normalizeStatusLabel/);
+    assert.match(legacy, /return 'Searching…'/);
+    // Synthesizing must never collapse into Searching.
+    assert.match(legacy, /synthesiz\/i\.test\(label\)\) return 'Synthesizing…'/);
+    assert.match(legacy, /\{ key: 'synthesizing', label: 'Synthesizing…' \}/);
+    assert.match(styles, /\.synthesizing-blinker-text \{[^}]*text-transform: none;/s);
+    // Live region announces its text once; no duplicate aria-label.
+    assert.match(legacy, /blinker\.setAttribute\('aria-live', 'polite'\)/);
+    assert.ok(!legacy.includes("blinker.setAttribute('aria-label', label)"));
+});
+
+test('slash combobox state lives on the textarea, not a wrapper div', () => {
+    assert.ok(!index.includes('id="composer-entry" class="composer-entry" role="combobox"'));
+    assert.match(index, /id="text-input"[\s\S]*?role="combobox" aria-haspopup="listbox" aria-expanded="false"/);
+    const slash = read('app/slash-command-controller.js');
+    assert.match(slash, /input\.setAttribute\('aria-expanded', 'true'\)/);
+    assert.ok(!slash.includes("entry.setAttribute('aria-expanded'"));
+});
+
+test('converse bar buttons meet the 44px hit area; focus ring is visible', () => {
+    assert.match(coreUx, /\.converse-bar-btn \{ min-height:var\(--core-hit-area,44px\); min-width:var\(--core-hit-area,44px\);/);
+    assert.match(coreUx, /\.assistant-action-icon:focus-visible \{ outline:2px solid #d8d8d8;/);
+    assert.match(coreUx, /\.voice-bar-transcript\[hidden\] \{ display:none; \}/);
+});
+
+test('reduced motion: JS smooth scroll and voice bar follow the OS setting', () => {
+    const bounded = read('app/bounded-live-research.js');
+    assert.match(bounded, /prefers-reduced-motion: reduce\)'\)\.matches \? 'auto' : 'smooth'/);
+    const voiceBar = read('app/voice-recording-bar.js');
+    assert.match(voiceBar, /motion\?\.addEventListener\?\.\('change', syncReducedMotion\)/);
+});
+
+test('loading overlay is announced; hidden file inputs are labelled', () => {
+    assert.match(index, /id="loading-overlay" class="loading-overlay hidden" role="status" aria-live="polite"/);
+    for (const id of ['composer-photo-library-input', 'composer-photo-camera-input', 'composer-file-input']) {
+        assert.match(index, new RegExp(`id="${id}"[^>]*aria-label=`));
+    }
+});

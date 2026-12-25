@@ -182,13 +182,13 @@
             <div id="chat-panel"></div>
             <div id="weather-card" class="hidden weather-card-enhanced">
                 <p id="location-name"></p>
-                <button id="expand-forecast-btn" data-ui-static="shell-28" ><svg id="expand-forecast-icon"></svg></button>
+                <button id="expand-forecast-btn" type="button" aria-label="Expand forecast" data-ui-static="shell-28" ><svg id="expand-forecast-icon"></svg></button>
                 <p id="temperature"></p>
                 <p id="weather-advice"></p>
                 <div id="aqi-section" class="hidden"></div>
                 <div id="forecast-container" class="hidden"></div>
             </div>
-            <select id="enterprise-persona-select" data-ui-static="shell-29" >
+            <select id="enterprise-persona-select" aria-label="Assistant persona" data-ui-static="shell-29" >
                 <option value="general">Default Assistant</option>
                 <option value="architect">Senior Architect</option>
                 <option value="executive">Executive Brief</option>
@@ -203,14 +203,6 @@
 
                 <!-- Chat History Feed -->
                 <div id="chat-container" class="chat-container space-y-4"></div>
-
-                <!-- Floating Jump To Latest Button -->
-                <button id="jump-to-latest-btn" class="chat-scroll-jump hidden"  type="button" title="Jump to latest message" aria-label="Jump to latest message" data-ui-static="shell-30">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="12" y1="5" x2="12" y2="19"></line>
-                        <polyline points="19 12 12 19 5 12"></polyline>
-                    </svg>
-                </button>
             </div>
         </main>
     </div>
@@ -231,9 +223,9 @@
         </div>
     </div>
 
-<div id="loading-overlay" class="loading-overlay hidden">
+<div id="loading-overlay" class="loading-overlay hidden" role="status" aria-live="polite">
         <div class="glass-card p-8 text-center max-w-sm mx-4">
-            <div class="typing-indicator justify-center mb-4">
+            <div class="typing-indicator justify-center mb-4" aria-hidden="true">
                 <div class="typing-dot"></div>
                 <div class="typing-dot"></div>
                 <div class="typing-dot"></div>
@@ -338,19 +330,10 @@
                                     <span class="web-search-mode-label sr-only">OFF</span>
                                 </button>
                             </div>
-                            <div class="composer-action-group hidden" data-composer-group="photos">
-                                <button type="button" class="composer-action-item composer-action-back" data-composer-nav="root" role="menuitem">Back</button>
-                                <button type="button" class="composer-action-item" data-composer-action="photo-camera" role="menuitem">Take Photo</button>
-                                <button type="button" class="composer-action-item" data-composer-action="photo-library" role="menuitem">Photo Library</button>
-                            </div>
-                            <div class="composer-action-group hidden" data-composer-group="files">
-                                <button type="button" class="composer-action-item composer-action-back" data-composer-nav="root" role="menuitem">Back</button>
-                                <button type="button" class="composer-action-item" data-composer-action="file-browse" role="menuitem">Browse Files</button>
-                            </div>
                         </div>
                     </div>
                 </div>
-                <div id="composer-entry" class="composer-entry" role="combobox" aria-label="Message commands" aria-haspopup="listbox" aria-expanded="false">
+                <div id="composer-entry" class="composer-entry">
                 <textarea
                     id="text-input"
                     enterkeyhint="send"
@@ -363,7 +346,7 @@
                     placeholder="Ask Jarvis..."
                     class="composer-input"
 
-                     aria-label="Message JARVIS" data-ui-static="shell-35"></textarea>
+                     role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-label="Message JARVIS" data-ui-static="shell-35"></textarea>
                 </div>
                 <div class="composer-trailing">
                     <button
@@ -412,9 +395,9 @@
             <div class="speech-input-meta">
                 <span id="speech-input-status" role="status" aria-live="polite"></span>
             </div>
-            <input type="file" id="composer-photo-library-input" class="hidden" accept="image/*,.nef,.nrw,.arw,.dng,.cr2,.cr3,.raf,.rw2,.orf,.pef,.rwl,.srw,.raw,.kdc,.dcr,.mrw,.x3f,.psb,.jxl,.tga,.qoi,.exr,.hdr,.dds,.pcx,.ppm,.pgm,.pbm,.heic,.heif,.heics,.heifs,.avif,.jp2,.j2k,.jpf,.jpx,.jpm,.pict,.pct,.psd,.jpeg,.jpg,.png,.webp,.gif,.bmp,.tiff,.tif" multiple>
-            <input type="file" id="composer-photo-camera-input" class="hidden" accept="image/*,.heic,.heif,.dng,.jpeg,.jpg,.png" capture="environment">
-            <input type="file" id="composer-file-input" class="hidden" accept="*/*" multiple>
+            <input type="file" id="composer-photo-library-input" class="hidden" aria-label="Choose photos from library" accept="image/*,.nef,.nrw,.arw,.dng,.cr2,.cr3,.raf,.rw2,.orf,.pef,.rwl,.srw,.raw,.kdc,.dcr,.mrw,.x3f,.psb,.jxl,.tga,.qoi,.exr,.hdr,.dds,.pcx,.ppm,.pgm,.pbm,.heic,.heif,.heics,.heifs,.avif,.jp2,.j2k,.jpf,.jpx,.jpm,.pict,.pct,.psd,.jpeg,.jpg,.png,.webp,.gif,.bmp,.tiff,.tif" multiple>
+            <input type="file" id="composer-photo-camera-input" class="hidden" aria-label="Take a photo" accept="image/*,.heic,.heif,.dng,.jpeg,.jpg,.png" capture="environment">
+            <input type="file" id="composer-file-input" class="hidden" aria-label="Choose files" accept="*/*" multiple>
             <p id="footer-disclaimer" class="composer-disclaimer">AI can make mistakes. <button type="button" class="composer-disclaimer-btn" data-ui-static="shell-39" >Check important info.</button></p>
         </div>
     </div>
