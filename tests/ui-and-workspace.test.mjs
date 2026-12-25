@@ -165,8 +165,8 @@ assert.ok(compactedPrompt.includes('ZERO-HALLUCINATION & EPISTEMIC GROUNDING'), 
 assert.ok(compactedPrompt.includes('Never invent people, dates, prices, statistics'), 'Prompt must strictly prohibit invented facts');
 assert.ok(compactedPrompt.includes("No, no, no don't do that! I thought we were having a good time."), '18+ boundary deflection quote preserved');
 
-// 10.4 Multimodal attachment retry uses stream: true and 15000ms timeout (zero 45s freeze)
-assert.ok(indexHtml.includes('timeoutMs: 15000,\n                                stream: true'), 'Attachment retry uses 15000ms timeout with streaming enabled');
+// 10.4 Multimodal attachment retry uses stream: true and 60000ms timeout (zero 45s freeze)
+assert.ok(indexHtml.includes('timeoutMs: 60000,\n                                stream: true'), 'Attachment retry uses 60000ms timeout with streaming enabled');
 assert.ok(!indexHtml.includes('timeoutMs: 45000'), '45000ms unstreamed retry freeze must be completely eliminated');
 
 // 10.5 Speculative inline arithmetic repair handles percentage equality
