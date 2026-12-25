@@ -18,6 +18,10 @@ export function modelLogo(model, provider) {
     // Prefer the model family to the inference host, including on failover.
     const brand = [...tokens, provider].map(token => Object.hasOwn(aliases, token) ? aliases[token] : token)
         .find(token => Object.hasOwn(assets, token));
-    if (!brand) return '';
+    if (!brand) {
+        // Deterministic/tool answers (places, device location, system)
+        // still get an SVG mark below the answer, never a blank footer.
+        return '<span class="model-brand-logo is-jarvis" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2l2.1 6.2L20 10l-5.9 1.8L12 18l-2.1-6.2L4 10l5.9-1.8L12 2z" fill="currentColor"/><circle cx="19" cy="19" r="2" fill="currentColor"/></svg></span>';
+    }
     return `<span class="model-brand-logo is-${brand}" aria-hidden="true"><img src="${assets[brand]}" width="16" height="16" alt=""></span>`;
 }

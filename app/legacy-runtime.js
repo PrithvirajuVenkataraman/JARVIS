@@ -10663,7 +10663,29 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function formatModelDisplayName(model, provider, failover = false, upstreamAttempts = null) {
             const raw = String(model || '').trim().toLowerCase();
             const prov = String(provider || '').trim().toLowerCase();
-            if (!raw || raw === 'none' || raw === 'auto') return null;
+            // Every assistant answer carries a footer attribution with an
+            // SVG logo. Deterministic paths have no LLM, so label them
+            // honestly instead of leaving the footer blank or inventing
+            // a model name.
+            const deterministic = {
+                'nearby_places': 'Verified places',
+                'device_location': 'Device location',
+                'system': 'JARVIS',
+                'guardrail': 'Safety guardrail',
+                'public_sources': 'Verified sources'
+            };
+            const special = {
+                'web-search': 'Live web search',
+                'offline-fallback': 'JARVIS offline',
+                'attachment-error': 'JARVIS',
+                'safety-guardrail': 'Safety guardrail',
+                'verify-fallback-v1': 'JARVIS verification',
+                'semantic_router': 'JARVIS router'
+            };
+            if (!raw || raw === 'none' || raw === 'auto' || special[raw]) {
+                const label = special[raw] || deterministic[prov] || 'JARVIS';
+                return { label, title: label, name: label, logoHtml: window.JarvisModelLogo?.(raw, prov) || '', providerLabel: '', isFailover: false };
+            }
 
             const config = (window.APP_CONFIG || APP_CONFIG).models.find(m => m.id !== 'auto' && (raw.includes(m.id.toLowerCase()) || (m.displayName && raw.includes(m.displayName.toLowerCase()))));
             const name = config?.displayName || raw.split('/').pop().replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -11036,6 +11058,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (!meta?.skipRecord && !meta?.restored) {
                     chatHistory.push({ text: displayText, isUser });
                     recordActiveChatMessage('assistant', meta?.canonical ? parsedThought.answer : parsedThought.answer.trim() || displayText, messageTurnId, {
+                        modelUsed: meta.modelUsed || meta.model || '', provider: meta.provider || '',
                         completionStatus: meta.completionStatus, qualityId: getAssistantMessageMeta(messageId)?.qualityId, quality: getAssistantMessageMeta(messageId)?.quality
                     });
                 }
@@ -11230,7 +11253,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                             if (leftHeader) leftHeader.appendChild(tagEl);
                         }
                         tagEl.className = `thinking-model-tag ${modelInfo.isFailover ? 'is-failover' : ''}`;
-                        if (tagEl.textContent !== modelInfo.label || (modelInfo.logoHtml && !tagEl.querySelector('img'))) {
+                        if (tagEl.textContent !== modelInfo.label || (modelInfo.logoHtml && !tagEl.querySelector('img, svg'))) {
                             tagEl.innerHTML = `${modelInfo.logoHtml || ''}<span class="model-badge-label">${escapeHtml(modelInfo.label)}</span>`;
                         }
                         tagEl.title = modelInfo.title || modelInfo.label;
@@ -11337,7 +11360,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         actionRow.insertBefore(badge, actionRow.firstChild);
                     }
                     badge.className = `assistant-model-badge ${safeModelInfo.isFailover ? 'is-failover' : ''}`;
-                    if (badge.textContent !== safeModelInfo.label || (safeModelInfo.logoHtml && !badge.querySelector('img'))) {
+                    if (badge.textContent !== safeModelInfo.label || (safeModelInfo.logoHtml && !badge.querySelector('img, svg'))) {
                         badge.innerHTML = `${safeModelInfo.logoHtml || ''}<span class="model-badge-label">${escapeHtml(safeModelInfo.label)}</span>`;
                     }
                     badge.title = safeModelInfo.title || safeModelInfo.label;
@@ -11380,6 +11403,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     }
                 }
                 recordActiveChatMessage('assistant', cleanText, turnId, {
+                    modelUsed: meta.modelUsed || existing.modelUsed || '', provider: meta.provider || existing.provider || '',
                     ...(thoughtText ? { thought: thoughtText } : {}),
                     answerStatus: meta?.answerStatus, verified: meta?.verified, sources: presentation.sources, completionStatus: meta.completionStatus,
                     clarification: meta.clarification, clarificationResolution: meta.clarificationResolution,
@@ -29689,6 +29713,8 @@ function recordActiveChatMessage(role, text, turnId = '', extra = {}) {
     const now = new Date().toISOString();
     const effectiveTurnId = String(turnId || '').trim();
     const qualityMeta = {
+        ...(extra?.modelUsed ? { modelUsed: String(extra.modelUsed).slice(0, 120) } : {}),
+        ...(extra?.provider ? { provider: String(extra.provider).slice(0, 60) } : {}),
         ...(extra?.thought ? { thought: String(extra.thought) } : {}),
         ...(extra.qualityId ? { qualityId: extra.qualityId, quality: extra.quality } : {}),
         ...(extra.completionStatus ? { completionStatus: window.JarvisResponseProtocol.publicCompletion(extra) } : {}),
@@ -29870,6 +29896,7 @@ function restoreChatSession(sessionId) {
                 verified: item.answerStatus === 'complete' && item.verified === true,
                 sourceType: item.answerStatus === 'complete' && item.verified === true ? 'verified' : item.answerStatus ? 'retrieved' : 'default',
                 sources: item.sources || [],
+                modelUsed: item.modelUsed || '', provider: item.provider || '',
                 attachments: Array.isArray(item.attachments) ? item.attachments : []
             });
             if (item.completionStatus) renderAssistantCompletionNotice(findAssistantMessageRow(restoredMessageId), item.completionStatus);
