@@ -10663,13 +10663,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function formatModelDisplayName(model, provider, failover = false, upstreamAttempts = null) {
             const raw = String(model || '').trim().toLowerCase();
             const prov = String(provider || '').trim().toLowerCase();
-            // Every assistant answer carries a footer attribution with an
-            // SVG logo. Deterministic paths have no LLM, so label them
-            // honestly instead of leaving the footer blank or inventing
-            // a model name.
+            // Model answers carry a footer attribution with an SVG logo.
+            // Places and device-location answers must not show a footer.
+            if (prov === 'nearby_places' || prov === 'device_location') return null;
             const deterministic = {
-                'nearby_places': 'Verified places',
-                'device_location': 'Device location',
                 'system': 'JARVIS',
                 'guardrail': 'Safety guardrail',
                 'public_sources': 'Verified sources'
@@ -11353,7 +11350,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             try {
                 const actionRow = row.querySelector('.assistant-action-row');
                 const safeModelInfo = typeof modelInfo !== 'undefined' ? modelInfo : null;
-                if (actionRow && safeModelInfo && safeModelInfo.label) {
+                if (actionRow && !(safeModelInfo && safeModelInfo.label)) {
+                    actionRow.querySelector('.assistant-model-badge')?.remove();
+                } else if (actionRow && safeModelInfo && safeModelInfo.label) {
                     let badge = actionRow.querySelector('.assistant-model-badge');
                     if (!badge) {
                         badge = document.createElement('span');

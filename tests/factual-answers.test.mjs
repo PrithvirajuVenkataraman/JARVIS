@@ -530,8 +530,8 @@ test('failover model badge surfaces safe upstreamAttempt reasons in its hover to
     assert.equal(info.label, 'GPT-OSS 120B (Failover)');
     assert.equal(info.title, 'GPT-OSS 120B (Failover) — after gemini-4-hydrogen (429 rate_limited), gemini-3.8-flash (503 provider_error)');
     assert.ok(runtime.includes('badge.title = safeModelInfo.title || safeModelInfo.label'));
-    assert.equal(ctx.formatModelDisplayName('', 'nearby_places').label, 'Verified places');
-    assert.equal(ctx.formatModelDisplayName('', 'device_location').label, 'Device location');
+    assert.equal(ctx.formatModelDisplayName('', 'nearby_places'), null, 'places answers have no model footer');
+    assert.equal(ctx.formatModelDisplayName('', 'device_location'), null, 'location answers have no model footer');
     assert.equal(ctx.formatModelDisplayName('none', 'system').label, 'JARVIS');
     assert.equal(ctx.formatModelDisplayName('gemini-3.8-flash', 'gemini').label.includes('Gemini'), true);
     const logo = fs.readFileSync(new URL('../app/model-logo.js', import.meta.url), 'utf8');
