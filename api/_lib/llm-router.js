@@ -199,25 +199,73 @@ function extractContextSummary(context = [], attachments = [], images = []) {
     };
 }
 
-function buildRouteCacheKey(message, contextInfo, options = {}) {
+// Canonical, truncation-free serialization for cache keys: object keys are
+// sorted so equivalent payloads hash alike, while every character of every
+// string is included so inputs differing only past a display/prompt limit
+// can never collide. The digest is the only thing stored, so personal text
+// fed into the hash never appears in a cache key in plaintext.
+export function stableCacheStringify(value, seen = new WeakSet()) {
+    if (value === null) return 'null';
+    if (value === undefined) return 'undefined';
+    const type = typeof value;
+    if (type === 'string') return JSON.stringify(value);
+    if (type === 'number') return Number.isFinite(value) ? String(value) : JSON.stringify(String(value));
+    if (type === 'boolean' || type === 'bigint') return String(value);
+    if (type !== 'object') return JSON.stringify(`[${type}]`);
+    if (value instanceof Date) return JSON.stringify(`date:${value.toISOString()}`);
+    if (seen.has(value)) return '"[circular]"';
+    seen.add(value);
+    try {
+        if (Array.isArray(value)) return `[${value.map(item => stableCacheStringify(item, seen)).join(',')}]`;
+        const entries = Object.keys(value).sort()
+            .map(key => `${JSON.stringify(key)}:${stableCacheStringify(value[key], seen)}`);
+        return `{${entries.join(',')}}`;
+    } finally {
+        seen.delete(value);
+    }
+}
+
+export function hashCacheKeyPayload(payload) {
+    return createHash('sha256').update(stableCacheStringify(payload)).digest('hex');
+}
+
+export function buildRouteCacheKey(message, contextInfo, options = {}) {
     const scope = String(options.cacheScope || options.sessionId || options.userId || '').trim();
-    const hasScopedContext = contextInfo.turns.length > 0 || contextInfo.attachmentMeta.length > 0 || contextInfo.imageCount > 0;
+    const turns = contextInfo?.turns || [];
+    const attachmentMeta = contextInfo?.attachmentMeta || [];
+    const imageCount = contextInfo?.imageCount || 0;
+    const hasScopedContext = turns.length > 0 || attachmentMeta.length > 0 || imageCount > 0
+        || (Array.isArray(options.context) && options.context.length > 0)
+        || (Array.isArray(options.attachments) && options.attachments.length > 0)
+        || (Array.isArray(options.images) && options.images.length > 0);
     if (!scope && hasScopedContext) {
         // Avoid cross-user cache reuse if conversation or attachment context exists without explicit session isolation.
         return '';
     }
-    const payload = JSON.stringify({
+    // Hash the FULL message and FULL context/attachments, not the truncated
+    // prompt summary (message was cut at 1200 chars, turns at 160): two
+    // anonymous requests sharing a long prefix but diverging later are
+    // different routing decisions and must not share a cached route. The
+    // remaining fields are everything else the prompt or the decision
+    // validation reads (grounded selection text, previous-places
+    // constraints, active model, web forcing, and the current date).
+    return hashCacheKeyPayload({
+        v: 2,
         scope: scope || 'anonymous_stateless',
-        q: cleanText(message, 1200),
+        message: String(message ?? ''),
+        context: options.context ?? turns,
+        attachments: options.attachments ?? attachmentMeta,
+        imageCount,
         webMode: String(options.webMode || 'auto'),
+        isWebForced: Boolean(options.isWebForced),
+        activeModel: String(options.activeModel || options.selectedModel || ''),
         modelKnowledgeCutoff: String(options.modelKnowledgeCutoff || ''),
-        turns: contextInfo.turns.map(t => `${t.role}:${t.text.slice(0, 160)}`),
-        attachments: contextInfo.attachmentMeta,
-        imageCount: contextInfo.imageCount,
-        hasGrounding: Boolean(options.grounded || options.grounding?.selectedText),
-        previousPlaces: (() => { const pc = sanitizePlacesContext(options.placesContext); return pc ? { category: pc.placeRequest.category, area: pc.areaLabel, names: pc.places.map(pl => pl.name).slice(0, 6) } : null; })()
+        grounded: Boolean(options.grounded),
+        groundedSelection: String(options.grounding?.selectedText ?? ''),
+        previousPlaces: sanitizePlacesContext(options.placesContext),
+        currentUtcDate: new Date().toISOString().slice(0, 10),
+        now: options.now instanceof Date ? options.now.toISOString() : (options.now ?? null)
     });
-    return createHash('sha256').update(payload).digest('hex');
 }
 
 function getCachedRoute(cacheKey) {

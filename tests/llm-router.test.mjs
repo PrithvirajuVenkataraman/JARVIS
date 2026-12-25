@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 
 import {
     REGISTERED_TOOLS,
+    buildRouteCacheKey,
     clearLlmRouterState,
     compareRouterVsLegacy,
     isAuthorizedTool,
@@ -439,4 +440,55 @@ test('batch5: web-off validation keeps places/self-location signal, strips execu
     assert.ok(!checked.decision.requiredTools.includes('web_search'));
     assert.equal(checked.decision.retrievalRequired, false);
     assert.equal(checked.decision.webDisabled, true);
+});
+
+test('B9 router cache key hashes the full message and context, not truncated prefixes', async () => {
+    clearLlmRouterState();
+    let calls = 0;
+    const adapter = async ({ prompt }) => {
+        calls++;
+        const query = JSON.parse(prompt).query || '';
+        return {
+            intent: query.includes('stock') ? 'stock lookup' : 'weather lookup',
+            strategy: 'live_web',
+            freshness: 'current',
+            standaloneQuery: query.slice(-40)
+        };
+    };
+    // Anonymous stateless requests share the cache, so two long messages
+    // identical for the first 1200+ chars but diverging afterwards must
+    // not collide (the old key truncated the message at 1200 chars).
+    const prefix = 'context '.repeat(200);
+    const weather = await routeWithLlm(`${prefix}what is the weather in Tokyo?`, { adapter });
+    const stock = await routeWithLlm(`${prefix}what is the stock price today?`, { adapter });
+    assert.equal(calls, 2, 'messages diverging past the old 1200-char truncation re-route');
+    assert.equal(weather.intent, 'weather lookup');
+    assert.equal(stock.intent, 'stock lookup');
+    const weatherAgain = await routeWithLlm(`${prefix}what is the weather in Tokyo?`, { adapter });
+    assert.equal(calls, 2, 'identical full message still hits the cache');
+    assert.equal(weatherAgain.cacheHit, true);
+
+    // Same for context: turns were truncated to 160 chars in the old key
+    // (and 900 in the prompt summary), so a scoped session whose history
+    // diverges only after that must re-route.
+    const historyPrefix = 'history '.repeat(150);
+    const scoped = suffix => ({
+        adapter,
+        cacheScope: 'sess-b9',
+        context: [{ role: 'user', content: `${historyPrefix}${suffix}` }]
+    });
+    await routeWithLlm('what about them?', scoped('Alpha Corporation'));
+    await routeWithLlm('what about them?', scoped('Beta Corporation'));
+    assert.equal(calls, 4, 'context diverging past the old 160-char truncation re-routes');
+    await routeWithLlm('what about them?', scoped('Alpha Corporation'));
+    assert.equal(calls, 4, 'identical full context still hits the cache');
+
+    // The stored key is a bare digest: no message/context plaintext.
+    const emptyInfo = { turns: [], attachmentMeta: [], imageCount: 0 };
+    const keyA = buildRouteCacheKey(`${prefix}SecretSuffixAlpha`, emptyInfo, {});
+    const keyB = buildRouteCacheKey(`${prefix}SecretSuffixBeta`, emptyInfo, {});
+    assert.match(keyA, /^[0-9a-f]{64}$/);
+    assert.notEqual(keyA, keyB);
+    assert.ok(!keyA.includes('SecretSuffix'));
+    assert.equal(keyA, buildRouteCacheKey(`${prefix}SecretSuffixAlpha`, emptyInfo, {}));
 });

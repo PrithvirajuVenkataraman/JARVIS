@@ -17,6 +17,7 @@ import {
     RESEARCH_PROVIDER_MS,
     researchDepthLimits,
     cachedResearchSearch,
+    researchSearchCacheKey,
     runResearch
 } from '../api/_lib/research-engine.js';
 import {
@@ -171,6 +172,74 @@ test('A3 cachedResearchSearch: forceLive and location changes re-run retrieval',
     assert.equal(calls, 3, 'skipCache bypasses the cache');
     await cachedResearchSearch(query, { timeoutMs: 1000, userLocation: { city: 'Exampletown', country: 'Exampleland' } }, search);
     assert.equal(calls, 4, 'a different location is a different cache entry');
+});
+
+test('B8 cachedResearchSearch key includes every result-affecting context field', async () => {
+    let calls = 0;
+    const search = async () => { calls++; return [{ title: `result ${calls}`, url: 'https://example.test/widget', snippet: 'Frobnicate widget reference.' }]; };
+    const query = `frobnicate widget context probe ${Date.now()}`;
+    const base = {
+        timeoutMs: 1000,
+        entities: [{ name: 'Alpha Person', type: 'person', roleOrContext: 'actor' }],
+        originalQuery: 'who is Alpha Person',
+        precomputedRoute: {
+            answerScope: 'person_bio',
+            entities: [{ name: 'Alpha Person', type: 'person' }],
+            verticalHint: 'general',
+            slots: { location: 'Alpha City', assetOrTicker: '', league: '', make: '', model: '' }
+        }
+    };
+    await cachedResearchSearch(query, base, search);
+    await cachedResearchSearch(query, base, search);
+    assert.equal(calls, 1, 'identical context is cached');
+    // Equivalent call: different key order, irrelevant route wording, and a
+    // non-exhausted grounding budget must not fragment the entry.
+    await cachedResearchSearch(query, {
+        precomputedRoute: { ...base.precomputedRoute, intent: 'differently worded intent' },
+        groundingBudget: { remaining: 2 },
+        originalQuery: base.originalQuery,
+        entities: base.entities,
+        timeoutMs: 1000
+    }, search);
+    assert.equal(calls, 1, 'equivalent context still hits the cache');
+
+    const variants = [
+        ['entities', { ...base, entities: [{ name: 'Beta Person', type: 'person', roleOrContext: 'actor' }] }],
+        ['originalQuery', { ...base, originalQuery: 'who is Beta Person' }],
+        ['verticalHint', { ...base, precomputedRoute: { ...base.precomputedRoute, verticalHint: 'weather' } }],
+        ['slots', { ...base, precomputedRoute: { ...base.precomputedRoute, slots: { ...base.precomputedRoute.slots, location: 'Beta City' } } }],
+        ['route entities', { ...base, precomputedRoute: { ...base.precomputedRoute, entities: [{ name: 'Beta Person', type: 'person' }] } }],
+        ['route answerScope', { ...base, precomputedRoute: { ...base.precomputedRoute, answerScope: 'narrow_fact' } }],
+        ['limit', { ...base, limit: 3 }],
+        ['disablePaidSearch', { ...base, disablePaidSearch: true }],
+        ['exhausted grounding budget', { ...base, groundingBudget: { remaining: 0 } }],
+        ['custom Gemini key', { ...base, customGeminiKey: 'caller-supplied-key-alpha' }]
+    ];
+    for (const [label, options] of variants) {
+        const before = calls;
+        await cachedResearchSearch(query, options, search);
+        assert.equal(calls, before + 1, `changing ${label} must not serve another context's cached results`);
+    }
+
+    // Queries diverging only past the old 500-char clean() truncation are
+    // different retrievals too.
+    const longPrefix = `${query} ${'padding '.repeat(80)}`;
+    await cachedResearchSearch(`${longPrefix}Alpha`, { timeoutMs: 1000 }, search);
+    const beforeLong = calls;
+    await cachedResearchSearch(`${longPrefix}Beta`, { timeoutMs: 1000 }, search);
+    assert.equal(calls, beforeLong + 1, 'long queries diverging past 500 chars do not collide');
+
+    // The key is a bare digest: no entity, location or credential plaintext.
+    const key = researchSearchCacheKey(query, {
+        ...base,
+        userLocation: { city: 'Secretville', country: 'Secretland' },
+        customGeminiKey: 'caller-supplied-key-alpha'
+    });
+    assert.match(key, /^[0-9a-f]{64}$/);
+    for (const secret of ['Alpha Person', 'Secretville', 'caller-supplied-key-alpha']) {
+        assert.ok(!key.includes(secret), `cache key must not contain ${secret} in plaintext`);
+    }
+    assert.notEqual(key, researchSearchCacheKey(query, { ...base, customGeminiKey: 'caller-supplied-key-beta' }));
 });
 
 test('A4 deep research limits are real and bounded; streaming forwards the flags', async () => {

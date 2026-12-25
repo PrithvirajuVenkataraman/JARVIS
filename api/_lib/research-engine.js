@@ -2,12 +2,11 @@ import { userPreferenceDirective } from './answer-preferences.js';
 import { asksForLyricist, lyricistEvidence } from './work-attribution.js';
 import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { allowGenerationAttempts } from './request-lifecycle.js';
-import { createHash } from 'node:crypto';
-import { buildCacheKey, getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
+import { getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
 import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, researchUrlDedupKey, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps } from './research-evidence.js';
 import { callResearchModel } from './research-model.js';
-import { hasPresupposedPastParticipant } from './llm-router.js';
+import { hasPresupposedPastParticipant, hashCacheKeyPayload } from './llm-router.js';
 import { classifySearchIntent } from './query-rewriter.js';
 import { normalizeQueryCompoundSplits, expandCompoundSplitVariants, repairQueryFromEvidence } from './query-spelling.js';
 import { resolveEntityVisuals } from './visual-answer-engine.js';
@@ -1498,17 +1497,61 @@ function sanitizeKvSearchResults(results = []) {
     }).filter(Boolean);
 }
 
+// Cache identity for one retrieval. searchResearchSources (api/search.js)
+// changes its providers, vertical, ranking and filtering based on far more
+// than the query text: entities, originalQuery, the route's verticalHint /
+// slots / answerScope / entities, limit, location, time zone, the
+// disable-grounding/paid flags, a caller-supplied Gemini key and whether
+// the grounding budget is exhausted. Keying on query+location+tz alone let
+// one user's context-shaped results be served to another user asking the
+// same words. So hash the full query plus every forwarded option field
+// (only callbacks, the abort signal, telemetry and the cache-bypass flags
+// are excluded, as they cannot change results), with three normalizations:
+// the route is reduced to the fields search.js actually reads so irrelevant
+// route wording does not fragment the cache, the mutable grounding budget
+// collapses to the exhausted-or-not bit that gates the provider, and
+// credential fields are fingerprinted first. The stored key is only the
+// SHA-256 digest, so no entity, location or other personal text appears in
+// it in plaintext.
+const RESEARCH_CACHE_IGNORED_OPTIONS = new Set(['signal', 'onDiagnostic', 'onEvent', 'tracker', 'skipCache', 'forceLive']);
+const SECRET_OPTION_RE = /(?:key|token|secret|password|credential|authorization)$/i;
+
+export function researchSearchCacheKey(query, options = {}) {
+    const safeOptions = options && typeof options === 'object' ? options : {};
+    const fields = {};
+    for (const [name, value] of Object.entries(safeOptions)) {
+        if (RESEARCH_CACHE_IGNORED_OPTIONS.has(name) || typeof value === 'function') continue;
+        if (name === 'precomputedRoute') {
+            fields[name] = value && typeof value === 'object'
+                ? {
+                    answerScope: value.answerScope ?? null,
+                    entities: value.entities ?? null,
+                    verticalHint: value.verticalHint ?? null,
+                    slots: value.slots ?? null
+                }
+                : (value ?? null);
+        } else if (name === 'groundingBudget') {
+            fields.groundingBudgetAvailable = !(value && typeof value === 'object') || Number(value.remaining) > 0;
+        } else if (SECRET_OPTION_RE.test(name)) {
+            fields[name] = value ? `sha256:${hashCacheKeyPayload(String(value))}` : '';
+        } else {
+            fields[name] = value;
+        }
+    }
+    // Normalize the defaults searchResearchSources applies so equivalent
+    // calls (omitted vs explicit default) still share one entry.
+    fields.limit = Math.min(8, safeOptions.limit || 8);
+    fields.timeoutMs = Number(safeOptions.timeoutMs) || RESEARCH_PROVIDER_MS;
+    fields.retrievalOnly = Boolean(safeOptions.retrievalOnly);
+    if (!('groundingBudgetAvailable' in fields)) fields.groundingBudgetAvailable = true;
+    return hashCacheKeyPayload({ v: 5, query: String(query ?? ''), options: fields });
+}
+
 // Only public retrieval is cached: no personal history, credentials, generated answer, or stale live claims.
 export async function cachedResearchSearch(query, options = {}, search) {
     const safeOptions = options && typeof options === 'object' ? options : {};
     const cleanQuery = clean(query);
-    const loc = safeOptions.userLocation || safeOptions.location || null;
-    const locationKey = (typeof loc === 'string' ? loc
-        : [loc?.city, loc?.state || loc?.region, loc?.country, loc?.label].filter(Boolean).join(', ')
-            || (loc && Number.isFinite(Number(loc.latitude)) && Number.isFinite(Number(loc.longitude))
-                ? `${Number(loc.latitude).toFixed(2)},${Number(loc.longitude).toFixed(2)}` : ''))
-        .trim().toLowerCase().replace(/\s+/g, ' ');
-    const key = createHash('sha256').update(`v4|${cleanQuery.toLowerCase()}|retrieval:${Boolean(safeOptions.retrievalOnly)}|loc:${locationKey}|tz:${String(safeOptions.timeZone || '').trim().toLowerCase()}`).digest('hex');
+    const key = researchSearchCacheKey(query, safeOptions);
     const ttl = /\b(today|latest|current|news|price|weather|score|now|yesterday)\b/i.test(cleanQuery) ? 60000 : 300000;
     const bypassCache = safeOptions.skipCache === true || safeOptions.forceLive === true;
     if (!bypassCache) {
@@ -1519,7 +1562,10 @@ export async function cachedResearchSearch(query, options = {}, search) {
     let work = !bypassCache ? inFlight.get(key) : null;
     if (!work) {
         const scope = researchTimeoutSignal(safeOptions.timeoutMs || RESEARCH_PROVIDER_MS);
-        const kvKey = buildCacheKey('research_search_v4', cleanQuery, { retrievalOnly: Boolean(safeOptions.retrievalOnly), location: locationKey, timeZone: String(safeOptions.timeZone || '') });
+        // v5: entries written under the old query+location+tz key may hold
+        // another context's results, so they must never be read again. The
+        // KV key is the same full digest as the in-memory key.
+        const kvKey = `research_search_v5:${key}`;
         const kvEnabled = !bypassCache && getKvConfig().enabled;
         work = { scope, users: 0, promise: null };
         work.promise = Promise.resolve().then(async () => {
