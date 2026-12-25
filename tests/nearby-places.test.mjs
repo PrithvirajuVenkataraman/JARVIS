@@ -407,7 +407,7 @@ test('converse spoken summary: top 3 only, no URLs or addresses', () => {
 test('frontend wiring: coarse cached location, cards, chip, spokenSummary preference', async () => {
     const legacy = await readFile(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
     assert.match(legacy, /round3/);
-    assert.match(legacy, /placesContext: globalThis\.__jarvisLastPlacesContext/);
+    assert.match(legacy, /placesContext: currentPlacesContext\(\)/);
     assert.match(legacy, /buildPlaceCardsHtml/);
     assert.match(legacy, /Use my location/);
     assert.match(legacy, /donePayload\.spokenSummary/);
@@ -708,4 +708,187 @@ test('batch5: places search receives the turn AbortSignal so timeouts cancel wor
     assert.match(chat, /places_search_timeout/);
     assert.match(chat, /runWithSignal\(searchAbort\.signal/);
     assert.doesNotMatch(chat, /routerProbeOnly && userWebOff/, 'semantic router probe runs with web off');
+});
+
+test('audit batch2 bug2: fresh search never inherits previous area label, query or origin', async () => {
+    const previous = sanitizePlacesContext({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: [], area: 'Indiranagar' },
+        areaLabel: 'Indiranagar, Bengaluru',
+        origin: { latitude: 12.978, longitude: 77.64 },
+        places: parseOverpassElements(overpassFixture().elements, ORIGIN, { category: 'restaurant' }, NOW),
+        savedAt: NOW.getTime()
+    });
+    const whitefield = { latitude: 12.969, longitude: 77.75, label: 'Whitefield, Bengaluru', city: 'Bengaluru', state: 'Karnataka' };
+    const overpassUrls = [];
+    const fetchFn = async url => {
+        overpassUrls.push(String(url));
+        if (String(url).includes('nominatim')) {
+            const q = decodeURIComponent(String(url).split('q=')[1] || '');
+            assert.match(q, /Whitefield/, 'geocode the new area, not the previous one');
+            return { ok: true, json: async () => [{ lat: '12.969', lon: '77.750', display_name: 'Whitefield, Bengaluru' }] };
+        }
+        return { ok: true, json: async () => ({ elements: [
+            { type: 'node', id: 9, lat: 12.969, lon: 77.75, tags: { name: 'Whitefield Eats', amenity: 'restaurant' } }
+        ] }) };
+    };
+
+    // Fresh near-me search at Whitefield after an Indiranagar list:
+    // label, rating-search anchor and saved context are Whitefield.
+    clearPlacesCache();
+    let searched = '';
+    const fresh = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: '', followUpOfPreviousPlaces: false },
+        userLocation: whitefield, previousContext: previous, fetchFn,
+        searchFn: async q => { searched = q; return { sources: [], ragText: '' }; },
+        now: NOW
+    });
+    assert.match(searched, /Whitefield/);
+    assert.doesNotMatch(searched, /Indiranagar/);
+    assert.match(fresh.response, /near Whitefield/);
+    assert.doesNotMatch(fresh.response, /Indiranagar/);
+    assert.equal(fresh.placesContext.areaLabel, 'Whitefield, Bengaluru');
+    assert.equal(fresh.placesContext.origin.longitude, 77.75);
+
+    // Fresh named-area search wins over the previous label too.
+    clearPlacesCache();
+    const named = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: 'Whitefield', followUpOfPreviousPlaces: false },
+        userLocation: null, previousContext: previous, fetchFn,
+        searchFn: async q => { searched = q; return { sources: [], ragText: '' }; },
+        now: NOW
+    });
+    assert.match(named.response, /near Whitefield/);
+    assert.doesNotMatch(searched, /Indiranagar/);
+    assert.equal(named.placesContext.areaLabel, 'Whitefield');
+
+    // Fresh search with nowhere to anchor asks; it does not silently
+    // search the previous origin, and it clears the stale context.
+    const unanchored = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: '', followUpOfPreviousPlaces: false },
+        userLocation: null, previousContext: previous,
+        fetchFn: async () => { throw new Error('must not search previous origin'); },
+        searchFn: async () => { throw new Error('must not search'); },
+        now: NOW
+    });
+    assert.equal(unanchored.action, 'needs_location');
+    assert.equal(unanchored.placesContext, null);
+
+    // A follow-up flag with a different category or a different area
+    // is not a true follow-up: no cached list, no previous label.
+    clearPlacesCache();
+    const categoryShift = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'coffee', constraints: [], area: '', followUpOfPreviousPlaces: true },
+        userLocation: whitefield, previousContext: previous, fetchFn,
+        searchFn: async q => { searched = q; return { sources: [], ragText: '' }; },
+        now: NOW
+    });
+    assert.notEqual(categoryShift.fromCache, true);
+    assert.match(categoryShift.response, /near Whitefield/);
+    assert.doesNotMatch(searched, /Indiranagar/);
+
+    clearPlacesCache();
+    const areaShift = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['cheaper'], area: 'Whitefield', followUpOfPreviousPlaces: true },
+        userLocation: null, previousContext: previous, fetchFn,
+        searchFn: async () => ({ sources: [], ragText: '' }),
+        now: NOW
+    });
+    assert.notEqual(areaShift.fromCache, true);
+    assert.match(areaShift.response, /near Whitefield/);
+    assert.doesNotMatch(areaShift.response, /Indiranagar/);
+
+    // Stale context (>30 min) is not a follow-up anchor either.
+    const stale = { ...previous, savedAt: NOW.getTime() - 31 * 60 * 1000 };
+    const staleTurn = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['cheaper'], area: '', followUpOfPreviousPlaces: true },
+        userLocation: null, previousContext: stale,
+        fetchFn: async () => { throw new Error('must not use stale origin'); },
+        searchFn: async () => ({ sources: [], ragText: '' }),
+        now: NOW
+    });
+    assert.equal(staleTurn.action, 'needs_location');
+    assert.equal(staleTurn.placesContext, null);
+
+    // True follow-up matching area/category still refines the cache
+    // and keeps its label ("Indiranagar" matches the stored label).
+    const followUp = await resolvePlacesTurn({
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'restaurant', constraints: ['vegetarian'], area: 'Indiranagar', followUpOfPreviousPlaces: true },
+        userLocation: whitefield, previousContext: previous,
+        fetchFn: async () => { throw new Error('must not fetch'); },
+        searchFn: async () => { throw new Error('must not search'); },
+        now: NOW
+    });
+    assert.equal(followUp.fromCache, true);
+    assert.match(followUp.response, /near Indiranagar, Bengaluru/);
+    assert.equal(followUp.placesContext.areaLabel, 'Indiranagar, Bengaluru');
+
+    // Frontend: null placesContext clears, expiry drops, new/restored
+    // chat clears; non-places payloads leave the context alone.
+    const legacy = await readFile(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    assert.match(legacy, /'placesContext' in payload/);
+    assert.match(legacy, /__jarvisLastPlacesContext = payload\.placesContext \|\| null/);
+    assert.match(legacy, /function currentPlacesContext\(\)/);
+    assert.match(legacy, /30 \* 60 \* 1000/);
+    assert.match(legacy, /function startNewChatSession\(options = \{\}\) \{\s*\n\s*\/\/ Places context[^\n]*\n\s*globalThis\.__jarvisLastPlacesContext = null;/);
+    assert.match(legacy, /function restoreChatSession\(sessionId\) \{[\s\S]{0,200}__jarvisLastPlacesContext = null;/);
+});
+
+test('audit batch2 bug3: bare decimals and neighbour ratings are not rating evidence', () => {
+    const src = description => [{ title: 'list', description, url: 'https://reviews.example.com/list', domain: 'reviews.example.com' }];
+
+    // Distance / charge / price decimals carry no rating context.
+    const bare = [{ name: 'Alpha' }, { name: 'Gamma' }, { name: 'Delta' }];
+    attachRatingEvidence(bare, src('Alpha is 2.5 km away. Gamma adds a 3.5% service charge. Delta costs 4.5 hundred rupees.'));
+    assert.deepEqual(bare.map(p => p.rating), [undefined, undefined, undefined]);
+
+    // A neighbour's rating in the same list is not copied backwards,
+    // whether comma-joined or sentence-separated.
+    const neighbours = [{ name: 'Alpha' }, { name: 'Beta' }];
+    attachRatingEvidence(neighbours, src('Alpha, Beta rated 4.9/5 by diners'));
+    assert.equal(neighbours[0].rating, undefined);
+    assert.equal(neighbours[1].rating, 4.9);
+    const separated = [{ name: 'Alpha' }, { name: 'Beta' }];
+    attachRatingEvidence(separated, src('Alpha is a quiet spot. Beta is rated 4.9/5.'));
+    assert.equal(separated[0].rating, undefined);
+    assert.equal(separated[1].rating, 4.9);
+    const listed = [{ name: 'Alpha' }, { name: 'Beta' }];
+    attachRatingEvidence(listed, src('1. Alpha - cosy corner; 2. Beta - 4.9 stars'));
+    assert.equal(listed[0].rating, undefined);
+    assert.equal(listed[1].rating, 4.9);
+
+    // Explicit rating context bound to the named place still attaches,
+    // in each common form, and review counts stay in-segment.
+    const forms = [
+        ['Dosa House is rated 4.6 by diners', 4.6],
+        ['Dosa House 4.6/5', 4.6],
+        ['Dosa House - 4.6 stars', 4.6],
+        ['Dosa House ★4.6', 4.6],
+        ['★ 4.6 Dosa House', 4.6],
+        ['Dosa House rating: 4.6', 4.6],
+        ['Dosa House 4.6 rating', 4.6],
+        ['Dosa House 4.6 (1,234 reviews)', 4.6],
+        ['Dosa House · 4.6 · 200 reviews', 4.6]
+    ];
+    for (const [text, expected] of forms) {
+        const places = [{ name: 'Dosa House' }];
+        attachRatingEvidence(places, src(text));
+        assert.equal(places[0].rating, expected, text);
+    }
+    const counted = [{ name: 'Alpha' }, { name: 'Beta' }];
+    attachRatingEvidence(counted, src('Alpha rated 4.2/5. Beta rated 4.9/5 (900 reviews)'));
+    assert.equal(counted[0].rating, 4.2);
+    assert.equal(counted[0].reviewCount, undefined, 'neighbour review count must not cross items');
+    assert.equal(counted[1].reviewCount, 900);
+
+    // Other scales and hotel class are not ratings.
+    const rejected = [{ name: 'Grand Hotel' }, { name: 'Scored Place' }];
+    attachRatingEvidence(rejected, src('Grand Hotel, a 5 star hotel. Scored Place is rated 4.6/10 by critics.'));
+    assert.deepEqual(rejected.map(p => p.rating), [undefined, undefined]);
+
+    // Verified ratings still order highest-rated first.
+    const ranked = rankPlaces([
+        { name: 'Alpha', rating: null, distanceMeters: 100, openNow: true, _haystack: 'alpha' },
+        { name: 'Beta', rating: 4.9, distanceMeters: 900, openNow: true, _haystack: 'beta' }
+    ], { category: 'restaurant', constraints: [] });
+    assert.equal(ranked[0].name, 'Beta');
 });

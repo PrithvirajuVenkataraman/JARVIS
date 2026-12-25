@@ -648,26 +648,155 @@ export function rankPlaces(places, placeRequest = {}) {
 }
 
 /**
- * Attach ratings only when a web source that mentions the place also
- * states an explicit numeric rating. Never invents a rating.
+ * Attach ratings only when a web source states an explicit numeric
+ * rating for that named place. A bare decimal is never a rating:
+ * "2.5 km away" and "3.5% charge" carry no rating context, and a
+ * neighbour's "rated 4.9/5" in the same list must not be copied onto
+ * the place before it. So every candidate number must carry rating
+ * context (star symbol/word, /5, rated/rating, or a review count)
+ * immediately around it, sit close to an occurrence of the place's
+ * own name, and have no sentence/list boundary or other named place
+ * between the name and the rating. Never invents a rating.
  */
+const RATING_CANDIDATE_PATTERNS = [
+    /(?:★|⭐)\s*(?<rating>\d(?:\.\d{1,2})?)/gid,
+    /(?<rating>\d(?:\.\d{1,2})?)\s*(?:\/\s*5\b|out of\s+5\b|★|⭐)/gid,
+    /(?<rating>\d(?:\.\d{1,2})?)\s*-?\s*(?<starWord>stars?)\b/gid,
+    /\b(?:rated|ratings?|score)\b\s*(?:is|of|:|=|-)?\s*(?<rating>\d(?:\.\d{1,2})?)/gid,
+    /(?<rating>\d\.\d{1,2})\s*(?:\/\s*5\s*)?(?:rating|rated)\b/gid,
+    /(?<rating>\d\.\d{1,2})\s*(?:\(\s*[\d,]+\s*(?:reviews?|ratings?)\b|[-·•|,]\s*[\d,]+\s*(?:reviews?|ratings?)\b)/gid,
+    /[\d,]+\s*(?:reviews?|ratings?)\b\s*[-·•|,]?\s*(?<rating>\d\.\d{1,2})/gid
+];
+
+function nameOccurrences(lowerText, nameKey) {
+    const out = [];
+    if (!nameKey) return out;
+    let at = lowerText.indexOf(nameKey);
+    while (at >= 0) {
+        const before = lowerText[at - 1] || '';
+        const after = lowerText[at + nameKey.length] || '';
+        const edgeIsWord = ch => /[\p{L}\p{N}]/u.test(ch);
+        if ((!edgeIsWord(nameKey[0]) || !edgeIsWord(before))
+            && (!edgeIsWord(nameKey[nameKey.length - 1]) || !edgeIsWord(after))) {
+            out.push({ start: at, end: at + nameKey.length });
+        }
+        at = lowerText.indexOf(nameKey, at + 1);
+    }
+    return out;
+}
+
+function ratingCandidates(text) {
+    const candidates = [];
+    const seen = new Set();
+    for (const pattern of RATING_CANDIDATE_PATTERNS) {
+        pattern.lastIndex = 0;
+        for (const match of text.matchAll(pattern)) {
+            const [numStart, numEnd] = match.indices.groups.rating;
+            const key = `${numStart}:${numEnd}`;
+            if (seen.has(key)) continue;
+            const rating = Number(match.groups.rating);
+            if (!(rating > 0 && rating <= 5)) continue;
+            const beforeNum = text[numStart - 1] || '';
+            const afterNum = text.slice(numEnd, numEnd + 16);
+            // Part of a longer number, a price, a different scale
+            // ("4.6/10"), or a unit-bearing quantity is not a rating.
+            if (/[\d.₹$€£]/.test(beforeNum)) continue;
+            if (/^\d/.test(afterNum)) continue;
+            if (/^\s*(?:%|km\b|m\b|miles?\b|hours?\b|mins?\b|minutes?\b|\/\s*(?!5\b)\d)/i.test(afterNum)) continue;
+            if (match.groups.starWord?.toLowerCase() === 'star') {
+                // Singular "star" directly modifying a noun is a class
+                // ("a 5 star hotel"), not a rating; "4.6 star rating"
+                // and a trailing "rated 5 star" still count.
+                const following = text.slice(match.index + match[0].length)
+                    .match(/^\s+([A-Za-z]+)/)?.[1]?.toLowerCase() || '';
+                if (following && !['rating', 'ratings', 'review', 'reviews'].includes(following)) continue;
+            }
+            seen.add(key);
+            candidates.push({
+                rating,
+                numStart,
+                numEnd,
+                start: match.index,
+                end: match.index + match[0].length
+            });
+        }
+    }
+    return candidates;
+}
+
 export function attachRatingEvidence(places, sources) {
     const list = Array.isArray(sources) ? sources : [];
-    for (const place of places) {
-        const nameKey = place.name.toLowerCase();
+    const placeList = Array.isArray(places) ? places : [];
+    for (const place of placeList) {
+        if (Number(place.rating) > 0) continue; // keep verified rating
+        const nameKey = String(place.name || '').toLowerCase();
+        if (!nameKey) continue;
         for (const source of list) {
             const text = `${source?.title || ''} ${source?.description || source?.snippet || source?.extract || ''}`;
-            const nameAt = text.toLowerCase().indexOf(nameKey);
-            if (nameAt < 0) continue;
-            const near = text.slice(nameAt, nameAt + nameKey.length + 140);
-            const match = near.match(/(?:rated?\s*)?(\d\.\d)\s*(?:\/\s*5|out of 5|stars?\b|★)?/i)
-                || near.match(/(\d(?:\.\d)?)\s*(?:\/\s*5|out of 5|★)/i);
-            if (!match) continue;
-            const rating = Number(match[1]);
-            if (!(rating > 0 && rating <= 5)) continue;
-            place.rating = rating;
-            const reviews = near.match(/([\d,]+)\s*(?:reviews?|ratings?)\b/i);
-            if (reviews) place.reviewCount = Number(reviews[1].replace(/,/g, '')) || null;
+            const lower = text.toLowerCase();
+            const occurrences = nameOccurrences(lower, nameKey);
+            if (!occurrences.length) continue;
+            const otherOccurrences = placeList
+                .filter(other => other !== place && String(other.name || '').toLowerCase() !== nameKey)
+                .flatMap(other => nameOccurrences(lower, String(other.name || '').toLowerCase()));
+            let best = null;
+            for (const candidate of ratingCandidates(text)) {
+                for (const occurrence of occurrences) {
+                    let gap;
+                    let distance;
+                    if (candidate.start >= occurrence.end) {
+                        distance = candidate.start - occurrence.end;
+                        if (distance > 80) continue;
+                        gap = text.slice(occurrence.end, candidate.start);
+                    } else if (candidate.end <= occurrence.start) {
+                        distance = occurrence.start - candidate.end;
+                        if (distance > 40) continue;
+                        gap = text.slice(candidate.end, occurrence.start);
+                    } else {
+                        continue; // rating inside the name itself
+                    }
+                    // No crossing into another item: a sentence/list
+                    // boundary or another named place between this
+                    // name and the rating means it is not ours.
+                    if (/[.!?;\n\r•]/.test(gap) || /\b\d{1,2}[.)]\s/.test(gap)) continue;
+                    const gapStart = Math.min(occurrence.end, candidate.end);
+                    const gapEnd = Math.max(occurrence.start, candidate.start);
+                    if (otherOccurrences.some(other => other.start >= gapStart && other.start < gapEnd)) continue;
+                    if (!best || distance < best.distance) best = { candidate, occurrence, distance };
+                }
+            }
+            if (!best) continue;
+            const { candidate, occurrence } = best;
+            place.rating = candidate.rating;
+            // Review count only from the same bounded segment around
+            // the name+rating, never from a neighbouring item.
+            let regionStart = Math.min(occurrence.start, candidate.start);
+            let regionEnd = Math.max(occurrence.end, candidate.end);
+            const extendStart = Math.max(0, regionStart - 40);
+            const startBoundary = Math.max(
+                ...[...text.slice(extendStart, regionStart).matchAll(/[.!?;\n\r•]/g)]
+                    .map(m => extendStart + m.index + 1),
+                ...otherOccurrences.filter(o => o.end <= regionStart && o.end > extendStart).map(o => o.end),
+                extendStart
+            );
+            regionStart = startBoundary;
+            const extendEnd = Math.min(text.length, regionEnd + 60);
+            const endBoundary = Math.min(
+                ...[...text.slice(regionEnd, extendEnd).matchAll(/[.!?;\n\r•]/g)]
+                    .map(m => regionEnd + m.index),
+                ...otherOccurrences.filter(o => o.start >= regionEnd && o.start < extendEnd).map(o => o.start),
+                extendEnd
+            );
+            regionEnd = endBoundary;
+            const region = text.slice(regionStart, regionEnd);
+            for (const reviews of region.matchAll(/([\d,]+)\s*(?:reviews?|ratings?)\b/gi)) {
+                const countStart = regionStart + reviews.index;
+                const countEnd = countStart + reviews[1].length;
+                if (countStart < candidate.numEnd && countEnd > candidate.numStart) continue;
+                if (/[\d.]/.test(text[countStart - 1] || '')) continue;
+                const count = Number(reviews[1].replace(/,/g, ''));
+                if (count > 0) { place.reviewCount = count; break; }
+            }
             place.ratingSource = {
                 title: cleanText(source.title, 120),
                 url: safeHttpUrl(source.url),
@@ -1101,6 +1230,42 @@ export function buildNeedsLocationAnswer(placeRequest = {}) {
     };
 }
 
+function normalizedAreaKey(value) {
+    return stripCoordinateText(value, 160).toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+/** "Indiranagar" matches a stored "Indiranagar, Bengaluru" label. */
+export function areasMatch(a, b) {
+    const left = normalizedAreaKey(a);
+    const right = normalizedAreaKey(b);
+    if (!left || !right) return false;
+    return left === right
+        || ` ${right} `.includes(` ${left} `)
+        || ` ${left} `.includes(` ${right} `);
+}
+
+/**
+ * A previous places context may only anchor a turn (area label,
+ * rating-search query, origin, cached list) when the router marked
+ * the turn as a follow-up AND it still matches that context: fresh
+ * (<30 min), same category, and no different named area. A fresh
+ * search - however the router phrased it - must never inherit the
+ * previous area: searching near Whitefield after an Indiranagar list
+ * answered "near Indiranagar, 0 m away" from the stale label.
+ */
+export function isTruePlacesFollowUp(request, previous, now = new Date()) {
+    if (!request?.followUpOfPreviousPlaces || !previous?.places?.length) return false;
+    const ageMs = (now?.getTime?.() || Date.now()) - Number(previous.savedAt || 0);
+    if (!(ageMs >= 0 && ageMs < 30 * 60 * 1000)) return false;
+    if (normalizePlaceCategory(previous.placeRequest?.category)
+        !== normalizePlaceCategory(request.category)) return false;
+    if (request.area
+        && !areasMatch(request.area, previous.areaLabel)
+        && !areasMatch(request.area, previous.placeRequest?.area)) return false;
+    return true;
+}
+
 /**
  * Orchestrate one places turn. `searchFn(query)` is the existing live-search
  * pipeline (injected by chat-groq); it runs in parallel with Overpass for
@@ -1135,11 +1300,19 @@ export async function resolvePlacesTurn({
     });
     if (action === 'chat') return { action, places: [], sources: [] };
     if (action === 'needs_location') {
-        return { action, ...buildNeedsLocationAnswer(request), placeRequest: request };
+        // placesContext null tells the frontend to drop any stale
+        // previous list instead of anchoring a later turn to it.
+        return { action, ...buildNeedsLocationAnswer(request), placeRequest: request, placesContext: null };
     }
 
-    const areaLabel = stripCoordinateText(request.area || previous?.areaLabel
-        || userLocation?.label || [userLocation?.city, userLocation?.state].filter(Boolean).join(', '), 160);
+    const trueFollowUp = isTruePlacesFollowUp(request, previous, now);
+    // A true follow-up keeps the previous label (possibly empty =
+    // "near you"); the current device label must not relabel a
+    // re-query anchored at the previous origin.
+    const areaLabel = stripCoordinateText(request.area
+        || (trueFollowUp
+            ? previous?.areaLabel
+            : userLocation?.label || [userLocation?.city, userLocation?.state].filter(Boolean).join(', ')), 160);
     const anchoredQuery = [
         CATEGORY_LABELS[request.category] || 'places',
         ...(request.constraints || []),
@@ -1163,12 +1336,10 @@ export async function resolvePlacesTurn({
         }
     };
 
-    // Follow-up refinement against cached results first.
-    const previousAgeMs = (now?.getTime?.() || Date.now()) - Number(previous?.savedAt || 0);
-    const previousFresh = previous && previousAgeMs >= 0 && previousAgeMs < 30 * 60 * 1000
-        && normalizePlaceCategory(previous.placeRequest?.category) === normalizePlaceCategory(request.category)
-        && (!request.area || !previous.areaLabel || request.area.toLowerCase() === previous.areaLabel.toLowerCase());
-    if (request.followUpOfPreviousPlaces && previousFresh && previous?.places?.length) {
+    // Follow-up refinement against cached results first. Only a true
+    // follow-up (matching area/category, still fresh) may reuse the
+    // cached list, label or origin; anything else is a fresh search.
+    if (trueFollowUp) {
         // Prefer the current client zone; fall back to the zone the
         // cached results were computed in, then the cached origin.
         const followUpTz = resolvePlacesTimeZone({
@@ -1211,14 +1382,21 @@ export async function resolvePlacesTurn({
         // Only the cached follow-up above may run with web off; a fresh
         // map/search lookup is external retrieval the user turned off.
         const response = 'Web search is off, so I cannot look up nearby places right now. Turn Web search on and ask again, and I will find real places near you.';
-        return { action: 'web_off', placeRequest: request, response, spokenSummary: response, places: [], sources: [] };
+        return { action: 'web_off', placeRequest: request, response, spokenSummary: response, places: [], sources: [], placesContext: null };
     }
 
     // Named area wins over device location and never prompts.
     let origin = null;
     let areaOrigin = null;
     let resolvedAreaLabel = areaLabel;
-    if (request.area) {
+    if (request.area && trueFollowUp && previous?.origin) {
+        // True follow-up re-query: keep the exact previous origin
+        // instead of re-geocoding its label to an area centroid,
+        // which would recompute every distance from the wrong point.
+        origin = previous.origin;
+        areaOrigin = previous.origin;
+        resolvedAreaLabel = previous.areaLabel || request.area;
+    } else if (request.area) {
         const geocoded = await geocodeArea(request.area, { fetchFn, signal });
         if (geocoded) {
             origin = geocoded;
@@ -1229,7 +1407,7 @@ export async function resolvePlacesTurn({
     if (request.area && !origin) {
         return { action: 'needs_location', placeRequest: request,
             response: `I could not find the area "${request.area}" on the map, so I have not searched around your current location instead. Please check the area name or share your location.`,
-            spokenSummary: `I could not find ${request.area} on the map. Please check the area name.`, places: [] };
+            spokenSummary: `I could not find ${request.area} on the map. Please check the area name.`, places: [], placesContext: null };
     }
     if (!origin && hasLocation) {
         origin = {
@@ -1239,9 +1417,11 @@ export async function resolvePlacesTurn({
             source: userLocation.source || 'browser_geolocation'
         };
     }
-    if (!origin && previous?.origin) origin = previous.origin;
+    // Previous origin is a follow-up anchor only; a fresh search with
+    // no location/area asks instead of silently searching the old area.
+    if (!origin && trueFollowUp && previous?.origin) origin = previous.origin;
     if (!origin) {
-        return { action: 'needs_location', ...buildNeedsLocationAnswer(request), placeRequest: request };
+        return { action: 'needs_location', ...buildNeedsLocationAnswer(request), placeRequest: request, placesContext: null };
     }
 
     const tzInfo = resolvePlacesTimeZone({ timeZone, origin, areaOrigin, now });

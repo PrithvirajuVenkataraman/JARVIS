@@ -5290,7 +5290,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             searchQuery: attachmentSearchQuery || undefined,
             userLocation: requestOptions?.userLocation ? getUserLocationForQuery('', { opportunistic: true, explicitLocation: requestOptions.userLocation }) : getUserLocationForQuery(requestOptions?.routingMessage || userMessage, { opportunistic: true }),
             placesResumePlaceRequest: requestOptions?.placesResumePlaceRequest || undefined,
-            placesContext: globalThis.__jarvisLastPlacesContext || undefined
+            placesContext: currentPlacesContext() || undefined
         };
         requestPayload = await window.JarvisApi.prepareRequestPayload(requestPayload, { signal: controller.signal });
         for (const image of requestPayload.images || []) {
@@ -15901,11 +15901,28 @@ function getUserLocationForQuery(query, options = {}) {
 }
 
 function rememberPlacesContext(payload) {
-    if (payload && typeof payload === 'object' && payload.placesContext) {
+    if (payload && typeof payload === 'object' && 'placesContext' in payload) {
         // In-memory only (never persisted): lets the next turn refine
         // these results ("cheaper", "closer", ...) via the router.
-        globalThis.__jarvisLastPlacesContext = payload.placesContext;
+        // A places payload with placesContext null (fresh search found
+        // nothing, needs location, web off) clears the previous list
+        // so a later turn is never anchored to a stale area; payloads
+        // without the field (non-places turns) leave it untouched.
+        globalThis.__jarvisLastPlacesContext = payload.placesContext || null;
     }
+}
+
+function currentPlacesContext() {
+    const context = globalThis.__jarvisLastPlacesContext || null;
+    if (!context) return null;
+    const savedAt = Number(context.savedAt || 0);
+    // Same 30-minute freshness window the server enforces for
+    // follow-ups; an expired context is dropped, never resent.
+    if (!savedAt || Date.now() - savedAt >= 30 * 60 * 1000 || savedAt > Date.now() + 60000) {
+        globalThis.__jarvisLastPlacesContext = null;
+        return null;
+    }
+    return context;
 }
 
 async function resolveBestEffortUserLocation({ allowPrompt = false, forceFresh = false } = {}) {
@@ -28923,6 +28940,8 @@ function migrateLegacyHistoryToChatSession() {
 }
 
 function startNewChatSession(options = {}) {
+    // Places context belongs to the previous conversation's list.
+    globalThis.__jarvisLastPlacesContext = null;
     window.JarvisSpeechInput?.stop?.({ cancelled: true, disableConverse: true });
     stopActiveGeneration('new_chat');
     conversationContext = [];
@@ -29652,6 +29671,7 @@ async function handlePendingChatClarification(text, submission) {
 function restoreChatSession(sessionId) {
     const session = chatSessions.find(item => item.id === sessionId && !item.deleted);
     if (!session) return;
+    globalThis.__jarvisLastPlacesContext = null;
     window.JarvisSpeechInput?.stop?.({ cancelled: true, disableConverse: true });
     stopActiveGeneration('switch_chat');
     closeChatSessionMenu();
