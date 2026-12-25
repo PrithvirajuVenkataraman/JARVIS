@@ -36,6 +36,24 @@ export function normalizeUserQuery(value) {
 }
 
 /**
+ * Preserves submitted composer text exactly as written (newlines, blank
+ * lines, indentation, tabs, code fences and lists) so the message the user
+ * sees and the model receives is the message they typed. Only line endings
+ * are unified and blank lines at the very edges are dropped; a single-line
+ * message is trimmed. Search/router code must keep using normalizeUserQuery
+ * for its collapsed form instead of mutating the submitted text.
+ *
+ * @param {*} value - Raw composer text
+ * @returns {string} - Submitted text with internal formatting intact
+ */
+export function preserveComposerText(value) {
+    if (value == null) return '';
+    const text = String(value).replace(/\r\n?/g, '\n');
+    if (!text.includes('\n')) return text.trim();
+    return text.replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '');
+}
+
+/**
  * Validates whether a query contains searchable content (at least one Unicode letter or number).
  * 
  * @param {*} value - Query to evaluate
@@ -50,8 +68,10 @@ export function hasSearchableContent(value) {
 if (typeof window !== 'undefined') {
     window.JarvisQueryNormalizer = {
         normalizeUserQuery,
+        preserveComposerText,
         hasSearchableContent
     };
     window.normalizeUserQuery = normalizeUserQuery;
+    window.preserveComposerText = preserveComposerText;
     window.hasSearchableContent = hasSearchableContent;
 }

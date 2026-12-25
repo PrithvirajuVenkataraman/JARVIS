@@ -442,6 +442,7 @@ export function createWhisperRecorder(options = {}) {
     let segmentQueue = Promise.resolve();
     let finalStopRequested = false;
     let rolloverPending = false;
+    let finalDeliveryStarted = false;
     let captureLanguage = 'en-US';
     let sizeCapWarned = false;
 
@@ -747,6 +748,10 @@ export function createWhisperRecorder(options = {}) {
     }
 
     async function deliverFinal(id) {
+        // One capture delivers exactly one final result, even if Stop is
+        // pressed again while segments are still transcribing.
+        if (id !== captureId || finalDeliveryStarted) return;
+        finalDeliveryStarted = true;
         await segmentQueue;
         if (id !== captureId) return;
         clearSegmentTimers();
@@ -910,6 +915,7 @@ export function createWhisperRecorder(options = {}) {
         discardOnStop = false;
         finalStopRequested = false;
         rolloverPending = false;
+        finalDeliveryStarted = false;
         segmentIndex = 0;
         segmentByteCount = 0;
         totalByteCount = 0;
@@ -983,9 +989,18 @@ export function createWhisperRecorder(options = {}) {
             clearTimeout(fallbackCaptureTimer);
             fallbackCaptureTimer = null;
         }
+        // Record the final-stop intent BEFORE inspecting the recorder:
+        // during a segment rollover the recorder is already 'inactive'
+        // (stop() transitions synchronously) while its onstop is still
+        // pending. Setting the flag only for an active recorder let that
+        // onstop treat the rollover as routine and start a new segment,
+        // resuming the microphone after the user pressed Stop. With the
+        // flag set, the pending onstop takes the final-stop path instead:
+        // it enqueues the finished segment, releases/disables the stream
+        // and delivers the transcript, and no new segment starts.
+        finalStopRequested = true;
+        if (segmentTimer) { clearTimeout(segmentTimer); segmentTimer = null; }
         if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-            finalStopRequested = true;
-            if (segmentTimer) { clearTimeout(segmentTimer); segmentTimer = null; }
             try {
                 mediaRecorder.stop();
             } catch (err) {
@@ -994,7 +1009,7 @@ export function createWhisperRecorder(options = {}) {
                 onState({ recording: false, processing: false });
                 onError({ code: 'stt_network_error', error: err, partialText: completedText });
             }
-        } else if (!isRecording && segmentIndex > 0) {
+        } else if (!rolloverPending && !isRecording && segmentIndex > 0) {
             void deliverFinal(captureId);
         }
         isRecording = false;

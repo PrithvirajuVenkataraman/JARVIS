@@ -7294,6 +7294,16 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return text.trim();
         }
 
+        function preserveComposerText(value) {
+            if (typeof window !== 'undefined' && typeof window.JarvisQueryNormalizer?.preserveComposerText === 'function') {
+                return window.JarvisQueryNormalizer.preserveComposerText(value);
+            }
+            if (value == null) return '';
+            const text = String(value).replace(/\r\n?/g, '\n');
+            if (!text.includes('\n')) return text.trim();
+            return text.replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '');
+        }
+
         function hasSearchableContent(value) {
             if (typeof window !== 'undefined' && typeof window.JarvisQueryNormalizer?.hasSearchableContent === 'function') {
                 return window.JarvisQueryNormalizer.hasSearchableContent(value);
@@ -14813,7 +14823,10 @@ async function sendTextInput(submission = {}) {
                 if (!input && submission?.text === undefined) return;
                 const inputSource = String(submission?.source || input?.dataset?.inputSource || 'text');
                 const rawTextInput = submission?.text !== undefined ? submission.text : (input?.value || '');
-                const text = normalizeUserQuery(rawTextInput);
+                // Submitted text keeps its newlines/indentation/code/lists;
+                // normalizeUserQuery's collapsed form is for search/router
+                // checks only and must not rewrite the user's message.
+                const text = preserveComposerText(rawTextInput);
                 const hasText = hasSearchableContent(text);
                 const pendingAttachments = window.JarvisAttachments?.getPendingAttachments?.() || [];
 
@@ -14887,13 +14900,12 @@ async function sendTextInput(submission = {}) {
                     Promise.resolve(JarvisSelfImprovingMemory.processUserMessage(text, lastAssistantTurn)).catch(() => {});
                 }
                 const preserveTranscript = submission?.preserveTranscript === true;
+                // Capture only: the tray is cleared at the commit point
+                // below, so a DLP block or duplicate-guard return leaves
+                // the quoted selection attached for the retry.
                 const selectionGrounding = pendingSelectionGrounding
                     ? { ...pendingSelectionGrounding }
                     : null;
-                if (selectionGrounding) {
-                    pendingSelectionGrounding = null;
-                    clearComposerSelectionTray();
-                }
                 const fingerprint = [
                     String(text || '').toLowerCase().replace(/\s+/g, ' ').trim(),
                     pendingAttachments.map(item => item.name).join('|')
@@ -14905,25 +14917,23 @@ async function sendTextInput(submission = {}) {
                     fingerprint === lastSubmissionFingerprint &&
                     (now - lastSubmissionTimestamp) < 800
                 ) {
-                    // Ignore rapid duplicate submit (double Enter/click); outer finally handles recovery.
-                    if (input) {
-                        input.value = '';
-                        delete input.dataset.inputSource;
-                        input.style.height = '';
-                        autoResizeComposerTextarea();
-                    }
-                    globalThis.resetSpeechInputCommittedText?.();
+                    // Ignore rapid duplicate submit (double Enter/click)
+                    // WITHOUT clearing the composer: this attempt may be a
+                    // retry of a draft that never went out (e.g. after a
+                    // DLP block) or the same text deliberately retyped. A
+                    // send that did go through already cleared its own copy.
                     toggleSendButton();
                     return;
                 }
-                lastSubmissionFingerprint = fingerprint;
-                lastSubmissionTimestamp = now;
 
                 const outgoingText = text;
                 let preserveRejectedDraft = false;
-                const attachmentsForSend = window.JarvisAttachments?.takePendingForSend?.() || [];
-                const attachmentMeta = window.JarvisAttachments?.buildChatAttachmentMeta?.(attachmentsForSend) ||
-                    attachmentsForSend.map(item => ({
+                // Attachment meta is a pure mapping of the pending items;
+                // the items themselves are only taken at the commit point
+                // after the DLP check, so a blocked send keeps them (and
+                // the draft) in the composer for Cancel / Redact & Send.
+                const attachmentMeta = window.JarvisAttachments?.buildChatAttachmentMeta?.(pendingAttachments) ||
+                    pendingAttachments.map(item => ({
                         id: item.id,
                         name: item.name,
                         mimeType: item.mimeType,
@@ -14951,14 +14961,37 @@ async function sendTextInput(submission = {}) {
                 }
 
                 if (dlpCheckResult.decision === 'BLOCK' && submission?.source !== 'redacted_send') {
+                    // Nothing has been committed yet: the fingerprint is
+                    // unset (an immediate retry / Redact & Send is not a
+                    // duplicate), attachments are still pending, and the
+                    // draft stays in the composer. Restore the draft text
+                    // explicitly when it arrived via submission and the
+                    // composer does not already hold it.
+                    if (input && outgoingText && !input.value) {
+                        input.value = outgoingText;
+                        autoResizeComposerTextarea();
+                    }
+                    refreshComposerAttachmentTray();
                     showComposerDlpBanner({
                         categories: dlpCheckResult.findings.map(f => f.category),
                         redactedText: dlpCheckResult.text,
                         rawText: effectiveOutgoingText
                     });
+                    toggleSendButton();
                     return;
                 }
                 hideComposerDlpBanner();
+
+                // Commit point: only now record the duplicate fingerprint,
+                // take the attachments out of the composer, and clear the
+                // quoted-selection tray.
+                lastSubmissionFingerprint = fingerprint;
+                lastSubmissionTimestamp = now;
+                const attachmentsForSend = window.JarvisAttachments?.takePendingForSend?.() || [];
+                if (selectionGrounding) {
+                    pendingSelectionGrounding = null;
+                    clearComposerSelectionTray();
+                }
 
                 const outgoingTextToSend = dlpCheckResult.text || effectiveOutgoingText;
                 const displayOutgoingText = outgoingText || (attachmentMeta.length

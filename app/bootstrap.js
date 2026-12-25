@@ -113,6 +113,7 @@ globalThis.JarvisSelfImprovingMemory = selfImprovingMemory;
 globalThis.JarvisLiveResearch = { ...JarvisLiveResearch, ...(globalThis.JarvisLiveResearch || {}) };
 globalThis.JarvisQueryNormalizer = Object.freeze({ ...JarvisQueryNormalizer });
 globalThis.normalizeUserQuery = JarvisQueryNormalizer.normalizeUserQuery;
+globalThis.preserveComposerText = JarvisQueryNormalizer.preserveComposerText;
 globalThis.hasSearchableContent = JarvisQueryNormalizer.hasSearchableContent;
 globalThis.JarvisUnifiedMemory = JarvisUnifiedMemory;
 globalThis.JarvisDocumentExporter = JarvisDocumentExporter;
