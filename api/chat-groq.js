@@ -2652,7 +2652,7 @@ async function handler(req, res) {
 
     function supportsGeminiThinking(modelName = '') {
         const m = String(modelName || '').toLowerCase();
-        return m.includes('thinking') || m.includes('2.5-pro') || m.includes('3.6') || m.includes('3.7') || m.includes('3.8') || m.includes('4-hydrogen') || m.includes('gemini-4');
+        return m.includes('gemma-') || m.includes('thinking') || m.includes('2.5-pro') || m.includes('3.6') || m.includes('3.7') || m.includes('3.8') || m.includes('4-hydrogen') || m.includes('gemini-4');
     }
 
     function isExplicitReasoningIntent(intent = '', message = '') {

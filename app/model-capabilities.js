@@ -19,7 +19,8 @@ export const MODEL_CAPABILITIES = Object.freeze({
     'gemini-1.5-flash': { ...gemini('none', '2024-05'), maxCompletionTokens: 8192 },
     'gemini-3.5-flash-lite': { ...gemini('level', '2025-03'), canDisableReasoning: true },
     ...Object.fromEntries(['gemini-3.5-flash', 'gemini-3.6-flash', 'gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-flash-latest'].map(model => [model, gemini('level', '2025-03')])),
-    ...Object.fromEntries(GEMMA_CHAT_MODELS.map(model => [model, { ...gemini('gemma_level', '2025-03'), contextWindow: 262144, maxCompletionTokens: 32768 }])),
+    'gemma-4-31b-it': { ...gemini('gemma_level', '2025-03'), contextWindow: 262144, maxCompletionTokens: 32768, tokensPerSecond: 45 },
+    'gemma-4-26b-a4b-it': { ...gemini('gemma_level', '2025-03'), contextWindow: 262144, maxCompletionTokens: 32768, tokensPerSecond: 70 },
     'gemini-4-hydrogen': { ...gemini('level', '2025-06'), separateInputLimit: false }
 });
 

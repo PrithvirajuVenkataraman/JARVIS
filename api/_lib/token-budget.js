@@ -34,7 +34,14 @@ function generationPlan(spec, settings, { estimatedInput, remaining, profile, de
         const cap = Math.floor(Math.min(contextRoom, spec.maxCompletionTokens, nativeCap));
         // Groq's omitted cap can fall back to a short default. Use the model's
         // declared ceiling, reduced only by context or an observed provider rejection.
-        const completionTokens = spec.known || Number.isFinite(nativeCap) ? cap : undefined;
+        let completionTokens = spec.known || Number.isFinite(nativeCap) ? cap : undefined;
+        // Hosted Gemma generates far slower than Gemini Flash; the full
+        // 32768 ceiling made synthesis run for minutes / hit first-token
+        // timeouts. Cap by complexity so answers finish and stream early.
+        if (spec.reasoning === 'gemma_level' && completionTokens) {
+            const gemmaCap = requirements.complexity === 'deep' ? 8192 : requirements.complexity === 'instant' ? 768 : 4096;
+            completionTokens = Math.min(completionTokens, gemmaCap);
+        }
         if (cap < 1) return { error: 'token_quota_exhausted' };
         return { native: true, completionTokens, reasoningEffort: profile.manualThink ? 'high' : undefined };
     }
@@ -53,14 +60,20 @@ function generationPlan(spec, settings, { estimatedInput, remaining, profile, de
     const total = Math.floor(Math.min(requirements.targetOutputTokens + desiredReasoning, applicationCap, spec.maxCompletionTokens,
         contextRoom - Math.max(64, Math.ceil(estimatedInput * 0.02)), seconds * spec.tokensPerSecond, quotaCap));
     const minimumVisible = Math.min(requirements.minOutputTokens, Math.max(1, applicationCap - minimumReasoning));
-    const completionTokens = maximum ? Math.floor(Math.min(spec.maxCompletionTokens, spec.separateInputLimit ? Infinity : contextRoom,
+    let completionTokens = maximum ? Math.floor(Math.min(spec.maxCompletionTokens, spec.separateInputLimit ? Infinity : contextRoom,
         quotaCap, positive(profile.observedCompletionLimit) || Infinity)) : total;
+    if (spec.reasoning === 'gemma_level') {
+        const gemmaCap = requirements.complexity === 'deep' ? 8192 : requirements.complexity === 'instant' ? 768 : 4096;
+        completionTokens = Math.min(completionTokens, gemmaCap);
+    }
     if (maximum && completionTokens < 1) return { error: 'token_quota_exhausted' };
     if (!maximum && total < minimumVisible + minimumReasoning) return { error: seconds * spec.tokensPerSecond < minimumVisible + minimumReasoning ? 'deadline_exceeded' : 'insufficient_completion_capacity' };
     // Keep the reasoning calculation tied to the existing target even when the wire ceiling is larger.
     const reasoningRoom = maximum ? Math.min(completionTokens, Math.max(total, minimumVisible + minimumReasoning)) : total;
     const reasoningTokens = Math.min(desiredReasoning, Math.max(minimumReasoning, Math.floor(reasoningRoom * requirements.reasoningFraction)), Math.max(0, reasoningRoom - minimumVisible));
-    const reasoningEffort = requirements.reasoningEffort === 'high' && reasoningTokens < desiredReasoning * 0.5 ? (reasoningTokens < 256 ? 'low' : 'medium') : requirements.reasoningEffort;
+    let reasoningEffort = requirements.reasoningEffort === 'high' && reasoningTokens < desiredReasoning * 0.5 ? (reasoningTokens < 256 ? 'low' : 'medium') : requirements.reasoningEffort;
+    // Gemma high thinking is the main synthesis stall; only manual Think opts in.
+    if (spec.reasoning === 'gemma_level' && !profile.manualThink && reasoningEffort === 'high') reasoningEffort = 'low';
     return { ...(maximum ? { maximum } : {}), completionTokens, visibleTokens: completionTokens - reasoningTokens, reasoningTokens, reasoningEffort };
 }
 

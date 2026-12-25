@@ -236,7 +236,7 @@ test('Web-grounded chat can carry quoted source text and long prior turns', asyn
     assert.equal(rejected.data.error.code, 'abusive_payload');
 });
 
-test('both Gemma selections use Google’s text API with the hosted ceiling in JSON and SSE', async t => {
+test('both Gemma selections use Google’s text API with a latency-capped ceiling in JSON and SSE', async t => {
     const key = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = 'fixture-hosted-gemma';
     t.after(() => { if (key === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = key; });
@@ -255,7 +255,7 @@ test('both Gemma selections use Google’s text API with the hosted ceiling in J
         const res = response(); await handler(req, res);
         assert.equal(res.statusCode, 200);
         assert.ok(outbound.url.includes(`/models/${model}:`));
-        assert.equal(outbound.body.generationConfig.maxOutputTokens, 32768);
+        assert.ok(outbound.body.generationConfig.maxOutputTokens <= 4096, 'Gemma synthesis ceiling capped for latency');
         assert.equal(outbound.body.generationConfig.thinkingConfig.thinkingLevel, 'minimal');
         assert.equal(outbound.body.tools, undefined);
         assert.match(stream ? res.chunks.join('') : res.data.response, /The Gemma answer/);
