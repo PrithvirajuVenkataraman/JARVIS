@@ -10684,7 +10684,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const isFailover = Boolean(failover);
             const providerLabel = isGoogle ? 'Google AI' : prov === 'groq' ? 'Groq' : '';
             const failoverTag = isFailover ? ' (Failover)' : providerLabel ? ` (${providerLabel})` : '';
-            const label = `${name}${failoverTag}`;
+            const quotaHit = Array.isArray(upstreamAttempts) && upstreamAttempts.some(a => Number(a?.status) === 429 || ['rate_limited','quota_exhausted'].includes(a?.reasonCode));
+            const label = `${name}${failoverTag}${quotaHit ? ' · free-tier limit, fallback used' : ''}`;
             return {
                 label,
                 title: isFailover ? formatFailoverAttemptsTooltip(label, upstreamAttempts) : label,

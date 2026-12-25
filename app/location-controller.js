@@ -3,6 +3,7 @@ import { APP_CONFIG } from './config.js';
 let active = null;
 let routingRegion = null;
 let regionRequest = null;
+const reverseInFlight = new Map(); // concurrent coalescing only; nothing stored for later (realtime policy)
 const aborted = () => new DOMException('Location request cancelled', 'AbortError');
 
 export function getDevicePosition(nav = navigator, signal) {
@@ -25,6 +26,14 @@ function readCoordinates(position) {
 
 async function reverseAddress({ latitude, longitude }, { fetchFn, reverseUrl, signal, regional = false }) {
     if (!reverseUrl || signal?.aborted) return {};
+    const key = `${latitude.toFixed(2)},${longitude.toFixed(2)}`;
+    if (reverseInFlight.has(key)) return reverseInFlight.get(key);
+    const promise = reverseAddressLive({ latitude, longitude }, { fetchFn, reverseUrl, signal, regional })
+        .finally(() => { if (reverseInFlight.get(key) === promise) reverseInFlight.delete(key); });
+    reverseInFlight.set(key, promise);
+    return promise;
+}
+async function reverseAddressLive({ latitude, longitude }, { fetchFn, reverseUrl, signal, regional = false }) {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     signal?.addEventListener('abort', cancel, { once: true });

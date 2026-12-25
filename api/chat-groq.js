@@ -7,7 +7,7 @@ import { groqApiKeys } from './_lib/groq-keys.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
 import { classifyCompletion } from '../app/response-completion.js';
 import { orderQualityCandidates, ORGANIZATION_GUIDANCE, qualityContext } from '../app/quality-policy.js';
-import { chatFailurePayload, visionFailurePayload, normalizeGeminiGenerationConfig, describeUpstreamFailure, upstreamAttemptSummary } from './_lib/model-failure.js';
+import { chatFailurePayload, visionFailurePayload, normalizeGeminiGenerationConfig, describeUpstreamFailure, upstreamAttemptSummary, quotaFallbackDisclosure } from './_lib/model-failure.js';
 import { personProfileReply } from './_lib/person-profile.js';
 import { personPhotoQuery } from '../app/person-photo-query.js';
 import { publicAnswer, createAnswerFilter } from './_lib/answer-visibility.js';
@@ -2280,7 +2280,7 @@ async function handler(req, res) {
                 verified: false,
                 verificationScope: 'none',
                 provenance: isAttachmentGrounding ? 'supplied_material' : 'model_knowledge',
-                upstreamAttempts: selectedPass.upstreamAttempts,
+                upstreamAttempts: selectedPass.upstreamAttempts, quotaDisclosure: selectedPass.quotaDisclosure || undefined,
                 completionStatus: respondingPass.completionStatus || 'complete',
                 finishReason: respondingPass.finishReason,
                 continuation: respondingPass.continuation,
@@ -3258,7 +3258,7 @@ async function handler(req, res) {
                 answerStatus: autoEscalatedFactual?.answerStatus || undefined,
                 provenance: autoEscalatedFactual ? (autoEscalatedFactual.provenance || 'web_grounded') : (streamImages?.length ? 'supplied_material' : 'model_knowledge'),
                 modelUsed: autoEscalatedFactual?.modelUsed || streamResult.modelUsed,
-                upstreamAttempts: streamResult.upstreamAttempts,
+                upstreamAttempts: streamResult.upstreamAttempts, quotaDisclosure: streamResult.quotaDisclosure || undefined,
                 routing: {
                     mode: CHAT_ROUTER_MODE,
                     qualityContext: routeDecision.qualityContext, routeSource: routeDecision.qualityRouteSource,
@@ -4157,7 +4157,7 @@ async function handler(req, res) {
         for (const fn of providerFns) {
             const result = await fn();
             if (result && result.ok && result.parsedResponse?.response && result.parsedResponse.response !== 'I could not generate a response this time. Please try again.') {
-                result.upstreamAttempts = upstreamAttemptSummary(failures);
+                result.upstreamAttempts = upstreamAttemptSummary(failures); result.quotaDisclosure = quotaFallbackDisclosure(failures, result.provider);
                 if (attemptIndex > 0) {
                     result.selfHealing = {
                         recovered: true,
@@ -4177,7 +4177,7 @@ async function handler(req, res) {
             allowGenerationAttempts(providerCalls.gemini + providerCalls.groq + 1);
             const recovered = await tryRunGemini();
             if (recovered && recovered.ok && recovered.parsedResponse?.response && recovered.parsedResponse.response !== 'I could not generate a response this time. Please try again.') {
-                recovered.upstreamAttempts = upstreamAttemptSummary(failures);
+                recovered.upstreamAttempts = upstreamAttemptSummary(failures); recovered.quotaDisclosure = quotaFallbackDisclosure(failures, recovered.provider);
                 recovered.failover = true;
                 return recovered;
             }
@@ -4477,7 +4477,7 @@ async function handler(req, res) {
         for (const fn of streamFns) {
             const result = await fn();
             if (result) {
-                result.upstreamAttempts = upstreamAttemptSummary(failures);
+                result.upstreamAttempts = upstreamAttemptSummary(failures); result.quotaDisclosure = quotaFallbackDisclosure(failures, result.provider);
                 if (streamAttemptIndex > 0) result.failover = true;
                 return result;
             }
@@ -4490,7 +4490,7 @@ async function handler(req, res) {
             allowGenerationAttempts(triedGeminiStreamModels.size + 2);
             const recovered = await tryStreamGemini();
             if (recovered) {
-                recovered.upstreamAttempts = upstreamAttemptSummary(failures);
+                recovered.upstreamAttempts = upstreamAttemptSummary(failures); recovered.quotaDisclosure = quotaFallbackDisclosure(failures, recovered.provider);
                 recovered.failover = true;
                 return recovered;
             }

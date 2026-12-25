@@ -527,8 +527,8 @@ test('failover model badge surfaces safe upstreamAttempt reasons in its hover to
         { provider: 'gemini', model: 'gemini-4-hydrogen', status: 429, reasonCode: 'rate_limited' },
         { provider: 'gemini', model: 'gemini-3.8-flash', status: 503, reasonCode: 'provider_error' }
     ]);
-    assert.equal(info.label, 'GPT-OSS 120B (Failover)');
-    assert.equal(info.title, 'GPT-OSS 120B (Failover) — after gemini-4-hydrogen (429 rate_limited), gemini-3.8-flash (503 provider_error)');
+    assert.equal(info.label, 'GPT-OSS 120B (Failover) · free-tier limit, fallback used');
+    assert.equal(info.title, 'GPT-OSS 120B (Failover) · free-tier limit, fallback used — after gemini-4-hydrogen (429 rate_limited), gemini-3.8-flash (503 provider_error)');
     assert.ok(runtime.includes('badge.title = safeModelInfo.title || safeModelInfo.label'));
     assert.equal(ctx.formatModelDisplayName('', 'nearby_places'), null, 'places answers have no model footer');
     assert.equal(ctx.formatModelDisplayName('', 'device_location'), null, 'location answers have no model footer');

@@ -86,7 +86,7 @@ test('a touch long press opens the chat menu without the following click restori
 test('selection actions stay readable and preserve the selected context at phone, tablet, and desktop widths', async ({ page }) => {
     await ask(page, 'Explain source evidence.');
     await expect(page.locator('.assistant-message-text').last()).toContainText('The film (1992) uses equation (42).');
-    await expect(page.locator('.assistant-model-badge')).toHaveCount(0);
+    await expect(page.locator('.assistant-model-badge')).toHaveCount(1); // model footer with SVG logo below model answers
     for (const width of [320, 390, 768, 1024, 1440]) {
         await page.setViewportSize({ width, height: 900 });
         await page.locator('.assistant-message-text').last().evaluate(element => {

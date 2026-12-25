@@ -2,7 +2,7 @@ export function visionFailurePayload(configured, failures = []) {
     let code = 'vision_unavailable', response = 'Image analysis is temporarily unavailable. Please retry your attached image.';
     if (!configured) { code = 'missing_credentials'; response = 'Image analysis is not configured for this deployment. Contact the app owner or connect an available provider in Settings.'; }
     else if (failures.length && failures.every(row => [401, 403].includes(row.status))) { code = 'vision_authentication_failed'; response = 'The image providers rejected this deployment’s credentials. The app owner needs to check the provider configuration.'; }
-    else if (failures.some(row => row.status === 429)) { code = 'vision_rate_limited'; response = 'Image analysis has reached its provider limit. Please try again later.'; }
+    else if (failures.some(row => row.status === 429)) { code = 'vision_rate_limited'; response = 'Image analysis has reached its free-tier provider limit. Please try again later.'; }
     else if (failures.some(row => ['AbortError', 'TimeoutError'].includes(row.name))) { code = 'vision_timeout'; response = 'Image analysis timed out. Please retry your attached image.'; }
     return { code, intent: 'vision_unavailable', response, action: null, provider: 'none' };
 }
@@ -63,8 +63,8 @@ export function chatFailurePayload(configured, failures) {
     } else if (causes.length && causes.every(failure => failure.status === 429)) {
         code = causes.every(failure => failure.reasonCode === 'quota_exhausted') ? 'quota_exhausted' : 'rate_limited';
         httpStatus = 429;
-        response = code === 'quota_exhausted' ? 'The available provider quota is exhausted. Please try again after it resets.'
-            : 'The available providers are at their request or token limit. Please try again shortly.';
+        response = code === 'quota_exhausted' ? 'The available free-tier provider quota is exhausted. Please try again after it resets.'
+            : 'The available free-tier providers are at their request or token limit. Please try again shortly.';
     } else if (causes.length && causes.every(failure => failure.status === 504 || failure.name === 'TimeoutError')) {
         code = 'timeout';
         httpStatus = 504;
@@ -75,4 +75,18 @@ export function chatFailurePayload(configured, failures) {
         response = 'This conversation exceeds the available models’ context windows. Start a new chat or shorten the input.';
     }
     return { httpStatus, payload: { code, intent: code, response, action: null, provider: 'none', upstreamAttempts } };
+}
+
+// Visible disclosure when a quota/rate-limit forced a fallback model/provider.
+// Never silent degradation; free-tier limit named plainly.
+export function quotaFallbackDisclosure(failures = [], recoveredProvider = '') {
+    const quota = (failures || []).map(f => f?.upstream || f).filter(f =>
+        Number(f?.status) === 429 || ['rate_limited', 'quota_exhausted'].includes(f?.reasonCode));
+    if (!quota.length) return null;
+    const from = [...new Set(quota.map(f => String(f.model || f.provider || 'primary model')))].join(', ');
+    return {
+        code: quota.some(f => f.reasonCode === 'quota_exhausted') ? 'quota_exhausted_fallback' : 'rate_limited_fallback',
+        message: `Free-tier limit reached on ${from}; answered with a fallback${recoveredProvider ? ` (${recoveredProvider})` : ''} model instead.`,
+        upstreamAttempts: upstreamAttemptSummary(failures)
+    };
 }
