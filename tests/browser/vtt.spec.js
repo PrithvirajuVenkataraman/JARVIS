@@ -1149,6 +1149,10 @@ test('Converse supports unlimited consecutive voice turns including repeated phr
         // Allow the 420ms post-TTS echo suppression window to expire before speaking the next turn
         if (i > 0) await page.waitForTimeout(460);
         await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
+        await expect.poll(() => page.evaluate(() => Boolean(
+            window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
+        expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(i);
+        await page.locator('#converse-arc-reactor').click();
         const req = await reqPromise;
         expect(req.postDataJSON().voiceMode).toBe(true);
         await expect(page.locator('#request-status')).toHaveText('Response finished.');
