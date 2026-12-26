@@ -4706,7 +4706,7 @@ async function streamChatCompletion(payload, options = {}) {
                 telemetry
             });
             if (donePayload.needsDeviceLocation === true) {
-                void window.JarvisLocation?.request?.(userMessage);
+                void window.JarvisLocation?.request?.(userMessage, { resolvedLocation: consumeActiveTurnLocation() });
             }
             return;
         }
@@ -5343,7 +5343,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 data.spokenSummary = data.spokenSummary || data.response;
             }
             const locationQuery = normalizedUserMessage || userMessage;
-            setTimeout(() => { void window.JarvisLocation?.request?.(locationQuery); }, 0);
+            const turnLocation = consumeActiveTurnLocation(); setTimeout(() => { void window.JarvisLocation?.request?.(locationQuery, { resolvedLocation: turnLocation }); }, 0);
             return data;
         }
         latencyTrace.apiEndedAt = performance.now();
@@ -16026,6 +16026,12 @@ function getCachedUserLocationSnapshot() {
     return null; // Realtime policy: location is never reused across turns.
 }
 
+function consumeActiveTurnLocation() {
+    const turn = globalThis.__jarvisActiveTurnUserLocation || null;
+    globalThis.__jarvisActiveTurnUserLocation = null;
+    if (!turn || Number(turn.__expiresAt || 0) <= Date.now() || !String(turn.label || '').trim()) return null;
+    return turn;
+}
 function getUserLocationForQuery(query, options = {}) {
     // The frontend cannot know semantic intent before the server router
     // runs, so a previously granted, still-cached location is sent

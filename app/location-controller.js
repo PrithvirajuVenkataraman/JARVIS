@@ -120,11 +120,17 @@ export async function resolveDeviceLocation({ nav = navigator, fetchFn = fetch, 
     return resolved;
 }
 
+export function normalizeResolvedLocation(value) {
+    const latitude = Number(value?.latitude), longitude = Number(value?.longitude);
+    const place = String(value?.place || value?.label || '').trim();
+    if (!place || !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
+    return { latitude, longitude, place, accuracy: Number(value?.accuracy) || null };
+}
 export function formatLocation(value) {
     return `${value.place || 'Location name unavailable.'}\nLatitude ${value.latitude.toFixed(5)}, Longitude ${value.longitude.toFixed(5)}`;
 }
 export function cancel() { active?.abort(); active = null; }
-export async function request(query = '') {
+export async function request(query = '', { resolvedLocation = null } = {}) {
     cancel(); const controller = new AbortController(); active = controller;
     const sessionId = window.getActiveChatSession?.()?.id;
     window.showThinkingIndicator?.('Getting your location…');
@@ -136,7 +142,7 @@ export async function request(query = '') {
             err.permissionDenied = true;
             throw err;
         }
-        const value = await resolveDeviceLocation({ reverseUrl: window.APP_CONFIG?.externalUrls?.nominatimReverse, signal: controller.signal });
+        const value = normalizeResolvedLocation(resolvedLocation) || await resolveDeviceLocation({ reverseUrl: window.APP_CONFIG?.externalUrls?.nominatimReverse, signal: controller.signal });
         if (active !== controller || (sessionId && window.getActiveChatSession?.()?.id !== sessionId)) return;
         const text = formatLocation(value);
         const host = document.createElement('div'); host.className = 'location-reply';

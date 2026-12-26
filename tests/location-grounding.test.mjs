@@ -7,6 +7,7 @@ import { factualAnswer } from '../api/_lib/factual-answer.js';
 import { runResearch } from '../api/_lib/research-engine.js';
 import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
 import { isCurrentLocationIntent } from '../app/location-suite.js';
+import { normalizeResolvedLocation } from '../app/location-controller.js';
 
 const location = { latitude: 12.9716, longitude: 77.5946, city: 'Bengaluru', state: 'Karnataka', country: 'India' };
 
@@ -217,4 +218,14 @@ test('semantic router receives raw location wording, not the city-rewritten quer
         if (savedGroq === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = savedGroq;
         if (savedGemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = savedGemini;
     }
+});
+
+test('same-turn location is shared once, no second reverse lookup or cross-turn reuse', () => {
+    assert.deepEqual(normalizeResolvedLocation({ latitude: 12.97, longitude: 77.59, label: 'Example City, Example State, Example Country' }),
+        { latitude: 12.97, longitude: 77.59, place: 'Example City, Example State, Example Country', accuracy: null });
+    assert.equal(normalizeResolvedLocation({ latitude: 12.97, longitude: 77.59, label: '' }), null);
+    const controller = readFileSync(new URL('../app/location-controller.js', import.meta.url), 'utf8');
+    assert.match(controller, /normalizeResolvedLocation\(resolvedLocation\) \|\| await resolveDeviceLocation/);
+    assert.match(runtime, /function consumeActiveTurnLocation\(\) \{[^}]*__jarvisActiveTurnUserLocation = null;/s);
+    assert.equal((runtime.match(/resolvedLocation: (?:consumeActiveTurnLocation\(\)|turnLocation)/g) || []).length, 2);
 });
