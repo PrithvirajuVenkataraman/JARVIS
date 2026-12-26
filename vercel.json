@@ -133,7 +133,7 @@
     }
   ],
   "buildCommand": "npm run build",
-  "installCommand": "npm ci",
+  "installCommand": "npm ci --ignore-scripts --no-audit --no-fund",
   "framework": null,
   "outputDirectory": "dist"
 }

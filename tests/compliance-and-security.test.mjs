@@ -900,6 +900,10 @@ console.log(`  [PASS] 2.1 ${redacted.redactedCount} credentials masked with surr
 console.log('\n--- Section 3: Content Security Policy & Production Headers Verification ---');
 
 const vercelConfig = JSON.parse(fs.readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
+// Vercel install must not run dependency install scripts (e.g. the
+// onnxruntime-node postinstall download): the browser uses onnxruntime-web
+// WASM, and script-free installs are fast and deterministic on Vercel.
+assert.equal(vercelConfig.installCommand, 'npm ci --ignore-scripts --no-audit --no-fund');
 const rootHeaderRule = vercelConfig.headers?.find(h => h.source === '/(.*)');
 assert.ok(rootHeaderRule, 'vercel.json must define root headers for /(.*)');
 

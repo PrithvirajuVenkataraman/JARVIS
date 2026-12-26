@@ -49,8 +49,8 @@ Connect the GitHub repository to a personal Vercel project with the repository r
 
 | Setting | Value |
 | --- | --- |
-| Node.js | `22.x` (local/CI pin: `22.23.4`) |
-| Install command | `npm ci` |
+| Node.js | `26.x` (`engines.node` in `package.json`; `.nvmrc` pin: `26.15.1`) |
+| Install command | `npm ci --ignore-scripts --no-audit --no-fund` |
 | Build command | `npm run build` |
 | Output directory | `dist` |
 | Fluid compute | Enabled |
@@ -70,11 +70,11 @@ Run `npm run check`, `npm run build`, and `npm run test:browser` before release.
 
 ## If deployment fails during `npm ci`
 
-An `EUSAGE` error saying a lockfile is required means the deployment root has no usable `package-lock.json`. Upload the current **`package.json` and `package-lock.json` together at the repository root**, with the matching source/configuration files. The updated `package.json` includes the Vite build script and dependencies; an old package file cannot build this version of the app. Keep the install command as `npm ci`.
+An `EUSAGE` error saying a lockfile is required means the deployment root has no usable `package-lock.json`. Upload the current **`package.json` and `package-lock.json` together at the repository root**, with the matching source/configuration files. The updated `package.json` includes the Vite build script and dependencies; an old package file cannot build this version of the app. Keep the install command as `npm ci --ignore-scripts --no-audit --no-fund`: no dependency install script is needed to build or run JARVIS (the browser uses onnxruntime-web WASM, not the onnxruntime-node postinstall download), and skipping scripts keeps the Vercel install fast and deterministic.
 
 Check GitHub's deployed branch, not just the files on your computer. A local file marked `??` by `git status` has not been added to Git. Also verify that Vercel's Root Directory is the directory containing both package files and `vite.config.js`. After committing/uploading the complete source, deploy that new commit.
 
-The Node engine warning in Vercel's logs is separate from a missing-lockfile error: the package engine selects Node 22.x. Set Node 22.x in project settings too. A deployment is not verified until its build actually succeeds.
+The Node engine warning in Vercel's logs is separate from a missing-lockfile error: the package engine selects Node 26.x. Set Node 26.x in project settings too. A deployment is not verified until its build actually succeeds.
 
 ## Image attachment formats
 
