@@ -11778,13 +11778,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const sentences = typeof splitReadableSentences === 'function'
                 ? splitReadableSentences(result)
                 : (result.match(/[^.!?]+[.!?]+/g) || [result]);
-            if (isFull) {
-                return sentences.join(' ').trim();
-            }
-            if (sentences.length > 6) {
-                result = sentences.slice(0, 6).map(s => s.trim()).join(' ');
-            }
-            return result.slice(0, 1800).trim();
+            // Read the answer completely: no sentence-count or character
+            // cap here. Long/markdown-list answers are segmented by
+            // planConverseSpeechSegments and queued in full; truncating
+            // to 6 sentences / 1800 chars silently dropped the ending.
+            void isFull;
+            return sentences.map(s => s.trim()).filter(Boolean).join(' ').trim();
         }
 
         // Adaptive Converse TTS planning. Short replies are synthesized as a
@@ -11792,8 +11791,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         // chunking a short reply only adds inter-chunk synthesis gaps (the
         // "Hey, [3s hole] how are you?" bug) and extra provider calls.
         // 300 chars is ~20s of speech, comfortably inside the /api/tts
-        // 1200-char cap, and covers most Converse turns (spoken text is
-        // capped at 6 sentences / 1800 chars). Longer replies use merged
+        // 1200-char cap, and covers most Converse turns. Longer replies use merged
         // sentence segments of 70-180 chars so each segment's playback
         // (~5-12s) covers the next segment's synthesis while it prefetches.
         function converseOneShotMaxChars() { return 300; }
@@ -11813,11 +11811,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const SEGMENT_MERGE_MAX_CHARS = 240;
             const source = String(text || '').replace(/\s+/g, ' ').trim();
             if (!source) return [];
-            if (source.length <= ONE_SHOT_MAX_CHARS) return [source];
-
             const sentences = typeof splitReadableSentences === 'function'
                 ? splitReadableSentences(source)
                 : (source.match(/[^.!?]+[.!?]?/g) || [source]);
+            // One-shot only for a single sentence: merging sentences into
+            // one segment would let the provider choose the full-stop
+            // pause. One sentence per segment lets the player schedule
+            // exactly one second after every full stop.
+            if (source.length <= ONE_SHOT_MAX_CHARS && sentences.length <= 1) return [source];
             // Break only truly over-long sentences into clause units, and
             // only at commas: a semicolon/colon must never end a segment.
             const units = [];
@@ -11856,56 +11857,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (buffer.trim()) units.push(buffer.trim());
             }
 
-            // Greedily pack units: never flush a segment under the minimum
-            // (except a final remainder), so no segment is a tiny opener.
-            const segments = [];
-            let pending = '';
-            const flushPending = () => {
-                if (pending.trim()) segments.push(pending.trim());
-                pending = '';
-            };
-            for (let unit of units) {
-                if (unit.length > SEGMENT_MAX_CHARS) {
-                    flushPending();
-                    segments.push(unit);
-                    continue;
-                }
-                while (unit) {
-                    if (!pending) {
-                        pending = unit;
-                        unit = '';
-                    } else if (pending.length < SEGMENT_MIN_CHARS) {
-                        const combined = `${pending} ${unit}`;
-                        if (combined.length <= SEGMENT_MERGE_MAX_CHARS) {
-                            pending = combined;
-                            unit = '';
-                        } else {
-                            // Top the tiny segment up with words from the next
-                            // unit instead of playing it alone.
-                            const words = unit.split(' ');
-                            while (pending.length < SEGMENT_MIN_CHARS && words.length > 1) {
-                                pending = `${pending} ${words.shift()}`;
-                            }
-                            unit = words.join(' ');
-                            flushPending();
-                        }
-                    } else if (pending.length + 1 + unit.length <= SEGMENT_MAX_CHARS) {
-                        pending = `${pending} ${unit}`;
-                        unit = '';
-                    } else {
-                        flushPending();
-                    }
-                }
-            }
-            if (pending.trim()) {
-                const last = segments[segments.length - 1];
-                if (pending.trim().length < SEGMENT_MIN_CHARS && last
-                    && last.length + 1 + pending.trim().length <= SEGMENT_MERGE_MAX_CHARS) {
-                    segments[segments.length - 1] = `${last} ${pending.trim()}`;
-                } else {
-                    flushPending();
-                }
-            }
+            // Units are already sentence-bounded (long sentences split
+            // only at commas); never pack across a full stop.
+            const segments = units;
             return segments.filter(Boolean);
         }
 
@@ -12421,17 +12375,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (sentence) {
                     const sanitized = sanitizeTextForConverseSpeech(sentence);
                     if (sanitized) {
-                        // Merge tiny sentences until the segment is long
-                        // enough that its playback covers next synthesis.
-                        streamingConverseSpeech.pendingSegment = [
-                            streamingConverseSpeech.pendingSegment, sanitized
-                        ].filter(Boolean).join(' ');
-                        if (streamingConverseSpeech.pendingSegment.length >= 45) {
-                            for (const seg of splitConverseSpeechSegments(streamingConverseSpeech.pendingSegment)) {
-                                streamingConverseSpeech.enqueuedSegments.push(seg);
-                                streamingConverseSpeech.queue.push(seg);
-                            }
-                            streamingConverseSpeech.pendingSegment = '';
+                        // One sentence per segment so the player can
+                        // schedule exactly one second after the full
+                        // stop; prefetch covers next synthesis.
+                        for (const seg of splitConverseSpeechSegments(sanitized)) {
+                            streamingConverseSpeech.enqueuedSegments.push(seg);
+                            streamingConverseSpeech.queue.push(seg);
                         }
                     }
                 }
@@ -12761,7 +12710,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 window.JarvisSpeechInput?.noteSpeechPlaybackEnded?.();
                 streamingConverseSpeech.spokenSegments.push(nextSegment);
                 streamingConverseSpeech.isPlaying = false;
-                processStreamingSpeechQueue();
+                if (/[.!?]["')\]]*$/.test(String(nextSegment || '').trim())
+                    && (streamingConverseSpeech.queue.length > 0 || !streamingConverseSpeech.completed)) {
+                    setTimeout(() => processStreamingSpeechQueue(), 1000);
+                } else {
+                    processStreamingSpeechQueue();
+                }
             };
 
             utterance.onerror = () => {
@@ -12990,7 +12944,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     if (activeConverseSpeechUtterance === utterance) activeConverseSpeechUtterance = null;
                     window.JarvisInteractionState?.touch?.();
                     window.JarvisSpeechInput?.noteSpeechPlaybackEnded?.();
-                    speakNextSegment();
+                    const justSpoken = segments[speechRun.index - 1] || '';
+                    if (speechRun.index < segments.length && /[.!?]["')\]]*$/.test(String(justSpoken).trim())) {
+                        setTimeout(speakNextSegment, 1000);
+                    } else {
+                        speakNextSegment();
+                    }
                 };
                 utterance.onerror = event => {
                     if (segDone) return;

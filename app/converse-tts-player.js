@@ -19,6 +19,9 @@ const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 12000;
 // segment edges are trimmed so back-to-back segments do not stack
 // trailing + leading silence into a longer hole.
 export const MAX_PUNCTUATION_GAP_MS = 1000;
+// Full stop (sentence end) gap before the next sentence: exactly
+// one second, scheduled between segment end and next segment start.
+export const FULL_STOP_GAP_MS = 1000;
 const INTERNAL_GAP_KEEP_MS = 900;
 const EDGE_SILENCE_KEEP_MS = 80;
 const SILENCE_THRESHOLD = 0.006;
@@ -652,6 +655,13 @@ export function createConverseTtsPlayer(options = {}) {
                         onStateChange({ playing: false, ducked: false, reason: 'queue_empty' });
                     }
                     item.onEnd?.({ provider: result.provider });
+                    // Exactly one second after a full stop before the
+                    // next sentence starts (segments are one sentence
+                    // each, so a terminator here is a sentence end).
+                    if (hasMore && /[.!?]["')\]]*$/.test(String(item.text || '').trim())) {
+                        await new Promise(resolve => setTimeout(resolve, FULL_STOP_GAP_MS));
+                        if (currentRun !== runSeq) return;
+                    }
                 } else {
                     isPlayingFlag = false;
                     isDuckedFlag = false;

@@ -21,7 +21,7 @@ function loadFunctions(context, names) {
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('adaptive planner: short replies are one segment, long replies merge tiny segments', () => {
+test('adaptive planner: one sentence per segment so full-stop gap is exactly one second', () => {
     const ctx = loadFunctions({}, [
         'splitReadableSentences', 'converseOneShotMaxChars',
         'planConverseSpeechSegments', 'splitConverseSpeechSegments'
@@ -30,22 +30,22 @@ test('adaptive planner: short replies are one segment, long replies merge tiny s
     assert.deepEqual([...ctx.planConverseSpeechSegments('Hey, how are you?')], ['Hey, how are you?']);
     assert.deepEqual([...ctx.planConverseSpeechSegments('Sure, I can help with that.')],
         ['Sure, I can help with that.']);
-    // Short multi-sentence reply under the one-shot limit: exactly one segment.
+    // Short multi-sentence reply: one segment per sentence, never merged
+    // across a full stop (player schedules exactly 1s between them).
     const short = 'Hey! How are you? I am doing well, thanks for asking. What shall we do today?';
     assert.ok(short.length <= ctx.converseOneShotMaxChars());
-    assert.equal(ctx.planConverseSpeechSegments(short).length, 1);
+    assert.deepEqual([...ctx.planConverseSpeechSegments(short)],
+        ['Hey!', 'How are you?', 'I am doing well, thanks for asking.', 'What shall we do today?']);
 
     // Long reply: no tiny opener, segments within soft caps, words preserved.
     const sentence = 'This is a reasonably detailed spoken sentence about the topic at hand.';
     const long = `Hey, listen. ${Array.from({ length: 8 }, () => sentence).join(' ')} Thanks!`;
     const segments = ctx.planConverseSpeechSegments(long);
-    assert.ok(segments.length >= 3, JSON.stringify(segments));
-    assert.ok(segments[0].length >= 70, `first segment not tiny: ${segments[0]}`);
-    for (const [index, segment] of segments.entries()) {
-        assert.ok(segment.length <= 240, `segment ${index} within merge cap: ${segment.length}`);
-        if (index < segments.length - 1) {
-            assert.ok(segment.length >= 70, `segment ${index} above minimum: ${segment}`);
-        }
+    assert.equal(segments.length, 10, JSON.stringify(segments));
+    assert.equal(segments[0], 'Hey, listen.');
+    for (const segment of segments) {
+        assert.ok((segment.match(/[.!?]/g) || []).length <= 1,
+            `no segment crosses a full stop: ${segment}`);
     }
     assert.equal(segments.join(' ').replace(/\s+/g, ' '), long.replace(/\s+/g, ' '));
 });
@@ -124,7 +124,7 @@ test('streaming feeder holds short replies for one-shot and never enqueues a tin
     const sentence = 'This is a reasonably detailed spoken sentence about the topic at hand. ';
     context.feedStreamingConverseDelta(`Hey, listen. ${sentence.repeat(5)}`, 't2');
     assert.ok(spoken.length >= 1, 'long reply starts speaking before finish');
-    assert.ok(spoken[0].length >= 70, `first streamed segment not tiny: ${spoken[0]}`);
+    assert.equal(spoken[0], 'Hey, listen.', 'first sentence its own segment');
     assert.ok(!spoken.includes('Hey,'), 'comma opener never its own segment');
 });
 
@@ -132,8 +132,9 @@ test('queue processor hands all segments to the player at once and recovers rema
     const handed = [];
     const notes = [];
     const utterances = [];
+    const timers = [];
     const context = loadFunctions({
-        console, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 2, clearInterval() {},
+        console, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {}, setInterval: () => 2, clearInterval() {},
         converseRemoteVoiceBroken: false,
         streamingConverseSpeech: {
             active: true, turnId: 't1', queue: ['First segment here.', 'Second segment here.'],
@@ -181,6 +182,10 @@ test('queue processor hands all segments to the player at once and recovers rema
     // Neural failure on segment 1: segment 2 is recovered from the player
     // and both are spoken via browser fallback in order, none dropped.
     handed[0].opts.onError(new Error('tts down'));
+    assert.deepEqual(utterances, ['First segment here.']);
+    const gapTimer = timers.find(timer => timer.ms === 1000);
+    assert.ok(gapTimer, 'exactly one second scheduled after full stop');
+    gapTimer.fn();
     assert.deepEqual(utterances, ['First segment here.', 'Second segment here.']);
 });
 
@@ -274,7 +279,7 @@ function mockPlayer({ fetchDelayMs = 100, endedGraceMs = 2000 } = {}) {
     return { player, events, sources, fetches };
 }
 
-test('player prefetches next segment at enqueue so inter-chunk gap stays small', async () => {
+test('player prefetches next segment and waits exactly one second after full stop', async () => {
     const { player, events, sources, fetches } = mockPlayer({ fetchDelayMs: 100 });
     const starts = [];
     const ends = [];
@@ -296,7 +301,7 @@ test('player prefetches next segment at enqueue so inter-chunk gap stays small',
     sources[0].onended();
     while (starts.length < 2) await wait(5);
     const gapMs = starts[1] - firstEndedAt;
-    assert.ok(gapMs < 300, `inter-chunk gap ${gapMs}ms < 300ms`);
+    assert.ok(gapMs >= 1000 && gapMs < 1150, `full-stop gap ${gapMs}ms is exactly one second`);
     sources[1].onended();
     await wait(20);
     assert.equal(ends.length, 2);
@@ -435,4 +440,44 @@ test('controller anchors echo suppression to playback start/end, not enqueue', a
         controller.stop({ disableConverse: true, cancelled: true });
         machine.endSession();
     }
+});
+
+test('long markdown-list answer is read completely, no 6-sentence/1800-char truncation', () => {
+    const spoken = [];
+    const context = loadFunctions({
+        streamingConverseSpeech: {
+            active: true, turnId: 't1', rawBuffer: '', tagBuffer: '', queue: [],
+            enqueuedSegments: [], spokenSegments: [], pendingSegment: '', planFlushed: false
+        },
+        getConversationTurn: () => null,
+        logLatencyTrace() {},
+        processStreamingSpeechQueue() { spoken.push(...context.streamingConverseSpeech.queue.splice(0)); }
+    }, [
+        'splitReadableSentences', 'sanitizeTextForConverseSpeech', 'converseOneShotMaxChars',
+        'planConverseSpeechSegments', 'splitConverseSpeechSegments',
+        'feedStreamingConverseDelta', 'finishStreamingConverseSpeech'
+    ]);
+    const items = Array.from({ length: 16 }, (_, i) =>
+        `${i + 1}. **Section ${i + 1}**\n- This section explains point ${i + 1} in enough detail for the listener to follow the argument clearly and completely.`);
+    const answer = `Here is the full analysis.\n\n${items.join('\n\n')}\n\nThat is the final conclusion of the whole answer.`;
+    assert.ok(answer.length > 1800, `fixture exceeds old cap: ${answer.length}`);
+    const sanitized = context.sanitizeTextForConverseSpeech(answer);
+    assert.ok(sanitized.includes('Section 16'), 'last section kept');
+    assert.ok(sanitized.endsWith('That is the final conclusion of the whole answer.'), 'ending kept');
+    for (let i = 0; i < answer.length; i += 23) {
+        context.feedStreamingConverseDelta(answer.slice(i, i + 23), 't1');
+    }
+    context.finishStreamingConverseSpeech(answer, 't1');
+    const joined = spoken.join(' ');
+    assert.ok(joined.includes('Section 16'), `streamed queue reaches last section: ${joined.slice(-200)}`);
+    assert.ok(joined.includes('final conclusion of the whole answer'), 'streamed queue reaches final sentence');
+});
+
+test('arc reactor rotates inside circular button in every converse state', () => {
+    const css = fs.readFileSync('app/core-ux.css', 'utf8');
+    assert.match(css, /#send-message-btn\[data-reactor-state\] \.arc-reactor-ring-segments \{ animation:arc-reactor-spin 1\.6s linear infinite; \}/);
+    assert.match(css, /\.arc-reactor-ring-segments \{[^}]*transform-box:fill-box; transform-origin:center;/);
+    const styles = fs.readFileSync('styles.css', 'utf8');
+    assert.ok(styles.includes('svg:not(.arc-reactor-icon) { animation:converse-btn-blink'),
+        'blink must not fade/scale the reactor icon itself');
 });
