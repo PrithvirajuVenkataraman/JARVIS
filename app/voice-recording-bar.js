@@ -1,7 +1,8 @@
 // Shared Muse-style voice recording bar for dictation and Converse.
 //
-// One bar, two modes (root[data-mode="dictation|converse"]): a live
-// transcript region above a trash | timer | waveform | stop | send row.
+// One bar, two modes (root[data-mode="dictation|converse"]): dictation
+// keeps transcript + trash | timer | waveform | stop | send; Converse is
+// one compact trash | status | stop | Mute row (no timer/wave/send).
 // The bar owns presentation only — phase, labels, disabled states, the
 // mm:ss clock and focus in/out. Recording semantics stay with the
 // dictation / Converse controllers behind the onDelete/onStop/onSend
@@ -12,6 +13,17 @@ export function formatRecordingTime(ms = 0) {
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
     return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+// Tap-centre endpoint ("cheating" accuracy): while Converse is listening,
+// a short stationary tap in the central screen region means "I'm done,
+// reply now" — an explicit endpoint instead of silence guessing. Edges,
+// scrolls (movement), long presses and interactive targets never count.
+export function isConverseCenterTap({ x, y, width, height, movedPx = 0, durationMs = 0 } = {}) {
+    if (!(width > 0) || !(height > 0)) return false;
+    if (movedPx > 12 || durationMs > 600) return false;
+    return x >= width * 0.25 && x <= width * 0.75
+        && y >= height * 0.3 && y <= height * 0.7;
 }
 
 const PHASE_LABELS = {

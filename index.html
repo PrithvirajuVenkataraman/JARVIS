@@ -249,21 +249,6 @@
             <div id="composer-selection-tray" class="composer-selection-tray hidden" aria-live="polite"></div>
             <div id="composer-dlp-tray" class="composer-dlp-tray hidden" aria-live="assertive"></div>
             <div id="voice-recording-bar" class="voice-recording-bar" role="group" aria-label="Voice typing" data-mode="dictation" tabindex="-1" hidden>
-                <div class="voice-bar-head">
-                    <span id="converse-live-orb" class="converse-live-orb is-listening" aria-hidden="true"></span>
-                    <span id="voice-bar-state-label" class="voice-bar-state-label" hidden></span>
-                    <div class="voice-bar-aux">
-                        <button id="converse-live-interrupt-btn" type="button" class="converse-bar-btn hidden" title="Interrupt reply" aria-label="Interrupt reply">
-                            <span>Stop</span>
-                        </button>
-                        <button id="converse-live-resume-btn" type="button" class="converse-bar-btn hidden" title="Tap to resume voice mode" aria-label="Tap to resume voice mode">
-                            <span>Tap to Resume</span>
-                        </button>
-                        <button id="converse-live-mic-btn" type="button" class="converse-bar-btn" title="Mute microphone" aria-label="Mute microphone" aria-pressed="false">
-                            <span id="converse-live-mic-label">Mute</span>
-                        </button>
-                    </div>
-                </div>
                 <div id="voice-bar-transcript" class="voice-bar-transcript" aria-label="Live transcript">
                     <span id="voice-bar-settled" class="voice-bar-settled" aria-live="polite"></span><span id="voice-bar-interim" class="voice-bar-interim" aria-live="off"></span><span id="voice-bar-placeholder" class="voice-bar-placeholder" aria-live="off"></span>
                 </div>
@@ -279,11 +264,24 @@
                         </svg>
                         <span class="voice-bar-dots" aria-hidden="true"><i></i><i></i><i></i></span>
                     </div>
+                    <div class="voice-bar-converse-status">
+                        <span id="converse-live-orb" class="converse-live-orb is-listening" aria-hidden="true"></span>
+                        <span id="voice-bar-state-label" class="voice-bar-state-label" hidden></span>
+                    </div>
+                    <button id="converse-live-interrupt-btn" type="button" class="converse-bar-btn hidden" title="Interrupt reply" aria-label="Interrupt reply">
+                        <span>Stop</span>
+                    </button>
+                    <button id="converse-live-resume-btn" type="button" class="converse-bar-btn hidden" title="Tap to resume voice mode" aria-label="Tap to resume voice mode">
+                        <span>Tap to Resume</span>
+                    </button>
                     <button id="voice-bar-stop" type="button" class="voice-bar-btn" title="Stop recording and keep text" aria-label="Stop recording and keep text">
                         <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>
                     </button>
                     <button id="voice-bar-send" type="button" class="voice-bar-btn voice-bar-send" title="Send dictation" aria-label="Send dictation" disabled>
                         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"></path><path d="m5 12 7-7 7 7"></path></svg>
+                    </button>
+                    <button id="converse-live-mic-btn" type="button" class="converse-bar-btn" title="Mute microphone" aria-label="Mute microphone" aria-pressed="false">
+                        <span id="converse-live-mic-label">Mute</span>
                     </button>
                 </div>
             </div>

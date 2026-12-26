@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { createVoiceRecordingBar, formatRecordingTime } from '../app/voice-recording-bar.js';
+import { createVoiceRecordingBar, formatRecordingTime, isConverseCenterTap } from '../app/voice-recording-bar.js';
 import { createWaveformPath, createDictationWaveform } from '../app/dictation-waveform.js';
 import { installSpeechInputUI } from '../app/speech-input.js';
 import { createInteractionStateMachine } from '../app/interaction-state.js';
@@ -906,9 +906,36 @@ test('markup and styles: shared bar contract', () => {
     assert.ok(!css.includes('is-dictating > :is(.composer-leading'),
         'composer is no longer hidden while dictating');
 
-    assert.match(bootstrap, /speech-input\.js\?v=2\.4\.6/);
+    assert.match(bootstrap, /speech-input\.js\?v=2\.4\.7/);
     assert.match(bootstrap, /onSendRequested\(\) \{\s*return globalThis\.sendTextInput\?\.\(\);/);
     for (const mod of ['dictation-session', 'dictation-waveform', 'voice-recording-bar', 'converse-controller', 'converse-tts-player']) {
-        assert.ok(speech.includes(`${mod}.js?v=2.4.6`), `${mod} cache-busted`);
+        assert.ok(speech.includes(`${mod}.js?v=2.4.7`), `${mod} cache-busted`);
     }
+});
+
+test('compact Converse bar: delete | stop | Mute, no timer/wave/send; tap-centre endpoint', () => {
+    const html = fs.readFileSync('index.html', 'utf8');
+    const css = fs.readFileSync('app/core-ux.css', 'utf8');
+    const speech = fs.readFileSync('app/speech-input.js', 'utf8');
+    const barHtml = html.slice(html.indexOf('id="voice-recording-bar"'), html.indexOf('id="input-bar-inner"'));
+    const order = ['voice-bar-delete', 'voice-bar-stop', 'converse-live-mic-btn']
+        .map(id => barHtml.indexOf(`id="${id}"`));
+    assert.ok(order[0] < order[1] && order[1] < order[2], 'delete, then stop, then Mute rightmost');
+    assert.match(css, /data-mode="converse"[^}]*border-radius:999px/, 'compact pill bar');
+    assert.match(css, /data-mode="converse"\] :is\(\.voice-bar-timer,\.voice-bar-waveform-wrap,\.voice-bar-send,\.voice-bar-transcript\) \{ display:none; \}/,
+        'Converse hides timer, waves, send and transcript preview');
+    assert.match(css, /data-mode="dictation"\] :is\(#converse-live-interrupt-btn,#converse-live-resume-btn,#converse-live-mic-btn\) \{ display:none; \}/,
+        'dictation keeps its own controls, no Mute');
+    assert.ok(!html.includes('voice-bar-head') && !html.includes('voice-bar-aux'), 'old two-row head removed');
+    // Tap-centre geometry: centre counts, edges/scrolls/long-press do not.
+    const base = { width: 400, height: 800, movedPx: 2, durationMs: 120 };
+    assert.equal(isConverseCenterTap({ ...base, x: 200, y: 400 }), true);
+    assert.equal(isConverseCenterTap({ ...base, x: 40, y: 400 }), false, 'left edge');
+    assert.equal(isConverseCenterTap({ ...base, x: 200, y: 760 }), false, 'bottom edge');
+    assert.equal(isConverseCenterTap({ ...base, x: 200, y: 400, movedPx: 80 }), false, 'scroll');
+    assert.equal(isConverseCenterTap({ ...base, x: 200, y: 400, durationMs: 900 }), false, 'long press');
+    assert.match(speech, /isConverseCenterTap\(\{/, 'tap-centre wired in speech input');
+    assert.match(speech, /!state\.listening \|\| !\(state\.utteranceActive/, 'only while listening with utterance');
+    assert.match(speech, /isConverseSpeechActive/, 'never while bot speaking');
+    assert.match(speech, /Listening · tap centre when done/, 'discoverable hint in compact bar');
 });

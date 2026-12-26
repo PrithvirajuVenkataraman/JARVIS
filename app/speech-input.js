@@ -1,9 +1,9 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
-import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.4.6';
-import { createDictationWaveform } from './dictation-waveform.js?v=2.4.6';
-import { createVoiceRecordingBar } from './voice-recording-bar.js?v=2.4.6';
-import { createConverseController } from './converse-controller.js?v=2.4.6';
-import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.6';
+import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.4.7';
+import { createDictationWaveform } from './dictation-waveform.js?v=2.4.7';
+import { createVoiceRecordingBar, isConverseCenterTap } from './voice-recording-bar.js?v=2.4.7';
+import { createConverseController } from './converse-controller.js?v=2.4.7';
+import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.7';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -1448,7 +1448,7 @@ export function installSpeechInputUI(options = {}) {
                 mode: 'converse', phase,
                 // No transcript preview in Converse: chat window only.
                 settled: '', interim: '', placeholder: '',
-                stateLabel: transientBarLabel || undefined,
+                stateLabel: transientBarLabel || (phase === 'recording' ? 'Listening · tap centre when done' : undefined),
                 startedAt: state.utteranceActive ? state.utteranceStartedAt : 0,
                 frozenMs: state.utteranceActive ? null : (Number(state.utteranceDurationMs) || 0),
                 canSend: phase === 'recording' && !converseSendPending
@@ -1567,6 +1567,38 @@ export function installSpeechInputUI(options = {}) {
             return;
         }
         void sendDictationFromBar();
+    }
+
+    // Tap-centre endpoint: speak, tap the middle of the chat, bot replies
+    // immediately. Only while Converse is listening with an utterance in
+    // flight; never while speaking/thinking/muted, never on interactive
+    // elements, and scrolls/long-presses (movement/duration) don't count.
+    {
+        const chatMain = document.getElementById('chat-main');
+        let tapStart = null;
+        chatMain?.addEventListener?.('pointerdown', event => {
+            tapStart = { x: event.clientX, y: event.clientY, at: Date.now(), target: event.target };
+        });
+        chatMain?.addEventListener?.('pointerup', event => {
+            const start = tapStart;
+            tapStart = null;
+            if (!start) return;
+            const state = controller?.getState?.() || {};
+            if (!state.converseEnabled || state.muted || state.recovering
+                || state.processing || converseSendPending) return;
+            if (globalThis.isConverseSpeechActive?.()) return;
+            if (!state.listening || !(state.utteranceActive || state.hasPendingFragment
+                || converseSettled.trim() || converseInterim.trim())) return;
+            if (event.target?.closest?.('a,button,input,textarea,select,summary,[role="button"],[contenteditable="true"]')) return;
+            const movedPx = Math.hypot(event.clientX - start.x, event.clientY - start.y);
+            if (!isConverseCenterTap({
+                x: event.clientX, y: event.clientY,
+                width: globalThis.innerWidth, height: globalThis.innerHeight,
+                movedPx, durationMs: Date.now() - start.at
+            })) return;
+            handleBarSend();
+        });
+        chatMain?.addEventListener?.('pointercancel', () => { tapStart = null; });
     }
 
     let orbLevelSmoothed = 0;

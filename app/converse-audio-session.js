@@ -3,7 +3,7 @@ import {
     createMediaRecorderFallback,
     encodePcm16ToWav,
     validateSpeechSegment
-} from './converse-audio-pipeline.js?v=2.4.6';
+} from './converse-audio-pipeline.js?v=2.4.7';
 
 /**
  * Dedicated Persistent Audio Session Manager for JARVIS Converse Mode.
@@ -11,7 +11,7 @@ import {
  * across all turns until Converse Mode is disabled or the page unloads.
  */
 export function createConverseAudioSession(options = {}) {
-    const workletUrl = options.workletUrl || '/converse-vad-worklet.js?v=2.4.6';
+    const workletUrl = options.workletUrl || '/converse-vad-worklet.js?v=2.4.7';
     const acquireMicrophone = options.acquireMicrophone || (async () => {
         try {
             return await navigator.mediaDevices.getUserMedia({

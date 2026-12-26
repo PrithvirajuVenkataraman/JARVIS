@@ -436,7 +436,7 @@ test('settings wiring, cache version, tap-interrupt visible while thinking', () 
     // visible while thinking and while muted during a speaking reply.
     assert.match(legacy, /interruptBtn\.classList\.toggle\('hidden', isRecovering \|\| \(!isSpeaking && !isThinking\)\)/);
     for (const file of ['app/bootstrap.js', 'app/speech-input.js', 'app/converse-controller.js', 'app/converse-audio-session.js']) {
-        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.6/, file);
+        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.7/, file);
     }
     assert.match(fs.readFileSync('app/converse-audio-session.js', 'utf8'), /getSettings/);
 });
