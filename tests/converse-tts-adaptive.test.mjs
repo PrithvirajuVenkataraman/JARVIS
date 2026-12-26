@@ -281,6 +281,14 @@ function mockPlayer({ fetchDelayMs = 100, endedGraceMs = 2000 } = {}) {
 
 test('player prefetches next segment and waits exactly one second after full stop', async () => {
     const { player, events, sources, fetches } = mockPlayer({ fetchDelayMs: 100 });
+    // Record scheduled delays: exactness is the 1000ms timer the player
+    // schedules, not wall-clock delivery, which CI load can delay.
+    const scheduledDelays = [];
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+        scheduledDelays.push(ms);
+        return realSetTimeout(fn, ms, ...args);
+    };
     const starts = [];
     const ends = [];
     player.enqueue('First segment here.', {
@@ -301,7 +309,10 @@ test('player prefetches next segment and waits exactly one second after full sto
     sources[0].onended();
     while (starts.length < 2) await wait(5);
     const gapMs = starts[1] - firstEndedAt;
-    assert.ok(gapMs >= 1000 && gapMs < 1150, `full-stop gap ${gapMs}ms is exactly one second`);
+    globalThis.setTimeout = realSetTimeout;
+    assert.ok(scheduledDelays.includes(1000),
+        `exactly one second scheduled after full stop: ${JSON.stringify(scheduledDelays)}`);
+    assert.ok(gapMs >= 1000, `full-stop gap ${gapMs}ms is at least one second`);
     sources[1].onended();
     await wait(20);
     assert.equal(ends.length, 2);

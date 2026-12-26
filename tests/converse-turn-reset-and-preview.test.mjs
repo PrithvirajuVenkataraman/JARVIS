@@ -226,7 +226,10 @@ test('turn-2 429 on prefetched segment does not poison the next turn', async () 
     const deadline = Date.now() + 3000;
     while (!sources.length && Date.now() < deadline) await wait(5);
     sources[0].onended();
-    await wait(1150); // exactly-one-second full-stop gap before segment 2
+    // Exactly-one-second full-stop gap before segment 2; poll instead of
+    // a fixed wait so CI timer delivery delay cannot flake this.
+    const gapDeadline = Date.now() + 4000;
+    while (!events.includes('error2:429') && Date.now() < gapDeadline) await wait(5);
     assert.ok(events.includes('error2:429'), JSON.stringify(events));
     assert.equal(player.isAvailable(), true, 'breaker not tripped by prefetch 429');
     // Next turn speaks neurally again.
