@@ -16,7 +16,10 @@
  * FIX: Inline all memory exports into a single `.js` file loaded with the
  * standard `?v=2.0.5` cache-busting that every other bootstrap import uses.
  * This makes it a regular HTTP GET request with no sub-path resolution.
+ * The former `app/memory/*.mjs` duplicates were removed; this is the only copy.
  */
+
+import { scanDlp } from './dlp-engine.js';
 
 // ─── MEMORY GATE ─────────────────────────────────────────────────────────────
 
@@ -397,6 +400,8 @@ export function shouldIgnoreForExtraction(text) {
     if (/^["'"'].+["'"']$/.test(raw)) return true;
     if (/^(?:he|she|they|my\s+(?:friend|colleague|brother|sister|dad|mom|father|mother|cousin|boss|roommate)|someone)\s+(?:is|works|lives|moved|has|eats|codes)\b/i.test(raw)) return true;
     if (/\b(?:i\s+am|i'm)\s+(?:a\s+bit|feeling|just|so|pretty|really|super)\s+(?:tired|exhausted|sleepy|sick|ill|happy|sad|upset|hungry|bored|busy)\b/i.test(raw)) return true;
+    // Never extract credentials/secrets into memory.
+    if (scanDlp(raw).decision === 'BLOCK') return true;
     return false;
 }
 
@@ -682,4 +687,31 @@ export function buildRelevantMemoryPrompt(currentTurnText = '', enabledMemories 
     }
     const relevant = selectRelevantMemories(currentTurnText, enabledMemories, maxCharsBudget);
     return buildNormalTurnMemoryPrompt(relevant);
+}
+
+/**
+ * MEMO-inspired Reflection Memory Normalizer (self-containment + entity surfacing).
+ * Strips unresolved leading pronouns using recent context turns and extracts
+ * canonical entity tags so stored memories remain self-contained.
+ */
+export function normalizeReflectionMemory(text, contextTurns = []) {
+    const raw = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!raw) return { text: '', entities: [], selfContained: false };
+    const safe = scanDlp(raw, { redactCredentials: true, maskPii: false }).sanitizedText;
+    const entityMatches = safe.match(/\b[A-Z][a-zA-Z0-9.-]{1,}(?:\s+[A-Z][a-zA-Z0-9.-]{1,}){0,2}\b/g) || [];
+    const contextText = (Array.isArray(contextTurns) ? contextTurns : [])
+        .slice(-4)
+        .map(t => String(t?.content || t?.text || t?.user || '').trim())
+        .filter(Boolean)
+        .join(' ');
+    const contextEntities = contextText.match(/\b[A-Z][a-zA-Z0-9.-]{1,}(?:\s+[A-Z][a-zA-Z0-9.-]{1,}){0,2}\b/g) || [];
+    let normalizedText = safe;
+    const leadingPronounMatch = safe.match(/^(It|They|He|She|This|That)\b\s+(.*)$/);
+    if (leadingPronounMatch && contextEntities.length > 0) {
+        const subject = contextEntities[contextEntities.length - 1];
+        normalizedText = `${subject} ${leadingPronounMatch[2]}`;
+    }
+    const entities = [...new Set([...entityMatches, ...contextEntities].map(e => e.trim()).filter(Boolean))].slice(0, 6);
+    const unresolvedPronoun = /^(?:It|They|He|She|This|That)\b/i.test(normalizedText);
+    return { text: normalizedText, entities, selfContained: !unresolvedPronoun };
 }

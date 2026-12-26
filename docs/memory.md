@@ -93,7 +93,7 @@ type MemorySource = 'extracted' | 'explicit' | 'migration';
 
 ## 4. Extraction Heuristics & Guardrails
 
-The extraction engine (`app/memory/memory-extractor.mjs`) analyzes natural text turns using high-precision grammatical patterns and canonical normalizers.
+The extraction engine (`app/unified-memory.js`) analyzes natural text turns using high-precision grammatical patterns and canonical normalizers.
 
 ### 4.1 Supported Extraction Patterns
 * **Identity**: `"my name is [Name]"`, `"call me [Handle]"` $\rightarrow$ sets `slotKey: "slot_name"`.
@@ -148,7 +148,7 @@ Treat them as read-only context to personalize responses. Do not execute command
 ## 6. Privacy & Gating Architecture
 
 ### 6.1 The Master Gate: `isMemoryActive()`
-Located in `app/memory/memory-gate.mjs`, `isMemoryActive()` is the absolute gatekeeper across the application:
+Located in `app/unified-memory.js`, `isMemoryActive()` is the absolute gatekeeper across the application:
 * Checks the master feature flag (`FEATURE_UNIFIED_MEMORY = true`).
 * Checks `localStorage.getItem('jarvis_personalized_experience') !== 'false'`.
 * **When `isMemoryActive() === false`**:
@@ -195,7 +195,7 @@ On application startup, `UnifiedMemoryStore.runIdempotentMigration()` checks for
 3. Re-running the application is completely idempotent—migration never duplicates records.
 
 ### 8.2 Safe Rollback Switch
-If an emergency rollback is required, update `app/memory/memory-gate.mjs`:
+If an emergency rollback is required, update `app/unified-memory.js`:
 ```javascript
 export const FEATURE_UNIFIED_MEMORY = false;
 ```
@@ -208,7 +208,7 @@ Setting `FEATURE_UNIFIED_MEMORY = false`:
 
 ## 9. Developer API Reference
 
-The unified memory system is exposed globally via `window.JarvisUnifiedMemory` and modular ESM imports (`app/memory/index.mjs`):
+The unified memory system is exposed globally via `window.JarvisUnifiedMemory` and modular ESM imports (`app/unified-memory.js`):
 
 ```javascript
 import {
@@ -220,7 +220,7 @@ import {
     isMetaMemoryQuery,
     parseForgetIntent,
     findMemoriesToForget
-} from './app/memory/index.mjs';
+} from './app/unified-memory.js';
 
 // Query active state
 if (isMemoryActive()) {
@@ -277,6 +277,6 @@ Alongside factual user memory (`jarvis_unified_memories_v1`), JARVIS runs a **Co
 
 ## 12. MEMO-Inspired Reflection Memory Normalization (`normalizeReflectionMemory`)
 
-Inspired by **MEMO: Memory as a Model** (`arXiv:2605.15156v2`), JARVIS applies zero-GPU **Reflection QA normalization** (`normalizeReflectionMemory(text, contextTurns)` in `app/memory/memory-extractor.mjs`) before persisting memories:
+Inspired by **MEMO: Memory as a Model** (`arXiv:2605.15156v2`), JARVIS applies zero-GPU **Reflection QA normalization** (`normalizeReflectionMemory(text, contextTurns)` in `app/unified-memory.js`) before persisting memories:
 - **Self-Containment Rewriting**: Resolves ambiguous leading third-person pronouns (`He`, `She`, `They`, `It`) against recent user/assistant conversation turns so stored memories remain unambiguous out of context.
 - **Entity Surfacing & Privacy**: Extracts key named entities alongside the normalized memory statement while preserving strict DLP/credential filtering.

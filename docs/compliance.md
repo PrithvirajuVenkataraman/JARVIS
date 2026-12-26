@@ -13,7 +13,7 @@ This document defines the threat model, architecture, policy modes, rule specifi
 ### 1.2 In Scope
 - Accidental leakage of high-risk security credentials (API keys, private keys, database connection strings, JWTs, cloud provider secrets) to upstream model providers (Groq, Google Gemini) and web search engines (Brave, public SearXNG instances, DuckDuckGo).
 - Accidental transmission of sensitive personally identifiable information (PII) including credit card numbers, US Social Security Numbers, Indian Aadhaar numbers, PAN cards, phone numbers, and email addresses.
-- Accidental persistence of raw credentials in long-term conversational memory (`app/memory/`) or local storage.
+- Accidental persistence of raw credentials in long-term conversational memory (`app/unified-memory.js`) or local storage.
 - Accidental leakage of matched secret values in audit logs, telemetry spans, or error payloads (zero secret exposure invariant).
 
 ### 1.3 Non-Goals & Limitations
@@ -31,7 +31,7 @@ Every place where user-originated text leaves the device or is passed to externa
 | :--- | :--- | :--- | :--- | :--- |
 | **Composer Submit** | `index.html` (`sendTextInput`) | `api/chat-groq.js` | User prompt & conversational context | `composer` |
 | **Voice / STT Dictation** | `app/speech-input.js` | `api/stt.js` (Groq Whisper) & Web Speech | Audio / Transcribed user prompt | `voice` |
-| **Memory Extraction** | `app/memory/memory-extractor.mjs` | Local storage (`jarvis_unified_memory_v1`) | Extracted facts, preferences | `memory` |
+| **Memory Extraction** | `app/unified-memory.js` | Local storage (`jarvis_unified_memory_v1`) | Extracted facts, preferences | `memory` |
 | **Reminders & Alarms** | `app/agent-workflows.js` | Local alarms / notifications | Extracted task / reminder text | `reminder` |
 | **Custom Instructions** | `index.html` (Settings) | `api/chat-groq.js` (System Prompt) | User persona & response rules | `settings` |
 | **Live Web Search** | `app/bounded-live-research.js` | `api/search.js` | Search query & sub-queries | `search_query` |

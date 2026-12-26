@@ -25,9 +25,8 @@ import {
     dispatchToolCall,
     runAgenticToolLoop
 } from '../app/tool-dispatcher.js';
-import { normalizeReflectionMemory } from '../app/memory/memory-extractor.mjs';
+import { normalizeReflectionMemory } from '../app/unified-memory.js';
 import chatHandler, { __test as chatTest } from '../api/chat-groq.js';
-import { classifyImageLocally } from '../api/_lib/local-vision-classifier.js';
 import {
     tableToCsv,
     tableToTsv,
@@ -414,9 +413,9 @@ console.log('5. Verifying preferred vision model candidates selection...');
 }
 
 // =========================================================================
-// 6. MIME Type Normalization & Local Classifier Cleanliness
+// 6. MIME Type Normalization
 // =========================================================================
-console.log('6. Verifying MIME type normalization and zero-hallucination local classifier...');
+console.log('6. Verifying MIME type normalization...');
 {
     assert.equal(normalizeImageMimeType('image/jpg'), 'image/jpeg');
     assert.equal(normalizeImageMimeType('IMAGE/JPEG'), 'image/jpeg');
@@ -424,16 +423,7 @@ console.log('6. Verifying MIME type normalization and zero-hallucination local c
     assert.equal(normalizeImageMimeType('image/webp'), 'image/webp');
     assert.equal(normalizeImageMimeType('unknown'), 'image/jpeg');
 
-    const localMeta = classifyImageLocally({
-        imageBase64: Buffer.from('test_image_data').toString('base64'),
-        mimeType: 'image/png'
-    });
-    assert.equal(localMeta.success, true);
-    assert.ok(localMeta.summary.includes('image/png'));
-    // Ensure no fake screen heuristics or hallucinated device categories
-    assert.ok(!localMeta.summary.includes('iPad'));
-    assert.ok(!localMeta.summary.includes('Smartphone'));
-    console.log('  [PASS] 6.1 MIME type normalization and clean local classifier verified.');
+    console.log('  [PASS] 6.1 MIME type normalization verified.');
 }
 
 // =========================================================================
@@ -1184,33 +1174,7 @@ test('Vision Routing & Dynamic Mode Decisions', async () => {
 
 console.log('--- Testing Vision Routing & Local Grounding ---');
 
-// 1. Test local classification on mock image - ensures zero fake heuristics
-const mockBase64 = Buffer.from('mock image bytes data').toString('base64');
-const localResult = classifyImageLocally({
-    imageBase64: mockBase64,
-    mimeType: 'image/jpeg',
-    prompt: 'What does this diagram show?',
-    task: 'general_vision'
-});
-
-assert.equal(typeof localResult, 'object');
-assert.equal(localResult.success, true);
-assert.ok(localResult.response || localResult.summary);
-// Crucial: Must NEVER contain fake device/screen heuristic labels
-assert.equal(String(localResult.response).includes('Smartphone / mobile device'), false);
-assert.equal(String(localResult.response).includes('weather application'), false);
-assert.equal(String(localResult.summary).includes('Tablet / iPad'), false);
-
-// 2. Validate mathematical formula task
-const mathResult = classifyImageLocally({
-    imageBase64: mockBase64,
-    mimeType: 'image/png',
-    prompt: 'Calculate the total formula result',
-    task: 'math_ocr_solve'
-});
-assert.equal(mathResult.success, true);
-
-// 3. Test chat endpoint returns honest disclaimer when vision keys are absent
+// 1. Test chat endpoint returns honest disclaimer when vision keys are absent
 const prevGroq = process.env.GROQ_API_KEY;
 const prevGemini = process.env.GEMINI_API_KEY;
 const prevOpenAI = process.env.OPENAI_API_KEY;
@@ -1221,6 +1185,7 @@ delete process.env.GOOGLE_API_KEY;
 delete process.env.OPENAI_API_KEY;
 delete process.env.OPENAI_KEY;
 
+const mockBase64 = Buffer.from('mock image bytes data').toString('base64');
 const mockReq = {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

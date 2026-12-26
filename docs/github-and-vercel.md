@@ -7,7 +7,7 @@ Commit the source project to GitHub. Vercel installs the locked dependencies and
 | Files | Purpose |
 | --- | --- |
 | `api/` including `_lib/`, `app/` including its JSON files | Server routes, shared libraries, frontend modules, and runtime configuration |
-| `katex-fonts/`, `katex.min.js`, `katex-local.css` | Local equation engine and fonts |
+| `katex-fonts/`, `katex.min.js` (KaTeX CSS is inlined in `styles.css`) | Local equation engine and fonts |
 | `index.html`, `styles.css`, `science-format.js` | Interface and scientific formatting |
 | `404.html`, `manifest.json`, `robots.txt`, `sitemap.xml`, `sw.js` | Static metadata and service-worker source |
 | `package.json`, **`package-lock.json`** | Scripts and reproducible dependencies |

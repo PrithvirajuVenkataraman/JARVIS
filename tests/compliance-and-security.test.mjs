@@ -61,9 +61,7 @@ import { applyApiSecurity, sealSecret, unsealSecret, getSealedSecretsPublicKey }
 import {
     FEATURE_UNIFIED_MEMORY,
     isMemoryActive,
-    setMemoryActive
-} from '../app/memory/memory-gate.mjs';
-import {
+    setMemoryActive,
     UnifiedMemoryStore,
     MAX_MEMORIES,
     MAX_TEXT_LENGTH,
@@ -71,15 +69,11 @@ import {
     STORAGE_KEY_V1,
     LEGACY_KEY_USER_MEMORY,
     LEGACY_KEY_LEARNED_PREFS,
-    LEGACY_BACKUP_KEY
-} from '../app/memory/unified-memory-store.mjs';
-import {
+    LEGACY_BACKUP_KEY,
     extract,
     shouldIgnoreForExtraction,
     calculateTokenJaccard,
-    resolveConflictsAndDedup
-} from '../app/memory/memory-extractor.mjs';
-import {
+    resolveConflictsAndDedup,
     isMetaMemoryQuery,
     parseForgetIntent,
     findMemoriesToForget,
@@ -87,7 +81,7 @@ import {
     buildNormalTurnMemoryPrompt,
     buildMetaQueryMemoryPrompt,
     sanitizeMemoryForPrompt
-} from '../app/memory/memory-prompt-builder.mjs';
+} from '../app/unified-memory.js';
 
 describe('Compliance DLP & Telemetry Engine', () => {
 
