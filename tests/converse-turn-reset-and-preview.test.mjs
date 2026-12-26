@@ -238,18 +238,18 @@ test('turn-2 429 on prefetched segment does not poison the next turn', async () 
     player.stop('test_done');
 });
 
-test('endpoint pause mapping aligned: fast 700 / balanced 1100 / patient 1600', () => {
-    assert.equal(conversePauseMsForSensitivity('fast'), 700);
-    assert.equal(conversePauseMsForSensitivity('balanced'), 1100);
-    assert.equal(conversePauseMsForSensitivity('patient'), 1600);
-    assert.equal(conversePauseMsForSensitivity(undefined), 1100);
-    assert.equal(CONVERSE_VAD_DEFAULTS.endOfSpeechSilenceMs, 1100, 'pipeline default is balanced');
+test('endpoint pause mapping aligned: fast 900 / balanced 1800 / patient 2400', () => {
+    assert.equal(conversePauseMsForSensitivity('fast'), 900);
+    assert.equal(conversePauseMsForSensitivity('balanced'), 1800);
+    assert.equal(conversePauseMsForSensitivity('patient'), 2400);
+    assert.equal(conversePauseMsForSensitivity(undefined), 1800);
+    assert.equal(CONVERSE_VAD_DEFAULTS.endOfSpeechSilenceMs, 1800, 'pipeline default is balanced');
     const speechInput = fs.readFileSync('app/speech-input.js', 'utf8');
-    assert.ok(!/return 900|return 1400|return 600/.test(speechInput), 'no stale fresh-session mapping');
-    assert.match(runtime, /pauseSensitivity === 'fast' \? 700/, 'live setting uses same mapping');
+    assert.ok(!/return 700|return 1100|return 1600/.test(speechInput), 'no stale pause mapping');
+    assert.match(runtime, /pauseSensitivity === 'fast' \? 900/, 'live setting uses same mapping');
 });
 
-test('first-sentence release: >=70 char sentence streams early, single sentence stays one-shot', () => {
+test('first-sentence release: >=45 char sentence streams early, single sentence stays one-shot', () => {
     const spoken = [];
     const context = loadFunctions({
         streamingConverseSpeech: {
@@ -264,8 +264,8 @@ test('first-sentence release: >=70 char sentence streams early, single sentence 
         'planConverseSpeechSegments', 'splitConverseSpeechSegments',
         'feedStreamingConverseDelta', 'finishStreamingConverseSpeech'
     ]);
-    const first = 'This first sentence is comfortably longer than seventy characters for release.';
-    assert.ok(first.length >= 70);
+    const first = 'This first sentence is long enough for early release.';
+    assert.ok(first.length >= 45 && first.length < 70);
     context.feedStreamingConverseDelta(`${first} And here is the`, 't1');
     assert.deepEqual(spoken, [first], 'first sentence released before reply completes');
     context.finishStreamingConverseSpeech(`${first} And here is the rest of it.`, 't1', `${first} And here is the`);
@@ -430,7 +430,8 @@ test('converse transcript held out of chat, reactor press sends, no auto-send ti
     assert.ok(!bar.includes("mode === 'converse'"), 'bar has no Converse mode');
     const speech = fs.readFileSync('app/speech-input.js', 'utf8');
     assert.match(speech, /hideVoiceBar\(\{ preserveConverse: true \}\)/, 'Converse hides the upper bar');
-    assert.match(speech, /arcReactor\?\.addEventListener/, 'arc reactor press wired');
+    assert.match(speech, /longPressTimer = setTimeout/, 'reactor long-press exit wired');
+    assert.ok(!speech.includes('converse-arc-reactor'), 'no floating reactor');
     const controller = fs.readFileSync('app/converse-controller.js', 'utf8');
     assert.match(controller, /awaiting_reactor_press/, 'held state waits for press');
     assert.ok(!controller.includes('continuationGraceMs'), 'no continuation auto-send timer');

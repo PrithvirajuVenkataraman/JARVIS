@@ -7286,12 +7286,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function getConverseIconSvg() {
             return `
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M4 12h2"></path>
-                    <path d="M8 7v10"></path>
-                    <path d="M12 4v16"></path>
-                    <path d="M16 8v8"></path>
-                    <path d="M20 12h-2"></path>
+                <svg class="arc-reactor-icon" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
+                    <circle class="arc-reactor-ring arc-reactor-ring-outer" cx="50" cy="50" r="46"></circle>
+                    <circle class="arc-reactor-ring arc-reactor-ring-segments" cx="50" cy="50" r="39"></circle>
+                    <circle class="arc-reactor-ring arc-reactor-ring-inner" cx="50" cy="50" r="29"></circle>
+                    <circle class="arc-reactor-core" cx="50" cy="50" r="17"></circle>
                 </svg>
             `;
         }
@@ -7300,7 +7299,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function setPrimaryActionButtonToStop() {
             // In Converse the rightmost button never morphs to Stop/Send:
-            // it blinks for the whole session and tap stops Converse.
+            // reactor inside blinks/rotates; tap sends/stops, long-press exits.
             if (window.JarvisSpeechInput?.getState?.()?.converseEnabled) { toggleSendButton(); return; }
             const btn = document.getElementById('send-message-btn');
             if (!btn) return;
@@ -7356,17 +7355,23 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (!sendBtn) return;
             const speechState = window.JarvisSpeechInput?.getState?.() || {};
             if (speechState.converseEnabled) {
-                // Transformed composer: rightmost button blinks through
-                // listening/thinking/speaking/muted/recovering and tap
-                // stops Converse — never Stop-generating, never Send,
-                // even with typed text or a reply in flight.
+                // Transformed composer: arc reactor inside the rightmost
+                // button blinks/rotates through the session. Tap sends a
+                // held utterance while listening, stops the reply while
+                // thinking/speaking; long-press exits Converse.
                 if (sendBtn.dataset.mode !== 'converse') sendBtn.innerHTML = getConverseIconSvg();
                 sendBtn.dataset.mode = 'converse';
                 sendBtn.classList.remove('is-send-ready', 'composer-send-stop', 'is-converse-muted');
                 sendBtn.classList.add('is-converse-ready', 'is-converse-active');
                 sendBtn.disabled = false;
-                sendBtn.title = 'End Voice mode';
-                sendBtn.setAttribute('aria-label', 'End Voice mode');
+                const reactorBusy = isConverseSpeechActive() || Boolean(activeRequestController || isAssistantProcessing());
+                const reactorCanSend = Boolean(speechState.hasHeldTranscript || speechState.hasPendingFragment
+                    || speechState.utteranceActive || speechState.transcribing);
+                const reactorLabel = reactorBusy ? 'Stop reply (long-press to end voice mode)'
+                    : reactorCanSend ? 'Send voice message (long-press to end voice mode)'
+                    : 'Speak, then press to send (long-press to end voice mode)';
+                sendBtn.title = reactorLabel;
+                sendBtn.setAttribute('aria-label', reactorLabel);
                 sendBtn.setAttribute('aria-pressed', 'true');
                 return;
             }
@@ -7458,7 +7463,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function handlePrimaryActionButtonClick() {
             const btn = document.getElementById('send-message-btn');
             const input = document.getElementById('text-input');
-            const speechStateNow = window.JarvisSpeechInput?.getState?.() || {}; if (speechStateNow.converseEnabled) { endConverseMode('manual'); return; } const isBusy = Boolean(window.JarvisInteractionState?.isBusy?.() || btn?.classList.contains('composer-send-stop') || activeRequestController || isAssistantProcessing());
+            if (Date.now() < Number(window.__jarvisConverseLongPressSuppressUntil || 0)) { window.__jarvisConverseLongPressSuppressUntil = 0; return; }
+            const speechStateNow = window.JarvisSpeechInput?.getState?.() || {};
+            if (speechStateNow.converseEnabled) {
+                const replyBusy = isConverseSpeechActive() || Boolean(activeRequestController || isAssistantProcessing());
+                if (replyBusy) { stopActiveGeneration('manual'); return; }
+                // Listening (incl. segment transcription after a pause):
+                // reactor tap sends held words; nothing held is a no-op,
+                // never an accidental exit. Long-press exits.
+                window.JarvisSpeechInput?.endpointNow?.();
+                return;
+            } const isBusy = Boolean(window.JarvisInteractionState?.isBusy?.() || btn?.classList.contains('composer-send-stop') || activeRequestController || isAssistantProcessing());
             if (isBusy) {
                 stopActiveGeneration('manual');
                 return;
@@ -11606,7 +11621,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             if (key === 'pauseSensitivity') {
                 next.pauseSensitivity = (value === 'fast' || value === 'patient') ? value : 'balanced';
-                const ms = next.pauseSensitivity === 'fast' ? 700 : (next.pauseSensitivity === 'patient' ? 1600 : 1100);
+                const ms = next.pauseSensitivity === 'fast' ? 900 : (next.pauseSensitivity === 'patient' ? 2400 : 1800);
                 window.JarvisSpeechInput?.setConverseVadConfig?.({ endOfSpeechSilenceMs: ms });
             }
             if (key === 'soundEffects') {
@@ -12074,8 +12089,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (sendBtn) {
                 sendBtn.classList.add('is-converse-ready', 'is-converse-active');
                 sendBtn.classList.remove('is-send-ready', 'composer-send-stop', 'is-converse-muted');
-                sendBtn.setAttribute('aria-label', 'End Voice mode');
-                sendBtn.title = 'End Voice mode';
+                const reactorBusy = Boolean(window.isConverseSpeechActive?.() || speechState.processing);
+                const reactorCanSend = Boolean(speechState.hasHeldTranscript || speechState.hasUtteranceInFlight || speechState.transcribing);
+                const reactorLabel = isMuted ? 'Microphone muted (long-press to end voice mode)'
+                    : reactorBusy ? 'Stop reply (long-press to end voice mode)'
+                    : reactorCanSend ? 'Send voice message (long-press to end voice mode)'
+                    : 'Speak, then press to send (long-press to end voice mode)';
+                sendBtn.setAttribute('aria-label', reactorLabel);
+                sendBtn.title = reactorLabel;
                 sendBtn.setAttribute('aria-pressed', 'true');
             }
             globalThis.syncVoiceRecordingBar?.();
@@ -12330,7 +12351,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const heldSanitized = sanitizeTextForConverseSpeech(streamingConverseSpeech.rawBuffer);
                 if (heldSanitized.length <= oneShotMaxChars) {
                     // First-sentence release: a complete sentence of at
-                    // least 70 chars (~5s of speech, enough to cover the
+                    // least 45 chars (~3s of speech, enough to cover the
                     // next segment's prefetched synthesis so the gap at
                     // the punctuation stays under a second) with more text
                     // already streaming starts synthesis now instead of
@@ -12344,7 +12365,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         // an abbreviation ("…spoke to Dr. Smith…").
                         const validated = typeof splitReadableSentences !== 'function'
                             || splitReadableSentences(`${firstSanitized} Next sentence follows.`).length > 1;
-                        if (validated && firstSanitized.length >= 70) {
+                        if (validated && firstSanitized.length >= 45) {
                             streamingConverseSpeech.planFlushed = true;
                             streamingConverseSpeech.rawBuffer = boundary[2];
                             for (const seg of splitConverseSpeechSegments(firstSanitized)) {
@@ -12405,7 +12426,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         streamingConverseSpeech.pendingSegment = [
                             streamingConverseSpeech.pendingSegment, sanitized
                         ].filter(Boolean).join(' ');
-                        if (streamingConverseSpeech.pendingSegment.length >= 70) {
+                        if (streamingConverseSpeech.pendingSegment.length >= 45) {
                             for (const seg of splitConverseSpeechSegments(streamingConverseSpeech.pendingSegment)) {
                                 streamingConverseSpeech.enqueuedSegments.push(seg);
                                 streamingConverseSpeech.queue.push(seg);

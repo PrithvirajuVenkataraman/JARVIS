@@ -101,7 +101,7 @@ test('pause sensitivity labels match the actual endpointing silence', () => {
         assert.match(settings, new RegExp(`value="${value}"[^>]*>${label} \\(${seconds}s\\)`),
             `${label} label must show the real ${seconds}s silence`);
     }
-    assert.equal(conversePauseMsForSensitivity('balanced'), 1100, 'balanced waits ~1.1s for a complete utterance');
+    assert.equal(conversePauseMsForSensitivity('balanced'), 1800, 'balanced tolerates a small thinking gap');
 });
 
 function createMockRes() {
@@ -201,7 +201,7 @@ test('first complete sentence releases for synthesis while the rest still stream
         'feedStreamingConverseDelta', 'finishStreamingConverseSpeech'
     ]);
     const first = 'Paris is the capital and the largest city of France, known worldwide for art.';
-    assert.ok(first.length >= 70, `fixture releases early: ${first.length}`);
+    assert.ok(first.length >= 45, `fixture releases early: ${first.length}`);
     context.feedStreamingConverseDelta(`${first} It is known for`, 't1');
     assert.deepEqual(spoken, [first], 'first audio does not wait for the whole reply');
 

@@ -20,7 +20,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
 
         this.preSpeechFramesCount = Math.max(1, Math.round((Number(opts.preSpeechBufferMs ?? 300)) / FRAME_MS));
         this.minSpeechFrames = Math.max(1, Math.round((Number(opts.minSpeechDurationMs ?? 200)) / FRAME_MS));
-        this.endSilenceFrames = Math.max(1, Math.round((Number(opts.endOfSpeechSilenceMs ?? 1100)) / FRAME_MS));
+        this.endSilenceFrames = Math.max(1, Math.round((Number(opts.endOfSpeechSilenceMs ?? 1800)) / FRAME_MS));
         this.maxUtteranceFrames = Math.max(25, Math.round((Number(opts.maxUtteranceDurationMs ?? 60000)) / FRAME_MS));
         this.defaultEchoSuppressionFrames = Math.max(0, Math.round((Number(opts.postTtsEchoSuppressionMs ?? 220)) / FRAME_MS));
         this.minOnsetFrames = Math.max(2, Number(opts.minOnsetFrames ?? 3));

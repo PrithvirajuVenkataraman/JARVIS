@@ -76,7 +76,7 @@ export function createConverseController(options = {}) {
     let monitoringInterruptible = false;
     // Held transcript: every transcribed Converse segment accumulates
     // here and is NOT sent to chat (and never rendered there) until the
-    // user presses the centre arc reactor (endpointNow). Silence only
+    // user presses the arc reactor button (endpointNow). Silence only
     // ends a segment; it never submits the turn by itself.
     let pendingFragment = '';
     let heldSttLatencyMs = null;
@@ -1434,7 +1434,7 @@ export function createConverseController(options = {}) {
         return true;
     }
 
-    // Arc reactor press (tap-centre augments it): send the held
+    // Arc reactor press: send the held
     // transcript to chat and start the reply. Live speech flushes
     // first and submits combined with anything already held; a press
     // during transcription submits as soon as that segment lands; a

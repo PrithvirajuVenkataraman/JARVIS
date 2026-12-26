@@ -20,7 +20,7 @@ try {
 } catch (_) { /* storage unavailable: nothing to clean */ }
 import { createApplicationState } from './state.js?v=2.4.1';
 import { createSafeStorage } from './storage.js?v=2.4.1';
-import { installSpeechInputUI } from './speech-input.js?v=2.4.9';
+import { installSpeechInputUI } from './speech-input.js?v=2.5.0';
 import { voiceTelemetry } from './voice-telemetry.js';
 // Defined before the legacy runtime loads: it reads
 // JarvisConverseState.createTurnTelemetry / createConverseStateTracker,

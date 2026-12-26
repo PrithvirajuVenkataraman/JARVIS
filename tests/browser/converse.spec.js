@@ -196,10 +196,23 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false, useAv
 }
 
 // Transcript is held out of chat until the centre arc reactor is pressed.
+async function longPressArcReactor(page) {
+    await page.evaluate(() => {
+        const btn = document.getElementById('send-message-btn');
+        btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
+    });
+    await page.waitForTimeout(800);
+    await page.evaluate(() => {
+        const btn = document.getElementById('send-message-btn');
+        btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
+        btn.click();
+    });
+}
+
 async function pressArcReactor(page) {
     await expect.poll(() => page.evaluate(() => Boolean(
         window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
-    await page.locator('#converse-arc-reactor').click();
+    await page.locator('#send-message-btn').click();
 }
 
 for (const disableWorklet of [false, true]) {
@@ -256,12 +269,13 @@ for (const disableWorklet of [false, true]) {
             return listening ? pipelineMode : null;
         })).toBe(expectedPipeline);
         await page.evaluate(() => window.__audioDriver.speakUtterance(650));
-        await expect(page.locator('#converse-arc-reactor')).toBeVisible();
+        await expect(page.locator('#converse-arc-reactor')).toHaveCount(0);
+    await expect(page.locator('#send-message-btn .arc-reactor-icon')).toBeVisible();
         await expect.poll(() => page.evaluate(() => Boolean(
             window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
         expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(0);
         expect(await page.locator('#chat-container').innerText()).not.toContain(question);
-        await page.locator('#converse-arc-reactor').click();
+        await page.locator('#send-message-btn').click();
         await expect.poll(() => page.evaluate(() => window.__spokenLog.some(text => /First item/.test(text)))).toBe(true);
         await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
         const previousCancels = await page.evaluate(() => window.__speechCancels);
@@ -446,7 +460,7 @@ test('Converse Mode sustains 10 reactor-press turns with single AudioContext/Med
     expect(await page.evaluate(() => window.__speechRecInstantiations)).toBe(0);
     expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(10);
 
-    await sendBtn.click();
+    await longPressArcReactor(page);
     await expect(sendBtn).not.toHaveClass(/is-converse-active/);
     console.log('Measured Playwright 10-turn Converse metrics:', JSON.stringify({
         turns: 10,
@@ -490,7 +504,7 @@ test('Converse keeps the second speech segment while the first is transcribing',
         await expect.poll(() => page.evaluate(() => Boolean(
             window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
         expect(messages).toHaveLength(0);
-        await page.locator('#converse-arc-reactor').click();
+        await page.locator('#send-message-btn').click();
         await expect.poll(() => messages.map(message => message.toLowerCase())).toEqual(['jarvis how are you doing today?']);
         expect(transcriptions).toBe(2);
     } finally {
@@ -553,7 +567,7 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
     await pressArcReactor(page);
     await chatReq;
     await expect(sendBtn).toHaveClass(/is-converse-active/);
-    await sendBtn.click();
+    await longPressArcReactor(page);
     await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false)).toBe(true);
     await expect(page.locator('#input-bar-inner')).not.toHaveClass(/is-converse-mode/);
     await expect(micBtn).toHaveAttribute('aria-label', 'Voice typing (Dictation)');
@@ -585,7 +599,7 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
     await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
 
     // 4. Mic in Converse is mute, so dictation starts after stopping Converse
-    await sendBtn.click();
+    await longPressArcReactor(page);
     await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false)).toBe(true);
     await page.locator('#voice-to-text-btn').click();
     await expect.poll(() => page.evaluate(() => {
@@ -658,7 +672,7 @@ test('Converse without AudioWorklet uses MediaRecorder or releases the mic when 
 
     expect(sttCalls).toBe(2);
     expect(await page.evaluate(() => window.__micRequests)).toBe(1);
-    await sendBtn.click();
+    await longPressArcReactor(page);
     await expect(sendBtn).not.toHaveClass(/is-converse-active/);
 });
 
@@ -767,14 +781,16 @@ test('end-to-end Converse rightmost-button stop during TTS, then VTT dictation, 
     await expect(page.locator('#voice-recording-bar')).toBeHidden();
     await expect(page.locator('#send-message-btn')).toHaveClass(/is-converse-active/);
 
-    // 2. Tapping the rightmost button halts TTS and stops Converse
+    // 2. Tapping reactor halts TTS but stays in Converse; long-press exits.
     await expect.poll(() => page.evaluate(() => window.speechSynthesis.speaking)).toBe(true);
     await page.locator('#send-message-btn').click();
     await expect.poll(() => page.evaluate(() => {
         const s = window.JarvisSpeechInput?.getState?.();
-        return Boolean(s && !s.converseEnabled && !window.isConverseSpeechActive?.());
+        return Boolean(s?.converseEnabled && !window.isConverseSpeechActive?.());
     })).toBe(true);
     expect(await page.evaluate(() => window.__speechCancels)).toBeGreaterThanOrEqual(1);
+    await longPressArcReactor(page);
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false)).toBe(true);
     await expect(page.locator('#voice-to-text-btn')).toHaveAttribute('aria-label', 'Voice typing (Dictation)');
 
     // 3. Mic is dictation again in normal mode and enters VTT cleanly

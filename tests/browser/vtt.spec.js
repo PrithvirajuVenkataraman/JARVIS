@@ -617,6 +617,19 @@ async function installRealAudioConverseDriver(page, sttResponses = []) {
     return sttPayloads;
 }
 
+async function longPressArcReactor(page) {
+    await page.evaluate(() => {
+        const btn = document.getElementById('send-message-btn');
+        btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
+    });
+    await page.waitForTimeout(800);
+    await page.evaluate(() => {
+        const btn = document.getElementById('send-message-btn');
+        btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
+        btn.click();
+    });
+}
+
 test('primary action button morphs between Converse and Send on typing and runs reactor-press voice turns', async ({ page }) => {
     const sendBtn = page.locator('#send-message-btn');
     const input = page.locator('#text-input');
@@ -645,22 +658,23 @@ test('primary action button morphs between Converse and Send on typing and runs 
     // Clicking Converse when empty starts Voice mode; no upper window,
     // the composer itself transforms.
     await sendBtn.click();
-    await expect(sendBtn).toHaveAttribute('aria-label', 'End Voice mode');
+    await expect(sendBtn).toHaveAttribute('aria-label', /long-press to end voice mode/);
     await expect(sendBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(liveBar).toBeHidden();
     await expect(page.locator('#input-bar-inner')).toHaveClass(/is-converse-mode/);
+    await expect(page.locator('#converse-arc-reactor')).toHaveCount(0);
+    await expect(sendBtn.locator('.arc-reactor-icon')).toBeVisible();
     await expect(page.locator('#speech-input-status')).toHaveText('');
     await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
     await expect(sendBtn).toHaveClass(/is-converse-active/);
     expect(await page.evaluate(() => getComputedStyle(document.getElementById('send-message-btn'), '::before').animationName)).toBe('converse-btn-blink');
     await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
 
-    // Typing during Converse does not morph the rightmost button: it
-    // keeps blinking and tap stops Converse (typed text is preserved).
+    // Typing during Converse does not morph reactor; long-press exits.
     await expect(input).toBeVisible();
     await input.fill('Quick typed note');
     await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
-    await expect(sendBtn).toHaveAttribute('aria-label', 'End Voice mode');
+    await expect(sendBtn).toHaveAttribute('aria-label', /long-press to end voice mode/);
     await expect(sendBtn).toHaveClass(/is-converse-active/);
     await input.fill('');
     await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
@@ -687,7 +701,7 @@ test('primary action button morphs between Converse and Send on typing and runs 
         await expect.poll(() => page.evaluate(() => Boolean(
             window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
         expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(i);
-        await page.locator('#converse-arc-reactor').click();
+        await sendBtn.click();
 
         const streamReq = await streamReqPromise;
         expect(streamReq.postDataJSON().voiceMode).toBe(true);
@@ -715,8 +729,8 @@ test('primary action button morphs between Converse and Send on typing and runs 
     await expect(micBtn).not.toHaveClass(/is-converse-muted/);
     await expect(micBtn).toHaveAttribute('aria-label', 'Mute microphone');
 
-    // Converse button itself acts as the ON/OFF switch
-    await sendBtn.click();
+    // Long-press reactor exits Converse; following click is suppressed.
+    await longPressArcReactor(page);
     await expect(liveBar).toBeHidden();
     await expect(page.locator('#input-bar-inner')).not.toHaveClass(/is-converse-mode/);
     await expect(micBtn).toHaveAttribute('aria-label', 'Voice typing (Dictation)');
@@ -746,7 +760,7 @@ test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and comp
     await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
     await expect.poll(() => page.evaluate(() => Boolean(
         window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
-    await page.locator('#converse-arc-reactor').click();
+    await sendBtn.click();
     await req1Promise;
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
     await expect.poll(() => page.evaluate(() => window.__ttsCalls)).toBeGreaterThan(0);
@@ -765,11 +779,11 @@ test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and comp
     await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
     await expect.poll(() => page.evaluate(() => Boolean(
         window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
-    await page.locator('#converse-arc-reactor').click();
+    await sendBtn.click();
     const req2 = await req2Promise;
     expect(req2.postDataJSON().voiceMode).toBe(true);
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
-    await sendBtn.click();
+    await longPressArcReactor(page);
 });
 
 test('live web search renders animated circular source logos continuously and holds T-1s after text starts before expanding', async ({ page }) => {
@@ -1152,7 +1166,7 @@ test('Converse supports unlimited consecutive voice turns including repeated phr
         await expect.poll(() => page.evaluate(() => Boolean(
             window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
         expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(i);
-        await page.locator('#converse-arc-reactor').click();
+        await sendBtn.click();
         const req = await reqPromise;
         expect(req.postDataJSON().voiceMode).toBe(true);
         await expect(page.locator('#request-status')).toHaveText('Response finished.');
@@ -1165,7 +1179,7 @@ test('Converse supports unlimited consecutive voice turns including repeated phr
 
     expect(await page.evaluate(() => window.__micRequests)).toBe(1);
     expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(6);
-    await sendBtn.click();
+    await longPressArcReactor(page);
     await expect(sendBtn).not.toHaveClass(/is-converse-active/);
 });
 

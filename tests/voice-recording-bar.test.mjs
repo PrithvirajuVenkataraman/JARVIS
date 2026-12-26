@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { createVoiceRecordingBar, formatRecordingTime, isConverseCenterTap } from '../app/voice-recording-bar.js';
+import { createVoiceRecordingBar, formatRecordingTime } from '../app/voice-recording-bar.js';
 import { createWaveformPath, createDictationWaveform } from '../app/dictation-waveform.js';
 import { installSpeechInputUI } from '../app/speech-input.js';
 import { createInteractionStateMachine } from '../app/interaction-state.js';
@@ -66,13 +66,12 @@ const BAR_IDS = [
     'send-message-btn', 'voice-recording-bar', 'voice-bar-transcript',
     'voice-bar-settled', 'voice-bar-interim', 'voice-bar-placeholder',
     'voice-bar-state-label', 'voice-bar-timer', 'voice-bar-delete',
-    'voice-bar-stop', 'voice-bar-send', 'voice-recording-waveform', 'chat-main', 'converse-arc-reactor'
+    'voice-bar-stop', 'voice-bar-send', 'voice-recording-waveform'
 ];
 
 function installDom() {
     const elements = Object.fromEntries(BAR_IDS.map(id => [id, new MockElement(id)]));
     elements['voice-recording-bar'].hidden = true;
-    elements['converse-arc-reactor'].hidden = true;
     const body = new MockElement('body');
     const docListeners = {};
     globalThis.document = {
@@ -500,7 +499,7 @@ async function startConverse({ sttTexts, onSubmit }) {
     return { els, fake, machine, bubble, controller };
 }
 
-test('converse: arc reactor centre, transcript held out of chat until press, composer transforms, mic mutes red', async () => {
+test('converse: arc reactor in rightmost button, transcript held out of chat until press, composer transforms, mic mutes red', async () => {
     const submits = [];
     const { els, fake, bubble, controller } = await startConverse({
         sttTexts: ['hello converse'],
@@ -508,19 +507,17 @@ test('converse: arc reactor centre, transcript held out of chat until press, com
     });
     try {
         assert.equal(els['voice-recording-bar'].hidden, true, 'no upper Converse window');
-        assert.equal(els['converse-arc-reactor'].hidden, false, 'arc reactor visible centre in Converse');
-        assert.equal(els['converse-arc-reactor'].dataset.state, 'listening');
-        assert.equal(els['converse-arc-reactor'].getAttribute('aria-label'), 'Speak, then press to send');
+        assert.equal(els['send-message-btn'].dataset.reactorState, 'listening');
+        assert.match(els['send-message-btn'].getAttribute('aria-label'), /Speak, then press to send/);
         assert.equal(els['input-bar-inner'].classList.contains('is-converse-mode'), true, 'composer transforms');
         assert.equal(els['send-message-btn'].classList.contains('is-converse-active'), true, 'rightmost button active/blinking');
-        assert.equal(els['send-message-btn'].getAttribute('aria-label'), 'End Voice mode');
-        assert.equal(els['send-message-btn'].getAttribute('aria-pressed'), 'true');
+                assert.equal(els['send-message-btn'].getAttribute('aria-pressed'), 'true');
         assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-mic'), true);
         assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-muted'), false);
         assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Mute microphone');
 
         // Pressing with nothing spoken sends nothing.
-        els['converse-arc-reactor'].click();
+        controller.endpointNow();
         await wait(20);
         assert.equal(submits.length, 0, 'empty reactor press is a no-op');
 
@@ -539,9 +536,8 @@ test('converse: arc reactor centre, transcript held out of chat until press, com
         assert.equal(controller.getState().hasHeldTranscript, true, 'transcript held after silence');
         assert.equal(submits.length, 0, 'silence alone never sends');
         assert.equal(bubble.text, null, 'held transcript still not in chat');
-        assert.equal(els['converse-arc-reactor'].dataset.state, 'held');
-        assert.equal(els['converse-arc-reactor'].getAttribute('aria-label'), 'Send voice message');
-        assert.equal(els['converse-arc-reactor'].getAttribute('aria-disabled'), 'false');
+        assert.equal(els['send-message-btn'].dataset.reactorState, 'held');
+        assert.match(els['send-message-btn'].getAttribute('aria-label'), /Send voice message/);
 
         // Adjacent mic in Converse = mute/unmute, never dictation, and
         // muting preserves the held transcript.
@@ -554,16 +550,16 @@ test('converse: arc reactor centre, transcript held out of chat until press, com
         assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Unmute microphone');
         assert.equal(els['voice-to-text-btn'].getAttribute('aria-pressed'), 'true');
         assert.equal(els['send-message-btn'].classList.contains('is-converse-active'), true, 'rightmost keeps blinking while muted');
-        assert.equal(els['converse-arc-reactor'].dataset.state, 'muted');
+        assert.equal(els['send-message-btn'].dataset.reactorState, 'muted');
         assert.equal(els['voice-recording-bar'].hidden, true);
 
         // Reactor press while muted still sends held words to chat+reply.
-        els['converse-arc-reactor'].click();
+        controller.endpointNow();
         await wait(40);
         assert.equal(submits.length, 1, 'reactor press sends held transcript');
         assert.equal(submits[0].text, 'Hello converse');
         assert.equal(controller.getState().hasHeldTranscript, false, 'hold cleared after send');
-        els['converse-arc-reactor'].click();
+        controller.endpointNow();
         await wait(20);
         assert.equal(submits.length, 1, 'double press never resends');
 
@@ -574,29 +570,25 @@ test('converse: arc reactor centre, transcript held out of chat until press, com
     } finally {
         controller.stop({ disableConverse: true, cancelled: true });
     }
-    assert.equal(els['converse-arc-reactor'].hidden, true, 'reactor hides when Converse ends');
+    assert.equal(els['send-message-btn'].dataset.reactorState, undefined, 'reactor state clears when Converse ends');
 });
-test('converse: tap-centre endpoints immediately and bypasses the fragment hold', async () => {
+test('converse: reactor tap endpoints immediately and bypasses the fragment hold', async () => {
     const submits = [];
     const { els, fake, machine, controller } = await startConverse({
         sttTexts: ['tell me about this because'],
         onSubmit: async submission => { submits.push(submission); }
     });
-    const tapCentre = () => {
-        const target = { closest: () => null };
-        els['chat-main'].dispatchEvent({ type: 'pointerdown', clientX: 200, clientY: 400, target });
-        els['chat-main'].dispatchEvent({ type: 'pointerup', clientX: 200, clientY: 400, target });
-    };
+    const tapCentre = () => controller.endpointNow();
     try {
         fake.speechStart();
         tapCentre();
-        assert.equal(fake.calls.flush, 1, 'tap-centre endpoints without silence');
+        assert.equal(fake.calls.flush, 1, 'reactor tap endpoints without silence');
         await wait(60);
         assert.equal(submits.length, 1, 'force-submit bypasses continuation hold');
         assert.equal(submits[0].text, 'Tell me about this because');
         assert.equal(els['voice-recording-bar'].hidden, true, 'no upper window while thinking');
         assert.equal(els['send-message-btn'].classList.contains('is-converse-active'), true,
-            'rightmost button still blinks while thinking (tap stops Converse)');
+            'rightmost reactor still blinks while thinking (tap stops reply)');
         assert.equal(els['input-bar-inner'].classList.contains('is-converse-mode'), true);
 
         machine.transition('LISTENING');
@@ -609,7 +601,7 @@ test('converse: tap-centre endpoints immediately and bypasses the fragment hold'
     }
 });
 
-test('converse: held transcript sends on tap-centre augmenting the reactor', async () => {
+test('converse: held transcript sends on reactor tap', async () => {
     const submits = [];
     const { els, fake, controller } = await startConverse({
         sttTexts: ['I want to go and'],
@@ -623,11 +615,9 @@ test('converse: held transcript sends on tap-centre augmenting the reactor', asy
         assert.equal(controller.getState().hasPendingFragment, true);
         assert.equal(barText(els), '', 'held transcript in no bar and no chat');
         assert.equal(els['voice-recording-bar'].hidden, true);
-        const target = { closest: () => null };
-        els['chat-main'].dispatchEvent({ type: 'pointerdown', clientX: 200, clientY: 400, target });
-        els['chat-main'].dispatchEvent({ type: 'pointerup', clientX: 200, clientY: 400, target });
+        controller.endpointNow();
         await wait(40);
-        assert.equal(submits.length, 1, 'held transcript submitted on tap-centre');
+        assert.equal(submits.length, 1, 'held transcript submitted on reactor tap');
         assert.equal(submits[0].text, 'I want to go and');
     } finally {
         controller.stop({ disableConverse: true, cancelled: true });
@@ -653,7 +643,7 @@ test('converse: segments accumulate held, reactor press during speech or transcr
         assert.equal(submits.length, 0);
         // Press while speaking again: flush + combined send.
         fake.speechStart();
-        els['converse-arc-reactor'].click();
+        controller.endpointNow();
         assert.equal(fake.calls.flush, 1, 'press flushes live speech');
         await wait(60);
         assert.equal(submits.length, 1);
@@ -675,7 +665,7 @@ test('converse: speaking keeps composer transformed, toggle stops Converse and r
         fake.segment();
         await wait(60);
         assert.equal(submits.length, 0, 'held until reactor press');
-        els['converse-arc-reactor'].click();
+        controller.endpointNow();
         await wait(40);
         assert.equal(submits.length, 1);
         globalThis.isConverseSpeechActive = () => true;
@@ -684,10 +674,9 @@ test('converse: speaking keeps composer transformed, toggle stops Converse and r
         await wait(10);
         assert.equal(els['voice-recording-bar'].hidden, true, 'no upper window while speaking');
         assert.equal(els['send-message-btn'].classList.contains('is-converse-active'), true,
-            'rightmost button blinks while speaking; tap stops Converse');
+            'rightmost reactor blinks while speaking; tap stops reply');
         assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Mute microphone');
-        assert.equal(els['converse-arc-reactor'].hidden, false, 'reactor stays centre while speaking');
-        assert.equal(els['converse-arc-reactor'].dataset.state, 'speaking');
+        assert.equal(els['send-message-btn'].dataset.reactorState, 'speaking');
 
         await controller.toggleConverse();
         assert.equal(controller.getState().converseEnabled, false, 'toggle ends Converse');
@@ -697,7 +686,7 @@ test('converse: speaking keeps composer transformed, toggle stops Converse and r
         assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-mic'), false);
         assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Voice typing (Dictation)',
             'mic is dictation again in normal mode');
-        assert.equal(els['converse-arc-reactor'].hidden, true, 'reactor hidden outside Converse');
+        assert.equal(els['send-message-btn'].dataset.reactorState, undefined, 'reactor state cleared outside Converse');
     } finally {
         globalThis.isConverseSpeechActive = () => false;
         controller.stop({ disableConverse: true, cancelled: true });
@@ -715,7 +704,7 @@ test('converse: muted while speaking glows red on mic and overlay state, unmute 
         fake.speechStart();
         fake.segment();
         await wait(60);
-        els['converse-arc-reactor'].click();
+        controller.endpointNow();
         await wait(40);
         globalThis.isConverseSpeechActive = () => true;
         machine.transition('SPEAKING');
@@ -957,9 +946,11 @@ test('markup and styles: dictation bar contract, arc reactor, no upper Converse 
         'legacy Escape no longer stops voice alongside closing Settings');
     assert.match(legacy, /input\.getClientRects\(\)\.length === 0\) return;/,
         'composer resize skipped while display:none during dictation');
-    // Rightmost tap in Converse stops Converse before busy/text handling.
-    assert.match(legacy, /if \(speechStateNow\.converseEnabled\) \{ endConverseMode\('manual'\); return; \}/,
-        'primary tap stops Converse');
+    // Reactor tap sends while listening, stops reply while busy.
+    assert.match(legacy, /replyBusy\) \{ stopActiveGeneration\('manual'\); return; \}/,
+        'reactor tap stops reply while speaking/thinking');
+    assert.match(legacy, /JarvisSpeechInput\?\.endpointNow\?\.\(\);/,
+        'reactor tap sends held transcript while listening');
     assert.match(legacy, /if \(speechState\.converseEnabled\) \{[\s\S]*?is-converse-active/,
         'toggleSendButton keeps blinking Converse button over busy/text');
     assert.ok(!legacy.includes('wireConverseLiveBarControls'), 'upper-bar wiring removed');
@@ -988,38 +979,35 @@ test('markup and styles: dictation bar contract, arc reactor, no upper Converse 
         'muted mic glows red');
     assert.match(styles, /#send-message-btn\.is-converse-active:not\(\.is-send-ready\):not\(\.composer-send-stop\)::before \{[^}]*animation:converse-btn-blink/,
         'rightmost button blinks in Converse');
-    // Arc reactor centre press target; held transcript never in chat.
-    assert.match(html, /id="converse-arc-reactor"[^>]*hidden/, 'reactor hidden outside Converse');
-    assert.match(css, /\.converse-arc-reactor \{[^}]*position:fixed;[^}]*left:50%;[^}]*top:50%;/s,
-        'reactor fixed at screen centre');
-    assert.match(css, /\.converse-arc-reactor\[data-state="held"\]/, 'held state glows');
-    assert.match(css, /\.converse-arc-reactor\[data-state="muted"\]/, 'muted state red');
+    // Arc reactor inside rightmost button; nothing floats over chat.
+    assert.ok(!html.includes('converse-arc-reactor'), 'no floating reactor element');
+    assert.ok(!css.includes('position:fixed; left:50%; top:50%'), 'no fixed centre overlay');
+    assert.match(css, /#send-message-btn \.arc-reactor-icon/, 'reactor icon inside send button');
+    assert.match(css, /#send-message-btn\[data-reactor-state="held"\]/, 'held state glows');
+    assert.match(css, /arc-reactor-spin/, 'reactor rotates while thinking/speaking');
     assert.ok(!styles.includes('live-speech'), 'live transcript bubble styles removed');
     assert.ok(!legacy.includes('live-speech-bubble'), 'live transcript bubble never created');
     assert.match(legacy, /must NOT appear in\s+\/\/ chat before the arc reactor press/,
         'legacy live-transcript entry point never renders');
     assert.ok(!styles.includes('is-converse-muted'), 'mute no longer stops the blink');
 
-    assert.match(bootstrap, /speech-input\.js\?v=2\.4\.9/);
+    assert.match(bootstrap, /speech-input\.js\?v=2\.5\.0/);
     assert.match(bootstrap, /onSendRequested\(\) \{\s*return globalThis\.sendTextInput\?\.\(\);/);
     for (const mod of ['dictation-session', 'dictation-waveform', 'voice-recording-bar', 'converse-controller', 'converse-tts-player']) {
-        assert.ok(speech.includes(`${mod}.js?v=2.4.9`), `${mod} cache-busted`);
+        assert.ok(speech.includes(`${mod}.js?v=2.5.0`), `${mod} cache-busted`);
     }
 });
 
-test('converse composer controls: tap-centre endpoint geometry stays', () => {
+test('converse composer controls: reactor tap send/stop, long-press exit, no transcribing label', () => {
     const speech = fs.readFileSync('app/speech-input.js', 'utf8');
-    // Tap-centre geometry: centre counts, edges/scrolls/long-press do not.
-    const base = { width: 400, height: 800, movedPx: 2, durationMs: 120 };
-    assert.equal(isConverseCenterTap({ ...base, x: 200, y: 400 }), true);
-    assert.equal(isConverseCenterTap({ ...base, x: 40, y: 400 }), false, 'left edge');
-    assert.equal(isConverseCenterTap({ ...base, x: 200, y: 760 }), false, 'bottom edge');
-    assert.equal(isConverseCenterTap({ ...base, x: 200, y: 400, movedPx: 80 }), false, 'scroll');
-    assert.equal(isConverseCenterTap({ ...base, x: 200, y: 400, durationMs: 900 }), false, 'long press');
-    assert.match(speech, /isConverseCenterTap\(\{/, 'tap-centre wired in speech input');
-    assert.match(speech, /state\.utteranceActive \|\| state\.hasHeldTranscript/, 'only with speech or held transcript');
-    assert.match(speech, /arcReactor\?\.addEventListener\?\.\('click'/, 'reactor press wired');
-    assert.match(speech, /isConverseSpeechActive/, 'never while bot speaking');
+    const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
+    assert.ok(!speech.includes('isConverseCenterTap'), 'no invisible tap-centre send');
+    assert.match(speech, /sendBtn\?\.addEventListener\?\.\('pointerdown'/, 'long-press wired on reactor button');
+    assert.match(speech, /__jarvisConverseLongPressSuppressUntil/, 'long-press click suppressed');
+    assert.match(speech, /endConverseMode\('manual'\)/, 'long-press exits Converse');
+    assert.match(legacy, /replyBusy\) \{ stopActiveGeneration\('manual'\); return; \}/, 'tap while speaking/thinking stops reply');
+    assert.match(legacy, /JarvisSpeechInput\?\.endpointNow\?\.\(\);/, 'tap while listening sends held transcript');
+    assert.match(speech, /!isConverse && state\.transcribing/, 'no transcribing label in Converse');
     assert.match(speech, /hideVoiceBar\(\{ preserveConverse: true \}\)/, 'Converse hides the upper bar');
     assert.match(speech, /controller\.getState\(\)\.converseEnabled\) \{[\s\S]*?return toggleConverseMic\(\);/,
         'mic is mute toggle in Converse, dictation otherwise');

@@ -362,14 +362,14 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <label id="settings-converse-pause-label" for="settings-converse-pause" class="settings-row-title cursor-pointer">Voice Pause Timing</label>
-                                            <p class="settings-row-desc">How quickly Voice mode sends after you finish speaking</p>
+                                            <p class="settings-row-desc">How long a pause ends a speech segment (reactor press sends)</p>
                                         </div>
                                     </div>
                                     <div class="settings-row-right">
                                         <select id="settings-converse-pause" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('pauseSensitivity', this.value) })} aria-labelledby="settings-converse-pause-label">
-                                            <option value="fast" ${voicePrefs.pauseSensitivity === 'fast' ? 'selected' : ''}>Fast (0.7s)</option>
-                                            <option value="balanced" ${voicePrefs.pauseSensitivity === 'balanced' ? 'selected' : ''}>Balanced (1.1s)</option>
-                                            <option value="patient" ${voicePrefs.pauseSensitivity === 'patient' ? 'selected' : ''}>Patient (1.6s)</option>
+                                            <option value="fast" ${voicePrefs.pauseSensitivity === 'fast' ? 'selected' : ''}>Fast (0.9s)</option>
+                                            <option value="balanced" ${voicePrefs.pauseSensitivity === 'balanced' ? 'selected' : ''}>Balanced (1.8s)</option>
+                                            <option value="patient" ${voicePrefs.pauseSensitivity === 'patient' ? 'selected' : ''}>Patient (2.4s)</option>
                                         </select>
                                     </div>
                                 </div>

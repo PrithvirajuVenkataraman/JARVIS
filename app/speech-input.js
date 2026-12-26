@@ -1,9 +1,9 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
-import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.4.9';
-import { createDictationWaveform } from './dictation-waveform.js?v=2.4.9';
-import { createVoiceRecordingBar, isConverseCenterTap } from './voice-recording-bar.js?v=2.4.9';
-import { createConverseController } from './converse-controller.js?v=2.4.9';
-import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.9';
+import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.5.0';
+import { createDictationWaveform } from './dictation-waveform.js?v=2.5.0';
+import { createVoiceRecordingBar } from './voice-recording-bar.js?v=2.5.0';
+import { createConverseController } from './converse-controller.js?v=2.5.0';
+import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.5.0';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -12,13 +12,13 @@ import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.9';
  * Features: Interim results, spoken punctuation, acronym capitalization and managed audio lifecycles.
  */
 
-// One pause-sensitivity mapping everywhere (fast 0.7s / balanced 1.1s /
-// patient 1.6s). 500ms cut users off mid-thought; natural pauses while
-// thinking are commonly ~1s, so balanced waits for a complete utterance.
+// One pause-sensitivity mapping everywhere (fast 0.9s / balanced 1.8s /
+// patient 2.4s). The reactor press sends, so silence only ends a segment:
+// a small thinking gap must not flip to transcribing or cut the turn.
 export function conversePauseMsForSensitivity(sensitivity = 'balanced') {
-    if (sensitivity === 'fast') return 700;
-    if (sensitivity === 'patient') return 1600;
-    return 1100;
+    if (sensitivity === 'fast') return 900;
+    if (sensitivity === 'patient') return 2400;
+    return 1800;
 }
 
 export function evaluateTurnCompleteness(transcript = '', options = {}) {
@@ -1245,7 +1245,6 @@ export function installSpeechInputUI(options = {}) {
     let dictationFrozenMs = null;
     let dictationFrozenFor = null;
     let dictationSendInFlight = false;
-    let converseSendPending = false;
     let errorView = null;
     let errorTimer = null;
     let transientBarLabel = '';
@@ -1397,53 +1396,47 @@ export function installSpeechInputUI(options = {}) {
         }
     }
 
-    function hideVoiceBar({ preserveConverse = false } = {}) {
+    function hideVoiceBar({ preserveConverse: _preserveConverse = false } = {}) {
         document.body?.classList?.remove('jarvis-dictating');
         if (!voiceBar?.isVisible()) {
-            if (!preserveConverse) { converseSendPending = false; }
             return;
         }
         voiceBar.hide();
         stopWaveformMonitor();
         dictationBarBySession.clear();
-        if (!preserveConverse) {
-            converseSendPending = false;
-        }
         dictationFrozenMs = null;
         dictationFrozenFor = null;
         globalThis.autoResizeComposerTextarea?.();
     }
 
     // Converse has no upper window: the composer itself transforms.
-    // Rightmost button blinks for the whole session and tap starts/stops
-    // Converse (legacy primary handler); the adjacent mic becomes the
+    // Rightmost button is the arc reactor; tap sends/stops reply,
+    // long-press exits (legacy primary handler + long-press below); the adjacent mic becomes the
     // mute/unmute toggle, glowing red while muted. Normal mode keeps
     // the mic as voice-to-text dictation, unchanged.
-    const arcReactor = document.getElementById('converse-arc-reactor');
     function syncArcReactor(state = {}) {
-        if (!arcReactor) return;
+        if (!sendBtn) return;
         const active = Boolean(state.converseEnabled);
-        arcReactor.hidden = !active;
-        if (!active) return;
+        if (!active) { delete sendBtn.dataset.reactorState; return; }
         const speaking = Boolean(globalThis.isConverseSpeechActive?.());
         const held = Boolean(state.hasHeldTranscript || state.hasPendingFragment);
+        // Segment transcription after a pause is still listening: never
+        // surface a transcribing state/label for it.
         const reactorState = state.recovering ? 'recovering'
             : state.muted ? 'muted'
             : speaking ? 'speaking'
-            : state.transcribing ? 'transcribing'
-            : state.processing ? 'thinking'
-            : held || state.utteranceActive ? 'held'
+            : state.processing && !state.transcribing ? 'thinking'
+            : held || state.utteranceActive || state.transcribing ? 'held'
             : 'listening';
-        if (arcReactor.dataset) arcReactor.dataset.state = reactorState;
-        const canSend = held || state.utteranceActive || state.transcribing;
-        const label = canSend ? 'Send voice message'
-            : reactorState === 'muted' ? 'Microphone muted'
-            : reactorState === 'recovering' ? 'Voice mode recovering'
-            : reactorState === 'speaking' || reactorState === 'thinking' ? 'JARVIS is replying'
-            : 'Speak, then press to send';
-        arcReactor.setAttribute('aria-label', label);
-        arcReactor.setAttribute('title', label);
-        arcReactor.setAttribute('aria-disabled', canSend ? 'false' : 'true');
+        sendBtn.dataset.reactorState = reactorState;
+        const label = reactorState === 'speaking' || reactorState === 'thinking'
+            ? 'Stop reply (long-press to end voice mode)'
+            : reactorState === 'held' ? 'Send voice message (long-press to end voice mode)'
+            : reactorState === 'muted' ? 'Microphone muted (long-press to end voice mode)'
+            : reactorState === 'recovering' ? 'Voice mode recovering (long-press to end voice mode)'
+            : 'Speak, then press to send (long-press to end voice mode)';
+        sendBtn.setAttribute('aria-label', label);
+        sendBtn.title = label;
     }
 
     function syncConverseComposer(state = {}) {
@@ -1473,8 +1466,6 @@ export function installSpeechInputUI(options = {}) {
                 sendBtn.classList.add('is-converse-ready');
                 sendBtn.classList.remove('is-send-ready', 'composer-send-stop');
                 sendBtn.disabled = false;
-                sendBtn.setAttribute('aria-label', 'End Voice mode');
-                sendBtn.title = 'End Voice mode';
                 sendBtn.setAttribute('aria-pressed', 'true');
             }
         }
@@ -1508,7 +1499,7 @@ export function installSpeechInputUI(options = {}) {
     // Derive the bar view from controller state. The bar is dictation
     // only: it shows while recording and while its transcript settles,
     // replacing the composer (Muse-style). Converse never shows it —
-    // the composer transforms, the arc reactor sits centre, and the
+    // the composer transforms, the arc reactor sits in the rightmost button, and the
     // transcript is held out of chat until the reactor press.
     function syncVoiceBar(state = {}) {
         if (!voiceBar) return;
@@ -1527,7 +1518,6 @@ export function installSpeechInputUI(options = {}) {
         if (state.converseEnabled) {
             if (errorView) { clearTimeout(errorTimer); errorTimer = null; errorView = null; }
             if (state.processing && !state.transcribing) {
-                converseSendPending = false;
             }
             hideVoiceBar({ preserveConverse: true });
             syncConverseComposer(state);
@@ -1617,50 +1607,30 @@ export function installSpeechInputUI(options = {}) {
         void sendDictationFromBar();
     }
 
-    // Arc reactor press: sends the held transcript to chat and starts
-    // the reply. Tap-centre augments the reactor with the same press.
-    // Silence alone never sends.
-    function endpointConverseNow() {
-        if (controller.endpointNow()) {
-            converseSendPending = true;
-            syncVoiceBar(controller.getState());
-            syncConverseComposer(controller.getState());
-            return true;
-        }
-        return false;
-    }
-    arcReactor?.addEventListener?.('click', () => { endpointConverseNow(); });
-
-    // Tap-centre augments the arc reactor: same send press, anywhere in
-    // the central chat region. Only with speech in flight or a held
-    // transcript; never while speaking/thinking, never on interactive
-    // elements, and scrolls/long-presses (movement/duration) don't count.
+    // Arc reactor press (rightmost button, handled in legacy primary
+    // click): sends held transcript while listening, stops reply while
+    // thinking/speaking. Long-press exits Converse entirely.
     {
-        const chatMain = document.getElementById('chat-main');
-        let tapStart = null;
-        chatMain?.addEventListener?.('pointerdown', event => {
-            tapStart = { x: event.clientX, y: event.clientY, at: Date.now(), target: event.target };
+        let longPressTimer = null;
+        const cancelLongPress = () => { if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; } };
+        sendBtn?.addEventListener?.('pointerdown', event => {
+            if (!controller?.getState?.()?.converseEnabled || event.button > 0) return;
+            cancelLongPress();
+            longPressTimer = setTimeout(() => {
+                longPressTimer = null;
+                if (!controller?.getState?.()?.converseEnabled) return;
+                globalThis.__jarvisConverseLongPressSuppressUntil = Date.now() + 800;
+                if (typeof globalThis.endConverseMode === 'function') globalThis.endConverseMode('manual');
+                else controller.stop({ disableConverse: true, releaseStream: true, cancelled: true });
+            }, 650);
+            longPressTimer?.unref?.();
         });
-        chatMain?.addEventListener?.('pointerup', event => {
-            const start = tapStart;
-            tapStart = null;
-            if (!start) return;
-            const state = controller?.getState?.() || {};
-            if (!state.converseEnabled || converseSendPending) return;
-            if (state.processing && !state.transcribing) return;
-            if (globalThis.isConverseSpeechActive?.()) return;
-            if (!(state.utteranceActive || state.hasHeldTranscript
-                || state.hasPendingFragment || state.transcribing)) return;
-            if (event.target?.closest?.('a,button,input,textarea,select,summary,[role="button"],[contenteditable="true"]')) return;
-            const movedPx = Math.hypot(event.clientX - start.x, event.clientY - start.y);
-            if (!isConverseCenterTap({
-                x: event.clientX, y: event.clientY,
-                width: globalThis.innerWidth, height: globalThis.innerHeight,
-                movedPx, durationMs: Date.now() - start.at
-            })) return;
-            endpointConverseNow();
+        for (const type of ['pointerup', 'pointercancel', 'pointerleave']) {
+            sendBtn?.addEventListener?.(type, cancelLongPress);
+        }
+        sendBtn?.addEventListener?.('contextmenu', event => {
+            if (controller?.getState?.()?.converseEnabled) event.preventDefault?.();
         });
-        chatMain?.addEventListener?.('pointercancel', () => { tapStart = null; });
     }
 
     const controller = createSpeechInputController({
@@ -1726,7 +1696,7 @@ export function installSpeechInputUI(options = {}) {
                 syncVoiceBar(state);
             } else {
                 // Held transcript: never rendered in chat (or anywhere)
-                // before the arc reactor press sends it. Clear any stale
+                // before the reactor press sends it. Clear any stale
                 // live row from an older build/session.
                 globalThis.clearLiveSpeechTranscriptionOnScreen?.();
                 syncVoiceBar(state);
@@ -1745,7 +1715,6 @@ export function installSpeechInputUI(options = {}) {
             }
 
             if (isConverse) {
-                converseSendPending = false;
                 syncVoiceBar(controller.getState());
                 syncConverseComposer(controller.getState());
             }
@@ -1828,7 +1797,7 @@ export function installSpeechInputUI(options = {}) {
                 if (!state.supported) {
                     setStatusText('Voice input unavailable in this browser.');
                 } else {
-                    setStatusText(state.transcribing ? (state.transcriptionPhase === 'cleanup' ? 'Cleaning up transcript...' : 'Transcribing voice...') : '');
+                    setStatusText(!isConverse && state.transcribing ? (state.transcriptionPhase === 'cleanup' ? 'Cleaning up transcript...' : 'Transcribing voice...') : '');
                 }
             }
 
