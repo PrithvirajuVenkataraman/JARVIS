@@ -422,10 +422,11 @@ test('dictation prompt-box path untouched; converse bubble is chat-window only',
 
 test('converse transcript preview chat-only, scroll pinned, waits for complete utterance', () => {
     const bar = fs.readFileSync('app/voice-recording-bar.js', 'utf8');
-    assert.match(bar, /showTranscript = mode !== 'converse'/);
-    assert.match(bar, /transcript\.hidden = !showTranscript/);
+    assert.match(bar, /dictation only/, 'recording bar is dictation-only');
+    assert.ok(!bar.includes("mode === 'converse'"), 'bar has no Converse mode');
     const speech = fs.readFileSync('app/speech-input.js', 'utf8');
-    assert.match(speech, /No transcript preview in Converse: chat window only/);
+    assert.match(speech, /hideVoiceBar\(\{ preserveConverse: true \}\)/, 'Converse hides the upper bar');
+    assert.match(speech, /No upper window, no composer copy: chat bubble only/);
     assert.match(runtime, /converseUserScrolledUp/);
     assert.match(runtime, /Pin to bottom during Converse unless the user intentionally/);
     const controller = fs.readFileSync('app/converse-controller.js', 'utf8');

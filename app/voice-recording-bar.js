@@ -1,12 +1,12 @@
-// Shared Muse-style voice recording bar for dictation and Converse.
+// Muse-style voice recording bar for dictation only.
 //
-// One bar, two modes (root[data-mode="dictation|converse"]): dictation
-// keeps transcript + trash | timer | waveform | stop | send; Converse is
-// one compact trash | status | stop | Mute row (no timer/wave/send).
-// The bar owns presentation only — phase, labels, disabled states, the
-// mm:ss clock and focus in/out. Recording semantics stay with the
-// dictation / Converse controllers behind the onDelete/onStop/onSend
-// callbacks wired by speech-input.js.
+// Dictation keeps transcript + trash | timer | waveform | stop | send.
+// Converse has no upper window at all: the composer itself transforms
+// (blinking rightmost button starts/stops it, adjacent mic mutes), and
+// its transcript lives in the chat window. The bar owns presentation
+// only — phase, labels, disabled states, the mm:ss clock and focus
+// in/out. Recording semantics stay with the dictation controller
+// behind the onDelete/onStop/onSend callbacks wired by speech-input.js.
 
 export function formatRecordingTime(ms = 0) {
     const totalSeconds = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
@@ -30,22 +30,10 @@ const PHASE_LABELS = {
     starting: 'Starting…',
     recording: '',
     transcribing: 'Transcribing…',
-    thinking: 'Thinking…',
-    speaking: 'Speaking…',
-    muted: 'Muted',
-    recovering: 'Audio paused',
     error: 'Voice input error'
 };
 
-function buttonLabels(mode, phase) {
-    if (mode === 'converse') {
-        return {
-            delete: 'Discard this utterance',
-            stop: phase === 'thinking' || phase === 'speaking' ? 'Stop and end voice mode' : 'End voice mode',
-            send: 'Send now',
-            group: 'Voice mode recording'
-        };
-    }
+function buttonLabels(phase) {
     return {
         delete: phase === 'error' ? 'Dismiss voice input error' : 'Delete recording',
         stop: 'Stop recording and keep text',
@@ -55,27 +43,17 @@ function buttonLabels(mode, phase) {
 }
 
 // Which controls each phase leaves live. Delete stays available while a
-// clip can still be thrown away (starting, recording, transcribing);
-// thinking/speaking keep only stop/interrupt.
-function controlStates(mode, phase, canSend, hasUtterance) {
+// clip can still be thrown away (starting, recording, transcribing).
+function controlStates(phase, canSend) {
     switch (phase) {
         case 'starting':
             return { delete: true, stop: false, send: false };
         case 'recording':
-            return {
-                delete: mode === 'dictation' || hasUtterance,
-                stop: true,
-                send: Boolean(canSend)
-            };
+            return { delete: true, stop: true, send: Boolean(canSend) };
         case 'transcribing':
             return { delete: true, stop: false, send: false };
         case 'error':
             return { delete: true, stop: false, send: false };
-        case 'thinking':
-        case 'speaking':
-        case 'muted':
-        case 'recovering':
-            return { delete: false, stop: true, send: false };
         default:
             return { delete: false, stop: false, send: false };
     }
@@ -92,7 +70,6 @@ export function createVoiceRecordingBar(options = {}) {
     const clearTimer = options.clearInterval || (id => clearInterval(id));
 
     let visible = false;
-    let mode = 'dictation';
     let phase = 'recording';
     let startedAt = 0;
     let frozenMs = null;
@@ -167,7 +144,6 @@ export function createVoiceRecordingBar(options = {}) {
     }
 
     function update(view = {}) {
-        mode = view.mode === 'converse' ? 'converse' : 'dictation';
         phase = view.phase || 'recording';
         startedAt = Number(view.startedAt) || 0;
         frozenMs = view.frozenMs === null || view.frozenMs === undefined
@@ -179,12 +155,12 @@ export function createVoiceRecordingBar(options = {}) {
         root.hidden = false;
         root.classList?.remove?.('hidden');
         if (root.dataset) {
-            root.dataset.mode = mode;
+            root.dataset.mode = 'dictation';
             root.dataset.phase = phase;
         }
-        const labels = buttonLabels(mode, phase);
+        const labels = buttonLabels(phase);
         root.setAttribute?.('aria-label', labels.group);
-        const controls = controlStates(mode, phase, view.canSend, view.hasUtterance);
+        const controls = controlStates(phase, view.canSend);
         setButton(deleteButton, controls.delete, labels.delete);
         setButton(stopButton, controls.stop, labels.stop);
         setButton(sendButton, controls.send, labels.send);
@@ -193,12 +169,9 @@ export function createVoiceRecordingBar(options = {}) {
             stateLabel.textContent = view.stateLabel ?? PHASE_LABELS[phase] ?? '';
             stateLabel.hidden = !stateLabel.textContent;
         }
-        // Transcript preview is dictation-only. Converse transcript lives
-        // directly in the chat window, never duplicated in this bar.
-        const showTranscript = mode !== 'converse';
-        if (transcript) transcript.hidden = !showTranscript;
-        const settledText = showTranscript ? String(view.settled || '') : '';
-        const interimText = showTranscript ? String(view.interim || '') : '';
+        if (transcript) transcript.hidden = false;
+        const settledText = String(view.settled || '');
+        const interimText = String(view.interim || '');
         if (settled) settled.textContent = settledText;
         if (interim) {
             interim.textContent = interimText
@@ -206,7 +179,7 @@ export function createVoiceRecordingBar(options = {}) {
                 : '';
         }
         if (placeholder) {
-            placeholder.textContent = showTranscript && !settledText && !interimText
+            placeholder.textContent = !settledText && !interimText
                 ? String(view.placeholder || '') : '';
             placeholder.hidden = !placeholder.textContent;
         }
@@ -253,7 +226,7 @@ export function createVoiceRecordingBar(options = {}) {
         update,
         hide,
         isVisible: () => visible,
-        getMode: () => mode,
+        getMode: () => 'dictation',
         getPhase: () => phase,
         getElapsedMs: () => frozenMs !== null
             ? frozenMs

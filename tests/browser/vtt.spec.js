@@ -642,25 +642,26 @@ test('primary action button morphs between Converse and Send on typing and runs 
     const phrases = ['hello converse mode', 'ask a second converse question', 'ask a third converse question'];
     const sttPayloads = await installRealAudioConverseDriver(page, phrases);
 
-    // Clicking Converse when empty starts free-for-life Voice mode & shows inline live bar
+    // Clicking Converse when empty starts Voice mode; no upper window,
+    // the composer itself transforms.
     await sendBtn.click();
     await expect(sendBtn).toHaveAttribute('aria-label', 'End Voice mode');
     await expect(sendBtn).toHaveAttribute('aria-pressed', 'true');
-    await expect(liveBar).toBeVisible();
-    await expect(liveBar).toHaveAttribute('data-mode', 'converse');
-    await expect(page.locator('#converse-live-bar')).toHaveCount(0);
-    await expect(page.locator('#voice-bar-state-label')).toHaveText('');
+    await expect(liveBar).toBeHidden();
+    await expect(page.locator('#input-bar-inner')).toHaveClass(/is-converse-mode/);
     await expect(page.locator('#speech-input-status')).toHaveText('');
     await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
     await expect(sendBtn).toHaveClass(/is-converse-active/);
     expect(await page.evaluate(() => getComputedStyle(document.getElementById('send-message-btn'), '::before').animationName)).toBe('converse-btn-blink');
     await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
 
-    // Composer stays visible so typing during active Converse morphs button to Send
+    // Typing during Converse does not morph the rightmost button: it
+    // keeps blinking and tap stops Converse (typed text is preserved).
     await expect(input).toBeVisible();
     await input.fill('Quick typed note');
-    await expect(sendBtn).toHaveAttribute('data-mode', 'send');
-    await expect(sendBtn).toHaveAttribute('aria-label', 'Send message');
+    await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
+    await expect(sendBtn).toHaveAttribute('aria-label', 'End Voice mode');
+    await expect(sendBtn).toHaveClass(/is-converse-active/);
     await input.fill('');
     await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
     await expect(sendBtn).toHaveClass(/is-converse-active/);
@@ -677,7 +678,6 @@ test('primary action button morphs between Converse and Send on typing and runs 
             };
         }
     });
-    await expect(page.locator('#converse-live-end-btn')).toHaveCount(0);
 
     for (let i = 0; i < phrases.length; i++) {
         const streamReqPromise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
@@ -699,19 +699,23 @@ test('primary action button morphs between Converse and Send on typing and runs 
     expect(await page.evaluate(() => window.__micRequests)).toBe(1);
     expect(await page.evaluate(() => window.__recognitions.length)).toBe(0);
 
-    // Mute and Unmute controls work reliably in the single voice bar without Listening text
-    await page.locator('#converse-live-mic-btn').click();
-    await expect(page.locator('#voice-bar-state-label')).toHaveText('Muted');
-    await expect(page.locator('#converse-live-mic-label')).toHaveText('Unmute');
-    await expect(sendBtn).toHaveClass(/is-converse-muted/);
-    await page.locator('#converse-live-mic-btn').click();
-    await expect(page.locator('#voice-bar-state-label')).toHaveText('');
-    await expect(page.locator('#converse-live-mic-label')).toHaveText('Mute');
-    await expect(sendBtn).not.toHaveClass(/is-converse-muted/);
+    // Adjacent mic mutes/unmutes in Converse, glowing red while muted;
+    // the rightmost button keeps blinking either way.
+    const micBtn = page.locator('#voice-to-text-btn');
+    await micBtn.click();
+    await expect(micBtn).toHaveClass(/is-converse-muted/);
+    await expect(micBtn).toHaveAttribute('aria-label', 'Unmute microphone');
+    await expect(liveBar).toBeHidden();
+    expect(await page.evaluate(() => getComputedStyle(document.getElementById('send-message-btn'), '::before').animationName)).toBe('converse-btn-blink');
+    await micBtn.click();
+    await expect(micBtn).not.toHaveClass(/is-converse-muted/);
+    await expect(micBtn).toHaveAttribute('aria-label', 'Mute microphone');
 
     // Converse button itself acts as the ON/OFF switch
     await sendBtn.click();
     await expect(liveBar).toBeHidden();
+    await expect(page.locator('#input-bar-inner')).not.toHaveClass(/is-converse-mode/);
+    await expect(micBtn).toHaveAttribute('aria-label', 'Voice typing (Dictation)');
     await expect(sendBtn).toHaveAttribute('data-mode', 'converse');
     await expect(sendBtn).toHaveAttribute('aria-label', 'Use Voice mode');
     await expect(sendBtn).toHaveAttribute('aria-pressed', 'false');

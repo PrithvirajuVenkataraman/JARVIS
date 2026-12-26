@@ -508,27 +508,39 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
     await sendBtn.click();
     await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
 
-    // 1. Mute prevents speech from uploading without releasing persistent stream
-    await page.locator('#converse-live-mic-btn').click();
-    await expect(page.locator('#voice-bar-state-label')).toHaveText('Muted');
+    // No upper Converse window: composer transforms instead.
+    await expect(page.locator('#voice-recording-bar')).toBeHidden();
+    await expect(page.locator('#input-bar-inner')).toHaveClass(/is-converse-mode/);
+    await expect(sendBtn).toHaveClass(/is-converse-active/);
+
+    // 1. Adjacent mic mutes (red glow), preventing upload without releasing the stream
+    const micBtn = page.locator('#voice-to-text-btn');
+    await micBtn.click();
+    await expect(micBtn).toHaveClass(/is-converse-muted/);
+    await expect(micBtn).toHaveAttribute('aria-label', 'Unmute microphone');
+    await expect(page.locator('#voice-recording-bar')).toBeHidden();
     await page.evaluate(() => window.__audioDriver.speakUtterance(400, 0, 0, 0.36));
     await page.waitForTimeout(1050);
     expect(sttCount).toBe(0);
-    await page.locator('#converse-live-mic-btn').click();
-    await expect(page.locator('#voice-bar-state-label')).toHaveText('');
+    await micBtn.click();
+    await expect(micBtn).not.toHaveClass(/is-converse-muted/);
+    await expect(micBtn).toHaveAttribute('aria-label', 'Mute microphone');
 
-    // 2. Speak -> interrupt mid-TTS -> returns directly to LISTENING without losing Converse
+    // 2. Speak -> tap rightmost button mid-TTS stops Converse entirely
     const chatReq = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
     await page.evaluate(() => window.__audioDriver.speakUtterance(400, 0, 0, 0.36));
     await chatReq;
-    await expect(page.locator('#converse-live-interrupt-btn')).toBeVisible({ timeout: 5000 });
-    await page.locator('#converse-live-interrupt-btn').click();
-    await expect.poll(() => page.evaluate(() => {
-        const s = window.JarvisSpeechInput?.getState?.();
-        return Boolean(s?.converseEnabled && s?.listening && !s?.processing);
-    })).toBe(true);
+    await expect(sendBtn).toHaveClass(/is-converse-active/);
+    await sendBtn.click();
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false)).toBe(true);
+    await expect(page.locator('#input-bar-inner')).not.toHaveClass(/is-converse-mode/);
+    await expect(micBtn).toHaveAttribute('aria-label', 'Voice typing (Dictation)');
 
-    // 3. Hardware AudioContext suspension where auto-resume is blocked shows #converse-live-resume-btn; clicking restores LISTENING
+    // Restart Converse for the recovery check.
+    await sendBtn.click();
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
+
+    // 3. Hardware AudioContext suspension where auto-resume is blocked: mic tap resumes LISTENING
     await page.evaluate(async () => {
         const session = window.JarvisSpeechInput?.getConverseAudioSession?.();
         const ctx = session?.getAudioContext?.();
@@ -540,17 +552,19 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
             ctx.dispatchEvent(new Event('statechange'));
         }
     });
-    await expect(page.locator('#converse-live-resume-btn')).toBeVisible({ timeout: 4000 });
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().recovering))).toBe(true);
+    await expect(page.locator('#voice-to-text-btn')).toHaveAttribute('aria-label', 'Resume voice mode');
     await page.evaluate(() => {
         const session = window.JarvisSpeechInput?.getConverseAudioSession?.();
         const ctx = session?.getAudioContext?.();
         if (ctx && ctx.__restoreResume) ctx.resume = ctx.__restoreResume;
     });
-    await page.locator('#converse-live-resume-btn').click();
-    await expect(page.locator('#converse-live-resume-btn')).toBeHidden();
+    await page.locator('#voice-to-text-btn').click();
     await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
 
-    // 4. Switching from Converse -> VTT Dictation disables Converse cleanly
+    // 4. Mic in Converse is mute, so dictation starts after stopping Converse
+    await sendBtn.click();
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false)).toBe(true);
     await page.locator('#voice-to-text-btn').click();
     await expect.poll(() => page.evaluate(() => {
         const s = window.JarvisSpeechInput?.getState?.();
@@ -691,7 +705,7 @@ test('Converse voice cues reuse persistent AudioContext without creating seconda
 });
 
 
-test('end-to-end Converse Stop button, Converse-to-VTT handoff during TTS, and VTT error recovery work cleanly', async ({ page }) => {
+test('end-to-end Converse rightmost-button stop during TTS, then VTT dictation, work cleanly', async ({ page }) => {
     test.setTimeout(60000);
     await setupBrowserConverseFixture(page);
 
@@ -725,30 +739,28 @@ test('end-to-end Converse Stop button, Converse-to-VTT handoff during TTS, and V
     await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
     await page.evaluate(() => window.__audioDriver.speakUtterance(650));
 
-    const interruptBtn = page.locator('#converse-live-interrupt-btn');
-    await expect(interruptBtn).toBeVisible();
+    // No upper window while speaking; rightmost button keeps blinking.
+    await expect(page.locator('#voice-recording-bar')).toBeHidden();
+    await expect(page.locator('#send-message-btn')).toHaveClass(/is-converse-active/);
 
-    // 2. Manual Stop button (#converse-live-interrupt-btn) halts TTS and returns cleanly to LISTENING
+    // 2. Tapping the rightmost button halts TTS and stops Converse
     await expect.poll(() => page.evaluate(() => window.speechSynthesis.speaking)).toBe(true);
-    await interruptBtn.click();
-    await expect(interruptBtn).toBeHidden();
+    await page.locator('#send-message-btn').click();
     await expect.poll(() => page.evaluate(() => {
         const s = window.JarvisSpeechInput?.getState?.();
-        return Boolean(s?.converseEnabled && s?.listening && !window.isConverseSpeechActive?.());
+        return Boolean(s && !s.converseEnabled && !window.isConverseSpeechActive?.());
     })).toBe(true);
     expect(await page.evaluate(() => window.__speechCancels)).toBeGreaterThanOrEqual(1);
+    await expect(page.locator('#voice-to-text-btn')).toHaveAttribute('aria-label', 'Voice typing (Dictation)');
 
-    // 3. Clicking Voice-to-Text (#voice-to-text-btn) while Converse is speaking cancels TTS and enters VTT cleanly
-    await page.evaluate(() => window.__audioDriver.speakUtterance(650));
-    await expect(interruptBtn).toBeVisible();
+    // 3. Mic is dictation again in normal mode and enters VTT cleanly
     await page.locator('#voice-to-text-btn').click();
     await expect.poll(() => page.evaluate(() => {
         const s = window.JarvisSpeechInput?.getState?.();
         return Boolean(s && !s.converseEnabled && s.mode === 'dictation');
     })).toBe(true);
-    await expect(page.locator('#converse-live-bar')).toHaveCount(0);
     await expect(page.locator('#voice-recording-bar')).toHaveAttribute('data-mode', 'dictation');
-    await expect(page.locator('#converse-live-mic-btn')).toBeHidden();
+    await expect(page.locator('#voice-recording-bar')).toBeVisible();
     expect(await page.evaluate(() => Boolean(window.isConverseSpeechActive?.()))).toBe(false);
 
     // Cancel VTT cleanly back to idle
@@ -810,7 +822,8 @@ test('Converse preserves interrupted partial reply context and normal-LLM reason
 
     // Turn 1: Speak substantive question and enter SPEAKING state
     await page.evaluate(() => window.__audioDriver.speakUtterance(520));
-    await expect(page.locator('#converse-live-interrupt-btn')).toBeVisible();
+    await expect(page.locator('#voice-recording-bar')).toBeHidden();
+    await expect(page.locator('#send-message-btn')).toHaveClass(/is-converse-active/);
     await expect.poll(() => page.evaluate(() => speechSynthesis.speaking && window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
 
     // Barge in / steer mid-reply with explicit self-correction cue ('Actually, I mean...')

@@ -49,8 +49,10 @@ test('slash combobox state lives on the textarea, not a wrapper div', () => {
     assert.ok(!slash.includes("entry.setAttribute('aria-expanded'"));
 });
 
-test('converse bar buttons meet the 44px hit area; focus ring is visible', () => {
-    assert.match(coreUx, /\.converse-bar-btn \{ min-height:var\(--core-hit-area,44px\); min-width:var\(--core-hit-area,44px\);/);
+test('composer voice buttons meet the 44px hit area; focus ring is visible', () => {
+    assert.ok(!coreUx.includes('.converse-bar-btn'), 'no upper Converse bar buttons');
+    assert.match(coreUx, /:is\(\.composer-plus-btn,\.composer-think-btn,\.speech-input-btn,\.composer-send-btn\) \{[^}]*min-width:44px; min-height:44px;/);
+    assert.match(coreUx, /#voice-to-text-btn\.is-converse-muted \.vtt-mic-icon/);
     assert.match(coreUx, /\.assistant-action-icon:focus-visible \{ outline:2px solid #d8d8d8;/);
     assert.match(coreUx, /\.voice-bar-transcript\[hidden\] \{ display:none; \}/);
 });

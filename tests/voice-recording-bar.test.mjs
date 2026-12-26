@@ -66,8 +66,7 @@ const BAR_IDS = [
     'send-message-btn', 'voice-recording-bar', 'voice-bar-transcript',
     'voice-bar-settled', 'voice-bar-interim', 'voice-bar-placeholder',
     'voice-bar-state-label', 'voice-bar-timer', 'voice-bar-delete',
-    'voice-bar-stop', 'voice-bar-send', 'voice-recording-waveform',
-    'converse-live-orb', 'converse-live-mic-btn', 'converse-live-resume-btn'
+    'voice-bar-stop', 'voice-bar-send', 'voice-recording-waveform', 'chat-main'
 ];
 
 function installDom() {
@@ -91,6 +90,8 @@ function installDom() {
         elements['voice-recording-bar'].appendChild(elements[id]);
     }
     globalThis.addEventListener = () => {};
+    globalThis.innerWidth = 400;
+    globalThis.innerHeight = 800;
     globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
     globalThis.requestAnimationFrame = fn => setTimeout(() => fn(performance.now()), 5);
     globalThis.cancelAnimationFrame = id => clearTimeout(id);
@@ -180,19 +181,8 @@ test('bar unit: timer format, phases, labels, disabled states, focus, reduced mo
     assert.equal(els['voice-bar-send'].disabled, true);
     assert.equal(tick, null, 'timer frozen: no ticker');
 
-    bar.update({ mode: 'converse', phase: 'thinking', frozenMs: 4_000, settled: 'A question' });
-    assert.equal(els['voice-recording-bar'].dataset.mode, 'converse');
-    assert.equal(els['voice-bar-state-label'].textContent, 'Thinking…');
-    assert.equal(els['voice-bar-delete'].disabled, true);
-    assert.equal(els['voice-bar-send'].disabled, true);
-    assert.equal(els['voice-bar-stop'].disabled, false, 'stop/interrupt stays live');
-    assert.equal(els['voice-bar-stop'].getAttribute('aria-label'), 'Stop and end voice mode');
-
-    bar.update({ mode: 'converse', phase: 'speaking', frozenMs: 4_000 });
-    assert.equal(els['voice-bar-state-label'].textContent, 'Speaking…');
-    assert.equal(els['voice-bar-delete'].disabled, true);
-    assert.equal(els['voice-bar-send'].disabled, true);
-
+    bar.update({ mode: 'dictation', phase: 'recording', startedAt: now, settled: 'Hello there', canSend: true });
+    assert.equal(els['voice-bar-state-label'].textContent, '');
     els['voice-bar-stop'].click();
     assert.deepEqual(calls, ['stop']);
     bar.hide();
@@ -509,84 +499,87 @@ async function startConverse({ sttTexts, onSubmit }) {
     return { els, fake, machine, bubble, controller };
 }
 
-test('converse: transcript in chat bubble only, not bar, delete discards utterance and keeps listening', async () => {
+test('converse: no upper window, transcript in chat bubble only, composer transforms, mic mutes red', async () => {
     const submits = [];
     const { els, fake, bubble, controller } = await startConverse({
         sttTexts: ['hello converse'],
         onSubmit: async submission => { submits.push(submission); }
     });
     try {
-        assert.equal(els['voice-recording-bar'].dataset.mode, 'converse');
-        assert.equal(els['voice-recording-bar'].dataset.phase, 'recording');
-        assert.equal(els['voice-bar-placeholder'].textContent, '');
-        assert.equal(els['voice-bar-timer'].textContent, '00:00');
-        assert.equal(els['voice-bar-send'].disabled, true, 'nothing to send yet');
-        assert.equal(els['voice-bar-delete'].disabled, true, 'nothing to discard yet');
-        assert.equal(els['voice-bar-stop'].disabled, false);
-        assert.equal(els['voice-bar-stop'].getAttribute('aria-label'), 'End voice mode');
+        assert.equal(els['voice-recording-bar'].hidden, true, 'no upper Converse window');
+        assert.equal(els['input-bar-inner'].classList.contains('is-converse-mode'), true, 'composer transforms');
+        assert.equal(els['send-message-btn'].classList.contains('is-converse-active'), true, 'rightmost button active/blinking');
+        assert.equal(els['send-message-btn'].getAttribute('aria-label'), 'End Voice mode');
+        assert.equal(els['send-message-btn'].getAttribute('aria-pressed'), 'true');
+        assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-mic'), true);
+        assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-muted'), false);
+        assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Mute microphone');
 
         const firstStart = controller.getState().utteranceStartedAt;
         fake.speechStart();
         assert.ok(controller.getState().utteranceStartedAt > 0);
         assert.notEqual(controller.getState().utteranceStartedAt, firstStart);
-        assert.equal(els['voice-bar-delete'].disabled, false);
-        assert.equal(els['voice-bar-send'].disabled, false);
         await wait(140);
         fake.snapshot();
         await wait(30);
-        assert.equal(bubble.text, 'Hello converse');
-        assert.equal(barText(els), '', 'transcript in chat bubble only, not bar');
-
-        els['voice-bar-delete'].click();
-        assert.deepEqual(fake.calls.discard, [{ suppressGateRms: 0, suppressMs: 0 }],
-            'discard applies no far-voice suppression');
-        assert.equal(controller.getState().converseEnabled, true, 'still in Converse');
-        assert.equal(controller.getState().listening, true, 'still listening');
-        assert.equal(controller.getState().utteranceActive, false);
-        assert.equal(submits.length, 0, 'discarded utterance never submits');
-        assert.equal(bubble.text, null, 'bubble cleared');
+        assert.equal(bubble.text, 'Hello converse', 'transcript in chat bubble only');
         assert.equal(barText(els), '');
-        assert.equal(els['voice-bar-placeholder'].textContent, '');
-        assert.equal(els['voice-bar-timer'].textContent, '00:00', 'timer reset');
-        assert.equal(els['voice-bar-send'].disabled, true);
+        assert.equal(els['voice-recording-bar'].hidden, true);
+
+        // Adjacent mic in Converse = mute/unmute, never dictation.
+        await globalThis.toggleVoiceToText();
+        assert.equal(controller.getState().muted, true);
+        assert.equal(controller.getState().converseEnabled, true, 'mute keeps Converse');
+        assert.equal(controller.getState().mode, 'converse', 'mic did not start dictation');
+        assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-muted'), true, 'mic glows red when muted');
+        assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Unmute microphone');
+        assert.equal(els['voice-to-text-btn'].getAttribute('aria-pressed'), 'true');
+        assert.equal(els['send-message-btn'].classList.contains('is-converse-active'), true, 'rightmost keeps blinking while muted');
+        assert.equal(els['voice-recording-bar'].hidden, true);
+        await globalThis.toggleVoiceToText();
+        assert.equal(controller.getState().muted, false);
+        assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-muted'), false);
+        assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Mute microphone');
+        assert.equal(submits.length, 0);
     } finally {
         controller.stop({ disableConverse: true, cancelled: true });
     }
 });
 
-test('converse: send endpoints immediately and bypasses the fragment hold', async () => {
+test('converse: tap-centre endpoints immediately and bypasses the fragment hold', async () => {
     const submits = [];
     const { els, fake, machine, controller } = await startConverse({
         sttTexts: ['tell me about this because'],
         onSubmit: async submission => { submits.push(submission); }
     });
+    const tapCentre = () => {
+        const target = { closest: () => null };
+        els['chat-main'].dispatchEvent({ type: 'pointerdown', clientX: 200, clientY: 400, target });
+        els['chat-main'].dispatchEvent({ type: 'pointerup', clientX: 200, clientY: 400, target });
+    };
     try {
         fake.speechStart();
-        els['voice-bar-send'].click();
-        assert.equal(fake.calls.flush, 1, 'flushSpeech endpoints without silence');
+        tapCentre();
+        assert.equal(fake.calls.flush, 1, 'tap-centre endpoints without silence');
         await wait(60);
         assert.equal(submits.length, 1, 'force-submit bypasses continuation hold');
         assert.equal(submits[0].text, 'Tell me about this because');
-        assert.equal(els['voice-recording-bar'].dataset.phase, 'thinking');
-        assert.equal(els['voice-bar-state-label'].textContent, 'Thinking…');
-        assert.equal(els['voice-bar-delete'].disabled, true);
-        assert.equal(els['voice-bar-send'].disabled, true);
-        assert.equal(els['voice-bar-stop'].disabled, false);
-        const frozen = els['voice-bar-timer'].textContent;
-        await wait(300);
-        assert.equal(els['voice-bar-timer'].textContent, frozen, 'timer frozen at endpoint');
+        assert.equal(els['voice-recording-bar'].hidden, true, 'no upper window while thinking');
+        assert.equal(els['send-message-btn'].classList.contains('is-converse-active'), true,
+            'rightmost button still blinks while thinking (tap stops Converse)');
+        assert.equal(els['input-bar-inner'].classList.contains('is-converse-mode'), true);
 
         machine.transition('LISTENING');
         controller.resumeListening({ reason: 'test_reply_done' });
         await wait(10);
-        assert.equal(els['voice-bar-timer'].textContent, '00:00', 'timer resets for the next turn');
-        assert.equal(els['voice-recording-bar'].dataset.phase, 'recording');
+        assert.equal(els['voice-recording-bar'].hidden, true);
+        assert.equal(controller.getState().listening, true);
     } finally {
         controller.stop({ disableConverse: true, cancelled: true });
     }
 });
 
-test('converse: held fragment sends immediately from the bar', async () => {
+test('converse: held fragment sends immediately on tap-centre', async () => {
     const submits = [];
     const { els, fake, controller } = await startConverse({
         sttTexts: ['I want to go and'],
@@ -598,9 +591,11 @@ test('converse: held fragment sends immediately from the bar', async () => {
         await wait(60);
         assert.equal(submits.length, 0, 'fragment held for continuation');
         assert.equal(controller.getState().hasPendingFragment, true);
-        assert.equal(barText(els), '', 'held fragment transcript stays in chat, not bar');
-        assert.equal(els['voice-bar-send'].disabled, false);
-        els['voice-bar-send'].click();
+        assert.equal(barText(els), '', 'held fragment transcript stays in chat, not a bar');
+        assert.equal(els['voice-recording-bar'].hidden, true);
+        const target = { closest: () => null };
+        els['chat-main'].dispatchEvent({ type: 'pointerdown', clientX: 200, clientY: 400, target });
+        els['chat-main'].dispatchEvent({ type: 'pointerup', clientX: 200, clientY: 400, target });
         await wait(40);
         assert.equal(submits.length, 1, 'fragment submitted without the grace wait');
         assert.equal(submits[0].text, 'I want to go and');
@@ -609,7 +604,7 @@ test('converse: held fragment sends immediately from the bar', async () => {
     }
 });
 
-test('converse: speaking label disables delete/send, stop ends voice mode', async () => {
+test('converse: speaking keeps composer transformed, toggle stops Converse and resets chrome', async () => {
     const submits = [];
     const { els, fake, machine, controller } = await startConverse({
         sttTexts: ['a question please'],
@@ -624,23 +619,26 @@ test('converse: speaking label disables delete/send, stop ends voice mode', asyn
         machine.transition('SPEAKING');
         controller.noteSpeechPlaybackStarted();
         await wait(10);
-        assert.equal(els['voice-recording-bar'].dataset.phase, 'speaking');
-        assert.equal(els['voice-bar-state-label'].textContent, 'Speaking…');
-        assert.equal(els['voice-bar-delete'].disabled, true);
-        assert.equal(els['voice-bar-send'].disabled, true);
-        assert.equal(els['voice-bar-stop'].disabled, false);
+        assert.equal(els['voice-recording-bar'].hidden, true, 'no upper window while speaking');
+        assert.equal(els['send-message-btn'].classList.contains('is-converse-active'), true,
+            'rightmost button blinks while speaking; tap stops Converse');
+        assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Mute microphone');
 
-        els['voice-bar-stop'].click();
-        assert.equal(controller.getState().converseEnabled, false, 'stop ends Converse');
+        await controller.toggleConverse();
+        assert.equal(controller.getState().converseEnabled, false, 'toggle ends Converse');
         assert.equal(els['voice-recording-bar'].hidden, true);
-        assert.equal(globalThis.__activeElement, els['send-message-btn'], 'focus returns to voice-mode button');
+        assert.equal(els['input-bar-inner'].classList.contains('is-converse-mode'), false, 'composer restored');
+        assert.equal(els['send-message-btn'].classList.contains('is-converse-active'), false);
+        assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-mic'), false);
+        assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Voice typing (Dictation)',
+            'mic is dictation again in normal mode');
     } finally {
         globalThis.isConverseSpeechActive = () => false;
         controller.stop({ disableConverse: true, cancelled: true });
     }
 });
 
-test('converse: muted outranks speaking in bar phase, label and overlay state', async () => {
+test('converse: muted while speaking glows red on mic and overlay state, unmute clears it', async () => {
     const { els, fake, machine, controller } = await startConverse({
         sttTexts: ['a question please'],
         onSubmit: async () => {}
@@ -655,24 +653,23 @@ test('converse: muted outranks speaking in bar phase, label and overlay state', 
         machine.transition('SPEAKING');
         controller.noteSpeechPlaybackStarted();
         await wait(10);
-        assert.equal(els['voice-recording-bar'].dataset.phase, 'speaking');
+        assert.equal(els['voice-recording-bar'].hidden, true);
 
-        // Mute while the reply is still speaking: every surface must read
-        // Muted (previously the legacy bar said Speaking and dropped the
-        // mic toggle's muted indication).
-        controller.stop({ keepStream: true, mute: true });
+        // Mute while the reply is still speaking: mic must read muted
+        // (red glow) even though speech is playing.
+        await globalThis.toggleVoiceToText();
         await wait(10);
         assert.equal(controller.getState().muted, true);
         assert.equal(controller.getState().converseEnabled, true);
-        assert.equal(els['voice-recording-bar'].dataset.phase, 'muted');
-        assert.equal(els['voice-bar-state-label'].textContent, 'Muted');
+        assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-muted'), true);
+        assert.equal(els['voice-to-text-btn'].getAttribute('aria-label'), 'Unmute microphone');
         assert.equal(overlayStates.at(-1), 'muted');
+        assert.equal(els['voice-recording-bar'].hidden, true, 'no Muted status pill anywhere');
 
-        controller.resumeListening({ unmute: true, preserveProcessing: true });
+        await globalThis.toggleVoiceToText();
         await wait(10);
         assert.equal(controller.getState().muted, false);
-        assert.equal(els['voice-recording-bar'].dataset.phase, 'speaking',
-            'unmuting during the reply returns to Speaking, not Listening');
+        assert.equal(els['voice-to-text-btn'].classList.contains('is-converse-muted'), false);
     } finally {
         globalThis.isConverseSpeechActive = () => false;
         controller.stop({ disableConverse: true, cancelled: true });
@@ -851,48 +848,55 @@ test('bar focus: never steals from modal/other field, parks when focused button 
     assert.equal(globalThis.__activeElement, els['text-input'], 'focus restored from inside bar');
 });
 
-test('markup and styles: shared bar contract', () => {
+test('markup and styles: dictation bar contract, no upper Converse window', () => {
     const html = fs.readFileSync('index.html', 'utf8');
     const css = fs.readFileSync('app/core-ux.css', 'utf8');
+    const styles = fs.readFileSync('styles.css', 'utf8');
     const speech = fs.readFileSync('app/speech-input.js', 'utf8');
     const bootstrap = fs.readFileSync('app/bootstrap.js', 'utf8');
+    const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
 
     assert.match(html, /id="voice-recording-bar"[^>]*data-mode="dictation"/);
     assert.match(html, /id="voice-bar-timer"[^>]*role="timer"/);
     assert.match(html, /id="voice-bar-interim"[^>]*aria-live="off"/);
     assert.ok(html.indexOf('id="voice-bar-transcript"') < html.indexOf('voice-bar-controls'),
         'transcript region sits above the bar');
-    assert.ok(html.indexOf('id="converse-live-mic-btn"') > html.indexOf('id="voice-recording-bar"')
-        && html.indexOf('id="converse-live-mic-btn"') < html.indexOf('id="input-bar-inner"'),
-        'mute toggle preserved inside the recording bar');
     assert.ok(!html.includes('dictation-controls'), 'old overlay removed');
-    // One bar only: the legacy converse-live-bar (second bar, third
-    // transcript copy, duplicate aria-live region, split controls) is gone;
-    // orb/interrupt/mute/resume all live inside the recording bar.
-    for (const gone of ['id="converse-live-bar"', 'id="converse-live-transcript"', 'id="converse-live-state-label"']) {
-        assert.ok(!html.includes(gone), `${gone} removed`);
+    // Upper Converse window completely gone: no orb/status pill, no
+    // Stop/Mute/delete/resume controls above the composer.
+    for (const gone of ['converse-live-orb', 'converse-live-interrupt-btn', 'converse-live-resume-btn',
+        'converse-live-mic-btn', 'converse-live-mic-label', 'converse-live-bar',
+        'converse-live-transcript', 'converse-live-state-label', 'voice-bar-converse-status']) {
+        assert.ok(!html.includes(gone), `${gone} removed from markup`);
+        assert.ok(!legacy.includes(gone), `${gone} removed from legacy runtime`);
+        assert.ok(!speech.includes(gone), `${gone} removed from speech input`);
+        assert.ok(!css.includes(gone), `${gone} removed from core css`);
     }
     const barHtml = html.slice(html.indexOf('id="voice-recording-bar"'), html.indexOf('id="input-bar-inner"'));
-    for (const id of ['converse-live-orb', 'converse-live-interrupt-btn', 'converse-live-resume-btn', 'converse-live-mic-btn']) {
-        assert.ok(barHtml.includes(`id="${id}"`), `${id} inside the single bar`);
+    for (const id of ['voice-bar-delete', 'voice-bar-timer', 'voice-recording-waveform', 'voice-bar-stop', 'voice-bar-send']) {
+        assert.ok(barHtml.includes(`id="${id}"`), `dictation keeps ${id}`);
     }
     assert.equal((barHtml.match(/aria-live="polite"/g) || []).length, 1,
         'exactly one polite live region in the bar (settled transcript)');
     assert.ok(!/id="voice-bar-state-label"[^>]*role="status"/.test(barHtml),
         'state label is not a second live region');
-    const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
-    assert.ok(!legacy.includes('converse-live-bar') && !legacy.includes('converse-live-transcript'),
-        'legacy runtime no longer renders the duplicate bar/transcript');
-    assert.match(legacy, /const resolvedState = isRecovering \? 'recovering'\s*: isMuted \? 'muted'\s*: isSpeaking \? 'speaking'/,
-        'legacy orb precedence: muted outranks speaking');
-    assert.match(legacy, /interruptBtn\.classList\.toggle\('hidden', isRecovering \|\| \(!isSpeaking && !isThinking\)\)/,
-        'interrupt stays available while muted during a reply');
+    // Composer controls: mic adjacent to rightmost send/converse button.
+    assert.ok(html.indexOf('id="voice-to-text-btn"') < html.indexOf('id="send-message-btn"'),
+        'mic sits adjacent, left of the rightmost button');
     assert.match(legacy, /__jarvisEscapeConsumedByChrome = true/,
         'legacy Escape flags chrome-closed presses so voice survives');
     assert.ok(!legacy.includes('JarvisSpeechInput?.stop({ disableConverse: true });\n                const helpModal'),
         'legacy Escape no longer stops voice alongside closing Settings');
     assert.match(legacy, /input\.getClientRects\(\)\.length === 0\) return;/,
         'composer resize skipped while display:none during dictation');
+    // Rightmost tap in Converse stops Converse before busy/text handling.
+    assert.match(legacy, /if \(speechStateNow\.converseEnabled\) \{ endConverseMode\('manual'\); return; \}/,
+        'primary tap stops Converse');
+    assert.match(legacy, /if \(speechState\.converseEnabled\) \{[\s\S]*?is-converse-active/,
+        'toggleSendButton keeps blinking Converse button over busy/text');
+    assert.ok(!legacy.includes('wireConverseLiveBarControls'), 'upper-bar wiring removed');
+    assert.ok(!speech.includes("'Interrupted'") && !legacy.includes('>Interrupted<'),
+        'never an Interrupted label');
 
     assert.match(css, /grid-template-columns:44px auto minmax\(0,1fr\) 44px 44px/);
     assert.match(css, /\.voice-bar-btn \{[^}]*width:44px;[^}]*height:44px;/s);
@@ -905,28 +909,25 @@ test('markup and styles: shared bar contract', () => {
     assert.match(css, /prefers-reduced-motion:reduce\) \{[\s\S]*?\.voice-bar-dots \{ display:flex/);
     assert.ok(!css.includes('is-dictating > :is(.composer-leading'),
         'composer is no longer hidden while dictating');
+    assert.ok(!css.includes('data-mode="converse"'), 'no Converse bar styling remains');
+    // Transformed composer + red muted mic + blink through mute.
+    assert.match(css, /#input-bar-inner\.is-converse-mode \{[^}]*border-color:rgba\(56,189,248/,
+        'composer shell transforms in Converse');
+    assert.match(css, /#voice-to-text-btn\.is-converse-muted \.vtt-mic-icon \{[^}]*stroke:#ef4444[^}]*drop-shadow\(0 0 7px rgba\(239,68,68/,
+        'muted mic glows red');
+    assert.match(styles, /#send-message-btn\.is-converse-active:not\(\.is-send-ready\):not\(\.composer-send-stop\)::before \{[^}]*animation:converse-btn-blink/,
+        'rightmost button blinks in Converse');
+    assert.ok(!styles.includes('is-converse-muted'), 'mute no longer stops the blink');
 
-    assert.match(bootstrap, /speech-input\.js\?v=2\.4\.7/);
+    assert.match(bootstrap, /speech-input\.js\?v=2\.4\.8/);
     assert.match(bootstrap, /onSendRequested\(\) \{\s*return globalThis\.sendTextInput\?\.\(\);/);
     for (const mod of ['dictation-session', 'dictation-waveform', 'voice-recording-bar', 'converse-controller', 'converse-tts-player']) {
-        assert.ok(speech.includes(`${mod}.js?v=2.4.7`), `${mod} cache-busted`);
+        assert.ok(speech.includes(`${mod}.js?v=2.4.8`), `${mod} cache-busted`);
     }
 });
 
-test('compact Converse bar: delete | stop | Mute, no timer/wave/send; tap-centre endpoint', () => {
-    const html = fs.readFileSync('index.html', 'utf8');
-    const css = fs.readFileSync('app/core-ux.css', 'utf8');
+test('converse composer controls: tap-centre endpoint geometry stays', () => {
     const speech = fs.readFileSync('app/speech-input.js', 'utf8');
-    const barHtml = html.slice(html.indexOf('id="voice-recording-bar"'), html.indexOf('id="input-bar-inner"'));
-    const order = ['voice-bar-delete', 'voice-bar-stop', 'converse-live-mic-btn']
-        .map(id => barHtml.indexOf(`id="${id}"`));
-    assert.ok(order[0] < order[1] && order[1] < order[2], 'delete, then stop, then Mute rightmost');
-    assert.match(css, /data-mode="converse"[^}]*border-radius:999px/, 'compact pill bar');
-    assert.match(css, /data-mode="converse"\] :is\(\.voice-bar-timer,\.voice-bar-waveform-wrap,\.voice-bar-send,\.voice-bar-transcript\) \{ display:none; \}/,
-        'Converse hides timer, waves, send and transcript preview');
-    assert.match(css, /data-mode="dictation"\] :is\(#converse-live-interrupt-btn,#converse-live-resume-btn,#converse-live-mic-btn\) \{ display:none; \}/,
-        'dictation keeps its own controls, no Mute');
-    assert.ok(!html.includes('voice-bar-head') && !html.includes('voice-bar-aux'), 'old two-row head removed');
     // Tap-centre geometry: centre counts, edges/scrolls/long-press do not.
     const base = { width: 400, height: 800, movedPx: 2, durationMs: 120 };
     assert.equal(isConverseCenterTap({ ...base, x: 200, y: 400 }), true);
@@ -937,5 +938,7 @@ test('compact Converse bar: delete | stop | Mute, no timer/wave/send; tap-centre
     assert.match(speech, /isConverseCenterTap\(\{/, 'tap-centre wired in speech input');
     assert.match(speech, /!state\.listening \|\| !\(state\.utteranceActive/, 'only while listening with utterance');
     assert.match(speech, /isConverseSpeechActive/, 'never while bot speaking');
-    assert.ok(!speech.includes('Listening · tap centre'), 'no Listening text in compact bar');
+    assert.match(speech, /hideVoiceBar\(\{ preserveConverse: true \}\)/, 'Converse hides the upper bar');
+    assert.match(speech, /controller\.getState\(\)\.converseEnabled\) \{[\s\S]*?return toggleConverseMic\(\);/,
+        'mic is mute toggle in Converse, dictation otherwise');
 });

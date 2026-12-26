@@ -1,9 +1,9 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
-import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.4.7';
-import { createDictationWaveform } from './dictation-waveform.js?v=2.4.7';
-import { createVoiceRecordingBar, isConverseCenterTap } from './voice-recording-bar.js?v=2.4.7';
-import { createConverseController } from './converse-controller.js?v=2.4.7';
-import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.7';
+import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.4.8';
+import { createDictationWaveform } from './dictation-waveform.js?v=2.4.8';
+import { createVoiceRecordingBar, isConverseCenterTap } from './voice-recording-bar.js?v=2.4.8';
+import { createConverseController } from './converse-controller.js?v=2.4.8';
+import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.8';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -1399,24 +1399,93 @@ export function installSpeechInputUI(options = {}) {
         }
     }
 
-    function hideVoiceBar() {
+    function hideVoiceBar({ preserveConverse = false } = {}) {
         document.body?.classList?.remove('jarvis-dictating');
-        if (!voiceBar?.isVisible()) return;
+        if (!voiceBar?.isVisible()) {
+            if (!preserveConverse) { converseSettled = ''; converseInterim = ''; converseSendPending = false; }
+            return;
+        }
         voiceBar.hide();
         stopWaveformMonitor();
         dictationBarBySession.clear();
-        converseSettled = '';
-        converseInterim = '';
+        if (!preserveConverse) {
+            converseSettled = '';
+            converseInterim = '';
+            converseSendPending = false;
+        }
         dictationFrozenMs = null;
         dictationFrozenFor = null;
-        converseSendPending = false;
         globalThis.autoResizeComposerTextarea?.();
     }
 
-    // Derive the bar view from controller state. Dictation shows while
-    // recording and while its transcript settles; Converse shows for the
-    // whole session. Dictation replaces the composer (Muse-style):
-    // transcript lives only in the bar above, never duplicated below.
+    // Converse has no upper window: the composer itself transforms.
+    // Rightmost button blinks for the whole session and tap starts/stops
+    // Converse (legacy primary handler); the adjacent mic becomes the
+    // mute/unmute toggle, glowing red while muted. Normal mode keeps
+    // the mic as voice-to-text dictation, unchanged.
+    function syncConverseComposer(state = {}) {
+        const active = Boolean(state.converseEnabled);
+        const muted = Boolean(active && state.muted);
+        composerShell?.classList?.toggle('is-converse-mode', active);
+        composerShell?.classList?.toggle('is-voice-active', active && Boolean(state.listening));
+        composerShell?.classList?.toggle('is-processing', active && Boolean(state.processing));
+        vttButton.classList.toggle('is-converse-mic', active);
+        vttButton.classList.toggle('is-converse-muted', muted);
+        if (active) {
+            vttButton.classList.remove('is-listening', 'is-processing');
+            const label = state.recovering ? 'Resume voice mode'
+                : muted ? 'Unmute microphone' : 'Mute microphone';
+            vttButton.setAttribute('aria-label', label);
+            vttButton.setAttribute('title', label);
+            vttButton.setAttribute('aria-pressed', muted ? 'true' : 'false');
+            vttButton.setAttribute('aria-busy', 'false');
+        } else if (!vttButton.classList.contains('is-converse-mic')) {
+            vttButton.setAttribute('aria-label', 'Voice typing (Dictation)');
+            vttButton.setAttribute('title', 'Voice typing (Dictation)');
+        }
+        if (sendBtn) {
+            sendBtn.classList.toggle('is-converse-active', active);
+            sendBtn.classList.remove('is-converse-muted');
+            if (active) {
+                sendBtn.classList.add('is-converse-ready');
+                sendBtn.classList.remove('is-send-ready', 'composer-send-stop');
+                sendBtn.disabled = false;
+                sendBtn.setAttribute('aria-label', 'End Voice mode');
+                sendBtn.title = 'End Voice mode';
+                sendBtn.setAttribute('aria-pressed', 'true');
+            }
+        }
+        return active;
+    }
+
+    function toggleConverseMic() {
+        const state = controller?.getState?.() || {};
+        if (!state.converseEnabled) return false;
+        if (state.recovering) {
+            // No upper resume pill anymore: the mic tap is the gesture
+            // that resumes a suspended audio session.
+            globalThis.unlockConverseSpeechFromGesture?.();
+            void controller.resumeFromGesture?.();
+            return true;
+        }
+        if (state.muted) {
+            const resumed = controller.resumeListening?.({ unmute: true, preserveProcessing: state.processing });
+            if (!resumed) void controller.start?.({ converse: true });
+        } else {
+            controller.stop({ keepStream: true, mute: true });
+        }
+        syncConverseComposer(controller.getState?.() || {});
+        globalThis.updateLiveConverseOverlay?.(controller.getState?.()?.muted ? 'muted'
+            : controller.getState?.()?.processing ? 'thinking' : 'listening');
+        globalThis.toggleSendButton?.();
+        return true;
+    }
+
+    // Derive the bar view from controller state. The bar is dictation
+    // only: it shows while recording and while its transcript settles,
+    // replacing the composer (Muse-style). Converse never shows it —
+    // the composer transforms instead and its transcript lives in the
+    // chat window only.
     function syncVoiceBar(state = {}) {
         if (!voiceBar) return;
         if (errorView && !state.converseEnabled && state.mode !== 'dictation'
@@ -1427,35 +1496,18 @@ export function installSpeechInputUI(options = {}) {
                 placeholder: errorView.message,
                 startedAt: 0, frozenMs: errorView.frozenMs,
                 canSend: false, hasUtterance: true,
-                returnFocusTo: errorView.mode === 'converse' ? sendBtn : input
+                returnFocusTo: input
             });
             return;
         }
         if (state.converseEnabled) {
             if (errorView) { clearTimeout(errorTimer); errorTimer = null; errorView = null; }
-            const speaking = orbOutputDriving || Boolean(globalThis.isConverseSpeechActive?.());
-            const phase = state.recovering ? 'recovering'
-                : state.muted ? 'muted'
-                : speaking ? 'speaking'
-                : state.processing ? 'thinking'
-                : state.listening ? 'recording'
-                : 'starting';
-            if (phase !== 'recording' || (!state.utteranceActive && !state.hasPendingFragment)) {
+            if (!state.listening || state.muted || state.recovering || state.processing
+                || (!state.utteranceActive && !state.hasPendingFragment)) {
                 converseSendPending = false;
             }
-            const hasText = Boolean(converseSettled.trim() || converseInterim.trim());
-            updateVoiceBar({
-                mode: 'converse', phase,
-                // No transcript preview in Converse: chat window only.
-                settled: '', interim: '', placeholder: '',
-                stateLabel: transientBarLabel || undefined,
-                startedAt: state.utteranceActive ? state.utteranceStartedAt : 0,
-                frozenMs: state.utteranceActive ? null : (Number(state.utteranceDurationMs) || 0),
-                canSend: phase === 'recording' && !converseSendPending
-                    && Boolean(state.utteranceActive || state.hasPendingFragment || hasText),
-                hasUtterance: Boolean(state.utteranceActive || state.hasPendingFragment || hasText),
-                returnFocusTo: sendBtn
-            });
+            hideVoiceBar({ preserveConverse: true });
+            syncConverseComposer(state);
             return;
         }
         const dictationActive = state.mode === 'dictation';
@@ -1486,7 +1538,6 @@ export function installSpeechInputUI(options = {}) {
                 startedAt: phase === 'transcribing' ? 0 : state.startedAt,
                 frozenMs: phase === 'transcribing' ? dictationFrozenMs : null,
                 canSend: phase === 'recording' && !dictationSendInFlight && hasText,
-                hasUtterance: true,
                 returnFocusTo: input
             });
             return;
@@ -1502,15 +1553,7 @@ export function installSpeechInputUI(options = {}) {
             hideVoiceBar();
             return;
         }
-        if (state.converseEnabled) {
-            converseSettled = '';
-            converseInterim = '';
-            converseSendPending = false;
-            controller.discardUtterance();
-            globalThis.clearLiveSpeechTranscriptionOnScreen?.();
-            syncVoiceBar(controller.getState());
-            return;
-        }
+        if (state.converseEnabled) return;
         // Delete only the clip the bar is showing; an overlapping clip
         // recording/transcribing alongside it survives.
         const displayedId = displayedDictationSessionId(state);
@@ -1520,18 +1563,7 @@ export function installSpeechInputUI(options = {}) {
     }
 
     function handleBarStop() {
-        const state = controller?.getState?.() || {};
-        if (state.converseEnabled) {
-            converseSettled = '';
-            converseInterim = '';
-            if (typeof globalThis.endConverseMode === 'function') {
-                globalThis.endConverseMode('manual');
-            } else {
-                controller.stop({ disableConverse: true, cancelled: true });
-            }
-            syncVoiceBar(controller.getState());
-            return;
-        }
+        if (controller?.getState?.()?.converseEnabled) return;
         controller.stop();
         syncVoiceBar(controller.getState());
     }
@@ -1558,15 +1590,17 @@ export function installSpeechInputUI(options = {}) {
     }
 
     function handleBarSend() {
-        const state = controller?.getState?.() || {};
-        if (state.converseEnabled) {
-            if (controller.endpointNow()) {
-                converseSendPending = true;
-                syncVoiceBar(controller.getState());
-            }
-            return;
-        }
+        if (controller?.getState?.()?.converseEnabled) return;
         void sendDictationFromBar();
+    }
+
+    // Tap-centre endpoint: no send/delete control exists in Converse
+    // anymore, so this (plus natural silence) is how an utterance ends.
+    function endpointConverseNow() {
+        if (controller.endpointNow()) {
+            converseSendPending = true;
+            syncVoiceBar(controller.getState());
+        }
     }
 
     // Tap-centre endpoint: speak, tap the middle of the chat, bot replies
@@ -1596,53 +1630,9 @@ export function installSpeechInputUI(options = {}) {
                 width: globalThis.innerWidth, height: globalThis.innerHeight,
                 movedPx, durationMs: Date.now() - start.at
             })) return;
-            handleBarSend();
+            endpointConverseNow();
         });
         chatMain?.addEventListener?.('pointercancel', () => { tapStart = null; });
-    }
-
-    let orbLevelSmoothed = 0;
-    let orbNoiseFloor = 0.003;
-    let orbOutputDriving = false;
-    function resetConverseOrbLevel() {
-        orbLevelSmoothed = 0;
-        orbOutputDriving = false;
-        const orb = typeof document !== 'undefined' ? document.getElementById('converse-live-orb') : null;
-        if (orb?.style?.setProperty) orb.style.setProperty('--orb-level', '0');
-        if (orb?.dataset) orb.dataset.speaking = 'false';
-    }
-    function updateConverseOrbOutputLevel(info = {}) {
-        const orb = typeof document !== 'undefined' ? document.getElementById('converse-live-orb') : null;
-        if (!info?.speaking) {
-            orbOutputDriving = false;
-            if (!controller?.getState?.()?.converseEnabled) resetConverseOrbLevel();
-            return;
-        }
-        orbOutputDriving = true;
-        const level = Math.max(0, Math.min(1, Number(info.level) || 0));
-        visualizer.setLevel(level);
-        orb?.style?.setProperty?.('--orb-level', level.toFixed(3));
-        if (orb?.dataset) orb.dataset.speaking = level > 0.08 ? 'true' : 'false';
-    }
-    function updateConverseOrbLevel(info = {}) {
-        if (orbOutputDriving) return;
-        const orb = typeof document !== 'undefined' ? document.getElementById('converse-live-orb') : null;
-        const state = controller?.getState?.();
-        if (!state?.converseEnabled || state?.muted || state?.recovering || !info?.gateOpen) {
-            visualizer.setLevel(0);
-            resetConverseOrbLevel();
-            return;
-        }
-        const rms = Math.max(0, Number(info.rms) || 0);
-        const floor = Math.max(0.0012, Number(info.noiseFloor) || orbNoiseFloor);
-        orbNoiseFloor = floor;
-        const normalized = Math.min(1, Math.max(0, (rms - floor * 1.35) / Math.max(0.032, floor * 6.5)));
-        const attack = normalized > orbLevelSmoothed ? 0.55 : 0.22;
-        orbLevelSmoothed += (normalized - orbLevelSmoothed) * attack;
-        if (orbLevelSmoothed < 0.02) orbLevelSmoothed = 0;
-        visualizer.setLevel(orbLevelSmoothed);
-        orb?.style?.setProperty?.('--orb-level', orbLevelSmoothed.toFixed(3));
-        if (orb?.dataset) orb.dataset.speaking = (info.speaking || orbLevelSmoothed > 0.18) ? 'true' : 'false';
     }
 
     const controller = createSpeechInputController({
@@ -1656,7 +1646,6 @@ export function installSpeechInputUI(options = {}) {
         previewLongIntervalMs: options.previewLongIntervalMs,
         previewCooldownMs: options.previewCooldownMs,
         previewEnabled: options.previewEnabled,
-        onAudioLevel: updateConverseOrbLevel,
         onSessionStart({ sessionId }) {
             // New clip gets its own bar text; overlapping older clips keep
             // theirs. A send already in flight stays in flight.
@@ -1711,7 +1700,7 @@ export function installSpeechInputUI(options = {}) {
                 globalThis.autoResizeComposerTextarea?.();
                 syncVoiceBar(state);
             } else {
-                // Chat bubble stays primary; the bar mirrors the same text.
+                // Live transcript in the chat bubble only.
                 if (cleaned === 'Listening…' || cleaned.endsWith(' Listening…')) {
                     converseSettled = cleaned.replace(/\s*Listening…$/, '');
                     converseInterim = '';
@@ -1722,8 +1711,7 @@ export function installSpeechInputUI(options = {}) {
                     converseSettled = '';
                     converseInterim = cleaned;
                 }
-                // Live transcript lives in the chat bubble and this bar
-                // only — no third copy in a legacy overlay bar.
+                // No upper window, no composer copy: chat bubble only.
                 globalThis.updateLiveSpeechTranscriptionOnScreen?.(cleaned, true, 'converse');
                 syncVoiceBar(state);
             }
@@ -1811,18 +1799,14 @@ export function installSpeechInputUI(options = {}) {
                 globalThis.clearLiveSpeechTranscriptionOnScreen?.();
             }
 
-            vttButton.classList.toggle('is-listening', isDictation);
-            vttButton.classList.toggle('is-processing', isCleaningUp);
-            vttButton.setAttribute('aria-pressed', isDictation ? 'true' : 'false');
-            vttButton.setAttribute('aria-busy', isCleaningUp ? 'true' : 'false');
-
-            if (sendBtn && !isConverse) { sendBtn.classList.remove('is-converse-active'); }
-            globalThis.toggleSendButton?.();
-
-            if (composerShell) {
-                composerShell.classList.toggle('is-voice-active', isConverse && isListening);
-                composerShell.classList.toggle('is-processing', isConverse && (isCleaningUp || (isListening && isProcessing)));
+            if (!isConverse) {
+                vttButton.classList.toggle('is-listening', isDictation);
+                vttButton.classList.toggle('is-processing', isCleaningUp);
+                vttButton.setAttribute('aria-pressed', isDictation ? 'true' : 'false');
+                vttButton.setAttribute('aria-busy', isCleaningUp ? 'true' : 'false');
             }
+            syncConverseComposer(state);
+            globalThis.toggleSendButton?.();
 
             if (status) {
                 if (!state.supported) {
@@ -1832,9 +1816,9 @@ export function installSpeechInputUI(options = {}) {
                 }
             }
 
-            // Same precedence as syncVoiceBar and the legacy orb sync:
-            // recovering > muted > speaking > thinking > initializing >
-            // listening, so muted-while-speaking reads Muted everywhere.
+            // Same precedence everywhere: recovering > muted > speaking
+            // > thinking > initializing > listening, so muted-while-
+            // speaking still glows red on the composer mic.
             const overlayState = isConverse
                 ? (state.recovering
                     ? 'recovering'
@@ -1860,15 +1844,15 @@ export function installSpeechInputUI(options = {}) {
                 composerShell.classList.remove('is-voice-active', 'is-processing');
             }
             if (state.converseEnabled) {
-                // Session survives (e.g. one failed turn): label the bar,
-                // keep listening/thinking controls as they are.
-                showTransientBarLabel('Voice input error');
+                // Session survives (e.g. one failed turn). No upper
+                // window to label: toast + status below carry it, and
+                // the composer controls stay as they are.
                 syncVoiceBar(state);
             } else if (voiceBar?.isVisible() || (lastBarView && Date.now() - lastBarView.at < 1500)) {
                 errorView = {
                     mode: voiceBar?.isVisible() ? voiceBar.getMode() : lastBarView.mode,
                     message,
-                    settled: dictationBarText(info?.sessionId ?? lastDictationSessionId).settled || converseSettled,
+                    settled: dictationBarText(info?.sessionId ?? lastDictationSessionId).settled,
                     frozenMs: voiceBar?.isVisible()
                         ? voiceBar.getElapsedMs()
                         : (lastBarView.frozenMs ?? (lastBarView.startedAt ? Math.max(0, Date.now() - lastBarView.startedAt) : 0))
@@ -1881,9 +1865,10 @@ export function installSpeechInputUI(options = {}) {
             options.onError?.(message);
         },
         onNotice(message) {
-            // Cap warning/reached: recording bar label + status + toast,
-            // without tearing down the bar or losing saved words.
-            showTransientBarLabel(message);
+            // Cap warning/reached: dictation bar label + status + toast,
+            // without tearing down the bar or losing saved words. In
+            // Converse there is no bar, so status + toast carry it.
+            if (!controller.getState?.()?.converseEnabled) showTransientBarLabel(message);
             setStatusText(message);
             showErrorToast(message);
             syncVoiceBar(controller.getState());
@@ -1894,7 +1879,6 @@ export function installSpeechInputUI(options = {}) {
     if (!globalThis.JarvisConverseTts) {
         globalThis.JarvisConverseTts = createConverseTtsPlayer({
             getAudioContext: () => controller.getConverseAudioSession?.()?.getAudioContext?.() || null,
-            onOutputLevel: updateConverseOrbOutputLevel,
             onTtsReference: info => controller.setTtsReference?.(info),
             onStateChange: info => {
                 // Belt and braces for the stuck-gate bug: when neural
@@ -1919,6 +1903,12 @@ export function installSpeechInputUI(options = {}) {
             }
             lastHandledEvent = event;
             event.stopImmediatePropagation?.();
+        }
+        if (controller.getState().converseEnabled) {
+            // Adjacent mic in Converse = mute/unmute (red glow when
+            // muted), never dictation: dictation is unchanged in
+            // normal mode, and starting it must not kill Converse.
+            return toggleConverseMic();
         }
         const isCurrentlyDictating = controller.getState().mode === 'dictation';
         if (isCurrentlyDictating) {
@@ -1946,10 +1936,16 @@ export function installSpeechInputUI(options = {}) {
     };
 
     globalThis.toggleConverseMode = () => controller.toggleConverse();
-    // Legacy converse chrome (orb/interrupt/mute) calls this after
-    // TTS-driven transitions that fire no controller state change, so the
-    // one recording bar re-derives its phase from current state.
-    globalThis.syncVoiceRecordingBar = () => syncVoiceBar(controller.getState?.() || {});
+    globalThis.toggleConverseMic = toggleConverseMic;
+    controller.toggleConverseMic = toggleConverseMic;
+    // Legacy converse chrome calls this after TTS-driven transitions
+    // that fire no controller state change, so the transformed
+    // composer (and hidden dictation bar) re-derives from state.
+    globalThis.syncVoiceRecordingBar = () => {
+        const state = controller.getState?.() || {};
+        syncVoiceBar(state);
+        syncConverseComposer(state);
+    };
 
     globalThis.__installedToggleVoiceToText = globalThis.toggleVoiceToText;
     globalThis.JarvisSpeechInput = controller;

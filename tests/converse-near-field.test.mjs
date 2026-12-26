@@ -424,7 +424,7 @@ test('MediaRecorder fallback parity: far candidate rejected, near confirms, stat
     } finally { fallback.dispose(); }
 });
 
-test('settings wiring, cache version, tap-interrupt visible while thinking', () => {
+test('settings wiring, cache version, no upper Converse interrupt control', () => {
     const settings = fs.readFileSync('app/features/settings-runtime.js', 'utf8');
     assert.match(settings, /Background Voices/);
     assert.match(settings, /Ignore TV and far-away voices in Voice mode/);
@@ -432,10 +432,14 @@ test('settings wiring, cache version, tap-interrupt visible while thinking', () 
     const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
     assert.match(legacy, /nearFieldMode/);
     assert.match(legacy, /setConverseVadConfig\?\.\(\{ nearFieldMode: next\.nearFieldMode \}\)/);
-    // Interrupt derives from speaking/thinking flags directly, so it stays
-    // visible while thinking and while muted during a speaking reply.
-    assert.match(legacy, /interruptBtn\.classList\.toggle\('hidden', isRecovering \|\| \(!isSpeaking && !isThinking\)\)/);
-    for (const file of ['app/bootstrap.js', 'app/speech-input.js', 'app/converse-controller.js', 'app/converse-audio-session.js']) {
+    // No upper Converse window: no interrupt button; the blinking
+    // rightmost composer button stops Converse in every phase.
+    assert.ok(!legacy.includes('converse-live-interrupt-btn'));
+    assert.match(legacy, /if \(speechStateNow\.converseEnabled\) \{ endConverseMode\('manual'\); return; \}/);
+    for (const file of ['app/bootstrap.js', 'app/speech-input.js']) {
+        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.8/, file);
+    }
+    for (const file of ['app/converse-controller.js', 'app/converse-audio-session.js']) {
         assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.7/, file);
     }
     assert.match(fs.readFileSync('app/converse-audio-session.js', 'utf8'), /getSettings/);

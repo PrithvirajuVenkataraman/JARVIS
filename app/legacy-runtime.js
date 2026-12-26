@@ -6031,7 +6031,6 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
                 input.value = draft;
                 handleComposerInput();
             }
-            wireConverseLiveBarControls();
             toggleSendButton();
             updateComposerPlaceholder();
             document.addEventListener('click', handleContextClarificationClick);
@@ -7300,12 +7299,15 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
 
         function setPrimaryActionButtonToStop() {
+            // In Converse the rightmost button never morphs to Stop/Send:
+            // it blinks for the whole session and tap stops Converse.
+            if (window.JarvisSpeechInput?.getState?.()?.converseEnabled) { toggleSendButton(); return; }
             const btn = document.getElementById('send-message-btn');
             if (!btn) return;
             if (btn.dataset.mode !== 'stop') btn.innerHTML = getStopIconSvg();
             btn.dataset.mode = 'stop';
             btn.classList.add('is-send-ready', 'composer-send-btn', 'composer-send-stop');
-            btn.classList.remove('is-converse-ready', 'is-converse-active');
+            btn.classList.remove('is-converse-ready', 'is-converse-active', 'is-converse-muted');
             btn.disabled = false;
             btn.setAttribute('aria-label', 'Stop generating');
             btn.title = 'Stop generating';
@@ -7353,6 +7355,21 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const sendBtn = document.getElementById('send-message-btn');
             if (!sendBtn) return;
             const speechState = window.JarvisSpeechInput?.getState?.() || {};
+            if (speechState.converseEnabled) {
+                // Transformed composer: rightmost button blinks through
+                // listening/thinking/speaking/muted/recovering and tap
+                // stops Converse — never Stop-generating, never Send,
+                // even with typed text or a reply in flight.
+                if (sendBtn.dataset.mode !== 'converse') sendBtn.innerHTML = getConverseIconSvg();
+                sendBtn.dataset.mode = 'converse';
+                sendBtn.classList.remove('is-send-ready', 'composer-send-stop', 'is-converse-muted');
+                sendBtn.classList.add('is-converse-ready', 'is-converse-active');
+                sendBtn.disabled = false;
+                sendBtn.title = 'End Voice mode';
+                sendBtn.setAttribute('aria-label', 'End Voice mode');
+                sendBtn.setAttribute('aria-pressed', 'true');
+                return;
+            }
             const interactionState = window.JarvisInteractionState?.getState?.(); const isRecoveringVoice = Boolean(speechState.converseEnabled && (speechState.recovering || interactionState === 'RECOVERING')); const isInitializingVoice = Boolean(speechState.converseEnabled && interactionState === 'INITIALIZING' && !activeRequestController); const isBusy = !isRecoveringVoice && !isInitializingVoice && Boolean(window.JarvisInteractionState?.isBusy?.() || activeRequestController || isAssistantProcessing());
             if (isBusy) {
                 setPrimaryActionButtonToStop();
@@ -7362,7 +7379,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (speechState.submissionPending) {
                 if (sendBtn.dataset.mode !== 'send') sendBtn.innerHTML = getSendIconSvg();
                 sendBtn.dataset.mode = 'send';
-                sendBtn.classList.remove('is-converse-ready', 'is-converse-active', 'is-send-ready');
+                sendBtn.classList.remove('is-converse-ready', 'is-converse-active', 'is-converse-muted', 'is-send-ready');
                 sendBtn.disabled = true;
                 sendBtn.title = 'Finishing voice input';
                 sendBtn.setAttribute('aria-label', 'Finishing voice input');
@@ -7375,7 +7392,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (isPreparing) {
                 if (sendBtn.dataset.mode !== 'send') sendBtn.innerHTML = getSendIconSvg();
                 sendBtn.dataset.mode = 'send';
-                sendBtn.classList.remove('is-converse-ready', 'is-converse-active', 'is-send-ready');
+                sendBtn.classList.remove('is-converse-ready', 'is-converse-active', 'is-converse-muted', 'is-send-ready');
                 sendBtn.disabled = true;
                 sendBtn.title = 'Preparing attachments';
                 sendBtn.setAttribute('aria-label', 'Preparing attachments');
@@ -7385,7 +7402,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (hasText || hasAttachments) {
                 if (sendBtn.dataset.mode !== 'send') sendBtn.innerHTML = getSendIconSvg();
                 sendBtn.dataset.mode = 'send';
-                sendBtn.classList.remove('is-converse-ready', 'is-converse-active');
+                sendBtn.classList.remove('is-converse-ready', 'is-converse-active', 'is-converse-muted');
                 sendBtn.classList.add('is-send-ready');
                 sendBtn.disabled = false;
                 sendBtn.title = 'Send message';
@@ -7393,18 +7410,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 sendBtn.setAttribute('aria-pressed', 'false');
                 return;
             }
-            const isConverseActive = Boolean(speechState.converseEnabled);
-            const isConverseMuted = Boolean(speechState.converseEnabled && speechState.muted);
             if (sendBtn.dataset.mode !== 'converse') sendBtn.innerHTML = getConverseIconSvg();
             sendBtn.dataset.mode = 'converse';
-            sendBtn.classList.remove('is-send-ready');
+            sendBtn.classList.remove('is-send-ready', 'is-converse-active', 'is-converse-muted');
             sendBtn.classList.add('is-converse-ready');
-            sendBtn.classList.toggle('is-converse-active', isConverseActive);
-            sendBtn.classList.toggle('is-converse-muted', isConverseMuted);
             sendBtn.disabled = false;
-            sendBtn.title = isConverseActive ? 'End Voice mode' : 'Use Voice mode';
-            sendBtn.setAttribute('aria-label', isConverseActive ? 'End Voice mode' : 'Use Voice mode');
-            sendBtn.setAttribute('aria-pressed', isConverseActive ? 'true' : 'false');
+            sendBtn.title = 'Use Voice mode';
+            sendBtn.setAttribute('aria-label', 'Use Voice mode');
+            sendBtn.setAttribute('aria-pressed', 'false');
         }
         const resetPrimaryActionButtonWhenIdle = toggleSendButton;
 
@@ -7435,47 +7448,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 document.getElementById('converse-speech-unlock')?.remove?.();
             } catch (_) {}
             const compShell = document.getElementById('input-bar-inner');
-            if (compShell) compShell.classList.remove('is-voice-active', 'is-processing');
+            if (compShell) compShell.classList.remove('is-voice-active', 'is-processing', 'is-converse-mode');
             updateLiveConverseOverlay('idle');
             toggleSendButton();
             updateComposerPlaceholder();
         }
         window.endConverseMode = endConverseMode;
 
-        function wireConverseLiveBarControls() {
-            const resumeBtn = document.getElementById('converse-live-resume-btn');
-            if (resumeBtn && resumeBtn.dataset.boundConverse !== '1') {
-                resumeBtn.dataset.boundConverse = '1';
-                resumeBtn.addEventListener('click', () => {
-                    unlockConverseSpeechFromGesture();
-                    void window.JarvisSpeechInput?.resumeFromGesture?.();
-                });
-            }
-            const micBtn = document.getElementById('converse-live-mic-btn');
-            if (micBtn && micBtn.dataset.boundConverse !== '1') {
-                micBtn.dataset.boundConverse = '1';
-                micBtn.addEventListener('click', () => toggleConverseMic());
-            }
-            const interruptBtn = document.getElementById('converse-live-interrupt-btn');
-            if (interruptBtn && interruptBtn.dataset.boundConverse !== '1') {
-                interruptBtn.dataset.boundConverse = '1';
-                interruptBtn.addEventListener('click', () => {
-                    stopActiveGeneration('converse_interruption');
-                    stopConverseSpeech('converse_interruption');
-                    if (window.JarvisSpeechInput?.getState?.().converseEnabled) {
-                        window.JarvisInteractionState?.transition?.('LISTENING');
-                        window.JarvisSpeechInput?.resumeListening?.({ afterSpeech: true, reason: 'user_interrupt' });
-                        updateLiveConverseOverlay('listening');
-                    }
-                    toggleSendButton();
-                });
-            }
-        }
-
         function handlePrimaryActionButtonClick() {
             const btn = document.getElementById('send-message-btn');
             const input = document.getElementById('text-input');
-            const speechStateNow = window.JarvisSpeechInput?.getState?.() || {}; const interactionNow = window.JarvisInteractionState?.getState?.(); if (speechStateNow.converseEnabled && (speechStateNow.recovering || interactionNow === 'RECOVERING')) { unlockConverseSpeechFromGesture(); void window.JarvisSpeechInput?.resumeFromGesture?.(); return; } if (speechStateNow.converseEnabled && interactionNow === 'INITIALIZING' && !activeRequestController) { endConverseMode('manual'); return; } const isBusy = Boolean(window.JarvisInteractionState?.isBusy?.() || btn?.classList.contains('composer-send-stop') || activeRequestController || isAssistantProcessing());
+            const speechStateNow = window.JarvisSpeechInput?.getState?.() || {}; if (speechStateNow.converseEnabled) { endConverseMode('manual'); return; } const isBusy = Boolean(window.JarvisInteractionState?.isBusy?.() || btn?.classList.contains('composer-send-stop') || activeRequestController || isAssistantProcessing());
             if (isBusy) {
                 stopActiveGeneration('manual');
                 return;
@@ -12035,105 +12018,65 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
         });
 
-        // The single voice-recording bar (speech-input.js syncVoiceBar) owns
-        // the Converse phase label and transcript; the live transcript also
-        // stays in the chat bubble. This legacy entry point only syncs the
-        // orb and the aux controls (interrupt / resume / mute) that live in
-        // that same bar, then asks speech-input to re-derive the bar view so
-        // TTS-driven transitions (speaking) that fire no controller state
-        // change still land. transcriptText/isInterim are accepted for
-        // call-site compatibility and deliberately not rendered here: that
-        // was the duplicate third transcript in the removed second bar.
+        // Converse has no upper window (no orb/status pill/Stop/Mute/
+        // delete): the composer itself transforms. This legacy entry
+        // point only syncs that transformed composer — blinking
+        // rightmost button, adjacent mic as mute toggle glowing red
+        // while muted — then asks speech-input to re-derive its state
+        // so TTS-driven transitions that fire no controller state
+        // change still land. The live transcript stays in the chat
+        // bubble; transcriptText/isInterim are accepted for call-site
+        // compatibility and deliberately not rendered here.
         function updateLiveConverseOverlay(state, transcriptText = '', isInterim = false) {
             void transcriptText;
             void isInterim;
-            const overlay = document.getElementById('converse-live-overlay');
-            if (overlay) overlay.classList.add('hidden');
-
-            const orb = document.getElementById('converse-live-orb');
-            const resumeBtn = document.getElementById('converse-live-resume-btn');
-            const micBtn = document.getElementById('converse-live-mic-btn');
-            const micLabel = document.getElementById('converse-live-mic-label');
-            const interruptBtn = document.getElementById('converse-live-interrupt-btn');
-
             const speechState = window.JarvisSpeechInput?.getState?.() || {};
             const isConverseActive = Boolean(speechState.converseEnabled) && state !== 'idle';
+            const composerShell = document.getElementById('input-bar-inner');
+            const vttBtn = document.getElementById('voice-to-text-btn');
+            const sendBtn = document.getElementById('send-message-btn');
             if (!isConverseActive) {
-                if (orb?.style?.setProperty) orb.style.setProperty('--orb-level', '0');
-                if (orb?.dataset) orb.dataset.speaking = 'false';
-                if (orb) {
-                    orb.classList.remove('is-thinking', 'is-speaking', 'is-muted', 'is-recovering', 'is-initializing');
-                    orb.classList.add('is-listening');
+                if (composerShell) composerShell.classList.remove('is-converse-mode', 'is-voice-active', 'is-processing');
+                if (vttBtn) {
+                    vttBtn.classList.remove('is-converse-mic', 'is-converse-muted');
+                    if (!vttBtn.classList.contains('is-listening')) {
+                        vttBtn.setAttribute('aria-label', 'Voice typing (Dictation)');
+                        vttBtn.setAttribute('title', 'Voice typing (Dictation)');
+                        vttBtn.setAttribute('aria-pressed', 'false');
+                    }
                 }
-                if (resumeBtn) resumeBtn.classList.add('hidden');
-                if (micBtn) {
-                    micBtn.classList.remove('is-muted', 'hidden');
-                    micBtn.setAttribute('aria-pressed', 'false');
-                }
-                if (micLabel) micLabel.textContent = 'Mute';
-                if (interruptBtn) interruptBtn.classList.add('hidden');
+                if (sendBtn) sendBtn.classList.remove('is-converse-active', 'is-converse-muted');
                 globalThis.syncVoiceRecordingBar?.();
                 return;
             }
 
-            const vttBtn = document.getElementById('voice-to-text-btn');
-            if (vttBtn) {
-                const isDictation = speechState.mode === 'dictation' && speechState.listening;
-                vttBtn.classList.toggle('is-listening', isDictation);
-                vttBtn.classList.remove('is-converse-active');
-                vttBtn.setAttribute('aria-pressed', isDictation ? 'true' : 'false');
-            }
-            const composerShell = document.getElementById('input-bar-inner');
+            // One precedence everywhere: recovering > muted > speaking >
+            // thinking > initializing > listening, so muted-while-
+            // speaking still glows red on the mic.
+            const isRecovering = state === 'recovering' || Boolean(speechState.recovering);
+            const isMuted = state === 'muted' || Boolean(speechState.muted);
             if (composerShell) {
+                composerShell.classList.add('is-converse-mode');
                 composerShell.classList.toggle('is-voice-active', Boolean(speechState.listening));
                 composerShell.classList.toggle('is-processing', Boolean(speechState.processing));
             }
-
-            // One precedence everywhere (bar phase in speech-input.js,
-            // controller state, orb here): recovering > muted > speaking >
-            // thinking > initializing > listening. Muted outranks speaking
-            // so the mic toggle never loses its muted indication while a
-            // reply plays; interrupt visibility below is derived from the
-            // speaking/thinking flags independently, so muting during a
-            // reply does not strand the user without a Stop control.
-            const isRecovering = state === 'recovering' || Boolean(speechState.recovering);
-            const isMuted = state === 'muted' || Boolean(speechState.muted);
-            const isSpeaking = state === 'speaking' || isConverseSpeechActive();
-            const isThinking = state === 'thinking' || state === 'submitting'
-                || state === 'responding' || Boolean(speechState.processing);
-            const resolvedState = isRecovering ? 'recovering'
-                : isMuted ? 'muted'
-                : isSpeaking ? 'speaking'
-                : isThinking ? 'thinking'
-                : (state === 'initializing') ? 'initializing'
-                : 'listening';
-
-            if (orb) {
-                orb.classList.remove('is-listening', 'is-thinking', 'is-speaking', 'is-muted', 'is-recovering', 'is-initializing');
-                orb.classList.add(`is-${resolvedState}`);
-                if (resolvedState !== 'listening' && resolvedState !== 'speaking') {
-                    if (orb.style?.setProperty) orb.style.setProperty('--orb-level', '0');
-                    if (orb.dataset) orb.dataset.speaking = 'false';
-                }
+            if (vttBtn) {
+                vttBtn.classList.remove('is-listening', 'is-processing');
+                vttBtn.classList.add('is-converse-mic');
+                vttBtn.classList.toggle('is-converse-muted', isMuted);
+                const label = isRecovering ? 'Resume voice mode'
+                    : isMuted ? 'Unmute microphone' : 'Mute microphone';
+                vttBtn.setAttribute('aria-label', label);
+                vttBtn.setAttribute('title', label);
+                vttBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
+                vttBtn.setAttribute('aria-busy', 'false');
             }
-            const activeBeforeAuxSync = document.activeElement;
-            if (resumeBtn) resumeBtn.classList.toggle('hidden', !isRecovering);
-            if (micBtn) {
-                micBtn.classList.toggle('is-muted', isMuted);
-                micBtn.classList.toggle('hidden', isRecovering);
-                micBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
-                micBtn.setAttribute('aria-label', isMuted ? 'Unmute microphone' : 'Mute microphone');
-                micBtn.setAttribute('title', isMuted ? 'Unmute microphone' : 'Mute microphone');
-            }
-            if (micLabel) micLabel.textContent = isMuted ? 'Unmute' : 'Mute';
-            if (interruptBtn) {
-                interruptBtn.classList.toggle('hidden', isRecovering || (!isSpeaking && !isThinking));
-            }
-            // Hiding the focused aux button would drop focus to body;
-            // park it on the bar so keyboard control is not lost.
-            if (activeBeforeAuxSync && activeBeforeAuxSync !== document.body
-                && activeBeforeAuxSync.classList?.contains('hidden')) {
-                document.getElementById('voice-recording-bar')?.focus?.({ preventScroll: true });
+            if (sendBtn) {
+                sendBtn.classList.add('is-converse-ready', 'is-converse-active');
+                sendBtn.classList.remove('is-send-ready', 'composer-send-stop', 'is-converse-muted');
+                sendBtn.setAttribute('aria-label', 'End Voice mode');
+                sendBtn.title = 'End Voice mode';
+                sendBtn.setAttribute('aria-pressed', 'true');
             }
             globalThis.syncVoiceRecordingBar?.();
         }
@@ -12224,30 +12167,31 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         globalThis.updateLiveConverseOverlay = updateLiveConverseOverlay;
 
         function toggleConverseMic() {
-            const micBtn = document.getElementById('converse-live-mic-btn');
-            const micLabel = document.getElementById('converse-live-mic-label');
+            // Adjacent composer mic in Converse = mute/unmute (red glow
+            // while muted); in normal mode it stays dictation. Speech
+            // input owns the toggle when installed.
+            if (typeof window.JarvisSpeechInput?.toggleConverseMic === 'function') {
+                return window.JarvisSpeechInput.toggleConverseMic();
+            }
             const speechInput = window.JarvisSpeechInput;
-            if (!speechInput) return;
+            if (!speechInput) return false;
             const state = speechInput.getState?.() || {};
-            if (!state.converseEnabled) return;
-            if (!state.muted && (state.listening || state.processing)) {
-                speechInput.stop?.({ keepStream: true, mute: true });
-                if (micBtn) {
-                    micBtn.classList.add('is-muted');
-                    micBtn.setAttribute('aria-pressed', 'true');
-                }
-                if (micLabel) micLabel.textContent = 'Unmute';
-                updateLiveConverseOverlay('muted');
-            } else {
+            if (!state.converseEnabled) return false;
+            if (state.recovering) {
+                unlockConverseSpeechFromGesture();
+                void speechInput.resumeFromGesture?.();
+                return true;
+            }
+            if (state.muted) {
                 const resumed = speechInput.resumeListening?.({ unmute: true, preserveProcessing: state.processing });
                 if (!resumed) void speechInput.start?.({ converse: true });
-                if (micBtn) {
-                    micBtn.classList.remove('is-muted');
-                    micBtn.setAttribute('aria-pressed', 'false');
-                }
-                if (micLabel) micLabel.textContent = 'Mute';
                 updateLiveConverseOverlay(state.processing ? 'thinking' : 'listening');
+            } else {
+                speechInput.stop?.({ keepStream: true, mute: true });
+                updateLiveConverseOverlay('muted');
             }
+            toggleSendButton();
+            return true;
         }
 
         globalThis.toggleConverseMic = toggleConverseMic;
