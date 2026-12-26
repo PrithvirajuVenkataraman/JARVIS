@@ -8149,15 +8149,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 conversationHistory = conversationHistory.filter(item => item.turnId !== turnId);
                 saveConversationHistory();
             }
+            // Internal state only: the UI never shows an "Interrupted"
+            // label, even for a genuine mid-speech barge-in. The partial
+            // reply context above still powers steering/resume.
             for (const messageId of turn.assistantMessageIds || []) {
                 const meta = assistantMessageMeta.get(messageId);
                 if (meta) meta.interrupted = true;
-                const row = document.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
-                if (!row || row.querySelector('.assistant-message-interrupted')) continue;
-                const label = document.createElement('div');
-                label.className = 'assistant-message-interrupted';
-                label.textContent = 'Interrupted';
-                row.appendChild(label);
             }
         }
 

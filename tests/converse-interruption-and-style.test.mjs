@@ -28,6 +28,15 @@ function loadFunctions(context, names) {
     return context;
 }
 
+test('UI never shows an Interrupted label, even for a genuine barge-in', () => {
+    assert.doesNotMatch(runtime, /textContent\s*=\s*['"]Interrupted['"]/);
+    const markTurn = runtime.slice(runtime.indexOf('function markTurnInterrupted'));
+    const body = markTurn.slice(0, markTurn.indexOf('\n        function stopActiveGeneration'));
+    assert.doesNotMatch(body, /createElement|appendChild|textContent/,
+        'marking a turn interrupted touches internal state only, never the DOM label');
+    assert.match(body, /turn\.interrupted = true/, 'internal steering/resume state preserved');
+});
+
 test('speech strips list markers across every streaming split without losing words or decimals', () => {
     const input = '1. First item.\n2. Version 3.14 works.\n\u2022 Final item.';
     for (let split = 0; split <= input.length; split++) {
