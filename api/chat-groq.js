@@ -1320,12 +1320,26 @@ async function handler(req, res) {
                 ? Number(llmRoute.selfLocationRequest.confidence) || 0 : 0;
             const placeConf = llmRoute?.placeRequest?.isLocalPlaceRequest
                 ? Number(llmRoute.placeRequest.confidence) || 0 : 0;
+            const businessFactConf = llmRoute?.businessFactRequest?.isNamedBusinessFactRequest
+                ? Number(llmRoute.businessFactRequest.confidence) || 0 : 0;
+            // Named-business facts (menu/signature/price/hours/reviews)
+            // always live-search before the model answers, including on
+            // voice/conversational probe turns; not a nearby list unless
+            // the places signal is at least as confident.
+            const businessFactSignal = Boolean(llmRoute?.source === 'llm_router'
+                && businessFactConf >= 0.6
+                && !hasAttachmentContent && !hasRequestImages && !isInternalSummary
+                && llmRoute?.strategy !== 'clarify');
+            const businessFactActionable = Boolean(businessFactSignal && !userWebOff
+                && !hasAttachmentContent && !hasRequestImages && !isInternalSummary
+                && llmRoute?.strategy !== 'clarify');
             const selfLocationWins = selfLocationConf >= 0.7 && selfLocationConf > placeConf;
             const selfLocationAlso = selfLocationConf >= 0.7 && placeConf >= selfLocationConf;
             const placesAction = attachmentSearchPolicy && !attachmentSearchPolicy.search
                 ? 'chat'
                 : (llmRoute?.source === 'llm_router' || llmRoute?.source === 'places_resume')
                     && llmRoute?.strategy !== 'clarify' && !selfLocationWins
+                    && !(businessFactActionable && businessFactConf > placeConf)
                 ? decidePlacesAction(llmRoute.placeRequest, {
                     webOff: userWebOff,
                     hasLocation: hasValidUserCoords,
@@ -1337,18 +1351,19 @@ async function handler(req, res) {
                 && !selfLocationWins && placeConf >= 0.4
                 && !hasAttachmentContent && !hasRequestImages && !isInternalSummary);
             const multiIntentPlaces = placesAction !== 'chat' && Boolean(
-                (Array.isArray(llmRoute?.intents) && llmRoute.intents.length > 1)
+                businessFactActionable
+                || (Array.isArray(llmRoute?.intents) && llmRoute.intents.length > 1)
                 || (Array.isArray(llmRoute?.requiredTools)
                     && llmRoute.requiredTools.some(t => !['nearby_places', 'web_search', 'verify'].includes(t)))
                 || selfLocationAlso);
-            if (routerProbeOnly && placesAction === 'chat' && !webOffPlaces
+            if (routerProbeOnly && placesAction === 'chat' && !webOffPlaces && !businessFactSignal
                 && !(selfLocationConf >= 0.7 && llmRoute?.strategy !== 'clarify')) {
                 // Probe leak guard: a conversational/model-first/voice
                 // turn only acts on a places or confident self-location
                 // decision; every other probe field (clarify, search
                 // queries, strategy) is discarded.
                 llmRoute = null;
-            } else if (placesAction !== 'chat') {
+            } else if (placesAction !== 'chat' || businessFactSignal) {
                 // A cached follow-up executing with web off must not
                 // silently turn web back on for the rest of the turn.
                 preferences.webMode = userWebOff ? 'off' : hadForcedWebMode ? 'force' : 'auto';
@@ -1400,6 +1415,12 @@ async function handler(req, res) {
                 const placesOffNote = '\n\nWeb search is off, so the nearby-places part of this request cannot be looked up. Say that briefly, do not invent or list any places, and answer only the remaining part(s).';
                 contextBlock = `${contextBlock || ''}${placesOffNote}`;
                 effectiveMessage += placesOffNote;
+                request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage, contextDirective);
+            }
+            if (userWebOff && businessFactSignal && placesAction === 'chat') {
+                const note = '\n\nWeb search is off, so this named-business fact cannot be looked up live. Say that briefly and do not invent menu, signature, price, hours or review details from memory.';
+                contextBlock = `${contextBlock || ''}${note}`;
+                effectiveMessage += note;
                 request.value.structuredMessages = bindServerConversation(systemPrompt, request.value.structuredMessages, request.value.rollingSummary, request.value.retrievedTurns || [], effectiveMessage, contextDirective);
             }
             const resolution = interpretClarification(pendingClarification, llmRoute, clarificationChoice);
@@ -1562,7 +1583,7 @@ async function handler(req, res) {
                     }
                 }
             }
-            if ((routerProbeOnly || isPlacesResume) && !placesHandled && llmRoute) {
+            if ((routerProbeOnly || isPlacesResume) && !placesHandled && !businessFactSignal && llmRoute) {
                 // Places execution did not produce an answer: restore the
                 // pre-probe turn shape so probe fields cannot leak into
                 // a conversational/model-first/voice answer.

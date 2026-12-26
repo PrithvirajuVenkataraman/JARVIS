@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import {
     REGISTERED_TOOLS,
     buildRouteCacheKey,
+    buildRouterSystemPrompt,
     clearLlmRouterState,
     compareRouterVsLegacy,
     isAuthorizedTool,
@@ -491,4 +492,79 @@ test('B9 realtime routing re-routes identical and diverging messages every turn'
     assert.notEqual(keyA, keyB);
     assert.ok(!keyA.includes('SecretSuffix'));
     assert.equal(keyA, buildRouteCacheKey(`${prefix}SecretSuffixAlpha`, emptyInfo, {}));
+});
+
+
+test('named-business facts always live-search before model, never nearby list unless asked', async () => {
+    const prompt = buildRouterSystemPrompt();
+    assert.match(prompt, /Named-business facts ALWAYS live-search first/);
+    assert.match(prompt, /businessFactRequest/);
+    assert.match(prompt, /what should I order there/);
+    assert.match(prompt, /NOT a nearby-places list/);
+
+    // Semantic paraphrases (router output simulated): even if the router
+    // model wrongly picks direct_chat, validation must force live_web.
+    const cases = [
+        ['It is not Mangnaask, it is Megna. What is Megna Foods famous for serving?', 'signature'],
+        ['What should I order at Megna Foods?', 'menu'],
+        ['How much is a meal at Megna Foods?', 'price'],
+        ['When does Megna Foods shut?', 'hours'],
+        ['Is Megna Foods worth going to, what do people say?', 'reviews']
+    ];
+    for (const [message, factType] of cases) {
+        const checked = validateRoutingDecision({
+            intent: 'named business fact', intents: ['named business fact'],
+            strategy: 'direct_chat', answerScope: 'overview', entities: [{ name: 'Megna Foods', type: 'company', roleOrContext: 'restaurant in Bangalore' }],
+            requiredTools: ['nearby_places'], retrievalRequired: false, freshness: 'none', verticalHint: 'general',
+            slots: { location: 'Bangalore' }, standaloneQuery: message,
+            searchQueries: [`Megna Foods Bangalore ${factType}`],
+            selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 },
+            businessFactRequest: { isNamedBusinessFactRequest: true, confidence: 0.93, businessName: 'Megna Foods', factType },
+            placeRequest: { isLocalPlaceRequest: true, confidence: 0.5, category: 'restaurant', constraints: [], area: '', openNow: false, followUpOfPreviousPlaces: false }
+        }, message, {});
+        assert.equal(checked.valid, true, message);
+        assert.equal(checked.decision.strategy, 'live_web', message);
+        assert.equal(checked.decision.retrievalRequired, true, message);
+        assert.equal(checked.decision.evidenceRequired, true, message);
+        assert.equal(checked.decision.needsWebReason, 'mutable_fact', message);
+        assert.ok(checked.decision.requiredTools.includes('web_search'), message);
+        assert.ok(!checked.decision.requiredTools.includes('nearby_places'), `no nearby list: ${message}`);
+        assert.equal(checked.decision.businessFactRequest.businessName, 'Megna Foods');
+    }
+
+    // Genuine both-intent: places signal at least as confident keeps nearby.
+    const both = validateRoutingDecision({
+        intent: 'nearby restaurants and Megna signature', intents: ['nearby restaurants', 'named business fact'],
+        strategy: 'direct_chat', answerScope: 'narrow_fact', entities: [],
+        requiredTools: [], retrievalRequired: false, freshness: 'current', verticalHint: 'places',
+        slots: { location: '' }, standaloneQuery: 'restaurants near me and Megna Foods signature dish',
+        searchQueries: ['Megna Foods signature dish'],
+        businessFactRequest: { isNamedBusinessFactRequest: true, confidence: 0.8, businessName: 'Megna Foods', factType: 'signature' },
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.92, category: 'restaurant', constraints: [], area: '', openNow: false, followUpOfPreviousPlaces: false }
+    }, 'restaurants near me and what is Megna Foods famous for?', {});
+    assert.equal(both.decision.strategy, 'live_web');
+    assert.ok(both.decision.requiredTools.includes('nearby_places'));
+    assert.ok(both.decision.requiredTools.includes('web_search'));
+
+    // Explicit web-off still wins: signal kept, execution stripped.
+    const off = validateRoutingDecision({
+        intent: 'named business fact', intents: ['named business fact'], strategy: 'live_web',
+        answerScope: 'narrow_fact', entities: [], requiredTools: ['web_search'], retrievalRequired: true,
+        freshness: 'current', verticalHint: 'places', slots: { location: '' },
+        standaloneQuery: 'Megna Foods signature dish', searchQueries: ['Megna Foods signature dish'],
+        businessFactRequest: { isNamedBusinessFactRequest: true, confidence: 0.93, businessName: 'Megna Foods', factType: 'signature' },
+        placeRequest: { isLocalPlaceRequest: false, confidence: 0.1, category: 'restaurant', constraints: [], area: '', openNow: false, followUpOfPreviousPlaces: false }
+    }, 'What is Megna Foods famous for?', { webMode: 'off' });
+    assert.equal(off.decision.businessFactRequest.isNamedBusinessFactRequest, true);
+    assert.equal(off.decision.retrievalRequired, false);
+    assert.ok(!off.decision.requiredTools.includes('web_search'));
+
+    // Voice/conversational probe turns must retain the business-fact route
+    // instead of discarding it like other probe fields (Megna in Converse).
+    const { readFile } = await import('node:fs/promises');
+    const chat = await readFile(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
+    assert.match(chat, /businessFactSignal/);
+    assert.match(chat, /!webOffPlaces && !businessFactSignal/);
+    assert.match(chat, /!placesHandled && !businessFactSignal/);
+    assert.match(chat, /businessFactActionable\s*\n?\s*\|\| \(Array\.isArray\(llmRoute\?\.intents\)/);
 });

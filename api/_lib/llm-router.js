@@ -274,6 +274,19 @@ function setCachedRoute() {
     // Realtime policy: do not store routing decisions.
 }
 
+export const BUSINESS_FACT_CONFIDENCE = 0.6;
+const BUSINESS_FACT_TYPES = new Set(['menu','signature','special','price','hours','reviews','offerings','other']);
+export function sanitizeBusinessFactRequest(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const factType = BUSINESS_FACT_TYPES.has(raw.factType) ? raw.factType : 'other';
+    return {
+        isNamedBusinessFactRequest: raw.isNamedBusinessFactRequest === true,
+        confidence: Math.max(0, Math.min(1, Number(raw.confidence) || 0)),
+        businessName: cleanText(raw.businessName, 120),
+        factType
+    };
+}
+
 export function validateRoutingDecision(raw, message, options = {}) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         return { valid: false, reason: 'non_object_response', decision: null };
@@ -352,6 +365,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const hasAttachments = Boolean(options.hasAttachments || (Array.isArray(options.attachments) && options.attachments.length > 0));
 
     const placeRequest = sanitizePlaceRequest(raw.placeRequest);
+    const businessFactRequest = sanitizeBusinessFactRequest(raw.businessFactRequest);
     const selfLocationRequest = {
         isSelfLocationRequest: raw.selfLocationRequest?.isSelfLocationRequest === true,
         confidence: Math.max(0, Math.min(1, Number(raw.selfLocationRequest?.confidence) || 0))
@@ -362,9 +376,19 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const selfLocationWins = Boolean(selfLocationRequest.isSelfLocationRequest
         && selfLocationRequest.confidence >= 0.7
         && selfLocationRequest.confidence > (placeRequest?.confidence || 0));
+    const businessFactActionable = Boolean(businessFactRequest?.isNamedBusinessFactRequest
+        && businessFactRequest.confidence >= BUSINESS_FACT_CONFIDENCE
+        && !hasImages && !hasAttachments && finalStrategy !== 'clarify');
+    // A named-business fact ("what is Megna Foods famous for serving?")
+    // is a live-web lookup about that business, not a nearby-places list,
+    // unless the places signal is at least as confident (genuine
+    // multi-intent: list places AND answer the business fact).
+    const businessFactWinsOverPlaces = businessFactActionable
+        && businessFactRequest.confidence > (placeRequest?.confidence || 0);
     const placesActionable = Boolean(placeRequest?.isLocalPlaceRequest
         && placeRequest.confidence >= PLACES_EXECUTE_CONFIDENCE
         && !hasImages && !hasAttachments && !selfLocationWins
+        && !businessFactWinsOverPlaces
         && finalStrategy !== 'clarify');
     const placesFollowUpCached = Boolean(placesActionable
         && placeRequest.followUpOfPreviousPlaces
@@ -417,9 +441,13 @@ export function validateRoutingDecision(raw, message, options = {}) {
         if (['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
             finalStrategy = 'direct_chat';
         }
-    } else if ((isWebForced || historicalAttribution || forcePostCutoffWeb || (freshness === 'current' && !hasHistoricalOfficeholderScope(message)
+    } else if ((isWebForced || historicalAttribution || businessFactActionable || forcePostCutoffWeb || (freshness === 'current' && !hasHistoricalOfficeholderScope(message)
         && parseCurrentOfficeholderQuery(standaloneQuery)?.jurisdiction)) && !hasImages && (explicitLatest ? finalStrategy !== 'document_rag' : !['document_rag', 'clarify'].includes(finalStrategy))) {
         retrievalRequired = true;
+        if (businessFactActionable) {
+            evidenceRequired = true;
+            if (businessFactWinsOverPlaces) requiredTools = requiredTools.filter(t => t !== 'nearby_places');
+        }
         if (finalStrategy === 'direct_chat' || finalStrategy === 'fast_simple' || finalStrategy === 'clarify') {
             finalStrategy = intents.length > 1 || ['analytical', 'creative', 'reasoning', 'how_to'].includes(answerScope)
                 ? 'hybrid_live_llm'
@@ -445,7 +473,9 @@ export function validateRoutingDecision(raw, message, options = {}) {
         : null;
 
     const topicShift = ['same', 'subtopic', 'new'].includes(raw.topicShift) ? raw.topicShift : (Array.isArray(options.context) && options.context.length ? 'same' : 'new');
-    const needsWebReason = forcePostCutoffWeb
+    const needsWebReason = businessFactActionable && !isWebOff
+        ? 'mutable_fact'
+        : forcePostCutoffWeb
         ? 'post_cutoff'
         : (['post_cutoff', 'mutable_fact', 'verification', 'static_knowledge', 'transform'].includes(raw.needsWebReason)
             ? raw.needsWebReason
@@ -475,8 +505,9 @@ export function validateRoutingDecision(raw, message, options = {}) {
             // blocked (nearby_places stripped above), but downstream must
             // still know this was a places/self-location turn so it can
             // answer honestly instead of letting the model invent places.
-            verticalHint: placesActionable ? 'places' : verticalHint,
+            verticalHint: placesActionable ? 'places' : businessFactActionable ? 'places' : verticalHint,
             placeRequest,
+            businessFactRequest,
             selfLocationRequest,
             slots,
             documentScope: hasAttachments && documentScope === 'none' ? 'pinpoint' : documentScope,
@@ -552,6 +583,7 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         temporalWindow: 'none',
         verticalHint: 'general',
         placeRequest: null,
+        businessFactRequest: null,
         selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 },
         slots: { location: '', assetOrTicker: '', league: '', make: '', model: '' },
         documentScope,
@@ -586,10 +618,11 @@ export function buildRouterSystemPrompt() {
         '- When images are attached, set visionLane ("math_diagram" for equations/geometry/plots, "fast_ocr_scene" for reading/text/scenes, "fine_grained_id" for identifying objects/species/flags/logos/landmarks).',
         '- When documents/attachments are present, set documentScope ("exhaustive" for summaries/comparisons/full reviews across files, "pinpoint" for targeted lookup).',
         '- Self-location vs nearby places: emit selfLocationRequest {isSelfLocationRequest, confidence 0..1} ONLY when the user semantically asks where THEY themselves are / their own current location or coordinates, however phrased. If they want places near them (restaurants, hotels, anything to eat/stay/visit/do nearby, even "show me ... nearby"), that is nearby_places, NOT self-location: set isSelfLocationRequest=false. Judge meaning, not wording; this distinction must never be keyword-based.',
-        '- Nearby places tool "nearby_places": choose it whenever the user semantically wants real-world places to eat, drink, visit, stay, shop, exercise, or do something, anchored to where they are or to a named area - however it is phrased, in any language or code-switched mix, including implied needs with no explicit place noun (feeling hungry or thirsty, boredom, planning a date night or an outing, needing a haircut, a dentist, groceries, a pharmacy run, a library or bookstore, a vet, parking, somewhere quiet to work) and follow-up refinements of a previous places answer (cheaper, closer, open later, a different cuisine, only vegetarian). Judge meaning, not wording. Emit placeRequest {isLocalPlaceRequest, confidence 0..1, category (restaurant|cafe|coffee|bar|bakery|park|attraction|sightseeing|museum|shopping|hotel|gym|pharmacy|hospital|atm|fuel|cinema|place_of_worship|haircut|dentist|grocery|library|veterinary|police|school|university|parking|bookstore|post_office|bank|transit|airport|playground|swimming_pool|spa|laundry|car_repair|pet_store|florist|optician|childcare|fire_station|government|doctor|generic), constraints (short strings such as a cuisine, dietary need, vibe, budget, or refinement), area (named area/city only, empty when the user means around themselves), radiusMeters (only when the user implies a distance), openNow, followUpOfPreviousPlaces}. Set isLocalPlaceRequest=false with low confidence for metaphors, recipes or cooking at home, history or facts about a place, code, and general knowledge - those are not requests for nearby real places. When previousPlaces is present in the input and the turn refines that list, set followUpOfPreviousPlaces=true and carry the refined category/constraints. For a genuine places request set verticalHint="places", strategy="live_web", retrievalRequired=true and include "nearby_places" in requiredTools. If the turn ALSO asks something else distinct (multi-intent), list every intent in intents and emit searchQueries for the non-places part too - never drop the other question. If they ask both where they are AND for nearby places, emit both selfLocationRequest and placeRequest with their own confidences.',
+        '- Named-business facts ALWAYS live-search first: whenever the user semantically asks about a specific named restaurant, cafe, shop, hotel, venue or other business and a fact only that business/sources can settle — what it serves or sells, menu, signature/famous/best-known item, special, prices, opening hours, reviews/ratings, offers, booking/contact details — however phrased, in any language or code-switched mix, including paraphrases sharing no keyword with these examples (e.g. "what is Megna Foods known for?", "what should I order there?", "is it worth going, what do people say?", "when does it shut?", "how much is a meal there?") — emit businessFactRequest {isNamedBusinessFactRequest:true, confidence, businessName (resolved from context/corrections), factType (menu|signature|special|price|hours|reviews|offerings|other)}, set strategy="live_web", retrievalRequired=true, needsWebReason="mutable_fact", answerScope="narrow_fact", include "web_search" in requiredTools, and emit focused searchQueries naming the business (plus area/city when known from context) and the fact asked. Never answer such facts from model memory and never say not familiar before searching; only after live search may the answer say sources do not state it. This is NOT a nearby-places list: set placeRequest.isLocalPlaceRequest=false unless the user ALSO semantically asks to find/list places near them or in an area. Follow-ups about the same named business ("and their prices?", "what about reviews?") keep businessFactRequest with the resolved businessName.',
+        '- Nearby places tool "nearby_places": choose it whenever the user semantically wants real-world places to eat, drink, visit, stay, shop, exercise, or do something, anchored to where they are or to a named area - however it is phrased, in any language or code-switched mix, including implied needs with no explicit place noun (feeling hungry or thirsty, boredom, planning a date night or an outing, needing a haircut, a dentist, groceries, a pharmacy run, a library or bookstore, a vet, parking, somewhere quiet to work) and follow-up refinements of a previous places answer (cheaper, closer, open later, a different cuisine, only vegetarian). Judge meaning, not wording. Emit placeRequest {isLocalPlaceRequest, confidence 0..1, category (restaurant|cafe|coffee|bar|bakery|park|attraction|sightseeing|museum|shopping|hotel|gym|pharmacy|hospital|atm|fuel|cinema|place_of_worship|haircut|dentist|grocery|library|veterinary|police|school|university|parking|bookstore|post_office|bank|transit|airport|playground|swimming_pool|spa|laundry|car_repair|pet_store|florist|optician|childcare|fire_station|government|doctor|generic), constraints (short strings such as a cuisine, dietary need, vibe, budget, or refinement), area (named area/city only, empty when the user means around themselves), radiusMeters (only when the user implies a distance), openNow, followUpOfPreviousPlaces}. Set isLocalPlaceRequest=false with low confidence for metaphors, recipes or cooking at home, history or facts about a place, a named-business fact (see businessFactRequest above), code, and general knowledge - those are not requests for nearby real places. When previousPlaces is present in the input and the turn refines that list, set followUpOfPreviousPlaces=true and carry the refined category/constraints. For a genuine places request set verticalHint="places", strategy="live_web", retrievalRequired=true and include "nearby_places" in requiredTools. If the turn ALSO asks something else distinct (multi-intent), list every intent in intents and emit searchQueries for the non-places part too - never drop the other question. If they ask both where they are AND for nearby places, emit both selfLocationRequest and placeRequest with their own confidences.',
         '- Specialized free MCP tools: pick "datetime_context" (and put city/country in slots.location and entities with type="place") when asked the current time, date, or timezone anywhere; pick "context7_docs" for programming library/SDK documentation and versioned code examples; pick "deepwiki_ask" for GitHub repository architecture/codebase Q&A (owner/repo); pick "dictionary_lookup" for definitions/etymology; pick "currency_fx" for currency conversion/exchange rates; pick "package_registry_lookup" for npm/PyPI package versions/metadata; pick "science_literature_lookup" for academic DOIs, PubMed biomedical papers, CrossRef citations, or scientific summaries.',
         'JSON schema (optional fields: historicalAttribution: true, clarificationOptions: [{"label":""}], interpretation: {"action":"corrected|assumption|select|reject|refine|answer|topic_change","candidateId":""}):',
-        '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false}}'
+        '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"businessFactRequest":{"isNamedBusinessFactRequest":false,"confidence":0,"businessName":"","factType":"other"},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false}}'
     ].join('\n');
 }
 
