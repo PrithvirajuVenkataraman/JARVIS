@@ -50,6 +50,48 @@ test('adaptive planner: short replies are one segment, long replies merge tiny s
     assert.equal(segments.join(' ').replace(/\s+/g, ' '), long.replace(/\s+/g, ' '));
 });
 
+test('semicolons and colons never end a spoken segment: the whole sentence is spoken', () => {
+    const spoken = [];
+    const context = loadFunctions({
+        streamingConverseSpeech: {
+            active: true, turnId: 't1', rawBuffer: '', tagBuffer: '', queue: [],
+            enqueuedSegments: [], spokenSegments: [], pendingSegment: '', planFlushed: false
+        },
+        getConversationTurn: () => null,
+        logLatencyTrace() {},
+        processStreamingSpeechQueue() { spoken.push(...context.streamingConverseSpeech.queue.splice(0)); }
+    }, [
+        'splitReadableSentences', 'sanitizeTextForConverseSpeech', 'converseOneShotMaxChars',
+        'planConverseSpeechSegments', 'splitConverseSpeechSegments',
+        'feedStreamingConverseDelta', 'finishStreamingConverseSpeech'
+    ]);
+    // Exact reported answer: speech stopped after "bisi bele bath;" and
+    // the turn was falsely labelled Interrupted.
+    const answer = "I'm not familiar with the exact menu at Megna's Foods in Bangalore, so I can't point to a specific signature dish there. If you let me know what style of cuisine they focus on (for example, South Indian – idli, dosa, bisi bele bath; North Indian – paneer butter masala; street-food – chaat, vada pav; etc.), I can suggest a popular dish that usually stands out at similar restaurants.";
+    const secondSentence = answer.slice(answer.indexOf('If you let me know'));
+    const planned = [...context.planConverseSpeechSegments(answer)];
+    assert.ok(planned.some(segment => segment.includes(secondSentence)),
+        `second sentence kept whole in one segment: ${JSON.stringify(planned)}`);
+    assert.ok(planned.every(segment => !/[;:]$/.test(segment.trim())),
+        `no segment ends at a semicolon/colon: ${JSON.stringify(planned)}`);
+
+    // Same guarantee through the streaming feeder, fed in small deltas.
+    for (let i = 0; i < answer.length; i += 17) {
+        context.feedStreamingConverseDelta(answer.slice(i, i + 17), 't1');
+    }
+    context.finishStreamingConverseSpeech(answer, 't1');
+    assert.ok(spoken.some(segment => segment.includes('North Indian')
+        && segment.includes('street-food') && segment.includes('similar restaurants')),
+        `streamed speech reaches the end of the sentence: ${JSON.stringify(spoken)}`);
+    assert.ok(spoken.every(segment => !/[;:]$/.test(segment.trim())));
+
+    // Colon variant: a colon is a pause inside the sentence, not a stop.
+    const colon = 'Here is the plan for the whole evening ahead: first we eat at the small place near the station; then we walk to the lake for the sunset; finally we take the last train home together.';
+    const colonPlanned = [...context.planConverseSpeechSegments(colon)];
+    assert.ok(colonPlanned.some(segment => segment.includes(colon)),
+        `colon sentence kept whole: ${JSON.stringify(colonPlanned)}`);
+});
+
 test('streaming feeder holds short replies for one-shot and never enqueues a tiny first segment', () => {
     const spoken = [];
     const context = loadFunctions({

@@ -92,9 +92,35 @@ test('candidate decision: far intelligible TV never confirms; backchannel/echo/d
     assert.equal(decideBargeInCandidate({
         ...base, candidateP90: 0.03, transcript: 'wait stop that', intelligible: true, echoOverlap: 0
     }).decision, 'confirm');
+    // TTS state: loudness alone never confirms — speaker echo is loud.
+    // A loud candidate whose transcript matches the spoken reply is
+    // echo, and a loud candidate with no transcript yet must hold for
+    // the partial instead of cancelling the reply (false Interrupted).
+    const tts = { nearFieldMode: 'balanced', state: 'tts', userLevelRms: 0.08, candidateP90: 0.09 };
+    assert.equal(decideBargeInCandidate(tts).decision, 'hold',
+        'loud TTS candidate without transcript holds, never level-confirms');
+    assert.equal(decideBargeInCandidate({
+        ...tts, transcript: 'bisi bele bath north indian', intelligible: true, echoOverlap: 0.95
+    }).reason, 'echo_similar', 'loud echo transcript rejected despite near level');
+    assert.equal(decideBargeInCandidate({
+        ...tts, transcript: 'wait stop that', intelligible: true, echoOverlap: 0
+    }).decision, 'confirm', 'loud genuine barge-in still confirms');
     assert.ok(echoTokenOverlap('the answer is forty two', 'the answer is forty two today') >= 0.7);
     assert.equal(isBackchannelOnlyTranscript('mhm'), true);
     assert.equal(cleanSpeechFillers('mhm'), '', 'filler strip hides mhm, hence raw check');
+});
+
+test('worklet TTS echo: loud speaker bleed without a reference level cannot self-interrupt at a punctuation pause', () => {
+    // Browser-speech fallback has no TTS reference signal, and the
+    // neural reference dips near zero at a semicolon pause. Loud echo
+    // for ~300ms must not promote; sustained genuine voice still does.
+    const tts = workletHarness({ interruptible: true, userLevelRms: 0.08 });
+    feedRms(tts, 300, 0.09);
+    assert.equal(types(tts).filter(t => t === 'speech-start').length, 0,
+        'loud echo burst does not cancel the reply');
+    feedRms(tts, 320, 0.09);
+    assert.equal(types(tts).filter(t => t === 'speech-start').length, 1,
+        'sustained genuine voice still barges in');
 });
 
 test('worklet calibrated 0.08: far 0.015 TV never starts in thinking/listening; TTS ducks and restores', () => {
@@ -410,7 +436,7 @@ test('settings wiring, cache version, tap-interrupt visible while thinking', () 
     // visible while thinking and while muted during a speaking reply.
     assert.match(legacy, /interruptBtn\.classList\.toggle\('hidden', isRecovering \|\| \(!isSpeaking && !isThinking\)\)/);
     for (const file of ['app/bootstrap.js', 'app/speech-input.js', 'app/converse-controller.js', 'app/converse-audio-session.js']) {
-        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.5/, file);
+        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.6/, file);
     }
     assert.match(fs.readFileSync('app/converse-audio-session.js', 'utf8'), /getSettings/);
 });

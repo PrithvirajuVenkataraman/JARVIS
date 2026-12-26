@@ -130,10 +130,15 @@ export function echoTokenOverlap(transcript = '', spokenText = '') {
 }
 
 /**
- * Level-primary candidate decision. Near level confirms without a
+ * Candidate decision. In thinking state near level confirms without a
  * transcript; far level rejects even if the TV transcript is perfectly
- * intelligible; ambiguous level holds for a preview partial, which must
- * be intelligible, not backchannel-only, not echo-similar, and not far.
+ * intelligible. In TTS state loudness alone NEVER confirms: the phone
+ * speaker feeding the mic is loud too, so a TTS candidate must first
+ * survive the transcript checks (intelligible, not backchannel, not
+ * echo-similar) — otherwise the reply cancels itself at a punctuation
+ * pause and the turn is falsely labelled Interrupted. A TTS candidate
+ * with no transcript yet holds for the preview partial; the deadline
+ * fail-safe rejects it and the reply resumes.
  */
 export function decideBargeInCandidate(input = {}) {
     const mode = normalizeNearFieldMode(input.nearFieldMode);
@@ -143,19 +148,26 @@ export function decideBargeInCandidate(input = {}) {
     const state = input.state || 'thinking';
     const gate = nearFieldGateForState(state, input);
     if (input.deadlineExceeded) return { decision: 'reject', reason: 'deadline' };
+    const hasTranscript = input.transcript !== undefined && input.transcript !== null;
+    if (hasTranscript) {
+        const raw = String(input.transcript || '').trim();
+        if (!raw || input.intelligible === false) return { decision: 'reject', reason: 'unintelligible' };
+        if (input.backchannelOnly) return { decision: 'reject', reason: 'backchannel' };
+        if (Number(input.echoOverlap) >= 0.7) return { decision: 'reject', reason: 'echo_similar' };
+    }
     if (userLevel > 0 && p90 > 0) {
-        if (p90 >= userLevel / dbToRatio(6)) return { decision: 'confirm', reason: 'near_level' };
         if (p90 <= userLevel / dbToRatio(12)) return { decision: 'reject', reason: 'far_level' };
+        if (p90 >= userLevel / dbToRatio(6)) {
+            if (state === 'tts' && !hasTranscript) return { decision: 'hold', reason: 'tts_needs_transcript' };
+            return { decision: 'confirm', reason: 'near_level' };
+        }
     } else if (!userLevel && p90 > gate) {
+        if (state === 'tts' && !hasTranscript) return { decision: 'hold', reason: 'tts_needs_transcript' };
         return { decision: 'confirm', reason: 'above_absolute_floor' };
     }
-    if (input.transcript === undefined || input.transcript === null) {
+    if (!hasTranscript) {
         return { decision: 'hold', reason: 'ambiguous_level' };
     }
-    const raw = String(input.transcript || '').trim();
-    if (!raw || input.intelligible === false) return { decision: 'reject', reason: 'unintelligible' };
-    if (input.backchannelOnly) return { decision: 'reject', reason: 'backchannel' };
-    if (Number(input.echoOverlap) >= 0.7) return { decision: 'reject', reason: 'echo_similar' };
     if (p90 > 0 && p90 < gate / dbToRatio(6)) return { decision: 'reject', reason: 'far_transcript' };
     return { decision: 'confirm', reason: 'ambiguous_intelligible_near' };
 }
@@ -533,7 +545,11 @@ export function createAdaptiveVadEngine(options = {}) {
             if (mode === 'off') confirmed = tentativeVoiced >= (state === 'listening' ? cfg.minOnsetFrames : Math.ceil(cfg.interruptSpeechMs / cfg.frameDurationMs));
             else if (state === 'listening') confirmed = nearIn8 >= 4;
             else if (state === 'thinking') confirmed = tentativeLoud >= 8 || nearInWindow >= 15;
-            else confirmed = tentativeLoud >= 10 || tentativeNear >= 18;
+            // TTS: sustained-voice floor always applies. Browser speech
+            // has no reference signal and the neural reference dips at
+            // punctuation pauses, so loud echo alone must not promote.
+            else confirmed = (tentativeLoud >= 10 || tentativeNear >= 18)
+                && tentativeVoiced >= Math.ceil((cfg.ttsInterruptSpeechMs || 450) / cfg.frameDurationMs);
             const tentativeAt = state === 'tts' ? 3 : (state === 'thinking' ? 6 : Infinity);
             if (!confirmed && state !== 'listening' && !candidateNotified && tentativeVoiced >= tentativeAt) {
                 candidateNotified = true;
@@ -914,10 +930,11 @@ export function createMediaRecorderFallback(options = {}) {
                 } else if (candidateState === 'listening') confirmed = near8Total >= 80;
                 else if (candidateState === 'thinking') confirmed = loudMs >= 160 || nearWindowTotal >= 300;
                 else {
-                    confirmed = loudMs >= 200 || nearMs >= 360;
-                    if (ttsRefActive && ttsRefRms > 0.01) {
-                        confirmed = confirmed && onsetVoicedMs >= Math.max(liveCfg.interruptSpeechMs, liveCfg.ttsInterruptSpeechMs || 450);
-                    }
+                    // Sustained-voice floor always in TTS state: browser
+                    // speech has no reference and the neural reference
+                    // dips at punctuation pauses.
+                    confirmed = (loudMs >= 200 || nearMs >= 360)
+                        && onsetVoicedMs >= Math.max(liveCfg.interruptSpeechMs, liveCfg.ttsInterruptSpeechMs || 450);
                 }
 
                 const tentativeAtMs = candidateState === 'tts' ? 60 : (candidateState === 'thinking' ? 120 : Infinity);

@@ -291,6 +291,6 @@ test('Worklet adapts barge-in threshold dynamically using instantaneous tts-refe
     // candidate hold first, cancel only once confirmed near.
     feedFrames(proc, 260, 0.045 * Math.SQRT2);
     assert.equal(proc.sent.filter(m => m.type === 'speech-start').length, 0, 'Candidate must hold before confirming');
-    feedFrames(proc, 160, 0.045 * Math.SQRT2);
-    assert.equal(proc.sent.filter(m => m.type === 'speech-start').length, 1, 'User interjection during quiet AI pause must break through');
+    feedFrames(proc, 240, 0.045 * Math.SQRT2);
+    assert.equal(proc.sent.filter(m => m.type === 'speech-start').length, 1, 'Sustained user interjection during quiet AI pause must break through');
 });

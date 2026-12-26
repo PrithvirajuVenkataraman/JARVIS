@@ -88,6 +88,10 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         this.gateOpen = opts.gateOpen === true;
         this.ttsRefActive = false;
         this.ttsRefRms = 0;
+        // Decaying peak reference: the instantaneous level dips near
+        // zero at semicolon/colon pauses; the peak keeps the longer
+        // sustained-voice floor armed across the pause.
+        this.ttsRefPeakRms = 0;
         this.echoSuppressRemaining = 0;
         this.disposed = false;
         this.telemetryFrameCounter = 0;
@@ -170,6 +174,8 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 this.ttsRefRms = msg.ducked === true && this.ttsRefActive
                     ? Math.max(this.ttsRefRms, nextRefRms)
                     : nextRefRms;
+                this.ttsRefPeakRms = this.ttsRefActive
+                    ? Math.max(this.ttsRefPeakRms, this.ttsRefRms) : 0;
             } else if (msg.type === 'reset-noise') {
                 this.noiseFloorRms = 0.003;
                 this.noiseWarmupFrames = 0;
@@ -458,6 +464,9 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             return;
         }
 
+        if (this.ttsRefActive) {
+            this.ttsRefPeakRms = Math.max(this.ttsRefPeakRms * 0.98, this.ttsRefRms);
+        } else this.ttsRefPeakRms = 0;
         let onsetThreshold;
         let continueThreshold;
         let echoOffset = 0;
@@ -488,7 +497,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         const entryThreshold = this.nearFieldMode === 'off'
             ? onsetThreshold
             : Math.max(state === 'listening' ? nearGate : onsetThreshold, state === 'listening' ? 0 : suppressionGate);
-        const requiredOnsetFrames = (this.interruptible && this.ttsRefActive && this.ttsRefRms > 0.01)
+        const requiredOnsetFrames = (this.interruptible && this.ttsRefActive && this.ttsRefPeakRms > 0.01)
             ? this.ttsInterruptSpeechFrames
             : (this.interruptible || this.bargeIn) ? this.interruptSpeechFrames : this.minOnsetFrames;
         const plausibleSpeechZcr = zeroCrossings >= 2 && zeroCrossings <= 155;
@@ -565,11 +574,12 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
             } else if (candState === 'thinking') {
                 confirmed = this.tentativeLoudFrames >= 8 || nearInWindow >= 15;
             } else {
-                confirmed = this.tentativeLoudFrames >= 10 || this.tentativeNearFrames >= 18;
-                if (this.ttsRefActive && this.ttsRefRms > 0.01) {
-                    // Keep the 450ms loud-reference echo rule as a floor.
-                    confirmed = confirmed && this.tentativeVoicedFrames >= this.ttsInterruptSpeechFrames;
-                }
+                // 450ms sustained-voice floor always in TTS state:
+                // browser speech has no reference signal and the neural
+                // reference dips at semicolon/colon pauses, so loud
+                // speaker echo alone must never promote itself.
+                confirmed = (this.tentativeLoudFrames >= 10 || this.tentativeNearFrames >= 18)
+                    && this.tentativeVoicedFrames >= this.ttsInterruptSpeechFrames;
             }
 
             const tentativeAt = candState === 'tts' ? 3 : (candState === 'thinking' ? 6 : Infinity);

@@ -906,9 +906,9 @@ test('markup and styles: shared bar contract', () => {
     assert.ok(!css.includes('is-dictating > :is(.composer-leading'),
         'composer is no longer hidden while dictating');
 
-    assert.match(bootstrap, /speech-input\.js\?v=2\.4\.5/);
+    assert.match(bootstrap, /speech-input\.js\?v=2\.4\.6/);
     assert.match(bootstrap, /onSendRequested\(\) \{\s*return globalThis\.sendTextInput\?\.\(\);/);
     for (const mod of ['dictation-session', 'dictation-waveform', 'voice-recording-bar', 'converse-controller', 'converse-tts-player']) {
-        assert.ok(speech.includes(`${mod}.js?v=2.4.5`), `${mod} cache-busted`);
+        assert.ok(speech.includes(`${mod}.js?v=2.4.6`), `${mod} cache-busted`);
     }
 });

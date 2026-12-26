@@ -95,7 +95,11 @@ test('worklet confirms sustained interruption, rejects clicks, and preserves ope
     const processor = workletHarness();
     feedFrames(processor, 80, 0.15); feedFrames(processor, 500);
     assert.equal(processor.sent.filter(message => message.type === 'speech-start').length, 0);
+    // TTS state: 220ms of loud audio is speaker-echo length and must
+    // not self-interrupt; sustained voice past the 450ms floor does.
     feedFrames(processor, 220, 0.15);
+    assert.equal(processor.sent.filter(message => message.type === 'speech-start').length, 0);
+    feedFrames(processor, 320, 0.15);
     assert.equal(processor.sent.filter(message => message.type === 'speech-start').length, 1);
     processor.port.onmessage({ data: { type: 'gate', open: true, preserveSpeech: true, interruptible: false } });
     feedFrames(processor, 300, 0.15); feedFrames(processor, 600);

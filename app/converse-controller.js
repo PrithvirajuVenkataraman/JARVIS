@@ -3,8 +3,8 @@ import {
     blobToBase64, encodePcm16ToWav, CONVERSE_VAD_DEFAULTS,
     normalizeNearFieldMode, nearFieldGateForState, updateLearnedUserLevel,
     decideBargeInCandidate, echoTokenOverlap
-} from './converse-audio-pipeline.js?v=2.4.5';
-import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.5';
+} from './converse-audio-pipeline.js?v=2.4.6';
+import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.6';
 
 const DEFAULT_STT_TIMEOUT_MS = 18000;
 // Queue, don't drop: a user who keeps speaking in bursts while STT runs

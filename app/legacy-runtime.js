@@ -7909,7 +7909,15 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const currentSegment = activeConverseSpeechUtterance?.text
                 || globalThis.JarvisConverseTts?.getCurrentText?.() || '';
             const spoken = (streamingConverseSpeech?.spokenSegments || []).slice(-3).join(' ');
-            return `${spoken} ${currentSegment}`.toLowerCase().trim();
+            // Queued segments too: the candidate snapshot is transcribed
+            // ~700ms after the tentative onset, by which time playback
+            // may have advanced into the next segment — its echo must
+            // still match the spoken text and be rejected as echo.
+            const queued = [
+                ...(streamingConverseSpeech?.queue || []),
+                ...(globalThis.JarvisConverseTts?.getQueuedTexts?.() || [])
+            ].join(' ');
+            return `${spoken} ${currentSegment} ${queued}`.toLowerCase().trim();
         }
         globalThis.getActiveSpokenText = getActiveSpokenText;
 
@@ -11798,6 +11806,12 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function planConverseSpeechSegments(text) {
             const ONE_SHOT_MAX_CHARS = 300;
             const SEGMENT_MAX_CHARS = 180;
+            // A sentence up to this length is always spoken whole in one
+            // segment: semicolons/colons are pauses inside a sentence,
+            // never segment boundaries. Splitting at "bisi bele bath;"
+            // left the rest of the sentence in a later segment that a
+            // false barge-in then dropped entirely.
+            const SENTENCE_WHOLE_MAX_CHARS = 450;
             const SEGMENT_MIN_CHARS = 70;
             // A tiny segment may merge past the soft cap rather than play
             // alone for a fraction of a second.
@@ -11808,17 +11822,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             const sentences = typeof splitReadableSentences === 'function'
                 ? splitReadableSentences(source)
-                : (source.match(/[^.!?;:]+[.!?;:]?/g) || [source]);
-            // Break over-long sentences into clause units under the cap.
+                : (source.match(/[^.!?]+[.!?]?/g) || [source]);
+            // Break only truly over-long sentences into clause units, and
+            // only at commas: a semicolon/colon must never end a segment.
             const units = [];
             for (const sentence of sentences) {
                 const clean = String(sentence || '').trim();
                 if (!clean) continue;
-                if (clean.length <= SEGMENT_MAX_CHARS) {
+                if (clean.length <= SENTENCE_WHOLE_MAX_CHARS) {
                     units.push(clean);
                     continue;
                 }
-                const clauses = clean.match(/[^,;]+[,;]?/g) || [clean];
+                const clauses = clean.match(/[^,]+,?/g) || [clean];
                 let buffer = '';
                 for (const clause of clauses) {
                     const piece = clause.trim();
@@ -11855,6 +11870,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 pending = '';
             };
             for (let unit of units) {
+                if (unit.length > SEGMENT_MAX_CHARS) {
+                    flushPending();
+                    segments.push(unit);
+                    continue;
+                }
                 while (unit) {
                     if (!pending) {
                         pending = unit;
@@ -12485,8 +12505,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (prefix) text = text.slice(prefix.length);
                 if (!text.trim()) return null;
                 // Sentence terminators only: a comma/em-dash boundary made
-                // "Hey," its own ~0.35s chunk followed by a synthesis gap.
-                const match = text.match(/^([\s\S]*?[.?!;\n]+\s+)([\s\S]*)$/);
+                // "Hey," its own ~0.35s chunk followed by a synthesis gap,
+                // and a semicolon boundary stranded the rest of the
+                // sentence in a later segment. Colons/semicolons are
+                // pauses inside the sentence, never segment ends.
+                const match = text.match(/^([\s\S]*?[.?!\n]+\s+)([\s\S]*)$/);
                 if (match && prefix) match[1] = prefix + match[1];
                 return match;
             };

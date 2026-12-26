@@ -1,9 +1,9 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
-import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.4.5';
-import { createDictationWaveform } from './dictation-waveform.js?v=2.4.5';
-import { createVoiceRecordingBar } from './voice-recording-bar.js?v=2.4.5';
-import { createConverseController } from './converse-controller.js?v=2.4.5';
-import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.5';
+import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.4.6';
+import { createDictationWaveform } from './dictation-waveform.js?v=2.4.6';
+import { createVoiceRecordingBar } from './voice-recording-bar.js?v=2.4.6';
+import { createConverseController } from './converse-controller.js?v=2.4.6';
+import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.6';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
