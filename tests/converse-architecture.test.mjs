@@ -640,7 +640,12 @@ test('Converse defaults use natural silence/echo windows, latch workletDisabled 
         workletPort.onmessage({ data: { type: 'speech-segment', pcm16: pcm2, sampleRate: 16000, durationMs: 400, voicedMs: 400, peak: 0.2 } });
         await new Promise(r => setTimeout(r, 320));
         assert.equal(seenBodies[0].filterHallucinations, true);
-        assert.ok(submitted.length >= 1, 'valid first segment transcript must still be submitted when a later continuation fails');
+        assert.equal(submitted.length, 0, 'held until reactor press');
+        assert.equal(ctrl.getState().hasHeldTranscript, true,
+            'valid first segment transcript held when a later continuation fails');
+        assert.equal(ctrl.endpointNow(), true);
+        await new Promise(r => setTimeout(r, 40));
+        assert.ok(submitted.length >= 1, 'press submits the preserved transcript');
         assert.match(submitted[0], /Mars/i);
     } finally {
         ctrl.stop({ disableConverse: true, cancelled: true });

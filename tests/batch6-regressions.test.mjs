@@ -84,6 +84,9 @@ test('19: converse queues 4th+ buffered segments instead of dropping them', asyn
         releaseFirst();
         await tick(120);
         assert.equal(sttCall, 5, 'all five segments transcribed');
+        assert.deepEqual(submitted, [], 'all five held, none in chat before press');
+        assert.equal(ctrl.endpointNow(), true);
+        await tick(60);
         assert.deepEqual(submitted, ['part1. part2. part3. part4. part5.']);
         assert.deepEqual(errors, []);
     } finally {

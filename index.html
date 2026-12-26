@@ -242,6 +242,18 @@
         </svg>
     </button>
 
+    <!-- Converse arc reactor: centre press sends the held transcript
+         to chat and starts the reply. Hidden outside Converse. -->
+    <button id="converse-arc-reactor" type="button" class="converse-arc-reactor" data-state="listening"
+        title="Speak, then press to send" aria-label="Speak, then press to send" aria-disabled="true" hidden>
+        <svg viewBox="0 0 100 100" aria-hidden="true" focusable="false">
+            <circle class="arc-reactor-ring arc-reactor-ring-outer" cx="50" cy="50" r="46"></circle>
+            <circle class="arc-reactor-ring arc-reactor-ring-segments" cx="50" cy="50" r="39"></circle>
+            <circle class="arc-reactor-ring arc-reactor-ring-inner" cx="50" cy="50" r="29"></circle>
+            <circle class="arc-reactor-core" cx="50" cy="50" r="17"></circle>
+        </svg>
+    </button>
+
     <!-- ChatGPT-style Input at Bottom - Enhanced -->
     <div id="input-bar-container" class="fixed bottom-0 left-0 right-0 floating-input-bar z-40">
         <div class="composer-wrap">

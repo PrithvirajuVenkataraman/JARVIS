@@ -14,6 +14,103 @@ const STOP_FADE_S = 0.018;
 const REF_INTERVAL_MS = 40;
 const AUTH_COOLDOWN_MS = 5 * 60 * 1000;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 12000;
+// Punctuation-gap cap: no silence inside a spoken segment (comma,
+// exclamation, sentence end, ellipsis) may exceed one second, and
+// segment edges are trimmed so back-to-back segments do not stack
+// trailing + leading silence into a longer hole.
+export const MAX_PUNCTUATION_GAP_MS = 1000;
+const INTERNAL_GAP_KEEP_MS = 900;
+const EDGE_SILENCE_KEEP_MS = 80;
+const SILENCE_THRESHOLD = 0.006;
+const SILENCE_WINDOW_MS = 10;
+
+/**
+ * Compress long silences in decoded TTS audio. Pure over channel
+ * arrays so it is unit-testable without an AudioContext: internal
+ * silent runs longer than the cap keep INTERNAL_GAP_KEEP_MS, leading
+ * and trailing runs keep EDGE_SILENCE_KEEP_MS. Joins get a 5ms fade
+ * so splicing never clicks. Returns the input unchanged (same arrays)
+ * when nothing needs cutting.
+ */
+export function compressPunctuationSilence(channels, sampleRate, options = {}) {
+    const maxGapMs = Math.max(100, Number(options.maxGapMs ?? MAX_PUNCTUATION_GAP_MS));
+    const internalKeepMs = Math.min(maxGapMs, Math.max(50, Number(options.internalKeepMs ?? INTERNAL_GAP_KEEP_MS)));
+    const edgeKeepMs = Math.max(0, Number(options.edgeKeepMs ?? EDGE_SILENCE_KEEP_MS));
+    const threshold = Math.max(0.0001, Number(options.threshold ?? SILENCE_THRESHOLD));
+    if (!Array.isArray(channels) || !channels.length || !(sampleRate > 0)) return channels;
+    const length = Math.min(...channels.map(channel => channel?.length || 0));
+    if (!length) return channels;
+    // Too quiet to judge silence safely: never risk trimming speech.
+    let globalPeak = 0;
+    for (const channel of channels) {
+        for (let i = 0; i < length; i++) {
+            const value = Math.abs(channel[i] || 0);
+            if (value > globalPeak) globalPeak = value;
+        }
+    }
+    if (globalPeak < threshold * 4) return channels;
+    const windowSamples = Math.max(1, Math.round(sampleRate * SILENCE_WINDOW_MS / 1000));
+    const windowCount = Math.ceil(length / windowSamples);
+    const silent = new Array(windowCount).fill(true);
+    for (let w = 0; w < windowCount; w++) {
+        const start = w * windowSamples;
+        const end = Math.min(length, start + windowSamples);
+        let peak = 0;
+        for (const channel of channels) {
+            for (let i = start; i < end; i++) {
+                const value = Math.abs(channel[i] || 0);
+                if (value > peak) peak = value;
+                if (peak >= threshold) break;
+            }
+            if (peak >= threshold) break;
+        }
+        silent[w] = peak < threshold;
+    }
+    // Kept sample ranges: walk silent runs, keep only the allowed
+    // portion of each over-long run.
+    const keepRanges = [];
+    let cursor = 0;
+    let w = 0;
+    while (w < windowCount) {
+        if (!silent[w]) { w += 1; continue; }
+        let runEnd = w;
+        while (runEnd < windowCount && silent[runEnd]) runEnd += 1;
+        const runStartSample = w * windowSamples;
+        const runEndSample = Math.min(length, runEnd * windowSamples);
+        const isEdge = w === 0 || runEnd >= windowCount;
+        const keepMs = isEdge ? edgeKeepMs : internalKeepMs;
+        const keepSamples = Math.round(sampleRate * keepMs / 1000);
+        if (runEndSample - runStartSample > keepSamples) {
+            // Keep the first keepSamples of the run (natural decay into
+            // the pause), drop the rest.
+            keepRanges.push([cursor, runStartSample + keepSamples]);
+            cursor = runEndSample;
+        }
+        w = runEnd;
+    }
+    if (!keepRanges.length) return channels;
+    keepRanges.push([cursor, length]);
+    const fadeSamples = Math.max(1, Math.round(sampleRate * 0.005));
+    return channels.map(channel => {
+        const total = keepRanges.reduce((sum, [a, b]) => sum + Math.max(0, b - a), 0);
+        const out = new Float32Array(total);
+        let offset = 0;
+        keepRanges.forEach(([a, b], rangeIndex) => {
+            const count = Math.max(0, b - a);
+            out.set(channel.subarray(a, b), offset);
+            if (rangeIndex > 0 && count > 0 && offset > 0) {
+                // Crossfade the join over the first fadeSamples.
+                const fade = Math.min(fadeSamples, count, offset);
+                for (let i = 0; i < fade; i++) {
+                    const t = i / fade;
+                    out[offset + i] = out[offset + i] * t + out[offset - 1] * (1 - t) * (1 - t);
+                }
+            }
+            offset += count;
+        });
+        return out;
+    });
+}
 
 function parseRetryAfterMs(headerValue, fallbackMs = DEFAULT_RATE_LIMIT_COOLDOWN_MS) {
     const raw = String(headerValue ?? '').trim();
@@ -450,6 +547,32 @@ export function createConverseTtsPlayer(options = {}) {
             return { ok: false, code: 'decode_failed', fallbackToBrowser: true };
         }
         if (item.cancelled || currentRun !== runSeq) return { aborted: true };
+
+        // Cap punctuation silences inside this segment at one second
+        // and trim its edges, whatever pause the provider synthesized.
+        try {
+            if (decoded && typeof decoded.getChannelData === 'function'
+                && typeof ctx.createBuffer === 'function' && decoded.numberOfChannels > 0) {
+                const channels = [];
+                for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+                    channels.push(decoded.getChannelData(ch));
+                }
+                const compressed = compressPunctuationSilence(channels, decoded.sampleRate);
+                if (compressed !== channels && compressed[0]?.length > 0
+                    && compressed[0].length < decoded.length) {
+                    const trimmed = ctx.createBuffer(
+                        decoded.numberOfChannels, compressed[0].length, decoded.sampleRate);
+                    for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+                        if (typeof trimmed.copyToChannel === 'function') {
+                            trimmed.copyToChannel(compressed[ch], ch);
+                        } else {
+                            trimmed.getChannelData(ch).set(compressed[ch]);
+                        }
+                    }
+                    decoded = trimmed;
+                }
+            }
+        } catch { /* play the provider audio as-is */ }
 
         const src = ctx.createBufferSource();
         src.buffer = decoded;

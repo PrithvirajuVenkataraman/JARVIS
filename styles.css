@@ -7725,38 +7725,10 @@ body:not(.dark) .research-shimmer-line {
     text-overflow: ellipsis;
     min-width: 0;
 }
-.live-speech-bubble {
-    border: 1px solid rgba(56, 189, 248, 0.4);
-    box-shadow: 0 4px 20px rgba(14, 165, 233, 0.25);
-}
-.live-speech-label {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 4px;
-    opacity: 0.9;
-    font-size: 11px;
-    font-weight: 600;
-    color: #e0f2fe;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-}
-.live-speech-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #38bdf8;
-    display: inline-block;
-    animation: pulse 1.2s infinite ease-in-out;
-}
-#live-speech-transcription-row.is-interim .live-speech-text {
-    opacity: 0.75;
-}
 @media (prefers-reduced-motion: reduce) {
     .research-dossier-bar,
     .research-status-pulse,
-    .research-source-logos-strip.is-animating .research-source-logo-orb,
-    .live-speech-dot {
+    .research-source-logos-strip.is-animating .research-source-logo-orb {
         animation: none !important;
     }
 }
@@ -7908,52 +7880,6 @@ body:not(.dark) .research-source-logo-orb.is-placeholder {
     .research-sources-carousel.is-expanding {
         animation: none !important;
     }
-}
-
-/* ==========================================================================
-   Live Speech Transcription On-Screen Bubbles (VTT & Converse)
-   ========================================================================== */
-#live-speech-transcription-row {
-    animation: fadeInThought 0.2s ease-out;
-    margin-bottom: 0.85rem;
-    display: flex;
-    justify-content: flex-end;
-    width: 100%;
-}
-
-.is-live-speech-bubble {
-    background: rgba(14, 165, 233, 0.12) !important;
-    border: 1px dashed rgba(56, 189, 248, 0.5) !important;
-    border-radius: 16px !important;
-    padding: 0.7rem 1.05rem !important;
-    max-width: 80%;
-    color: #ffffff !important;
-    box-shadow: 0 4px 18px rgba(14, 165, 233, 0.15) !important;
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-}
-
-body:not(.dark) .is-live-speech-bubble {
-    background: rgba(2, 132, 199, 0.08) !important;
-    border-color: rgba(2, 132, 199, 0.4) !important;
-    color: #0f172a !important;
-    box-shadow: 0 4px 18px rgba(2, 132, 199, 0.12) !important;
-}
-
-.live-speech-pulse {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #a1a1aa;
-    box-shadow: none;
-    animation: liveSpeechPulseAnim 1.2s infinite ease-in-out;
-    vertical-align: middle;
-}
-
-@keyframes liveSpeechPulseAnim {
-    0%, 100% { opacity: 0.4; transform: scale(0.85); }
-    50% { opacity: 1; transform: scale(1.3); }
 }
 
 @keyframes fadeInThought {

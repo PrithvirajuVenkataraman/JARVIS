@@ -277,6 +277,8 @@ test('controller ambiguous partial: backchannel and echo reject, near intelligib
             h.node().port.onmessage({ data: { type: 'speech-start' } });
             h.node().port.onmessage({ data: segmentMsg(0.08) });
             await wait(30);
+            assert.equal(h.controller.endpointNow(), true, `${name} reactor press submits calibration`);
+            await wait(30);
             assert.equal(h.controller.getState().userLevelRms, 0.08, name);
             h.events.length = 0;
             h.machine.transition('GENERATING');
@@ -301,7 +303,7 @@ test('controller ambiguous partial: backchannel and echo reject, near intelligib
     }
 });
 
-test('controller learning, far segment drop without STT, poison guard, backchannel no-teach, preview far gate', async () => {
+test('controller learning on press, far segment drop without STT, poison guard, no preview render', async () => {
     const h = controllerHarness({
         fetchPlan: [
             () => Response.json({ success: true, text: 'first real turn here' }),
@@ -314,6 +316,9 @@ test('controller learning, far segment drop without STT, poison guard, backchann
         h.node().port.onmessage({ data: { type: 'speech-start' } });
         h.node().port.onmessage({ data: segmentMsg(0.08) });
         await wait(30);
+        assert.equal(h.submissions.length, 0, 'held until press');
+        assert.equal(h.controller.endpointNow(), true);
+        await wait(30);
         assert.equal(h.submissions.length, 1);
         assert.equal(h.controller.getState().userLevelRms, 0.08);
 
@@ -325,27 +330,23 @@ test('controller learning, far segment drop without STT, poison guard, backchann
         assert.equal(h.events.filter(e => e === 'stt').length, sttBefore, 'far segment never reaches STT');
         assert.equal(h.submissions.length, 1);
 
-        // Poison sample (0.02, >12dB below) submits but does not teach.
+        // Poison sample (0.02, >12dB below) submits on press but does not teach.
         h.node().port.onmessage({ data: { type: 'speech-start' } });
         h.node().port.onmessage({ data: segmentMsg(0.02) });
+        await wait(30);
+        assert.equal(h.controller.endpointNow(), true);
         await wait(30);
         assert.equal(h.submissions.length, 2);
         assert.equal(h.controller.getState().userLevelRms, 0.08, 'poison guard holds level');
 
-        // Preview far gate: snapshot p70 far -> no interim render.
+        // No preview exists: speaking requests no snapshot and interim
+        // never carries words, far voice or near.
         h.controller.resumeListening({ ignoreProcessing: true });
         h.node().port.onmessage({ data: { type: 'speech-start' } });
-        await wait(900);
-        const snapReq = h.node().messages.filter(m => m.type === 'snapshot').at(-1);
-        assert.ok(snapReq, 'preview snapshot requested');
-        const interimsBefore = h.interims.length;
-        h.node().port.onmessage({ data: {
-            type: 'utterance-snapshot', requestId: snapReq.requestId,
-            pcm16: new Int16Array(8000).fill(500), sampleRate: 16000,
-            durationMs: 500, voicedMs: 400, voicedRmsP70: 0.005, voicedRmsP90: 0.006
-        } });
-        await wait(30);
-        assert.equal(h.interims.length, interimsBefore, 'TV never renders as user bubble');
+        await wait(150);
+        assert.equal(h.node().messages.filter(m => m.type === 'snapshot').length, 0,
+            'no preview snapshot requested');
+        assert.ok(h.interims.every(text => text === ''), 'interim never renders transcript');
     } finally { h.controller.stop({ disableConverse: true }); h.machine.endSession(); }
 });
 
@@ -360,6 +361,8 @@ test('controller backchannel mhm resumes without learning or submitting', async 
         await h.controller.start();
         h.node().port.onmessage({ data: { type: 'speech-start' } });
         h.node().port.onmessage({ data: segmentMsg(0.08) });
+        await wait(30);
+        assert.equal(h.controller.endpointNow(), true);
         await wait(30);
         assert.equal(h.controller.getState().userLevelRms, 0.08);
         h.machine.transition('SPEAKING');
@@ -437,7 +440,7 @@ test('settings wiring, cache version, no upper Converse interrupt control', () =
     assert.ok(!legacy.includes('converse-live-interrupt-btn'));
     assert.match(legacy, /if \(speechStateNow\.converseEnabled\) \{ endConverseMode\('manual'\); return; \}/);
     for (const file of ['app/bootstrap.js', 'app/speech-input.js']) {
-        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.8/, file);
+        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.9/, file);
     }
     for (const file of ['app/converse-controller.js', 'app/converse-audio-session.js']) {
         assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.7/, file);

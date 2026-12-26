@@ -12024,9 +12024,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         // rightmost button, adjacent mic as mute toggle glowing red
         // while muted — then asks speech-input to re-derive its state
         // so TTS-driven transitions that fire no controller state
-        // change still land. The live transcript stays in the chat
-        // bubble; transcriptText/isInterim are accepted for call-site
-        // compatibility and deliberately not rendered here.
+        // change still land. The transcript is held out of chat until
+        // the arc reactor press; transcriptText/isInterim are accepted
+        // for call-site compatibility and deliberately not rendered.
         function updateLiveConverseOverlay(state, transcriptText = '', isInterim = false) {
             void transcriptText;
             void isInterim;
@@ -12082,81 +12082,20 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         function updateLiveSpeechTranscriptionOnScreen(text = '', isInterim = false, source = 'voice') {
-            // Converse live transcript preview lives in the CHAT WINDOW.
-            // Dictation (voice-to-text) streams into the prompt box only
-            // and must never render here.
-            if (source !== 'converse') return;
-            const chatContainer = document.getElementById('chat-container');
-            if (!chatContainer) return;
-
-            const trimmed = String(text || '').trim();
-            let liveRow = document.getElementById('live-speech-transcription-row');
-
-            if (!trimmed) {
-                if (liveRow) liveRow.remove();
-                // The intentional scroll-up latch is per utterance: the
-                // next live transcript pins to the bottom again instead
-                // of staying unpinned for the rest of the session.
-                const scrollEl = document.getElementById('chat-main') || chatContainer;
-                if (scrollEl?.dataset) scrollEl.dataset.converseUserScrolledUp = '';
-                return;
-            }
-
-            const chatMain = document.getElementById('chat-main');
-            const scrollEl = chatMain || chatContainer;
-            // Pin to bottom during Converse unless the user intentionally
-            // scrolled up. Layout shifts (bar/keyboard) used to push the
-            // view >180px from bottom, autoScrollLocked latched, and the
-            // live transcript scrolled away above the fold.
-            if (scrollEl && !scrollEl.dataset.conversePinBound) {
-                scrollEl.dataset.conversePinBound = '1';
-                let lastTop = scrollEl.scrollTop;
-                scrollEl.addEventListener('scroll', () => {
-                    const dist = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-                    if (dist < 120) scrollEl.dataset.converseUserScrolledUp = '';
-                    else if (scrollEl.scrollTop < lastTop - 24 && dist > 240
-                        && document.getElementById('live-speech-transcription-row')) {
-                        scrollEl.dataset.converseUserScrolledUp = '1';
-                    }
-                    lastTop = scrollEl.scrollTop;
-                }, { passive: true });
-            }
-            const nearBottom = !scrollEl?.dataset?.converseUserScrolledUp;
-
-            if (!liveRow) {
-                liveRow = document.createElement('div');
-                liveRow.id = 'live-speech-transcription-row';
-                liveRow.className = 'chat-row flex justify-end items-start gap-3 fade-in is-live-speech';
-                liveRow.innerHTML = `
-                <div class="chat-bubble-user text-white relative group live-speech-bubble">
-                    <div class="live-speech-label">
-                        <span class="live-speech-dot"></span>
-                        <span>Converse</span>
-                    </div>
-                    <p class="text-sm font-medium leading-relaxed live-speech-text" style="margin:0;"></p>
-                </div>`;
-                chatContainer.appendChild(liveRow);
-            }
-            // Update the text node only: rebuilding innerHTML per partial
-            // flickers and loses selection/scroll anchoring.
-            const textEl = liveRow.querySelector('.live-speech-text');
-            if (textEl && textEl.textContent !== trimmed) textEl.textContent = trimmed;
-            liveRow.classList.toggle('is-interim', Boolean(isInterim));
-            if (nearBottom) {
-                const pin = () => { try {
-                    if (chatMain) chatMain.scrollTop = chatMain.scrollHeight;
-                    else chatContainer.scrollTop = chatContainer.scrollHeight;
-                } catch (_) {} };
-                pin();
-                requestAnimationFrame?.(pin);
-            }
+            // The Converse transcript is held and must NOT appear in
+            // chat before the arc reactor press sends it. This entry
+            // point therefore never renders a live transcript row; it
+            // only removes any stale row an older build left behind.
+            void text;
+            void isInterim;
+            void source;
+            document.getElementById('live-speech-transcription-row')?.remove();
         }
 
         function clearLiveSpeechTranscriptionOnScreen() {
             const liveRow = document.getElementById('live-speech-transcription-row');
             if (liveRow) liveRow.remove();
-            // Per-utterance scroll latch (see update above): clearing the
-            // transcript re-arms pinning for the next utterance.
+            // Clearing also re-arms the per-utterance scroll latch.
             const scrollEl = document.getElementById('chat-main')
                 || document.getElementById('chat-container');
             if (scrollEl?.dataset) scrollEl.dataset.converseUserScrolledUp = '';
@@ -12391,8 +12330,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const heldSanitized = sanitizeTextForConverseSpeech(streamingConverseSpeech.rawBuffer);
                 if (heldSanitized.length <= oneShotMaxChars) {
                     // First-sentence release: a complete sentence of at
-                    // least 45 chars (~3s of speech, enough to cover the
-                    // next segment's prefetched synthesis) with more text
+                    // least 70 chars (~5s of speech, enough to cover the
+                    // next segment's prefetched synthesis so the gap at
+                    // the punctuation stays under a second) with more text
                     // already streaming starts synthesis now instead of
                     // waiting for the whole reply. A single-sentence short
                     // reply has no trailing text, so it stays one-shot; a
@@ -12404,7 +12344,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         // an abbreviation ("…spoke to Dr. Smith…").
                         const validated = typeof splitReadableSentences !== 'function'
                             || splitReadableSentences(`${firstSanitized} Next sentence follows.`).length > 1;
-                        if (validated && firstSanitized.length >= 45) {
+                        if (validated && firstSanitized.length >= 70) {
                             streamingConverseSpeech.planFlushed = true;
                             streamingConverseSpeech.rawBuffer = boundary[2];
                             for (const seg of splitConverseSpeechSegments(firstSanitized)) {

@@ -2,8 +2,9 @@
 //
 // Dictation keeps transcript + trash | timer | waveform | stop | send.
 // Converse has no upper window at all: the composer itself transforms
-// (blinking rightmost button starts/stops it, adjacent mic mutes), and
-// its transcript lives in the chat window. The bar owns presentation
+// (blinking rightmost button starts/stops it, adjacent mic mutes), the
+// arc reactor sits centre, and its transcript is held out of chat
+// until the reactor press sends it. The bar owns presentation
 // only — phase, labels, disabled states, the mm:ss clock and focus
 // in/out. Recording semantics stay with the dictation controller
 // behind the onDelete/onStop/onSend callbacks wired by speech-input.js.
@@ -15,10 +16,10 @@ export function formatRecordingTime(ms = 0) {
     return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-// Tap-centre endpoint ("cheating" accuracy): while Converse is listening,
-// a short stationary tap in the central screen region means "I'm done,
-// reply now" — an explicit endpoint instead of silence guessing. Edges,
-// scrolls (movement), long presses and interactive targets never count.
+// Tap-centre augments the arc reactor press: a short stationary tap in
+// the central screen region sends the held transcript, same as pressing
+// the reactor. Edges, scrolls (movement), long presses and interactive
+// targets never count.
 export function isConverseCenterTap({ x, y, width, height, movedPx = 0, durationMs = 0 } = {}) {
     if (!(width > 0) || !(height > 0)) return false;
     if (movedPx > 12 || durationMs > 600) return false;

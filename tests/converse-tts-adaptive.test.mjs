@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { createConverseTtsPlayer } from '../app/converse-tts-player.js';
+import { createConverseTtsPlayer, compressPunctuationSilence, MAX_PUNCTUATION_GAP_MS } from '../app/converse-tts-player.js';
 import { createConverseController } from '../app/converse-controller.js';
 import { createInteractionStateMachine } from '../app/interaction-state.js';
 
@@ -302,6 +302,43 @@ test('player prefetches next segment at enqueue so inter-chunk gap stays small',
     assert.equal(ends.length, 2);
     assert.equal(events.filter(event => event.type === 'audio-start').length, 2);
     player.stop('test_done');
+});
+
+test('punctuation silence capped at one second: comma, exclamation and edges trimmed, speech kept', () => {
+    const sampleRate = 16000;
+    const tone = ms => new Float32Array(Math.round(sampleRate * ms / 1000)).fill(0.2);
+    const silence = ms => new Float32Array(Math.round(sampleRate * ms / 1000));
+    const join = parts => {
+        const out = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0));
+        let offset = 0;
+        for (const part of parts) { out.set(part, offset); offset += part.length; }
+        return out;
+    };
+    const maxSilenceMs = channel => {
+        let run = 0;
+        let max = 0;
+        for (const value of channel) {
+            run = Math.abs(value) < 0.006 ? run + 1 : 0;
+            max = Math.max(max, run);
+        }
+        return max / sampleRate * 1000;
+    };
+    // Leading 1.2s, comma pause 2.5s, exclamation pause 1.8s, trailing 1.5s.
+    const input = join([silence(1200), tone(500), silence(2500), tone(500), silence(1800), tone(500), silence(1500)]);
+    const [out] = compressPunctuationSilence([input], sampleRate);
+    assert.ok(maxSilenceMs(out) <= MAX_PUNCTUATION_GAP_MS,
+        `max punctuation gap ${maxSilenceMs(out)}ms <= ${MAX_PUNCTUATION_GAP_MS}ms`);
+    const speechMs = [...out].filter(value => Math.abs(value) >= 0.006).length / sampleRate * 1000;
+    assert.ok(speechMs >= 1450 && speechMs <= 1550, `speech preserved: ${speechMs}ms`);
+    // Natural short pauses are untouched (same array back).
+    const natural = join([tone(400), silence(350), tone(400)]);
+    assert.equal(compressPunctuationSilence([natural], sampleRate)[0], natural);
+    // Too-quiet audio is never risked.
+    const quiet = join([new Float32Array(8000).fill(0.01), silence(3000), new Float32Array(8000).fill(0.01)]);
+    assert.equal(compressPunctuationSilence([quiet], sampleRate)[0], quiet);
+    // Stereo: both channels cut at the same places.
+    const stereo = compressPunctuationSilence([input, input.slice()], sampleRate);
+    assert.equal(stereo[0].length, stereo[1].length);
 });
 
 test('player ended-timeout advances the queue when iOS never fires onended', async () => {

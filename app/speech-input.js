@@ -1,9 +1,9 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
-import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.4.8';
-import { createDictationWaveform } from './dictation-waveform.js?v=2.4.8';
-import { createVoiceRecordingBar, isConverseCenterTap } from './voice-recording-bar.js?v=2.4.8';
-import { createConverseController } from './converse-controller.js?v=2.4.8';
-import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.8';
+import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.4.9';
+import { createDictationWaveform } from './dictation-waveform.js?v=2.4.9';
+import { createVoiceRecordingBar, isConverseCenterTap } from './voice-recording-bar.js?v=2.4.9';
+import { createConverseController } from './converse-controller.js?v=2.4.9';
+import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.4.9';
 
 /**
  * Unified Enterprise Voice-to-Text (VTT / Dictation) Controller.
@@ -1242,8 +1242,6 @@ export function installSpeechInputUI(options = {}) {
     const displayedDictationSessionId = (state = {}) => state.activeSessionId
         ?? state.pendingSessionIds?.[0] ?? state.sessionId ?? null;
     let typedWhileTranscribing = false;
-    let converseSettled = '';
-    let converseInterim = '';
     let dictationFrozenMs = null;
     let dictationFrozenFor = null;
     let dictationSendInFlight = false;
@@ -1402,15 +1400,13 @@ export function installSpeechInputUI(options = {}) {
     function hideVoiceBar({ preserveConverse = false } = {}) {
         document.body?.classList?.remove('jarvis-dictating');
         if (!voiceBar?.isVisible()) {
-            if (!preserveConverse) { converseSettled = ''; converseInterim = ''; converseSendPending = false; }
+            if (!preserveConverse) { converseSendPending = false; }
             return;
         }
         voiceBar.hide();
         stopWaveformMonitor();
         dictationBarBySession.clear();
         if (!preserveConverse) {
-            converseSettled = '';
-            converseInterim = '';
             converseSendPending = false;
         }
         dictationFrozenMs = null;
@@ -1423,6 +1419,33 @@ export function installSpeechInputUI(options = {}) {
     // Converse (legacy primary handler); the adjacent mic becomes the
     // mute/unmute toggle, glowing red while muted. Normal mode keeps
     // the mic as voice-to-text dictation, unchanged.
+    const arcReactor = document.getElementById('converse-arc-reactor');
+    function syncArcReactor(state = {}) {
+        if (!arcReactor) return;
+        const active = Boolean(state.converseEnabled);
+        arcReactor.hidden = !active;
+        if (!active) return;
+        const speaking = Boolean(globalThis.isConverseSpeechActive?.());
+        const held = Boolean(state.hasHeldTranscript || state.hasPendingFragment);
+        const reactorState = state.recovering ? 'recovering'
+            : state.muted ? 'muted'
+            : speaking ? 'speaking'
+            : state.transcribing ? 'transcribing'
+            : state.processing ? 'thinking'
+            : held || state.utteranceActive ? 'held'
+            : 'listening';
+        if (arcReactor.dataset) arcReactor.dataset.state = reactorState;
+        const canSend = held || state.utteranceActive || state.transcribing;
+        const label = canSend ? 'Send voice message'
+            : reactorState === 'muted' ? 'Microphone muted'
+            : reactorState === 'recovering' ? 'Voice mode recovering'
+            : reactorState === 'speaking' || reactorState === 'thinking' ? 'JARVIS is replying'
+            : 'Speak, then press to send';
+        arcReactor.setAttribute('aria-label', label);
+        arcReactor.setAttribute('title', label);
+        arcReactor.setAttribute('aria-disabled', canSend ? 'false' : 'true');
+    }
+
     function syncConverseComposer(state = {}) {
         const active = Boolean(state.converseEnabled);
         const muted = Boolean(active && state.muted);
@@ -1455,6 +1478,7 @@ export function installSpeechInputUI(options = {}) {
                 sendBtn.setAttribute('aria-pressed', 'true');
             }
         }
+        syncArcReactor(state);
         return active;
     }
 
@@ -1484,8 +1508,8 @@ export function installSpeechInputUI(options = {}) {
     // Derive the bar view from controller state. The bar is dictation
     // only: it shows while recording and while its transcript settles,
     // replacing the composer (Muse-style). Converse never shows it —
-    // the composer transforms instead and its transcript lives in the
-    // chat window only.
+    // the composer transforms, the arc reactor sits centre, and the
+    // transcript is held out of chat until the reactor press.
     function syncVoiceBar(state = {}) {
         if (!voiceBar) return;
         if (errorView && !state.converseEnabled && state.mode !== 'dictation'
@@ -1502,8 +1526,7 @@ export function installSpeechInputUI(options = {}) {
         }
         if (state.converseEnabled) {
             if (errorView) { clearTimeout(errorTimer); errorTimer = null; errorView = null; }
-            if (!state.listening || state.muted || state.recovering || state.processing
-                || (!state.utteranceActive && !state.hasPendingFragment)) {
+            if (state.processing && !state.transcribing) {
                 converseSendPending = false;
             }
             hideVoiceBar({ preserveConverse: true });
@@ -1594,18 +1617,23 @@ export function installSpeechInputUI(options = {}) {
         void sendDictationFromBar();
     }
 
-    // Tap-centre endpoint: no send/delete control exists in Converse
-    // anymore, so this (plus natural silence) is how an utterance ends.
+    // Arc reactor press: sends the held transcript to chat and starts
+    // the reply. Tap-centre augments the reactor with the same press.
+    // Silence alone never sends.
     function endpointConverseNow() {
         if (controller.endpointNow()) {
             converseSendPending = true;
             syncVoiceBar(controller.getState());
+            syncConverseComposer(controller.getState());
+            return true;
         }
+        return false;
     }
+    arcReactor?.addEventListener?.('click', () => { endpointConverseNow(); });
 
-    // Tap-centre endpoint: speak, tap the middle of the chat, bot replies
-    // immediately. Only while Converse is listening with an utterance in
-    // flight; never while speaking/thinking/muted, never on interactive
+    // Tap-centre augments the arc reactor: same send press, anywhere in
+    // the central chat region. Only with speech in flight or a held
+    // transcript; never while speaking/thinking, never on interactive
     // elements, and scrolls/long-presses (movement/duration) don't count.
     {
         const chatMain = document.getElementById('chat-main');
@@ -1618,11 +1646,11 @@ export function installSpeechInputUI(options = {}) {
             tapStart = null;
             if (!start) return;
             const state = controller?.getState?.() || {};
-            if (!state.converseEnabled || state.muted || state.recovering
-                || state.processing || converseSendPending) return;
+            if (!state.converseEnabled || converseSendPending) return;
+            if (state.processing && !state.transcribing) return;
             if (globalThis.isConverseSpeechActive?.()) return;
-            if (!state.listening || !(state.utteranceActive || state.hasPendingFragment
-                || converseSettled.trim() || converseInterim.trim())) return;
+            if (!(state.utteranceActive || state.hasHeldTranscript
+                || state.hasPendingFragment || state.transcribing)) return;
             if (event.target?.closest?.('a,button,input,textarea,select,summary,[role="button"],[contenteditable="true"]')) return;
             const movedPx = Math.hypot(event.clientX - start.x, event.clientY - start.y);
             if (!isConverseCenterTap({
@@ -1641,9 +1669,6 @@ export function installSpeechInputUI(options = {}) {
         createAudioSession: options.createAudioSession,
         fetch: options.fetch,
         stateMachine: options.stateMachine,
-        previewFirstMs: options.previewFirstMs,
-        previewIntervalMs: options.previewIntervalMs,
-        previewLongIntervalMs: options.previewLongIntervalMs,
         previewCooldownMs: options.previewCooldownMs,
         previewEnabled: options.previewEnabled,
         onSessionStart({ sessionId }) {
@@ -1700,19 +1725,10 @@ export function installSpeechInputUI(options = {}) {
                 globalThis.autoResizeComposerTextarea?.();
                 syncVoiceBar(state);
             } else {
-                // Live transcript in the chat bubble only.
-                if (cleaned === 'Listening…' || cleaned.endsWith(' Listening…')) {
-                    converseSettled = cleaned.replace(/\s*Listening…$/, '');
-                    converseInterim = '';
-                } else if (state?.pendingFragmentText && cleaned.startsWith(state.pendingFragmentText)) {
-                    converseSettled = state.pendingFragmentText;
-                    converseInterim = cleaned.slice(state.pendingFragmentText.length).trimStart();
-                } else {
-                    converseSettled = '';
-                    converseInterim = cleaned;
-                }
-                // No upper window, no composer copy: chat bubble only.
-                globalThis.updateLiveSpeechTranscriptionOnScreen?.(cleaned, true, 'converse');
+                // Held transcript: never rendered in chat (or anywhere)
+                // before the arc reactor press sends it. Clear any stale
+                // live row from an older build/session.
+                globalThis.clearLiveSpeechTranscriptionOnScreen?.();
                 syncVoiceBar(state);
             }
         },
@@ -1729,9 +1745,9 @@ export function installSpeechInputUI(options = {}) {
             }
 
             if (isConverse) {
-                converseSettled = '';
-                converseInterim = '';
+                converseSendPending = false;
                 syncVoiceBar(controller.getState());
+                syncConverseComposer(controller.getState());
             }
             if (isConverse && typeof options.onSubmit === 'function' && event?.autoSubmit !== false) {
                 if (!String(input?.value || '').trim()) {

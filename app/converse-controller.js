@@ -19,21 +19,6 @@ export function isBackchannelOnlyTranscript(text = '') {
     return BACKCHANNEL_ONLY_RE.test(trimmed);
 }
 
-/**
- * Adaptive preview spacing: first partial at ~0.8s, then ~1.2s growing
- * smoothly to ~2.5s for long utterances, so a 10s utterance costs about
- * 7 partial STT calls instead of one every second (or worse, overlapping).
- */
-export function previewIntervalForElapsedMs(elapsedMs = 0, config = {}) {
-    const base = Math.max(20, Number(config.intervalMs ?? 1200));
-    const long = Math.max(base, Number(config.longIntervalMs ?? 2500));
-    const longAfter = Math.max(1000, Number(config.longAfterMs ?? 10000));
-    const elapsed = Math.max(0, Number(elapsedMs) || 0);
-    const growthStart = Math.min(3000, longAfter / 2);
-    const progress = Math.max(0, Math.min(1, (elapsed - growthStart) / Math.max(1, longAfter - growthStart)));
-    return Math.round(base + (long - base) * progress);
-}
-
 export function parseRetryAfterMs(headerValue, fallbackMs = 2500) {
     const raw = String(headerValue ?? '').trim();
     if (!raw) return fallbackMs;
@@ -89,9 +74,12 @@ export function createConverseController(options = {}) {
     let tentativeSoftPaused = false;
     let ttsActive = false;
     let monitoringInterruptible = false;
+    // Held transcript: every transcribed Converse segment accumulates
+    // here and is NOT sent to chat (and never rendered there) until the
+    // user presses the centre arc reactor (endpointNow). Silence only
+    // ends a segment; it never submits the turn by itself.
     let pendingFragment = '';
-    let pendingFragmentTimer = null;
-    let pendingFragmentSubmit = null;
+    let heldSttLatencyMs = null;
     // Recording-bar utterance clock: starts at confirmed speech_start,
     // freezes at endpoint, resets for the next turn.
     let utteranceStartedAt = 0;
@@ -102,32 +90,18 @@ export function createConverseController(options = {}) {
     let notifyContinuation = null;
     const bufferedSegments = [];
     let overflowSegmentCount = 0;
-    const continuationGraceMs = Math.max(0, Math.min(3000, Number(options.continuationGraceMs ?? 1800)));
-    // Live transcript preview (chat-window bubble): chunked Whisper
-    // partials from worklet snapshots while the user is speaking.
+    // Partial-STT config now serves only the near-field barge-in
+    // candidate check. There is no live transcript preview: the held
+    // transcript stays out of chat until the arc reactor is pressed, so
+    // preview partials would only spend quota to render nothing.
     const previewConfig = {
         enabled: options.previewEnabled !== false,
-        firstMs: Math.max(10, Number(options.previewFirstMs ?? 800)),
-        intervalMs: Math.max(20, Number(options.previewIntervalMs ?? 1200)),
-        longIntervalMs: Math.max(20, Number(options.previewLongIntervalMs ?? 2500)),
-        longAfterMs: Math.max(200, Number(options.previewLongAfterMs ?? 10000)),
-        // Align with the 60s utterance cap; spacing growth bounds the cost.
-        maxMs: Math.max(500, Number(options.previewMaxMs ?? 60000)),
         fetchTimeoutMs: Math.max(50, Number(options.previewFetchTimeoutMs ?? 6000)),
         // 429 cooldown with automatic recovery (never until reload).
         cooldownMs: Math.max(10, Number(options.previewCooldownMs ?? 60000))
     };
     let previewCooldownUntil = 0;
-    let previewUtteranceId = 0;
-    let previewSeq = 0;
-    let previewTimer = null;
-    let previewSnapshotWaitTimer = null;
-    let previewActive = false;
-    let previewStartedAt = 0;
-    let previewLastRequestAt = 0;
-    let previewSnapshotDue = false;
-    let previewQueuedSnapshot = null;
-    // Single in-flight gate shared by preview + barge-candidate partials:
+    // Single in-flight gate for barge-candidate partials:
     // { kind, controller, promise } — partials never overlap.
     let partialInFlight = null;
     let previewPartialCount = 0;
@@ -143,15 +117,10 @@ export function createConverseController(options = {}) {
     let pendingLearnSample = null;
     let candidate = null;
     let candidateSnapshotSeq = 1000000;
-    const evaluateCompleteness = typeof options.evaluateTurnCompleteness === 'function' ? options.evaluateTurnCompleteness : null;
 
     function clearPendingFragment() {
-        if (pendingFragmentTimer) {
-            clearTimeout(pendingFragmentTimer);
-            pendingFragmentTimer = null;
-        }
         pendingFragment = '';
-        pendingFragmentSubmit = null;
+        heldSttLatencyMs = null;
     }
 
     function resetUtteranceClock() {
@@ -166,28 +135,6 @@ export function createConverseController(options = {}) {
         }
         utteranceActive = false;
     }
-
-    function shouldHoldHumanPause(text = '', rawText = '') {
-        // Check the RAW transcript too: filler stripping removes a
-        // trailing "um"/"uh"/"you know" from the cleaned text, so a
-        // cleaned-only check submitted "I was thinking um" as a complete
-        // utterance instead of holding for the continuation the filler
-        // was signalling.
-        const holds = value => {
-            const trimmed = String(value || '').trim();
-            if (/[?!]$/u.test(trimmed)) return false;
-            const wordsOnly = trimmed.replace(/[.,…]+$/u, '').trimEnd();
-            if (!wordsOnly) return false;
-            const endsWithIncompleteConnector = /\s/.test(wordsOnly) && /\b(?:and|or|but|so|because|since|while|though|although|if|when|where|which|who|whom|whose|that|about|for|from|with|into|onto|to|of|in|on|at|between|versus|vs|like|actually|mean)$/i.test(wordsOnly);
-            const endsWithOpenLeadIn = /(?:[,\u2026]|\.{3})$/u.test(trimmed) || /^(?:wait|sorry|actually|no|well)[,\s]+(?:i\s+mean|actually|wait)$/i.test(wordsOnly)
-                || /^(?:well|so|wait|sorry)$/i.test(wordsOnly)
-                || /\b(?:um+|uh+|er+|hmm+|like|you know|i mean|sort of|kind of|basically|literally)$/i.test(wordsOnly);
-            if (!endsWithIncompleteConnector && !endsWithOpenLeadIn) return false;
-            return evaluateCompleteness ? evaluateCompleteness(wordsOnly)?.isComplete !== true : true;
-        };
-        return holds(text) || (rawText && rawText !== text && holds(rawText));
-    }
-
 
     function nearFieldMarginBoostDb() {
         // Stale calibration (no user turn for 10+ min: phone may have
@@ -325,18 +272,7 @@ export function createConverseController(options = {}) {
         if (levelVerdict.decision === 'reject') { rejectCandidateHold(levelVerdict.reason, stats); return; }
         if (!snapshot?.pcm16) return; // hold to deadline
         if (isPreviewBlocked()) return; // hold to deadline, no partial spend
-        // Supersede an in-flight preview partial (candidate decision is
-        // urgent) and wait for it to settle so partials never overlap.
-        if (partialInFlight?.kind === 'preview') {
-            try { partialInFlight.controller.abort('preview_superseded_by_candidate'); } catch { /* ignored */ }
-            await Promise.race([
-                partialInFlight.promise?.catch(() => {}) || Promise.resolve(),
-                new Promise(resolve => setTimeout(resolve, 900))
-            ]);
-            if (!candidate || candidate !== held || held.confirmedPending) return;
-        } else if (partialInFlight) {
-            return; // another candidate partial already owns the gate
-        }
+        if (partialInFlight) return; // another candidate partial owns the gate
         const reqController = new AbortController();
         held.abort = reqController;
         const gateEntry = { kind: 'candidate', controller: reqController, promise: null };
@@ -384,7 +320,6 @@ export function createConverseController(options = {}) {
             clearTimeout(timer);
             if (held.abort === reqController) held.abort = null;
             if (partialInFlight === gateEntry) partialInFlight = null;
-            drainQueuedPreview();
         }
     }
 
@@ -479,9 +414,8 @@ export function createConverseController(options = {}) {
             utteranceStartedAt = Date.now();
             utteranceFrozenMs = 0;
             utteranceActive = true;
-            // Confirmed speech (normal turn or confirmed barge-in; never
-            // tentative/TTS-monitoring echo): start live preview bubble.
-            startPreviewUtterance();
+            // Confirmed speech: no live transcript anywhere; words are
+            // held after transcription until the reactor press.
             callbacks.onTelemetry({ event: 'speech_start', ...info });
             emitState();
         },
@@ -500,7 +434,6 @@ export function createConverseController(options = {}) {
                 previewPartialCount,
                 preview429Count
             };
-            stopPreviewRequests();
             callbacks.onTelemetry({
                 event: 'endpoint', durationMs: segment?.durationMs || 0,
                 voicedMs: segment?.voicedMs || 0, endpointWaitMs
@@ -521,8 +454,7 @@ export function createConverseController(options = {}) {
             forceSubmitNext = false;
             if (pendingFragment) freezeUtteranceClock(); else resetUtteranceClock();
             continuationInProgress = false;
-            stopPreviewRequests();
-            callbacks.onInterim(pendingFragment || '', getState());
+            callbacks.onInterim('', getState());
             notifyContinuation?.();
             if (capturingInterruption) {
                 capturingInterruption = false;
@@ -539,11 +471,11 @@ export function createConverseController(options = {}) {
             recovering = true;
             forceSubmitNext = false;
             resetUtteranceClock();
-            stopPreviewRequests();
             callbacks.onInterim('', getState());
             tentativeSoftPaused = false;
             localTurnSeq += 1;
-            clearPendingFragment();
+            // Held transcript survives audio recovery: it is already
+            // text, and the reactor press can still send it.
             abortPendingStt('audio_recovery');
             recoveryMessage = info?.message || 'Tap to Resume voice session.';
             audioSession.setGate(false);
@@ -667,6 +599,9 @@ export function createConverseController(options = {}) {
                 ? Math.max(0, Date.now() - utteranceStartedAt) : utteranceFrozenMs,
             hasPendingFragment: Boolean(pendingFragment),
             pendingFragmentText: pendingFragment,
+            hasHeldTranscript: Boolean(pendingFragment),
+            heldTranscriptText: pendingFragment,
+            heldWordCount: pendingFragment ? pendingFragment.split(/\s+/).filter(Boolean).length : 0,
             endpointPending: forceSubmitNext,
             sessionId: localSessionSeq,
             turnToken: localTurnSeq,
@@ -743,242 +678,21 @@ export function createConverseController(options = {}) {
         } catch { /* ignored */ }
         const cooldownMs = Math.min(300000, Math.max(previewConfig.cooldownMs, retryAfterMs));
         previewCooldownUntil = Date.now() + cooldownMs;
-        previewQueuedSnapshot = null;
-        previewSnapshotDue = false;
-        clearPreviewTimer();
         callbacks.onTelemetry({ event: 'preview_429', cooldownMs, preview429Count });
-        // Automatic recovery: if this utterance is somehow still active
-        // when the cooldown lapses, scheduling resumes on its own. The
-        // next utterance also recovers because the check is time-based.
-        if (previewActive) schedulePreviewSnapshot(cooldownMs + 10);
-    }
-
-    function clearPreviewTimer() {
-        if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
-        if (previewSnapshotWaitTimer) { clearTimeout(previewSnapshotWaitTimer); previewSnapshotWaitTimer = null; }
-    }
-
-    function stopPreviewRequests() {
-        previewActive = false;
-        previewSeq += 1;
-        previewQueuedSnapshot = null;
-        previewSnapshotDue = false;
-        clearPreviewTimer();
-        if (partialInFlight?.kind === 'preview') {
-            try { partialInFlight.controller.abort('preview_stopped'); } catch { /* ignored */ }
-        }
-    }
-
-    function schedulePreviewSnapshot(delayMs) {
-        clearPreviewTimer();
-        if (!previewActive) return;
-        const blockedForMs = previewCooldownUntil - Date.now();
-        const waitMs = Math.max(0, delayMs, blockedForMs > 0 ? blockedForMs + 10 : 0);
-        previewTimer = setTimeout(() => {
-            previewTimer = null;
-            if (!previewActive || !converseEnabled || muted || recovering) return;
-            if (isPreviewBlocked()) { schedulePreviewSnapshot(previewCooldownUntil - Date.now() + 10); return; }
-            if (performance.now() - previewStartedAt > previewConfig.maxMs) {
-                stopPreviewRequests();
-                return;
-            }
-            if (partialInFlight) {
-                // Latest-snapshot-only queue: remember that a fresh
-                // snapshot is due; it is taken when the gate frees, so
-                // no stale PCM and no overlapping request.
-                previewSnapshotDue = true;
-                return;
-            }
-            requestPreviewSnapshot();
-        }, waitMs);
-    }
-
-    function requestPreviewSnapshot() {
-        if (!previewActive || isPreviewBlocked() || partialInFlight) return false;
-        previewSeq += 1;
-        const requested = audioSession.requestUtteranceSnapshot?.(previewSeq);
-        if (!requested) {
-            // No PCM snapshot source (MediaRecorder fallback): the
-            // Listening bubble stays, final transcript replaces it.
-            stopPreviewRequests();
-            return false;
-        }
-        // If the snapshot never arrives, keep the cadence instead of
-        // stalling preview for the rest of the utterance.
-        if (previewSnapshotWaitTimer) clearTimeout(previewSnapshotWaitTimer);
-        previewSnapshotWaitTimer = setTimeout(() => {
-            previewSnapshotWaitTimer = null;
-            if (previewActive && !partialInFlight) {
-                schedulePreviewSnapshot(previewIntervalForElapsedMs(
-                    performance.now() - previewStartedAt, previewConfig));
-            }
-        }, Math.max(500, previewConfig.fetchTimeoutMs));
-        return true;
-    }
-
-    function startPreviewUtterance() {
-        stopPreviewRequests();
-        previewPartialCount = 0;
-        preview429Count = 0;
-        if (isPreviewBlocked() || !converseEnabled || muted || recovering) {
-            // Still mark active during cooldown so recovery can resume
-            // mid-utterance; no requests are made while blocked.
-            if (previewConfig.enabled && converseEnabled && !muted && !recovering) {
-                previewUtteranceId += 1;
-                previewActive = true;
-                previewStartedAt = performance.now();
-                schedulePreviewSnapshot(previewConfig.firstMs);
-            }
-            return;
-        }
-        previewUtteranceId += 1;
-        previewActive = true;
-        previewStartedAt = performance.now();
-        if (audioSession.getPipelineMode?.() === 'mediarecorder') {
-            callbacks.onInterim(pendingFragment ? `${pendingFragment} Listening…` : 'Listening…', getState());
-            previewActive = false;
-            return;
-        }
-        schedulePreviewSnapshot(previewConfig.firstMs);
-    }
-
-    function drainQueuedPreview() {
-        if (!previewActive || partialInFlight || isPreviewBlocked()
-            || !converseEnabled || muted || recovering) return;
-        if (previewQueuedSnapshot) {
-            const snapshot = previewQueuedSnapshot;
-            previewQueuedSnapshot = null;
-            // Respect minimum spacing between partial request starts.
-            const elapsed = performance.now() - previewStartedAt;
-            const spacing = previewIntervalForElapsedMs(elapsed, previewConfig);
-            const sinceLast = performance.now() - previewLastRequestAt;
-            if (previewLastRequestAt && sinceLast < spacing) {
-                previewQueuedSnapshot = snapshot;
-                schedulePreviewSnapshot(spacing - sinceLast);
-                // Timer path requests a fresh snapshot instead; drop the
-                // queued PCM so only the latest snapshot is ever sent.
-                previewQueuedSnapshot = null;
-                previewSnapshotDue = true;
-                return;
-            }
-            void runPreviewSnapshot(snapshot);
-            return;
-        }
-        if (previewSnapshotDue) {
-            previewSnapshotDue = false;
-            requestPreviewSnapshot();
-        }
+        // Time-based cooldown: candidate partials recover on their own
+        // once it lapses; final transcription is never blocked by it.
     }
 
     async function handleUtteranceSnapshot(snapshot) {
+        // Snapshots serve only the near-field barge-in candidate check.
+        // There is no live transcript preview to feed.
         if (candidate && snapshot?.requestId === candidate.snapshotSeq) {
             await handleCandidateSnapshot(snapshot);
-            return;
         }
-        if (previewSnapshotWaitTimer) { clearTimeout(previewSnapshotWaitTimer); previewSnapshotWaitTimer = null; }
-        if (!previewActive || !converseEnabled || muted || recovering) return;
-        if (isPreviewBlocked()) return;
-        if (nearFieldMode !== 'off' && Number(snapshot?.voicedRmsP70) > 0
-            && Number(snapshot.voicedRmsP70) < listeningNearGate() / 2) {
-            // Far voice never renders as the user's live bubble and never
-            // spends a partial STT call.
-            callbacks.onTelemetry({ event: 'preview_far_gated', voicedRmsP70: snapshot.voicedRmsP70 });
-            schedulePreviewSnapshot(previewIntervalForElapsedMs(
-                performance.now() - previewStartedAt, previewConfig));
-            return;
-        }
-        if (!snapshot?.pcm16 || snapshot.requestId !== previewSeq) {
-            if (previewActive) {
-                schedulePreviewSnapshot(previewIntervalForElapsedMs(
-                    performance.now() - previewStartedAt, previewConfig));
-            }
-            return;
-        }
-        if (Number(snapshot.durationMs) > previewConfig.maxMs) {
-            stopPreviewRequests();
-            return;
-        }
-        if (partialInFlight) {
-            // Latest snapshot only: replace any older queued snapshot.
-            previewQueuedSnapshot = snapshot;
-            return;
-        }
-        await runPreviewSnapshot(snapshot);
-    }
-
-    async function runPreviewSnapshot(snapshot) {
-        const myUtterance = previewUtteranceId;
-        const mySeq = snapshot.requestId;
-        const mySession = localSessionSeq;
-        const reqController = new AbortController();
-        const gateEntry = { kind: 'preview', controller: reqController, promise: null };
-        partialInFlight = gateEntry;
-        previewLastRequestAt = performance.now();
-        const timer = setTimeout(() => reqController.abort('preview_timeout'), previewConfig.fetchTimeoutMs);
-        const startedAt = performance.now();
-        const run = (async () => {
-            try {
-                const encoded = encodePcm16ToWav(snapshot.pcm16, snapshot.sampleRate || 16000);
-                const base64Audio = await blobToBase64(encoded.blob);
-                if (!base64Audio || reqController.signal.aborted) return;
-                const res = await fetchImpl('/api/stt', {
-                    method: 'POST',
-                    signal: reqController.signal,
-                    headers: { 'Content-Type': 'application/json' },
-                    body: serializeRequestPayload({
-                        audioBase64: base64Audio,
-                        mimeType: 'audio/wav',
-                        language,
-                        filterHallucinations: true, partial: 'preview',
-                        model: options.model || 'whisper-large-v3-turbo'
-                    })
-                });
-                if (res.status === 429) {
-                    // Preview must never starve real turns: cool down and
-                    // recover automatically. Final transcription unaffected.
-                    notePreview429(res);
-                    return;
-                }
-                const data = await res.json().catch(() => ({}));
-                const stale = myUtterance !== previewUtteranceId || mySeq !== previewSeq
-                    || mySession !== localSessionSeq || !previewActive || sttTranscribing
-                    || !converseEnabled || muted || recovering;
-                if (stale || !res.ok || !data?.success) return;
-                const cleaned = cleanTranscript(String(data.text || ''));
-                if (!cleaned || !hasSpeechContent(cleaned)) return;
-                const display = pendingFragment
-                    ? `${pendingFragment.replace(/[,…]+$/u, '').trimEnd()} ${cleaned}`
-                    : cleaned;
-                previewPartialCount += 1;
-                callbacks.onInterim(display, getState());
-                callbacks.onTelemetry({
-                    event: 'preview_partial',
-                    latencyMs: Math.round(performance.now() - startedAt),
-                    durationMs: Number(snapshot.durationMs) || 0,
-                    previewPartialCount
-                });
-            } catch {
-                // Partial failures are silent by design.
-            } finally {
-                clearTimeout(timer);
-                if (partialInFlight === gateEntry) partialInFlight = null;
-                if (previewActive && !isPreviewBlocked()) {
-                    if (previewQueuedSnapshot || previewSnapshotDue) {
-                        drainQueuedPreview();
-                    } else {
-                        schedulePreviewSnapshot(previewIntervalForElapsedMs(
-                            performance.now() - previewStartedAt, previewConfig));
-                    }
-                }
-            }
-        })();
-        gateEntry.promise = run;
-        await run;
     }
 
     function abortPendingStt(reason = 'cancelled') {
         forceSubmitNext = false;
-        stopPreviewRequests();
         if (sttAbortController) {
             try { sttAbortController.abort(reason); } catch { /* ignored */ }
             sttAbortController = null;
@@ -1119,6 +833,47 @@ export function createConverseController(options = {}) {
         return !isAssistantBusyOrSpeaking() || (!isSpeechActive() && getStateMachine()?.getState?.() === 'TRANSCRIBING');
     }
 
+    // Arc reactor press: the only path that sends the held transcript
+    // to chat (onFinal) and starts the reply. Clears the hold first so
+    // a double press can never send the same words twice.
+    async function submitHeldTranscript() {
+        const finalText = pendingFragment.trim();
+        if (!finalText || !converseEnabled) return false;
+        const mySession = localSessionSeq;
+        const myTurn = localTurnSeq;
+        const sttLatencyMs = heldSttLatencyMs || lastSttLatencyMs || 0;
+        clearPendingFragment();
+        callbacks.onTelemetry({ event: 'held_transcript_submitted', latencyMs: sttLatencyMs });
+        audioSession.setGate(false);
+        lastErrorMessage = '';
+        transitionMachine('SUBMITTING', {
+            turnId: `converse_${mySession}_${myTurn}`,
+            metadata: { mode: 'converse', sttLatencyMs }
+        });
+        emitState();
+        await callbacks.onFinal(finalText, {
+            sessionId: mySession,
+            turnToken: myTurn,
+            source: 'converse',
+            autoSubmit: true,
+            converseEnabled: true,
+            settled: true,
+            sttLatencyMs,
+            voiceTelemetry: {
+                ...(pendingVoiceTiming || {}),
+                sttMs: sttLatencyMs
+            }
+        });
+        learnFromSubmittedTurn(pendingLearnSample);
+        pendingLearnSample = null;
+        if (converseEnabled && mySession === localSessionSeq && myTurn === localTurnSeq
+            && !muted && !recovering && !sttTranscribing && !isAssistantBusyOrSpeaking()
+            && !audioSession.isGateOpen()) {
+            resumeListening({ afterSpeech: false, reason: 'post_turn_ensure' });
+        }
+        return true;
+    }
+
     async function handleSpeechSegment(segment) {
         const forceSubmit = forceSubmitNext;
         forceSubmitNext = false;
@@ -1134,8 +889,8 @@ export function createConverseController(options = {}) {
                 event: 'far_segment_dropped', voicedRmsP70: segmentP70,
                 voicedRmsP90: segment.voicedRmsP90 || 0, userLevelRms: learnedUserLevelRms
             });
-            callbacks.onInterim(pendingFragment || '', getState());
-            if (!pendingFragment && converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
+            callbacks.onInterim('', getState());
+            if (converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                 transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'far_segment_dropped' } });
                 openListeningGate();
             }
@@ -1207,6 +962,7 @@ export function createConverseController(options = {}) {
 
             const hasValidTranscript = transcripts.some(text => text && hasSpeechContent(text));
             if (!result.ok && !hasValidTranscript) {
+                forceSubmitNext = false;
                 audioSession.setGate(false);
                 lastErrorMessage = result.message || 'Transcription failed.';
                 if (result.status === 429) {
@@ -1231,46 +987,17 @@ export function createConverseController(options = {}) {
                 return;
             }
 
-            const submitFinalTranscript = async finalText => {
-                pendingFragmentSubmit = null;
-                callbacks.onTelemetry({ event: 'stt_done', latencyMs: result.latencyMs || lastSttLatencyMs || 0 });
-                audioSession.setGate(false);
-                lastErrorMessage = '';
-                transitionMachine('SUBMITTING', {
-                    turnId: `converse_${mySession}_${myTurn}`,
-                    metadata: { mode: 'converse', sttLatencyMs: result.latencyMs }
-                });
-                emitState();
-
-                await callbacks.onFinal(finalText, {
-                    sessionId: mySession,
-                    turnToken: myTurn,
-                    source: 'converse',
-                    autoSubmit: true,
-                    converseEnabled: true,
-                    settled: true,
-                    sttLatencyMs: result.latencyMs,
-                    voiceTelemetry: {
-                        ...(pendingVoiceTiming || {}),
-                        sttMs: result.latencyMs || lastSttLatencyMs || 0
-                    }
-                });
-                learnFromSubmittedTurn(learnSample || pendingLearnSample);
-                pendingLearnSample = null;
-                if (converseEnabled && mySession === localSessionSeq && myTurn === localTurnSeq
-                    && !muted && !recovering && !sttTranscribing && !isAssistantBusyOrSpeaking()
-                    && !audioSession.isGateOpen()) {
-                    resumeListening({ afterSpeech: false, reason: 'post_turn_ensure' });
-                }
-            };
-
             const hadPendingFragment = Boolean(pendingFragment);
             const cleaned = transcripts.filter(text => text && hasSpeechContent(text)).reduce((merged, text) =>
                 merged ? `${merged.replace(/[,\u2026]+$/u, '').trimEnd()} ${text}` : text, '');
             const rawCombined = rawTranscripts.join(' ').trim();
+            // A reactor press during transcription lands here too.
+            const shouldSubmit = forceSubmit || forceSubmitNext;
+            forceSubmitNext = false;
             if (wasInterruptionTurn && !hadPendingFragment && isBackchannelOnlyTranscript(rawCombined)) {
                 // Raw check before filler stripping hid mhm/hmm: resume the
-                // interrupted reply, never learn from a backchannel.
+                // interrupted reply, never learn from a backchannel, and
+                // never hold a backchannel as a turn to send.
                 const resumed = typeof options.onBackchannelResume === 'function'
                     ? Boolean(options.onBackchannelResume(rawCombined))
                     : Boolean(globalThis.resumeInterruptedConverseSpeech?.());
@@ -1283,13 +1010,13 @@ export function createConverseController(options = {}) {
                 }
             }
             if (!cleaned || !hasSpeechContent(cleaned)) {
-                if (hadPendingFragment) {
-                    const flushed = pendingFragment;
-                    clearPendingFragment();
-                    await submitFinalTranscript(flushed);
+                // Noise/empty segment: any held transcript stays held
+                // unless this segment was the reactor press itself.
+                callbacks.onInterim('', getState());
+                if (shouldSubmit && hadPendingFragment) {
+                    await submitHeldTranscript();
                     return;
                 }
-                callbacks.onInterim('', getState());
                 if (converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
                     transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'empty_transcript' } });
                     openListeningGate();
@@ -1299,51 +1026,46 @@ export function createConverseController(options = {}) {
                 return;
             }
 
-            const combined = hadPendingFragment ? `${pendingFragment.replace(/[.,…]+$/u, '').trimEnd()} ${cleaned}` : cleaned;
-            clearPendingFragment();
+            // Accumulate into the held transcript. Nothing reaches chat
+            // here: no bubble, no generation, no auto-send on silence.
+            pendingFragment = hadPendingFragment
+                ? `${pendingFragment.replace(/[.,…]+$/u, '').trimEnd()} ${cleaned}`
+                : cleaned;
+            pendingLearnSample = learnSample || pendingLearnSample;
+            heldSttLatencyMs = result.latencyMs || lastSttLatencyMs || 0;
+            lastErrorMessage = '';
+            callbacks.onTelemetry({
+                event: 'held_transcript_updated',
+                heldWordCount: pendingFragment.split(/\s+/).filter(Boolean).length
+            });
 
-            if (!forceSubmit && !hadPendingFragment && continuationGraceMs > 0 && shouldHoldHumanPause(combined, rawCombined)
-                && converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
-                pendingFragment = combined;
-                pendingLearnSample = learnSample;
-                callbacks.onInterim(combined, getState());
-                lastErrorMessage = '';
-                transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'awaiting_continuation' } });
-                openListeningGate();
-                const flushFragment = (force = false) => {
-                    if (pendingFragmentTimer) {
-                        clearTimeout(pendingFragmentTimer);
-                        pendingFragmentTimer = null;
-                    }
-                    if (!pendingFragment || !converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || muted || recovering || sttTranscribing) return;
-                    if (continuationInProgress && !force) {
-                        pendingFragmentTimer = setTimeout(() => flushFragment(false), 150);
-                        return;
-                    }
-                    const toFlush = pendingFragment;
-                    pendingFragment = '';
-                    pendingFragmentSubmit = null;
-                    void submitFinalTranscript(toFlush);
-                };
-                pendingFragmentSubmit = () => flushFragment(true);
-                pendingFragmentTimer = setTimeout(() => flushFragment(false), continuationGraceMs);
-                return;
-            }
-
-            if (wasInterruptionTurn && !hadPendingFragment && isBackchannelOnlyTranscript(combined)) {
+            if (wasInterruptionTurn && !hadPendingFragment && isBackchannelOnlyTranscript(cleaned)) {
                 const resumed = typeof options.onBackchannelResume === 'function'
-                    ? Boolean(options.onBackchannelResume(combined))
+                    ? Boolean(options.onBackchannelResume(cleaned))
                     : Boolean(globalThis.resumeInterruptedConverseSpeech?.());
                 if (resumed) {
+                    clearPendingFragment();
                     callbacks.onInterim('', getState());
-                    lastErrorMessage = '';
-                    callbacks.onTelemetry({ event: 'backchannel_resumed', text: combined });
+                    callbacks.onTelemetry({ event: 'backchannel_resumed' });
                     emitState();
                     return;
                 }
             }
 
-            await submitFinalTranscript(combined);
+            if (shouldSubmit) {
+                await submitHeldTranscript();
+                return;
+            }
+            // Keep listening so the user can add more before pressing
+            // the reactor; the held words survive pauses of any length.
+            callbacks.onInterim('', getState());
+            if (converseEnabled && !muted && !recovering && canResumeAfterTranscription()) {
+                transitionMachine('LISTENING', { metadata: { mode: 'converse', reason: 'awaiting_reactor_press' } });
+                openListeningGate();
+            } else {
+                emitState();
+            }
+            return;
         } catch (err) {
             if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq) return;
             clearBufferedSegments();
@@ -1452,7 +1174,8 @@ export function createConverseController(options = {}) {
         if (!converseEnabled) return;
         clearResumeRetry();
         ttsActive = true;
-        clearPendingFragment();
+        // Held transcript is preserved: TTS for another turn must not
+        // silently drop words the user has not sent yet.
         lastSpeechEndedAt = performance.now();
         // Open interruptible monitoring now, but do NOT start the echo
         // suppression window yet: synthesis can take seconds, so a window
@@ -1602,12 +1325,13 @@ export function createConverseController(options = {}) {
             || stopOpts.releaseStream
         );
 
-        clearPendingFragment();
+        // Muting preserves the held transcript (reactor can still send
+        // it); ending Converse discards it.
+        if (shouldDisable || !stopOpts.mute) clearPendingFragment();
         forceSubmitNext = false;
         resetUtteranceClock();
         clearResumeRetry();
         clearCandidate();
-        stopPreviewRequests();
         callbacks.onInterim('', getState());
         if (tentativeSoftPaused) {
             tentativeSoftPaused = false;
@@ -1678,7 +1402,7 @@ export function createConverseController(options = {}) {
     }
 
     // Recording-bar trash: throw away only the current utterance (live
-    // audio, preview partials, held fragment) and keep listening. Unlike
+    // audio, held transcript) and keep listening. Unlike
     // the near-field candidate reject, the user's own discard applies no
     // far-voice suppression: speaking again at the same level must work.
     function discardUtterance() {
@@ -1691,8 +1415,6 @@ export function createConverseController(options = {}) {
             clearCandidate();
             restoreDuck({ reason: 'utterance_discarded' });
         }
-        stopPreviewRequests();
-        previewUtteranceId += 1;
         clearPendingFragment();
         clearBufferedSegments();
         continuationInProgress = false;
@@ -1712,29 +1434,40 @@ export function createConverseController(options = {}) {
         return true;
     }
 
-    // Recording-bar send: endpoint the utterance now instead of waiting
-    // for endpoint silence, and force-submit past the continuation /
-    // held-fragment grace. A held fragment with no live speech submits
-    // immediately; live speech flushes through the normal segment path.
+    // Arc reactor press (tap-centre augments it): send the held
+    // transcript to chat and start the reply. Live speech flushes
+    // first and submits combined with anything already held; a press
+    // during transcription submits as soon as that segment lands; a
+    // held transcript alone submits immediately, even while muted or
+    // recovering (it needs no microphone). Nothing held and nothing
+    // spoken is a no-op, never an empty send.
     function endpointNow() {
-        if (!converseEnabled || muted || recovering || sttTranscribing) return false;
-        if (utteranceActive) {
+        if (!converseEnabled) return false;
+        if (utteranceActive && !muted && !recovering) {
             forceSubmitNext = true;
             audioSession.flushSpeech?.();
             callbacks.onTelemetry({ event: 'endpoint_now', via: 'flush' });
             emitState();
             return true;
         }
-        if (pendingFragment && pendingFragmentSubmit) {
-            const submit = pendingFragmentSubmit;
-            pendingFragmentSubmit = null;
-            callbacks.onTelemetry({ event: 'endpoint_now', via: 'fragment' });
-            submit();
+        if (sttTranscribing && !muted && !recovering) {
+            forceSubmitNext = true;
+            // Wake a drain waiting for a continuation segment that the
+            // press just declared finished.
+            notifyContinuation?.();
+            callbacks.onTelemetry({ event: 'endpoint_now', via: 'transcribing' });
+            emitState();
+            return true;
+        }
+        if (pendingFragment) {
+            if (isAssistantBusyOrSpeaking() && !capturingInterruption
+                && getStateMachine()?.getState?.() !== 'TRANSCRIBING') return false;
+            callbacks.onTelemetry({ event: 'endpoint_now', via: 'held' });
+            void submitHeldTranscript();
             return true;
         }
         return false;
     }
-
     return {
         getState,
         isSupported,

@@ -118,7 +118,7 @@ test('worklet confirms sustained interruption, rejects clicks, and preserves ope
     assert.ok(segments[0].pcm16.some(sample => sample !== 0));
 });
 
-test('Converse holds candidate without cancelling, cancels only on confirmed speech-start before STT, and submits steering', async () => {
+test('Converse holds candidate without cancelling, cancels only on confirmed speech-start before STT, steering held until press', async () => {
     const machine = createInteractionStateMachine();
     const order = [], submissions = [];
     let node, acquisitions = 0, controller, failStt = false;
@@ -162,6 +162,9 @@ test('Converse holds candidate without cancelling, cancels only on confirmed spe
             assert.equal(order.filter(item => item === 'stt').length, turn);
             assert.equal(controller.getAudioSession().isGateOpen(), true);
             node.port.onmessage({ data: { type: 'speech-segment', pcm16: new Int16Array(16000).fill(2000), sampleRate: 16000, durationMs: 1000, voicedMs: 600, peak: 0.2, meanRms: 0.06 } });
+            await wait(20);
+            assert.equal(submissions.length, turn, 'steering held, not in chat yet');
+            assert.equal(controller.endpointNow(), true, 'reactor press sends steering');
             await wait(20);
             assert.equal(submissions.length, turn + 1);
             assert.equal(submissions[turn].meta.sessionId, session);
@@ -530,10 +533,13 @@ test('Converse controller uses quiet 1x threshold during THINKING, 2.8x during S
         const segPayload = { type: 'speech-segment', pcm16: new Int16Array(16000).fill(2000), sampleRate: 16000, durationMs: 900, voicedMs: 500, peak: 0.2, meanRms: 0.06 };
         node.port.onmessage({ data: segPayload });
         await wait(30);
-        assert.equal(submissions.length, 0, 'Incomplete connector fragment must wait briefly for user continuation');
+        assert.equal(submissions.length, 0, 'fragment held for continuation, no timer');
         // User continues ('Vue') -> cancels grace timer and merges into single coherent prompt
         node.port.onmessage({ data: { type: 'speech-start' } });
         node.port.onmessage({ data: segPayload });
+        await wait(30);
+        assert.deepEqual(submissions, [], 'merged transcript still held');
+        assert.equal(controller.endpointNow(), true);
         await wait(30);
         assert.deepEqual(submissions, ['Compare React and Vue.']);
     } finally {
@@ -715,6 +721,9 @@ test('Converse controller handles soft-pause, 503 retry, 429 Retry-After, and mi
         node.port.onmessage({ data: { type: 'speech-start' } });
         node.port.onmessage({ data: segPayload });
         await wait(50);
+        assert.deepEqual(submitted, [], 'normal yes held, not blocked as backchannel');
+        assert.equal(ctrl.endpointNow(), true);
+        await wait(30);
         assert.deepEqual(submitted, ['yes']);
 
         // 4) 429 Retry-After header is honored cleanly without throwing

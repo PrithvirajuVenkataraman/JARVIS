@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {
     createVoiceTelemetry, sanitizeVoiceTelemetryEvent, VOICE_TELEMETRY_MAX_EVENTS
 } from '../app/voice-telemetry.js';
-import { createConverseController, previewIntervalForElapsedMs } from '../app/converse-controller.js';
+import { createConverseController } from '../app/converse-controller.js';
 import { createInteractionStateMachine } from '../app/interaction-state.js';
 import {
     createWhisperRecorder, createSpeechInputController, mergeTranscriptSegment,
@@ -109,23 +109,7 @@ test('telemetry: JarvisConverseState defined in bootstrap; diagnostics UI wired;
     assert.match(settings, /id="btn-copy-voice-diagnostics"/);
 });
 
-/* ---------------- Item 11: preview quota ---------------- */
-
-test('preview interval: first ~0.8s, grows 1.2s -> 2.5s, 10s utterance bounded', () => {
-    assert.equal(previewIntervalForElapsedMs(0), 1200);
-    assert.ok(previewIntervalForElapsedMs(5000) > 1200);
-    assert.equal(previewIntervalForElapsedMs(10000), 2500);
-    assert.equal(previewIntervalForElapsedMs(30000), 2500);
-    // Simulate a 10s utterance: first partial at 800ms, then adaptive spacing.
-    let at = 800;
-    let calls = 0;
-    while (at <= 10000) {
-        calls += 1;
-        at += previewIntervalForElapsedMs(at);
-    }
-    assert.ok(calls <= 8, `10s utterance preview calls bounded, got ${calls}`);
-    assert.ok(calls >= 5, 'bubble still updates regularly');
-});
+/* ---------------- Held transcript: no preview quota ---------------- */
 
 function previewHarness({ fetchImpl, preview = {} }) {
     const machine = createInteractionStateMachine();
@@ -171,103 +155,72 @@ function previewHarness({ fetchImpl, preview = {} }) {
     };
 }
 
-test('preview gate: no overlapping partials, latest snapshot only', async () => {
+test('held transcript: speaking spends no partial STT and interim carries no words', async () => {
     let calls = 0;
-    let concurrent = 0;
-    let maxConcurrent = 0;
-    const releases = [];
     const h = previewHarness({
         fetchImpl: async () => {
             calls += 1;
-            concurrent += 1;
-            maxConcurrent = Math.max(maxConcurrent, concurrent);
-            const myCall = calls;
-            await new Promise(resolve => releases.push(resolve));
-            concurrent -= 1;
-            return Response.json({ success: true, text: `partial ${myCall}` });
+            return Response.json({ success: true, text: 'held words here' });
         }
     });
     try {
         await h.controller.start({ converse: true });
         h.emit({ type: 'speech-start' });
-        await wait(60);
-        const req = h.snapshotRequests().at(-1);
-        assert.ok(req, 'first snapshot requested ~firstMs');
-        const snap = () => ({
-            type: 'utterance-snapshot', requestId: req.requestId,
-            pcm16: pcm(900), sampleRate: 16000, durationMs: 900, voicedMs: 800
-        });
-        h.emit(snap());
-        await wait(30);
-        assert.equal(calls, 1, 'first partial in flight');
-        // Two more snapshots arrive while in flight: only the latest queues.
-        h.emit(snap());
-        h.emit(snap());
-        await wait(30);
-        assert.equal(calls, 1, 'no overlapping partial request');
-        releases.shift()();
-        await wait(60);
-        assert.equal(calls, 2, 'exactly one queued (latest) partial runs next');
-        assert.equal(maxConcurrent, 1, 'partials never overlapped');
-        releases.shift()();
-        await wait(30);
-        assert.ok(h.interims.some(t => t.includes('partial')), JSON.stringify(h.interims));
-    } finally {
-        releases.forEach(r => r());
-        h.controller.stop({ disableConverse: true, cancelled: true });
-        h.machine.endSession();
-    }
-});
-
-test('preview 429: cooldown, automatic recovery, final unaffected', async () => {
-    let calls = 0;
-    const h = previewHarness({
-        preview: { previewCooldownMs: 150 },
-        fetchImpl: async () => {
-            calls += 1;
-            if (calls === 1) return Response.json({ success: false }, { status: 429 });
-            return Response.json({ success: true, text: 'recovered words here' });
-        }
-    });
-    try {
-        await h.controller.start({ converse: true });
-        h.emit({ type: 'speech-start' });
-        await wait(60);
-        const req = h.snapshotRequests().at(-1);
+        await wait(150);
+        assert.equal(h.snapshotRequests().length, 0, 'no preview snapshot while speaking');
+        assert.equal(calls, 0, 'no partial STT spend');
+        assert.ok(h.interims.every(text => text === ''), 'interim never carries transcript');
         h.emit({
-            type: 'utterance-snapshot', requestId: req.requestId,
-            pcm16: pcm(900), sampleRate: 16000, durationMs: 900, voicedMs: 800
-        });
-        await wait(50);
-        assert.equal(calls, 1);
-        assert.ok(h.telemetryEvents.some(e => e.event === 'preview_429'));
-        const requestsDuringCooldown = h.snapshotRequests().length;
-        await wait(60);
-        assert.equal(h.snapshotRequests().length, requestsDuringCooldown, 'no preview spend during cooldown');
-        // Automatic recovery while the same utterance continues.
-        await wait(160);
-        assert.ok(h.snapshotRequests().length > requestsDuringCooldown, 'preview resumes after cooldown, no reload');
-        const req2 = h.snapshotRequests().at(-1);
-        h.emit({
-            type: 'utterance-snapshot', requestId: req2.requestId,
-            pcm16: pcm(1500), sampleRate: 16000, durationMs: 1500, voicedMs: 1400
-        });
-        await wait(50);
-        assert.ok(h.interims.includes('recovered words here'), JSON.stringify(h.interims));
-        // Final transcript unaffected by the earlier 429.
-        h.emit({
-            type: 'speech-segment', pcm16: pcm(1600), sampleRate: 16000,
-            durationMs: 1600, voicedMs: 1500, peak: 0.2, meanRms: 0.05
+            type: 'speech-segment', pcm16: pcm(1200), sampleRate: 16000,
+            durationMs: 1200, voicedMs: 1000, peak: 0.2, meanRms: 0.05
         });
         await wait(60);
-        assert.deepEqual(h.finals, ['recovered words here']);
+        assert.equal(calls, 1, 'one final STT call');
+        assert.deepEqual(h.finals, [], 'held until reactor press');
+        assert.equal(h.controller.endpointNow(), true);
+        await wait(40);
+        assert.deepEqual(h.finals, ['held words here']);
     } finally {
         h.controller.stop({ disableConverse: true, cancelled: true });
         h.machine.endSession();
     }
 });
 
-test('preview disable respected by preview and candidate partials', async () => {
+test('STT 429 on a later segment preserves the held transcript for the press', async () => {
+    let calls = 0;
+    const h = previewHarness({
+        fetchImpl: async () => {
+            calls += 1;
+            if (calls === 2) return Response.json({ success: false }, { status: 429 });
+            return Response.json({ success: true, text: 'first held words' });
+        }
+    });
+    try {
+        await h.controller.start({ converse: true });
+        const segment = () => h.emit({
+            type: 'speech-segment', pcm16: pcm(1200), sampleRate: 16000,
+            durationMs: 1200, voicedMs: 1000, peak: 0.2, meanRms: 0.05
+        });
+        h.emit({ type: 'speech-start' });
+        segment();
+        await wait(60);
+        assert.equal(h.controller.getState().heldTranscriptText, 'first held words');
+        h.emit({ type: 'speech-start' });
+        segment();
+        await wait(80);
+        assert.equal(calls, 2);
+        assert.equal(h.controller.getState().heldTranscriptText, 'first held words',
+            'failed segment does not drop held words');
+        assert.deepEqual(h.finals, []);
+        assert.equal(h.controller.endpointNow(), true);
+        await wait(40);
+        assert.deepEqual(h.finals, ['first held words'], 'press still sends held transcript');
+    } finally {
+        h.controller.stop({ disableConverse: true, cancelled: true });
+        h.machine.endSession();
+    }
+});
+test('partial disable respected by candidate partials; no preview exists', async () => {
     let calls = 0;
     const h = previewHarness({
         preview: { previewEnabled: false },
@@ -280,7 +233,7 @@ test('preview disable respected by preview and candidate partials', async () => 
         await h.controller.start({ converse: true });
         h.emit({ type: 'speech-start' });
         await wait(80);
-        assert.equal(h.snapshotRequests().length, 0, 'no preview snapshot when disabled');
+        assert.equal(h.snapshotRequests().length, 0, 'no preview snapshot ever');
         // Candidate (barge-in) partial also respects the disable.
         h.machine.transition('GENERATING');
         h.controller.setProcessing(true);

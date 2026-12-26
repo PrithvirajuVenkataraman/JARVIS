@@ -195,6 +195,13 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false, useAv
     test.skip(!await page.evaluate(() => window.__voiceFixtureSupported), 'This browser build does not expose the audio APIs needed by the voice fixture.');
 }
 
+// Transcript is held out of chat until the centre arc reactor is pressed.
+async function pressArcReactor(page) {
+    await expect.poll(() => page.evaluate(() => Boolean(
+        window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
+    await page.locator('#converse-arc-reactor').click();
+}
+
 for (const disableWorklet of [false, true]) {
     test(`spoken interruption redirects an active reply with ${disableWorklet ? 'MediaRecorder when available' : 'AudioWorklet'}`, async ({ page }, info) => {
         test.setTimeout(60000);
@@ -249,12 +256,19 @@ for (const disableWorklet of [false, true]) {
             return listening ? pipelineMode : null;
         })).toBe(expectedPipeline);
         await page.evaluate(() => window.__audioDriver.speakUtterance(650));
+        await expect(page.locator('#converse-arc-reactor')).toBeVisible();
+        await expect.poll(() => page.evaluate(() => Boolean(
+            window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
+        expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(0);
+        expect(await page.locator('#chat-container').innerText()).not.toContain(question);
+        await page.locator('#converse-arc-reactor').click();
         await expect.poll(() => page.evaluate(() => window.__spokenLog.some(text => /First item/.test(text)))).toBe(true);
         await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
         const previousCancels = await page.evaluate(() => window.__speechCancels);
         await page.waitForTimeout(200);
         await page.evaluate(() => window.__audioDriver.speakUtterance(700));
         await expect.poll(() => page.evaluate(() => window.__speechCancels)).toBeGreaterThan(previousCancels);
+        await pressArcReactor(page);
         await expect.poll(() => chatPayloads.length).toBe(2);
         expect(sttCount).toBe(2);
         expect(chatPayloads[1].message).toContain('cheaper options');
@@ -288,10 +302,12 @@ test('spoken steering cancels generation and submits the new request without a m
     await page.locator('#send-message-btn').click();
     await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().listening)).toBe(true);
     await page.evaluate(() => window.__audioDriver.speakUtterance(650));
+    await pressArcReactor(page);
     await expect.poll(() => payloads.length).toBe(1);
     await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
     await page.waitForTimeout(200);
     await page.evaluate(() => window.__audioDriver.speakUtterance(700));
+    await pressArcReactor(page);
     await expect.poll(() => payloads.length).toBe(2);
     expect(payloads[1].message).toContain('different topic');
     await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput.getState().listening)).toBe(true);
@@ -299,7 +315,7 @@ test('spoken steering cancels generation and submits the new request without a m
     expect(await page.evaluate(() => window.__micRequests)).toBe(1);
 });
 
-test('Converse Mode sustains 10 hands-free turns with single AudioContext/MediaStream, WAV header checks, and measured latencies', async ({ page }) => {
+test('Converse Mode sustains 10 reactor-press turns with single AudioContext/MediaStream, WAV header checks, and measured latencies', async ({ page }) => {
     test.setTimeout(90000);
     await setupBrowserConverseFixture(page);
 
@@ -384,6 +400,7 @@ test('Converse Mode sustains 10 hands-free turns with single AudioContext/MediaS
         } else {
             await page.evaluate(() => window.__audioDriver.speakUtterance(400, 0, 0, 0.34));
         }
+        await pressArcReactor(page);
         const chatReq = await reqPromise;
         expect(chatReq.postDataJSON().voiceMode).toBe(true);
         await expect(page.locator('#request-status')).toHaveText('Response finished.');
@@ -470,6 +487,10 @@ test('Converse keeps the second speech segment while the first is transcribing',
         await page.waitForTimeout(2000);
         expect(messages).toHaveLength(0);
         releaseFirst();
+        await expect.poll(() => page.evaluate(() => Boolean(
+            window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
+        expect(messages).toHaveLength(0);
+        await page.locator('#converse-arc-reactor').click();
         await expect.poll(() => messages.map(message => message.toLowerCase())).toEqual(['jarvis how are you doing today?']);
         expect(transcriptions).toBe(2);
     } finally {
@@ -529,6 +550,7 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
     // 2. Speak -> tap rightmost button mid-TTS stops Converse entirely
     const chatReq = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
     await page.evaluate(() => window.__audioDriver.speakUtterance(400, 0, 0, 0.36));
+    await pressArcReactor(page);
     await chatReq;
     await expect(sendBtn).toHaveClass(/is-converse-active/);
     await sendBtn.click();
@@ -625,6 +647,7 @@ test('Converse without AudioWorklet uses MediaRecorder or releases the mic when 
         // Allow the 420ms post-TTS echo suppression window to expire before speaking Turn 2
         if (i > 0) await page.waitForTimeout(460);
         await page.evaluate(() => window.__audioDriver.speakUtterance(420, 0, 0, 0.38));
+        await pressArcReactor(page);
         await reqPromise;
         await expect(page.locator('#request-status')).toHaveText('Response finished.');
         await expect.poll(() => page.evaluate(() => {
@@ -738,6 +761,7 @@ test('end-to-end Converse rightmost-button stop during TTS, then VTT dictation, 
     await page.locator('#send-message-btn').click();
     await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
     await page.evaluate(() => window.__audioDriver.speakUtterance(650));
+    await pressArcReactor(page);
 
     // No upper window while speaking; rightmost button keeps blinking.
     await expect(page.locator('#voice-recording-bar')).toBeHidden();
@@ -822,6 +846,7 @@ test('Converse preserves interrupted partial reply context and normal-LLM reason
 
     // Turn 1: Speak substantive question and enter SPEAKING state
     await page.evaluate(() => window.__audioDriver.speakUtterance(520));
+    await pressArcReactor(page);
     await expect(page.locator('#voice-recording-bar')).toBeHidden();
     await expect(page.locator('#send-message-btn')).toHaveClass(/is-converse-active/);
     await expect.poll(() => page.evaluate(() => speechSynthesis.speaking && window.JarvisSpeechInput.getState().monitoringInterruption)).toBe(true);
@@ -829,6 +854,7 @@ test('Converse preserves interrupted partial reply context and normal-LLM reason
     // Barge in / steer mid-reply with explicit self-correction cue ('Actually, I mean...')
     await page.waitForTimeout(250);
     await page.evaluate(() => window.__audioDriver.speakUtterance(700, 0, 0, 0.55));
+    await pressArcReactor(page);
     await expect.poll(() => chatPayloads.length).toBe(2);
 
     const turn2 = chatPayloads[1];

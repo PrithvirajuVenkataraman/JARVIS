@@ -298,7 +298,12 @@ test('Converse MediaRecorder fallback preserves persistent stream across turns w
         signalLevel = 0.25;
         await new Promise(r => setTimeout(r, 340));
         signalLevel = 0;
-        const deadline = Date.now() + 1800; while (results.length === 0 && Date.now() < deadline) { await new Promise(r => setTimeout(r, 30)); }
+        const deadline = Date.now() + 1800;
+        while (!controller.getState().hasHeldTranscript && Date.now() < deadline) { await new Promise(r => setTimeout(r, 30)); }
+        assert.equal(controller.getState().hasHeldTranscript, true, 'fallback transcript held, not in chat');
+        assert.equal(results.length, 0, 'silence alone never submits');
+        assert.equal(controller.endpointNow(), true, 'reactor press sends held transcript');
+        await new Promise(r => setTimeout(r, 60));
         assert.equal(results.length, 1);
         assert.equal(results[0].source, 'converse');
         assert.equal(results[0].autoSubmit, true);

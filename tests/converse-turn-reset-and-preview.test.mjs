@@ -329,7 +329,7 @@ test('worklet snapshot copies frames without disturbing commit', () => {
     assert.ok(segments[0].pcm16.length >= snap.pcm16.length);
 });
 
-test('live preview: partials update bubble, final authoritative, two turns fresh', async () => {
+test('held transcript: no preview bubble, silence holds, reactor press sends, two turns fresh', async () => {
     const machine = createInteractionStateMachine();
     const interims = [];
     const finals = [];
@@ -338,7 +338,7 @@ test('live preview: partials update bubble, final authoritative, two turns fresh
         machine,
         fetchImpl: async () => {
             sttCall += 1;
-            const texts = ['hello there', 'hello there friend', 'second turn words'];
+            const texts = ['hello there friend', 'second turn words'];
             return Response.json({ success: true, text: texts[Math.min(sttCall - 1, texts.length - 1)] });
         },
         onInterim: text => interims.push(text),
@@ -348,46 +348,48 @@ test('live preview: partials update bubble, final authoritative, two turns fresh
         await controller.start({ converse: true });
         const node = getNode();
         const emit = msg => node.port.onmessage({ data: msg });
-        // Turn 1 speech start -> snapshot request after firstMs.
         emit({ type: 'speech-start' });
-        await wait(160);
-        const snapReq = node.messages.filter(m => m.type === 'snapshot').at(-1);
-        assert.ok(snapReq, 'snapshot requested');
-        emit({ type: 'utterance-snapshot', requestId: snapReq.requestId, pcm16: pcm(900), sampleRate: 16000, durationMs: 900, voicedMs: 800 });
-        await wait(40);
-        assert.ok(interims.includes('hello there'), JSON.stringify(interims));
-        // Final segment replaces preview authoritatively.
+        await wait(200);
+        assert.equal(node.messages.filter(m => m.type === 'snapshot').length, 0,
+            'no preview snapshot requests: transcript is held, not shown');
+        assert.equal(sttCall, 0, 'no preview STT spend while speaking');
+        assert.ok(interims.every(text => text === ''), 'interim never carries transcript text');
+        // Silence ends the segment and holds it; nothing sent to chat.
         emit({ type: 'speech-segment', pcm16: pcm(1200), sampleRate: 16000, durationMs: 1200, voicedMs: 1000, peak: 0.2, meanRms: 0.05 });
         await wait(60);
-        assert.deepEqual(finals, ['hello there friend']);
-        // Turn 2: fresh preview bubble content.
-        interims.length = 0;
-        emit({ type: 'speech-start' });
-        await wait(160);
-        const snapReq2 = node.messages.filter(m => m.type === 'snapshot').at(-1);
-        assert.ok(snapReq2.requestId !== snapReq.requestId, 'new snapshot sequence');
-        emit({ type: 'utterance-snapshot', requestId: snapReq2.requestId, pcm16: pcm(900), sampleRate: 16000, durationMs: 900, voicedMs: 800 });
+        assert.deepEqual(finals, [], 'silence alone never submits');
+        assert.equal(controller.getState().hasHeldTranscript, true);
+        assert.equal(controller.getState().heldTranscriptText, 'hello there friend');
+        // Reactor press sends held transcript to chat + reply.
+        assert.equal(controller.endpointNow(), true);
         await wait(40);
-        assert.ok(interims.includes('second turn words'), JSON.stringify(interims));
+        assert.deepEqual(finals, ['hello there friend']);
+        assert.equal(controller.getState().hasHeldTranscript, false);
+        // Turn 2 fresh: held again, press again.
+        controller.resumeListening({ reason: 'test_next_turn' });
+        emit({ type: 'speech-start' });
+        emit({ type: 'speech-segment', pcm16: pcm(1200), sampleRate: 16000, durationMs: 1200, voicedMs: 1000, peak: 0.2, meanRms: 0.05 });
+        await wait(60);
+        assert.deepEqual(finals, ['hello there friend'], 'second turn held too');
+        assert.equal(controller.endpointNow(), true);
+        await wait(40);
+        assert.deepEqual(finals, ['hello there friend', 'second turn words']);
     } finally {
         controller.stop({ disableConverse: true, cancelled: true });
         machine.endSession();
     }
 });
 
-test('preview 429 disables preview silently; final still submits', async () => {
+test('no preview partials: speaking spends no STT, held final submits on press', async () => {
     const machine = createInteractionStateMachine();
-    const interims = [];
     const finals = [];
     let call = 0;
     const { controller, getNode } = mockSessionController({
         machine,
         fetchImpl: async () => {
             call += 1;
-            if (call === 1) return Response.json({ success: false }, { status: 429 });
             return Response.json({ success: true, text: 'final words here' });
         },
-        onInterim: text => interims.push(text),
         onFinal: text => { finals.push(text); machine.transition('LISTENING'); }
     });
     try {
@@ -395,41 +397,42 @@ test('preview 429 disables preview silently; final still submits', async () => {
         const node = getNode();
         const emit = msg => node.port.onmessage({ data: msg });
         emit({ type: 'speech-start' });
-        await wait(160);
-        const snapReq = node.messages.filter(m => m.type === 'snapshot').at(-1);
-        emit({ type: 'utterance-snapshot', requestId: snapReq.requestId, pcm16: pcm(900), sampleRate: 16000, durationMs: 900, voicedMs: 800 });
-        await wait(80);
-        const snapshotRequests = node.messages.filter(m => m.type === 'snapshot').length;
-        await wait(80);
-        assert.equal(node.messages.filter(m => m.type === 'snapshot').length, snapshotRequests,
-            'no further preview requests after 429');
+        await wait(300);
+        assert.equal(call, 0, 'no partial STT calls while speaking');
+        assert.equal(node.messages.filter(m => m.type === 'snapshot').length, 0);
         emit({ type: 'speech-segment', pcm16: pcm(1200), sampleRate: 16000, durationMs: 1200, voicedMs: 1000, peak: 0.2, meanRms: 0.05 });
         await wait(60);
-        assert.deepEqual(finals, ['final words here'], 'final turn unaffected');
+        assert.equal(call, 1, 'exactly one final STT call');
+        assert.deepEqual(finals, [], 'held, not submitted');
+        assert.equal(controller.endpointNow(), true);
+        await wait(40);
+        assert.deepEqual(finals, ['final words here'], 'press submits held final');
     } finally {
         controller.stop({ disableConverse: true, cancelled: true });
         machine.endSession();
     }
 });
 
-test('dictation prompt-box path untouched; converse bubble is chat-window only', () => {
+test('dictation prompt-box path untouched; converse transcript never rendered in chat', () => {
     const speechInput = fs.readFileSync('app/speech-input.js', 'utf8');
     assert.match(speechInput, /input\.value = fullText/, 'dictation still writes composer');
-    assert.match(speechInput, /updateLiveSpeechTranscriptionOnScreen\?\.\(cleaned, true, 'converse'\)/);
-    assert.match(runtime, /if \(source !== 'converse'\) return;/, 'bubble converse-only');
-    assert.match(runtime, /live-speech-text/, 'bubble text node updated in place');
+    assert.ok(!speechInput.includes('updateLiveSpeechTranscriptionOnScreen?.(cleaned'),
+        'converse interim never rendered to chat');
+    assert.match(speechInput, /Held transcript: never rendered in chat/);
+    assert.match(runtime, /must NOT appear in\s+\/\/ chat before the arc reactor press/,
+        'legacy live-transcript entry point never renders');
+    assert.ok(!runtime.includes('live-speech-bubble'), 'no live transcript bubble created');
 });
 
-test('converse transcript preview chat-only, scroll pinned, waits for complete utterance', () => {
+test('converse transcript held out of chat, reactor press sends, no auto-send timer', () => {
     const bar = fs.readFileSync('app/voice-recording-bar.js', 'utf8');
     assert.match(bar, /dictation only/, 'recording bar is dictation-only');
     assert.ok(!bar.includes("mode === 'converse'"), 'bar has no Converse mode');
     const speech = fs.readFileSync('app/speech-input.js', 'utf8');
     assert.match(speech, /hideVoiceBar\(\{ preserveConverse: true \}\)/, 'Converse hides the upper bar');
-    assert.match(speech, /No upper window, no composer copy: chat bubble only/);
-    assert.match(runtime, /converseUserScrolledUp/);
-    assert.match(runtime, /Pin to bottom during Converse unless the user intentionally/);
+    assert.match(speech, /arcReactor\?\.addEventListener/, 'arc reactor press wired');
     const controller = fs.readFileSync('app/converse-controller.js', 'utf8');
-    assert.match(controller, /continuationGraceMs \?\? 1800/);
-    assert.match(controller, /um\+|uh\+/);
+    assert.match(controller, /awaiting_reactor_press/, 'held state waits for press');
+    assert.ok(!controller.includes('continuationGraceMs'), 'no continuation auto-send timer');
+    assert.ok(!controller.includes('pendingFragmentTimer'), 'held transcript has no expiry timer');
 });

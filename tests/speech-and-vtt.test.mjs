@@ -2295,10 +2295,13 @@ test('Converse Mode activates persistent AudioWorklet session without SpeechReco
         await new Promise(resolve => setTimeout(resolve, 40));
 
         assert.equal(env.sttRequests.length, 1, 'uploads WAV segment to /api/stt');
+        assert.equal(submitted.length, 0, 'held transcript not in chat before reactor press');
+        assert.equal(controller.endpointNow(), true, 'arc reactor press sends held transcript');
+        await new Promise(resolve => setTimeout(resolve, 40));
         assert.equal(env.sttRequests[0].body.mimeType, 'audio/wav');
         assert.ok(
             submitted.some(item => item.source === 'converse' && item.text.toLowerCase().includes('hello converse world')),
-            'final converse utterance submits with source=converse'
+            'reactor press submits held utterance with source=converse'
         );
         assert.equal(env.streams.length, 1, 'persistent mic stream stays single-owner');
         assert.equal(env.streams[0].track.readyState, 'live', 'mic track stays live after turn submission');
@@ -2372,6 +2375,9 @@ test('Converse software gating, Mute/Unmute persistence, and post-TTS resume pro
         worklet.emitSpeechSegment(450, 0.3);
         await new Promise(r => setTimeout(r, 30));
         assert.equal(env.sttRequests.length, 1);
+        assert.equal(submitted.length, 0, 'held until reactor press');
+        assert.equal(ctrl.endpointNow(), true);
+        await new Promise(r => setTimeout(r, 30));
         assert.equal(submitted.length, 1);
         assert.equal(env.streams.length, 1);
         assert.equal(env.getAudioCtxCount(), 1);
@@ -2438,6 +2444,8 @@ test('Converse sustains 10+ consecutive turns with repeated phrases, single mic/
         for (let i = 0; i < phrases.length; i++) {
             worklet.emitSpeechSegment(400, 0.25);
             await new Promise(r => setTimeout(r, i === 2 ? 210 : 30));
+            assert.equal(ctrl.endpointNow(), true, `Turn ${i + 1} reactor press sends held transcript`);
+            await new Promise(r => setTimeout(r, 20));
             ctrl.setProcessing(true);
             fakeSpeaking = true;
             ctrl.pauseForSpeech();

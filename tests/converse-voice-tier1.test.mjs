@@ -24,7 +24,7 @@ function loadFunctions(context, names) {
     return context;
 }
 
-test('trailing filler in the raw transcript holds for continuation instead of submitting a fragment', async () => {
+test('held transcript accumulates across pauses and sends only on reactor press', async () => {
     const machine = createInteractionStateMachine();
     let node;
     class Context {
@@ -65,19 +65,27 @@ test('trailing filler in the raw transcript holds for continuation instead of su
         await controller.start({ converse: true });
         node.port.onmessage({ data: segPayload });
         await wait(60);
-        assert.equal(submissions.length, 0, 'filler-ending fragment must wait for the continuation');
-        assert.equal(controller.getState().hasPendingFragment, true);
+        assert.equal(submissions.length, 0, 'silence holds, never submits');
+        assert.equal(controller.getState().hasHeldTranscript, true);
+        await wait(500);
+        assert.equal(submissions.length, 0, 'held transcript never auto-sends on a timer');
         node.port.onmessage({ data: { type: 'speech-start' } });
         node.port.onmessage({ data: segPayload });
         await wait(60);
+        assert.equal(submissions.length, 0, 'continuation accumulates, still held');
+        assert.equal(controller.endpointNow(), true, 'reactor press sends');
+        await wait(40);
         assert.equal(submissions.length, 1, 'continuation merges into one turn');
         assert.match(submissions[0], /^I was thinking [Aa]bout Paris\.$/);
-        // A complete question submits promptly, with no grace hold.
+        // Even a complete question is held until the press.
         machine.transition('LISTENING');
         controller.resumeListening({ ignoreProcessing: true });
         node.port.onmessage({ data: { type: 'speech-start' } });
         node.port.onmessage({ data: segPayload });
         await wait(60);
+        assert.equal(submissions.length, 1, 'complete question held too');
+        assert.equal(controller.endpointNow(), true);
+        await wait(40);
         assert.equal(submissions.length, 2);
         assert.equal(submissions[1], 'What is the capital of France?');
     } finally {
@@ -192,8 +200,8 @@ test('first complete sentence releases for synthesis while the rest still stream
         'planConverseSpeechSegments', 'splitConverseSpeechSegments',
         'feedStreamingConverseDelta', 'finishStreamingConverseSpeech'
     ]);
-    const first = 'Paris is the capital and largest city of France.';
-    assert.ok(first.length >= 45 && first.length < 70, `fixture in the old hold band: ${first.length}`);
+    const first = 'Paris is the capital and the largest city of France, known worldwide for art.';
+    assert.ok(first.length >= 70, `fixture releases early: ${first.length}`);
     context.feedStreamingConverseDelta(`${first} It is known for`, 't1');
     assert.deepEqual(spoken, [first], 'first audio does not wait for the whole reply');
 
@@ -207,8 +215,7 @@ test('first complete sentence releases for synthesis while the rest still stream
     assert.deepEqual(spoken, [], 'tiny opener held for one-shot synthesis');
 });
 
-test('live transcript pin latch resets between utterances; dictation never renders in chat', () => {
-    const textEl = { textContent: '' };
+test('live transcript never renders in chat for converse or dictation; stale row removed', () => {
     let liveRow = { remove() { liveRow = null; } };
     const chatMain = {
         dataset: { conversePinBound: '1', converseUserScrolledUp: '1' },
@@ -226,27 +233,16 @@ test('live transcript pin latch resets between utterances; dictation never rende
                 'chat-main': chatMain,
                 'live-speech-transcription-row': liveRow
             })[id] || null,
-            createElement: () => ({
-                id: '', className: '', innerHTML: '',
-                classList: { toggle() {} },
-                querySelector: () => textEl,
-                remove() { liveRow = null; }
-            })
+            createElement: () => { throw new Error('must never create a live transcript row'); }
         },
         requestAnimationFrame: fn => { fn(); return 1; }
     }, ['updateLiveSpeechTranscriptionOnScreen', 'clearLiveSpeechTranscriptionOnScreen']);
 
-    // Dictation preview belongs in the recording bar, never the chat.
+    // Neither dictation nor held Converse words appear in chat.
     context.updateLiveSpeechTranscriptionOnScreen('dictated words', true, 'dictation');
-    assert.ok(liveRow, 'existing row untouched by dictation path');
-
-    // User scrolled up during the previous utterance; clearing it must
-    // re-arm pinning so the next live transcript is not left off-screen.
+    assert.equal(liveRow, null, 'stale row removed, nothing rendered');
+    context.updateLiveSpeechTranscriptionOnScreen('held converse words', true, 'converse');
+    assert.equal(liveRow, null, 'held transcript not in chat before reactor press');
     context.clearLiveSpeechTranscriptionOnScreen();
-    assert.equal(liveRow, null);
-    assert.equal(chatMain.dataset.converseUserScrolledUp, '');
-    context.updateLiveSpeechTranscriptionOnScreen('next live transcript', true, 'converse');
-    assert.ok(liveRow, 'converse transcript row created in chat');
-    assert.equal(textEl.textContent, 'next live transcript');
-    assert.equal(chatMain.scrollTop, 1000, 'pinned to the live transcript');
+    assert.equal(chatMain.dataset.converseUserScrolledUp, '', 'scroll latch reset');
 });

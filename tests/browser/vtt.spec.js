@@ -617,7 +617,7 @@ async function installRealAudioConverseDriver(page, sttResponses = []) {
     return sttPayloads;
 }
 
-test('primary action button morphs between Converse and Send on typing and runs hands-free voice turns', async ({ page }) => {
+test('primary action button morphs between Converse and Send on typing and runs reactor-press voice turns', async ({ page }) => {
     const sendBtn = page.locator('#send-message-btn');
     const input = page.locator('#text-input');
     const liveBar = page.locator('#voice-recording-bar');
@@ -684,6 +684,10 @@ test('primary action button morphs between Converse and Send on typing and runs 
         // Allow the 420ms post-TTS echo suppression window to expire before speaking the next turn
         if (i > 0) await page.waitForTimeout(460);
         await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
+        await expect.poll(() => page.evaluate(() => Boolean(
+            window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
+        expect(await page.locator('.chat-row[data-role="user"]').count()).toBe(i);
+        await page.locator('#converse-arc-reactor').click();
 
         const streamReq = await streamReqPromise;
         expect(streamReq.postDataJSON().voiceMode).toBe(true);
@@ -740,6 +744,9 @@ test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and comp
 
     const req1Promise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
     await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
+    await expect.poll(() => page.evaluate(() => Boolean(
+        window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
+    await page.locator('#converse-arc-reactor').click();
     await req1Promise;
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
     await expect.poll(() => page.evaluate(() => window.__ttsCalls)).toBeGreaterThan(0);
@@ -756,6 +763,9 @@ test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and comp
     // Now Turn 2 speech must submit and receive a normal response
     const req2Promise = page.waitForRequest(req => req.url().endsWith('/api/chat-groq') && req.postDataJSON()?.stream === true);
     await page.evaluate(() => window.__converseDriver.playSpeech(420, 0.35));
+    await expect.poll(() => page.evaluate(() => Boolean(
+        window.JarvisSpeechInput?.getState?.().hasHeldTranscript))).toBe(true);
+    await page.locator('#converse-arc-reactor').click();
     const req2 = await req2Promise;
     expect(req2.postDataJSON().voiceMode).toBe(true);
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
