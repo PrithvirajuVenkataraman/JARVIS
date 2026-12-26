@@ -7359,7 +7359,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 // button blinks/rotates through the session. Tap sends a
                 // held utterance while listening, stops the reply while
                 // thinking/speaking; long-press exits Converse.
-                if (sendBtn.dataset.mode !== 'converse') sendBtn.innerHTML = getConverseIconSvg();
+                if (sendBtn.dataset.mode !== 'converse' || !sendBtn.querySelector('.arc-reactor-icon')) sendBtn.innerHTML = getConverseIconSvg();
                 sendBtn.dataset.mode = 'converse';
                 sendBtn.classList.remove('is-send-ready', 'composer-send-stop', 'is-converse-muted');
                 sendBtn.classList.add('is-converse-ready', 'is-converse-active');
@@ -7415,7 +7415,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 sendBtn.setAttribute('aria-pressed', 'false');
                 return;
             }
-            if (sendBtn.dataset.mode !== 'converse') sendBtn.innerHTML = getConverseIconSvg();
+            if (sendBtn.dataset.mode !== 'converse' || !sendBtn.querySelector('.arc-reactor-icon')) sendBtn.innerHTML = getConverseIconSvg();
             sendBtn.dataset.mode = 'converse';
             sendBtn.classList.remove('is-send-ready', 'is-converse-active', 'is-converse-muted');
             sendBtn.classList.add('is-converse-ready');

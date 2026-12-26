@@ -981,6 +981,13 @@ test('markup and styles: dictation bar contract, arc reactor, no upper Converse 
         'rightmost button blinks in Converse');
     // Arc reactor inside rightmost button; nothing floats over chat.
     assert.ok(!html.includes('converse-arc-reactor'), 'no floating reactor element');
+    // Static button ships data-mode="converse", so it must ship the
+    // reactor icon itself and the runtime swap must not rely on a mode
+    // change alone (Quality #316: icon never inserted, test not found).
+    assert.match(html, /id="send-message-btn"[\s\S]*?class="arc-reactor-icon"/,
+        'static send button contains the arc reactor icon');
+    assert.match(legacy, /dataset\.mode !== 'converse' \|\| !sendBtn\.querySelector\('\.arc-reactor-icon'\)/,
+        'converse icon swap also runs when the icon is missing');
     assert.ok(!css.includes('position:fixed; left:50%; top:50%'), 'no fixed centre overlay');
     assert.match(css, /#send-message-btn \.arc-reactor-icon/, 'reactor icon inside send button');
     assert.match(css, /#send-message-btn\[data-reactor-state="held"\]/, 'held state glows');
