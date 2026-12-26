@@ -10,15 +10,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
-          node-version: '22.23.4'
+          node-version: '26.15.1'
       - name: Install
         run: npm ci
       - name: Cache public browser fixtures
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: |
             scratch/image-fixtures
@@ -57,7 +57,7 @@ jobs:
           NODE
       - name: Upload browser evidence
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: browser-results
           path: scratch/browser-results
