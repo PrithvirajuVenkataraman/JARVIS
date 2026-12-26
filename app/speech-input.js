@@ -1448,7 +1448,7 @@ export function installSpeechInputUI(options = {}) {
                 mode: 'converse', phase,
                 // No transcript preview in Converse: chat window only.
                 settled: '', interim: '', placeholder: '',
-                stateLabel: transientBarLabel || (phase === 'recording' ? 'Listening · tap centre when done' : undefined),
+                stateLabel: transientBarLabel || undefined,
                 startedAt: state.utteranceActive ? state.utteranceStartedAt : 0,
                 frozenMs: state.utteranceActive ? null : (Number(state.utteranceDurationMs) || 0),
                 canSend: phase === 'recording' && !converseSendPending

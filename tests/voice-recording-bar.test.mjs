@@ -937,5 +937,5 @@ test('compact Converse bar: delete | stop | Mute, no timer/wave/send; tap-centre
     assert.match(speech, /isConverseCenterTap\(\{/, 'tap-centre wired in speech input');
     assert.match(speech, /!state\.listening \|\| !\(state\.utteranceActive/, 'only while listening with utterance');
     assert.match(speech, /isConverseSpeechActive/, 'never while bot speaking');
-    assert.match(speech, /Listening · tap centre when done/, 'discoverable hint in compact bar');
+    assert.ok(!speech.includes('Listening · tap centre'), 'no Listening text in compact bar');
 });
