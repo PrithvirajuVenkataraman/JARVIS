@@ -256,6 +256,9 @@ function formatDocumentBlock(doc, bodyText) {
 }
 
 const ACK_SECTION_RE = /\b(acknowledg(?:e)?ments?|acknowledgements?)\b/i;
+const CONTRIBUTION_INTENT_RE = /\b(work|worked|working|contribut\w*|role|responsib\w*|did|does|help\w*|author\w*|acknowledg\w*|credit\w*|involv\w*|participat\w*|assist\w*|collaborat\w*|other than|else)\b/i;
+const CONTRIBUTION_EVIDENCE_RE = /\b(acknowledg\w*|author contributions?|contributors?|research assistant|data curation|code availability|data availability|affiliations?|corresponding author|funding|supplementary (?:material|information)|appendix)\b/i;
+const QUERY_STOPWORDS = new Set(['what','whats','who','whom','when','where','why','how','did','does','done','the','this','that','paper','document','file','pdf','work','worked','working','contribution','contributions','role','other','than','else','about','tell','give','show','find','search','here','there','his','her','their','they','them','with','from','into','onto','been','were','was','are','and','for','you','your','please','exactly','entire','full','all']);
 export function exactEntityPhrases(query = '') {
     const phrases = new Set();
     const q = String(query || '');
@@ -267,7 +270,61 @@ export function exactEntityPhrases(query = '') {
     }
     return [...phrases].filter(Boolean);
 }
-export function chunkExactEntityScore(query = '', chunk = {}) {
+export function normalizeEntityToken(token = '') {
+    return String(token || '')
+        .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase().replace(/['’]s$/, '').replace(/[^a-z0-9]/g, '');
+}
+function editDistance(a, b, cap = 3) {
+    if (Math.abs(a.length - b.length) > cap) return cap + 1;
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+        const cur = [i]; let rowMin = i;
+        for (let j = 1; j <= b.length; j++) {
+            cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+            rowMin = Math.min(rowMin, cur[j]);
+        }
+        if (rowMin > cap) return cap + 1;
+        prev = cur;
+    }
+    return prev[b.length];
+}
+function fuzzyTokenMatch(queryToken, docToken) {
+    if (!queryToken || !docToken) return false;
+    if (queryToken === docToken) return true;
+    const minLen = Math.min(queryToken.length, docToken.length);
+    if (minLen >= 6 && (queryToken.startsWith(docToken) || docToken.startsWith(queryToken))) return true;
+    const cap = minLen >= 9 ? 2 : (minLen >= 5 ? 1 : 0);
+    return cap > 0 && editDistance(queryToken, docToken, cap) <= cap;
+}
+export function resolveFuzzyEntities(query = '', chunks = []) {
+    const queryTerms = [...new Set(tokenizeWords(query).map(normalizeEntityToken)
+        .filter(t => t.length >= 4 && !QUERY_STOPWORDS.has(t)))];
+    // Name-like tokens in the document: capitalised words (names, places,
+    // organisations). Fuzzy matching is anchored to these so a misspelt
+    // name resolves, without every common word becoming an "entity".
+    const docNames = new Map();
+    for (const chunk of chunks) {
+        const text = `${chunk.heading || ''} ${chunk.text || ''}`;
+        for (const m of text.matchAll(/\b([A-Z][a-z]{3,}(?:[-'][A-Z]?[a-z]+)?)\b/g)) {
+            const norm = normalizeEntityToken(m[1]);
+            if (norm.length >= 4 && !QUERY_STOPWORDS.has(norm) && !docNames.has(norm)) docNames.set(norm, m[1]);
+        }
+    }
+    const matched = new Map();
+    for (const term of queryTerms) {
+        for (const [norm, display] of docNames) {
+            if (fuzzyTokenMatch(term, norm)) matched.set(norm, display);
+        }
+    }
+    return {
+        queryTerms,
+        matchedTokens: [...matched.keys()],
+        matchedNames: [...matched.values()],
+        contributionIntent: CONTRIBUTION_INTENT_RE.test(String(query || ''))
+    };
+}
+export function chunkExactEntityScore(query = '', chunk = {}, resolution = null) {
     const text = `${chunk.label || ''} ${chunk.heading || ''} ${chunk.text || ''}`;
     const lower = text.toLowerCase();
     let score = 0;
@@ -275,8 +332,17 @@ export function chunkExactEntityScore(query = '', chunk = {}) {
         if (lower.includes(phrase.toLowerCase())) score += 1000;
         for (const part of phrase.split(/\s+/)) if (part.length > 2 && lower.includes(part.toLowerCase())) score += 120;
     }
-    if (ACK_SECTION_RE.test(text)) score += 500;
+    if (resolution?.matchedTokens?.length) {
+        const chunkTokens = new Set(tokenizeWords(text).map(normalizeEntityToken));
+        for (const token of resolution.matchedTokens) if (chunkTokens.has(token)) score += 1000;
+    }
+    const contributionIntent = resolution ? resolution.contributionIntent : CONTRIBUTION_INTENT_RE.test(String(query || ''));
+    if (contributionIntent && ACK_SECTION_RE.test(text)) score += 500;
+    if (contributionIntent && score > 0 && CONTRIBUTION_EVIDENCE_RE.test(text)) score += 250;
     return score;
+}
+export function isContributionEvidenceChunk(chunk = {}) {
+    return CONTRIBUTION_EVIDENCE_RE.test(`${chunk.label || ''} ${chunk.heading || ''} ${chunk.text || ''}`);
 }
 function formatChunkBlock(chunk) {
     const loc = [chunk.docName || 'Document', chunk.label || ''].filter(Boolean).join(' — ');
@@ -346,6 +412,10 @@ export function buildDocumentGroundingBudget({
 
     // Zero truncation when everything fits cleanly within the active model's budget!
     if (totalDocTokens <= budget.availableDocTokens) {
+        const fullChunks = chunkSectionsWithOverlap(cleanDocs.flatMap(d => d.sections), { chunkTokens, overlapTokens });
+        const entityResolution = resolveFuzzyEntities(query, fullChunks);
+        entityResolution.mentionChunkCount = entityResolution.matchedTokens.length
+            ? fullChunks.filter(c => chunkExactEntityScore(query, c, entityResolution) >= 1000).length : 0;
         return {
             coverage: 'full',
             text: fullCombined,
@@ -354,6 +424,7 @@ export function buildDocumentGroundingBudget({
             totalDocTokens,
             estimatedTokens: totalDocTokens,
             availableDocTokens: budget.availableDocTokens,
+            entityResolution,
             budget
         };
     }
@@ -361,6 +432,13 @@ export function buildDocumentGroundingBudget({
     const mode = classifyDocumentQueryMode(query);
     const allSections = cleanDocs.flatMap(d => d.sections);
     const chunks = chunkSectionsWithOverlap(allSections, { chunkTokens, overlapTokens });
+    // Scan the WHOLE document for the (possibly misspelt) entity first:
+    // every mention chunk is evidence and must never be ranked away.
+    const entityResolution = resolveFuzzyEntities(query, chunks);
+    const mentionChunks = entityResolution.matchedTokens.length
+        ? chunks.filter(c => chunkExactEntityScore(query, c, entityResolution) >= 1000)
+        : [];
+    entityResolution.mentionChunkCount = mentionChunks.length;
 
     if (mode === 'exhaustive') {
         // Controlled Map-Reduce batches covering 100% of sections/chunks without dropping pages
@@ -399,7 +477,7 @@ export function buildDocumentGroundingBudget({
         const selected = [];
         let used = 0;
         // Exact-entity / acknowledgement chunks are mandatory in preview too.
-        for (const chunk of chunks.filter(c => chunkExactEntityScore(query, c) > 0)) {
+        for (const chunk of chunks.filter(c => chunkExactEntityScore(query, c, entityResolution) > 0)) {
             const t = estimateTokens(formatChunkBlock(chunk)) + 12;
             if (used + t <= previewBudget && !selected.includes(chunk)) { selected.push(chunk); used += t; }
         }
@@ -429,6 +507,7 @@ export function buildDocumentGroundingBudget({
             totalDocTokens,
             estimatedTokens: used,
             availableDocTokens: budget.availableDocTokens,
+            entityResolution,
             budget
         };
     }
@@ -436,12 +515,60 @@ export function buildDocumentGroundingBudget({
     // Selective QA: BM25 + section/page metadata ranking within available token budget
     const corpusStats = buildCorpusStats(chunks);
     const ranked = chunks
-        .map((chunk, idx) => ({ chunk, idx, score: scoreSectionRelevance(query, chunk, corpusStats) + chunkExactEntityScore(query, chunk) }))
+        .map((chunk, idx) => ({ chunk, idx, score: scoreSectionRelevance(query, chunk, corpusStats) + chunkExactEntityScore(query, chunk, entityResolution) }))
         .sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+
+    // Mandatory evidence first: every chunk mentioning the resolved entity,
+    // plus (for work/contribution questions) acknowledgement / author-
+    // contribution / methods / data / code sections anywhere in the doc,
+    // so the answer is never built from one captured sentence.
+    const mandatoryIdx = new Set();
+    if (mentionChunks.length) {
+        chunks.forEach((chunk, idx) => { if (mentionChunks.includes(chunk)) mandatoryIdx.add(idx); });
+        if (entityResolution.contributionIntent) {
+            chunks.forEach((chunk, idx) => { if (isContributionEvidenceChunk(chunk)) mandatoryIdx.add(idx); });
+        }
+    }
+    const mandatory = ranked.filter(item => mandatoryIdx.has(item.idx));
+    const mandatoryTokens = mandatory.reduce((sum, item) => sum + estimateTokens(formatChunkBlock(item.chunk)) + 12, 0);
+    if (mandatory.length && mandatoryTokens > budget.availableDocTokens) {
+        // Evidence alone exceeds one prompt: map-reduce over ALL mandatory
+        // chunks (full-document mention scan), preview = highest scored.
+        const perBatchBudget = Math.max(800, Math.floor(budget.availableDocTokens * 0.78));
+        const ordered = [...mandatory].sort((a, b) => a.idx - b.idx);
+        const batches = []; let cur = []; let curTokens = 0;
+        for (const item of ordered) {
+            const t = estimateTokens(formatChunkBlock(item.chunk)) + 12;
+            if (cur.length && curTokens + t > perBatchBudget) {
+                batches.push({ index: batches.length, text: cur.map(i => formatChunkBlock(i.chunk)).join('\n\n'), chunks: cur.map(i => i.chunk), tokens: curTokens });
+                cur = []; curTokens = 0;
+            }
+            cur.push(item); curTokens += t;
+        }
+        if (cur.length) batches.push({ index: batches.length, text: cur.map(i => formatChunkBlock(i.chunk)).join('\n\n'), chunks: cur.map(i => i.chunk), tokens: curTokens });
+        const preview = []; let used = 0;
+        for (const item of mandatory) {
+            const t = estimateTokens(formatChunkBlock(item.chunk)) + 12;
+            if (used + t <= budget.availableDocTokens) { preview.push(item); used += t; }
+        }
+        preview.sort((a, b) => a.idx - b.idx);
+        return {
+            coverage: 'map_reduce',
+            text: preview.map(i => formatChunkBlock(i.chunk)).join('\n\n'),
+            sectionsUsed: preview.map(i => i.chunk),
+            batches,
+            totalDocTokens,
+            estimatedTokens: used,
+            availableDocTokens: budget.availableDocTokens,
+            entityResolution,
+            budget
+        };
+    }
 
     const chosen = [];
     let usedTokens = 0;
-    for (const item of ranked) {
+    const orderedRanked = [...mandatory, ...ranked.filter(item => !mandatoryIdx.has(item.idx))];
+    for (const item of orderedRanked) {
         const formatted = formatChunkBlock(item.chunk);
         const t = estimateTokens(formatted) + 12;
         if (usedTokens + t > budget.availableDocTokens) {
@@ -452,8 +579,9 @@ export function buildDocumentGroundingBudget({
                     chunk: { ...item.chunk, text: item.chunk.text.slice(0, maxChars) }
                 });
                 usedTokens += estimateTokens(chosen[0].chunk.text);
+                break;
             }
-            break;
+            continue;
         }
         chosen.push(item);
         usedTokens += t;
@@ -471,6 +599,7 @@ export function buildDocumentGroundingBudget({
         totalDocTokens,
         estimatedTokens: usedTokens,
         availableDocTokens: budget.availableDocTokens,
+        entityResolution,
         budget
     };
 }

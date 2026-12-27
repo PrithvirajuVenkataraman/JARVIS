@@ -84,6 +84,12 @@ export function isMultimodalFollowup(text, grounding = null) {
     if (/\b(this|that|it|these|those)\b/i.test(raw) && DOC_IMPROVE_PATTERN.test(raw)) return true;
     if (kind === 'attachment' && /\b(?:what about|how about|compare|explain|summari[sz]e|extract|make|rewrite|review|rate|score)\b/i.test(raw) && /\b(?:it|this|that|above|same|them|those)\b/i.test(raw)) return true;
     if (/\b(this|that|it)\b/i.test(raw) && raw.length <= 160) return true;
+    // Pronoun follow-ups about a person/thing in the attached document:
+    // "What was his work other than this?", "What else did he do?",
+    // "Tell me more about her role" — no document keyword needed.
+    if (kind === 'attachment' && /\b(other than|else|more about|in addition|besides)\b/i.test(raw)) return true;
+    if (kind === 'attachment' && /\b(he|she|they|his|her|their|him|them)\b/i.test(raw)
+        && /\b(work|worked|contribut\w*|role|did|does|help\w*|responsib\w*|involv\w*)\b/i.test(raw)) return true;
     return false;
 }
 
@@ -113,9 +119,9 @@ export function buildMultimodalFollowupPrompt(text, grounding) {
                 : isAttachment
                     ? 'Continue from the previously attached document. Use that document as the primary source of truth.'
                     : `Continue from the previous ${kind} context.`,
-            hasDistinctDocText
-                ? `${isImageContext ? 'Extracted image text' : (isAttachment ? 'Attached document content' : 'Grounded context')}:\n${documentText}`
-                : '',
+            hasDistinctDocText && !isAttachment
+                ? `${isImageContext ? 'Extracted image text' : 'Grounded context'}:\n${documentText.slice(0, 4000)}`
+                : (isAttachment ? 'The attached document evidence is supplied separately in the grounding for this turn (retrieved from the full document for this follow-up). Answer from that evidence; never ask the user to upload it again.' : ''),
             priorNote
                 ? `${isImageContext ? 'Previous visual description' : (isAttachment && !hasDistinctDocText ? 'Attached document content' : 'Previous assistant note')}:\n${priorNote}`
                 : '',
@@ -123,7 +129,7 @@ export function buildMultimodalFollowupPrompt(text, grounding) {
             isImageContext
                 ? 'Respond in context of that image. If the request asks to edit, enhance, retouch, crop, or generate a modified image, clearly state that JARVIS can inspect images but cannot directly edit or generate modified images, and offer relevant visual observations if useful without trailing offers.'
                 : isAttachment
-                    ? 'Answer specifically about this document. Do not give generic resume/document advice that ignores the provided content. Cite concrete details from the document when relevant.'
+                    ? 'Answer specifically about this document using ALL supplied evidence, not one captured sentence. Resolve pronouns and misspelt names to the person/entity in the document. Distinguish work explicitly attributed to that person from project work the document does not attribute to them — never invent personal contributions. Cite concrete details and Page/Slide/Sheet references when relevant. If the full-document evidence contains no other explicit attribution, say so plainly instead of guessing.'
                     : 'Answer using the grounded context first. If the context is insufficient, say what is missing.'
         ].filter(Boolean).join('\n\n')
     };

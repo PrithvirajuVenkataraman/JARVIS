@@ -536,3 +536,28 @@ test('PDF name in acknowledgements is mandatory grounding; attachments never cac
     assert.match(runtime, /reason === 'manual' \? `Thought for/);
     assert.match(runtime, /grounding\?\.kind === 'attachment'/);
 });
+
+test('OCR follow-up: fuzzy name, every mention, no silent stop', async () => {
+    const filler = Array.from({length:40},(_,i)=>`--- Page ${i+1} ---\n${'retrieval generation datasets experiments '.repeat(300)}`).join('\n');
+    const doc = filler
+        + '\n--- Page 41 ---\nAcknowledgements\nWe thank Prithviraju Venkataraman, research assistant, for data curation.'
+        + '\n--- Page 42 ---\nAppendix\nPrithviraju Venkataraman annotated 2000 queries and validated RAG outputs.';
+    for (const q of ["What's Prithvirajs work here", 'what did prithviraj do in the paper', 'prithviraju contribution']) {
+        const g = buildDocumentGroundingBudget({query:q, docs:[{name:'paper.pdf', extractedText:doc}], provider:'gemini', maxInputTokens:28000});
+        assert.ok(g.entityResolution.matchedNames.includes('Prithviraju'), q);
+        assert.match(g.text, /data curation/, q);
+        assert.match(g.text, /annotated 2000 queries/, q);
+    }
+    const { isMultimodalFollowup, buildMultimodalFollowupPrompt } = await import('../app/agent-workflows.js');
+    const grounding = { kind:'attachment', summary:'Research assistance.', selectedText:'x'.repeat(60000), docs:[{name:'paper.pdf', extractedText:doc}] };
+    assert.equal(isMultimodalFollowup('What was his work on the paper other than this.', grounding), true);
+    assert.equal(isMultimodalFollowup('What else did he do?', grounding), true);
+    const follow = buildMultimodalFollowupPrompt('What was his work other than this?', grounding);
+    assert.ok(follow.prompt.length < 3000, 'follow-up prompt must not duplicate the document');
+    assert.match(follow.prompt, /not one captured sentence/);
+    const runtime = fs.readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    assert.match(runtime, /docs: docList/);
+    assert.match(runtime, /timeoutMs: grounding\.kind === 'attachment' \? 90000/);
+    assert.match(runtime, /document follow-up was interrupted/);
+    assert.doesNotMatch(runtime, /timeoutMs: 15000/);
+});

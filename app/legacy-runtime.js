@@ -13022,17 +13022,34 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function rememberMultimodalGrounding(payload = {}) {
             const kind = String(payload.kind || 'multimodal');
-            const documentLimit = kind === 'attachment' ? 60000 : 4000;
             const summaryLimit = kind === 'attachment' ? 8000 : 4000;
             const documentText = String(payload.selectedText || payload.documentText || '').trim();
             const summary = String(payload.summary || payload.sourceAnswer || documentText || '').trim();
-            if (!summary && !documentText) return;
+            // Retain the full extracted documents for THIS conversation only
+            // (in-memory session context, never persisted/cached: a new
+            // upload is always extracted fresh). Follow-ups re-retrieve
+            // evidence from the whole document instead of reusing a
+            // head-truncated 60k slice that lost later pages.
+            const priorDocs = Array.isArray(payload.docs) && payload.docs.length ? payload.docs : (lastMultimodalGrounding?.docs || []);
+            let docChars = 0;
+            const docs = (kind === 'attachment' ? priorDocs : []).slice(0, 6).map(doc => {
+                const text = String(doc?.extractedText ?? doc?.text ?? '').slice(0, Math.max(0, 2000000 - docChars));
+                docChars += text.length;
+                return text ? {
+                    name: String(doc?.name || 'Document'), mimeType: String(doc?.mimeType || ''),
+                    size: Number(doc?.size || 0), pageCount: doc?.pageCount,
+                    parser: String(doc?.parser || ''), extractedText: text
+                } : null;
+            }).filter(Boolean);
+            if (!summary && !documentText && !docs.length) return;
             lastMultimodalGrounding = {
                 kind,
                 hasImages: Boolean(payload.hasImages || kind === 'image' || kind === 'vision'),
                 summary: summary.slice(0, summaryLimit),
-                selectedText: (documentText || summary).slice(0, documentLimit),
+                selectedText: (documentText || summary).slice(0, kind === 'attachment' ? 120000 : 4000),
                 sourceAnswer: String(payload.sourceAnswer || summary).slice(0, summaryLimit),
+                originalRequest: String(payload.originalRequest || lastMultimodalGrounding?.originalRequest || '').slice(0, 2000),
+                docs,
                 savedAt: Date.now()
             };
         }
@@ -13088,6 +13105,27 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const groundingHasImages = Boolean(grounding.hasImages || grounding.kind === 'image' || grounding.kind === 'vision');
             const resolvedGroundingKind = grounding.kind === 'attachment' ? 'attachment' : (groundingHasImages ? grounding.kind : 'selection');
             const sessionImages = groundingHasImages ? (window.JarvisAttachments?.getActiveSessionImages?.() || []) : [];
+            // Re-retrieve from the FULL retained document for this follow-up
+            // (pronouns/misspellings resolved against the original request),
+            // budgeted once — never duplicate the document in prompt+grounding.
+            let followEvidenceText = grounding.selectedText;
+            let followEntityResolution = null;
+            if (grounding.kind === 'attachment' && Array.isArray(grounding.docs) && grounding.docs.length
+                && window.JarvisAttachments?.buildDocumentGroundingBudget) {
+                const retrievalQuery = [userText, grounding.originalRequest || ''].filter(Boolean).join(' ');
+                const followBudget = window.JarvisAttachments.buildDocumentGroundingBudget({
+                    query: retrievalQuery, docs: grounding.docs, provider: 'gemini', maxInputTokens: 28000
+                });
+                if (followBudget?.text) followEvidenceText = followBudget.text;
+                followEntityResolution = followBudget?.entityResolution || null;
+            }
+            const entityNote = followEntityResolution?.matchedNames?.length
+                ? `The document entity matching the user's spelling/pronouns is: ${followEntityResolution.matchedNames.join(', ')}. Evidence was retrieved from every mention across the full document (${followEntityResolution.mentionChunkCount || 0} mention sections) plus acknowledgement/contribution sections.`
+                : '';
+            const followInstruction = [
+                entityNote,
+                'This is a follow-up about the attached document already provided. Answer specifically from ALL supplied document evidence, not one captured sentence. Distinguish work explicitly attributed to the person from project work not attributed to them; never invent personal contributions. If no other explicit attribution exists in the evidence, say so plainly and summarise the relevant project work only as context, clearly labelled as not personally attributed.'
+            ].filter(Boolean).join(' ');
             if (follow.action === 'verify') {
                 showThinkingIndicator('Verifying...');
                 const result = await askGeminiAI(groundedFollowPrompt, {
@@ -13098,16 +13136,19 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     grounding: {
                         kind: resolvedGroundingKind,
                         hasImages: groundingHasImages,
-                        selectedText: grounding.selectedText,
+                        selectedText: followEvidenceText,
                         sourceAnswer: grounding.sourceAnswer || grounding.summary,
                         originalRequest: userText,
-                        customInstruction: 'Verify the grounded context and recent chat continuity. State what is confirmed vs uncertain.'
+                        customInstruction: 'Verify the grounded context and recent chat continuity. State what is confirmed vs uncertain. ' + followInstruction
                     },
                     minimalThinking: true,
                     stream: true,
-                    timeoutMs: 15000
+                    timeoutMs: 60000
                 });
-                if (result?.aborted) return true;
+                if (result?.aborted) {
+                    if (result.abortedReason && result.abortedReason !== 'manual') addChatMessage('That document follow-up was interrupted before it finished. Please send it again — the document is still in this conversation.', false);
+                    return true;
+                }
                 await publishResolvedModelMessage(userText, result?.response || result?.text, {
                     label: 'Verified from context',
                     routing: result?.routing || null
@@ -13123,20 +13164,18 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 grounding: {
                     kind: resolvedGroundingKind,
                     hasImages: groundingHasImages,
-                    selectedText: grounding.selectedText,
-                    sourceAnswer: grounding.selectedText || grounding.sourceAnswer || grounding.summary,
+                    selectedText: followEvidenceText,
+                    sourceAnswer: grounding.sourceAnswer || grounding.summary,
                     originalRequest: userText,
-                    customInstruction: [
-                        groundedFollowPrompt,
-                        grounding.kind === 'attachment' && !groundingHasImages
-                            ? 'This is a follow-up about the attached document already provided. Answer specifically from that document. Do not give generic advice that ignores it.'
-                            : ''
-                    ].filter(Boolean).join('\n')
+                    customInstruction: grounding.kind === 'attachment' && !groundingHasImages ? followInstruction : ''
                 },
                 stream: true,
-                timeoutMs: 15000
+                timeoutMs: grounding.kind === 'attachment' ? 90000 : 30000
             });
-            if (result?.aborted) return true;
+            if (result?.aborted) {
+                if (result.abortedReason && result.abortedReason !== 'manual') addChatMessage('That document follow-up was interrupted before it finished. Please send it again — the document is still in this conversation, no need to re-upload.', false);
+                return true;
+            }
             const answer = String(result?.response || result?.text || '').trim();
             if (answer) {
                 rememberMultimodalGrounding({
@@ -13144,8 +13183,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     hasImages: groundingHasImages,
                     summary: answer,
                     selectedText: grounding.selectedText,
-                    sourceAnswer: answer
+                    sourceAnswer: answer,
+                    docs: grounding.docs,
+                    originalRequest: grounding.originalRequest
                 });
+            } else {
+                addChatMessage('I could not finish that document follow-up. Please send it again — the document is still in this conversation, no need to re-upload.', false);
+                return true;
             }
             await publishResolvedModelMessage(userText, answer, {
                 label: grounding.kind === 'vision' ? 'Vision follow-up' : 'Attachment follow-up',
@@ -13189,7 +13233,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         kind: 'attachment',
                         summary: grounding.selectedText || grounding.sourceAnswer || '',
                         selectedText: grounding.selectedText || '',
-                        sourceAnswer: grounding.sourceAnswer || grounding.selectedText || ''
+                        sourceAnswer: grounding.sourceAnswer || grounding.selectedText || '',
+                        docs: attachmentContext?.docs || [],
+                        originalRequest: userText
                     });
                 } else if (workflow.id === 'fix_from_screen') {
                     addChatMessage(`Attach a screenshot of the error or code first, then run this workflow.${stepLine}`, false);
@@ -15421,7 +15467,13 @@ async function sendTextInput(submission = {}) {
                                 })),
                                 selectedText: finalGroundedText,
                                 coverage: docBudget.coverage,
-                                originalRequest: attachmentRequest
+                                originalRequest: attachmentRequest,
+                                customInstruction: [
+                                    attachmentContext.grounding.customInstruction || '',
+                                    docBudget.entityResolution?.matchedNames?.length
+                                        ? `The document entity matching the user's spelling is: ${docBudget.entityResolution.matchedNames.join(', ')}. Evidence was retrieved from every mention across the full document (${docBudget.entityResolution.mentionChunkCount || 0} mention sections) plus acknowledgement/contribution sections. Synthesise ALL of that evidence properly — do not stop at one acknowledgement sentence. Distinguish work explicitly attributed to this person from project work the document does not attribute to them; never invent personal contributions. If no other explicit attribution exists, say so plainly and summarise relevant project work only as context, clearly labelled as not personally attributed. Cite Page/Slide/Sheet references.`
+                                        : 'Synthesise all supplied document evidence properly; distinguish explicitly attributed facts from context and never invent details. Cite Page/Slide/Sheet references.'
+                                ].filter(Boolean).join(' ')
                             }
                             : null;
 
@@ -15541,7 +15593,9 @@ async function sendTextInput(submission = {}) {
                                 selectedText: attachmentContext?.grounding?.selectedText ||
                                     attachmentContext?.combinedText ||
                                     (hasImageAttachments ? '' : answer),
-                                sourceAnswer: answer
+                                sourceAnswer: answer,
+                                docs: docList,
+                                originalRequest: attachmentRequest
                             });
                         } else {
                             if (result?.timedOut || result?.code === 'timeout' || result?.error?.code === 'timeout') {

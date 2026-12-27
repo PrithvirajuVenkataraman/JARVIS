@@ -49,7 +49,7 @@ const JarvisAttachments = lazyModule(() => import('./attachments.js'), {
     cancelAttachment: () => false, retryAttachment: () => null, clearDocumentCacheStorage: async () => {},
     getDocumentStorageStats: async () => ({ count: 0, bytes: 0 })
 });
-import * as JarvisAgentWorkflows from './agent-workflows.js?v=2.4.1';
+import * as JarvisAgentWorkflows from './agent-workflows.js?v=2.4.2';
 import JarvisDataVerification from './data-tracking-verification.js?v=2.4.1';
 import * as JarvisToolDispatcher from './tool-dispatcher.js?v=2.4.1';
 import { highlightCode, normalizeLang } from './code-highlighter.js?v=2.4.1';
