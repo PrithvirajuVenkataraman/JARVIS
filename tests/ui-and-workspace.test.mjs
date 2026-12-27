@@ -1142,3 +1142,15 @@ test('UI/UX batch 7: menu arrows, switch sync, Converse announcements, iOS zoom,
     assert.match(core, /max-width:640px[\s\S]{0,260}font-size:16px/);
     assert.match(core, /chat-session-menu,\.assistant-action-menu,\.settings-export-menu\) button \{ min-height:44px/);
 });
+
+test('UI/UX batch 8: source order dates and URL protocols stay consistent', () => {
+    const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
+    const bounded = fs.readFileSync('app/bounded-live-research.js', 'utf8');
+    const durability = fs.readFileSync('app/workspace-durability.js', 'utf8');
+    assert.doesNotMatch(legacy, /sources\.sort\(\(a, b\) => \{[\s\S]{0,200}publishedMs/);
+    assert.match(legacy, /Preserve ranked citation order/);
+    assert.match(legacy, /dateLabel \|\| s\.date/);
+    assert.match(bounded, /dateLabel \|\| s\.date/);
+    assert.match(durability, /dateLabel: src\?\.dateLabel/);
+    assert.match(legacy, /https\?:\\\/\\\/[\s\S]{0,80}s\.url : '#'/);
+});

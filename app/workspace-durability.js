@@ -349,7 +349,8 @@ export function cloneDurableSession(session) {
                 id: src?.id,
                 title: String(src?.title || ''),
                 url: String(src?.url || ''),
-                domain: String(src?.domain || '')
+                domain: String(src?.domain || ''),
+                date: src?.date, dateOrigin: src?.dateOrigin, dateLabel: src?.dateLabel, favicon: src?.favicon
             })),
             attachments: Array.isArray(item?.attachments)
                 ? item.attachments.map(att => ({

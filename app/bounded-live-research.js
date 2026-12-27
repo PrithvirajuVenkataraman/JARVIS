@@ -1128,7 +1128,8 @@ export function renderOrUpdateSourcesCarousel(rowElement, sources = []) {
     const cardsHtml = sources.map((s) => {
         const domain = s.domain || 'web';
         const title = s.title || domain;
-        const favicon = s.favicon || `/api/favicon?domain=${encodeURIComponent(domain)}`;
+        const favicon = /^(?:https?:\/\/|\/api\/|data:image\/)/i.test(String(s.favicon || '')) ? s.favicon : `/api/favicon?domain=${encodeURIComponent(domain)}`;
+        const dateLabel = s.dateLabel || s.date || '';
         const url = /^https?:\/\//i.test(String(s.url || '')) ? String(s.url) : '#';
         const safeDomain = escapeHtmlText(domain);
         const safeTitle = escapeHtmlText(title);
@@ -1139,7 +1140,7 @@ export function renderOrUpdateSourcesCarousel(rowElement, sources = []) {
             <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="source-card-pill" data-source-id="${safeId}" title="${safeTitle}">
                 <img class="source-card-favicon" src="${safeFavicon}" alt="" loading="lazy" ${bindUiEvent("error", function(event) { this.style.display='none' })} />
                 <div class="source-card-info">
-                    <span class="source-card-domain">${safeDomain}</span>
+                    <span class="source-card-domain">${escapeHtmlText(dateLabel ? `${domain} • ${dateLabel}` : domain)}</span>
                     <span class="source-card-title">${safeTitle}</span>
                 </div>
             </a>

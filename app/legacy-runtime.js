@@ -13106,25 +13106,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     : (Array.isArray(meta?.evidenceSources) && meta.evidenceSources.length
                         ? meta.evidenceSources
                         : split.sources));
-            const sources = Array.isArray(rawSources) ? [...rawSources] : [];
-            if (sources.length > 1) {
-                const now = Date.now();
-                const NINETY_DAYS_MS = 90 * 24 * 3600 * 1000;
-                sources.sort((a, b) => {
-                    const timeA = a.publishedMs || a.parsedDateMs || 0;
-                    const timeB = b.publishedMs || b.parsedDateMs || 0;
-                    if (timeA && timeB) {
-                        return timeB - timeA;
-                    }
-                    if (timeA && !timeB) {
-                        return (now - timeA) < NINETY_DAYS_MS ? -1 : 1;
-                    }
-                    if (!timeA && timeB) {
-                        return (now - timeB) < NINETY_DAYS_MS ? 1 : -1;
-                    }
-                    return 0;
-                });
-            }
+            const sources = Array.isArray(rawSources) ? [...rawSources] : []; // Preserve ranked citation order live and restored.
             const hasTopSources = Array.isArray(sources) && sources.length > 0;
             const footerMeta = {
                 ...meta,
@@ -13257,9 +13239,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         ${sources.map((s, i) => {
                             const domain = escapeHtml(s.domain || getHost(s.url) || 'web');
                             const title = escapeHtml(s.title || domain);
-                            const favicon = escapeHtml(s.favicon || `/api/favicon?domain=${encodeURIComponent(domain)}`);
-                            const url = escapeHtml(s.url || '#');
-                            const dateLabel = s.date ? escapeHtml(s.date) : '';
+                            const rawFavicon = /^(?:https?:\/\/|\/api\/|data:image\/)/i.test(String(s.favicon || '')) ? s.favicon : `/api/favicon?domain=${encodeURIComponent(domain)}`;
+                            const favicon = escapeHtml(rawFavicon);
+                            const url = escapeHtml(/^https?:\/\//i.test(String(s.url || '')) ? s.url : '#');
+                            const dateLabel = escapeHtml(s.dateLabel || s.date || '');
                             const domainText = dateLabel ? `${domain} • ${dateLabel}` : domain;
                             const fullTitle = dateLabel ? `[${dateLabel}] ${title}` : title;
                             const fallbackSvg = globalThis.JarvisMarkdownRenderer?.getDomainMonogramSvg ? globalThis.JarvisMarkdownRenderer.getDomainMonogramSvg(domain) : '';
@@ -13665,8 +13648,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                             }
                             const domain = escapeHtml(rawDomain || 'web');
                             const title = escapeHtml(s.title || domain);
-                            const favicon = escapeHtml(s.favicon || `/api/favicon?domain=${encodeURIComponent(rawDomain || 'web')}`);
-                            const url = escapeHtml(s.url || '#');
+                            const rawFavicon = /^(?:https?:\/\/|\/api\/|data:image\/)/i.test(String(s.favicon || '')) ? s.favicon : `/api/favicon?domain=${encodeURIComponent(rawDomain || 'web')}`;
+                            const favicon = escapeHtml(rawFavicon);
+                            const url = escapeHtml(/^https?:\/\//i.test(String(s.url || '')) ? s.url : '#');
                             const fallbackSvg = globalThis.JarvisMarkdownRenderer?.getDomainMonogramSvg ? globalThis.JarvisMarkdownRenderer.getDomainMonogramSvg(rawDomain || 'web') : '';
                             return `
                                 <a href="${url}" target="_blank" rel="noopener noreferrer" class="research-source-logo-orb" style="--logo-index:${i}" data-source-id="${sourceId}" data-domain="${domain}" title="${domain}: ${title}" role="listitem">
@@ -13684,7 +13668,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             const maxVisible = 8;
             const overflowCount = Math.max(0, sources.length - maxVisible);
-            const expandedSignature = 'expanded:' + sources.map(source => JSON.stringify([source.id, source.url, source.title, source.domain, source.favicon])).join('|');
+            const expandedSignature = 'expanded:' + sources.map(source => JSON.stringify([source.id, source.url, source.title, source.domain, source.favicon, source.dateLabel, source.date])).join('|');
             if (bar.dataset.renderSignature === expandedSignature) return;
             bar.dataset.renderSignature = expandedSignature;
             delete bar.dataset.logoSignature;
@@ -13707,15 +13691,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         }
                         const domain = escapeHtml(rawDomain || 'web');
                         const title = escapeHtml(s.title || domain);
-                        const favicon = escapeHtml(s.favicon || `/api/favicon?domain=${encodeURIComponent(rawDomain || 'web')}`);
-                        const url = escapeHtml(s.url || '#');
+                        const rawFavicon = /^(?:https?:\/\/|\/api\/|data:image\/)/i.test(String(s.favicon || '')) ? s.favicon : `/api/favicon?domain=${encodeURIComponent(rawDomain || 'web')}`;
+                        const favicon = escapeHtml(rawFavicon);
+                        const url = escapeHtml(/^https?:\/\//i.test(String(s.url || '')) ? s.url : '#');
+                        const dateLabel = escapeHtml(s.dateLabel || s.date || '');
                         const fallbackSvg = globalThis.JarvisMarkdownRenderer?.getDomainMonogramSvg ? globalThis.JarvisMarkdownRenderer.getDomainMonogramSvg(rawDomain || 'web') : '';
                         const overflowClass = i >= maxVisible ? ' is-overflow-hidden' : '';
                         return `
                             <a href="${url}" target="_blank" rel="noopener noreferrer" class="source-card-pill research-source-card${overflowClass}" data-source-id="${sourceId}" title="${title}">
                                 <div class="research-source-card-header">
                                     <img class="research-source-card-favicon" src="${favicon}" alt="" loading="lazy" ${window.JarvisTrustedUI.bindUiEvent("error", function(event) { this.onerror=null;this.src=(String(fallbackSvg)); })} />
-                                    <span class="research-source-card-domain">${domain}</span>
+                                    <span class="research-source-card-domain">${dateLabel ? `${domain} • ${dateLabel}` : domain}</span>
                                     <span class="research-source-card-index">${sourceId}</span>
                                 </div>
                                 <div class="research-source-card-title">${title}</div>
@@ -26353,7 +26339,7 @@ function compactChatSessionForStorage(session, options = {}) {
                 verified: item?.answerStatus === 'complete' && item?.verified === true,
                 sources: (Array.isArray(item?.sources) ? item.sources : []).slice(0, 24).map(source => ({
                     id: source.id, title: source.title, url: source.url, domain: source.domain,
-                    date: source.date, dateOrigin: source.dateOrigin, dateLabel: source.dateLabel
+                    date: source.date, dateOrigin: source.dateOrigin, dateLabel: source.dateLabel, favicon: source.favicon
                 })),
                 attachments: Array.isArray(item?.attachments)
                     ? item.attachments.map(att => ({

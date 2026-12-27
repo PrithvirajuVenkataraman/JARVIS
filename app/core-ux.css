@@ -1016,3 +1016,6 @@ body .chat-delete-dialog-btn { min-height:44px; }
   body #help-modal :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size:16px; }
   body .chat-sidebar-search-field input { font-size:16px; }
 }
+
+body :is(.chat-session-menu,.assistant-action-menu,.settings-export-menu,.chat-delete-dialog,.custom-confirm-dialog) { border-radius:16px; }
+body :is(.source-card-pill,.research-source-card) { border-radius:14px; }
