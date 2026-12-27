@@ -77,9 +77,9 @@ export function validateRewriterModel(provider, model) {
 // =========================================================================
 
 const COMPARISON_REGEX = /\b(?:compare|comparison|versus|vs\.?|difference between|differences between|differ from)\b/i;
-const DEFINITION_POLICY_REGEX = /\b(?:what is the (?:six month|6 month|real id|schengen|zero trust|statutory|legal)|definition of|requirements? for|compliance deadlines?|rules? and requirements?)\b/i;
+const DEFINITION_POLICY_REGEX = /\b(?:what is the (?:statutory|legal)|definition of|requirements? for|compliance deadlines?|rules? and requirements?)\b/i;
 const HOW_TO_REGEX = /^(?:how to|how do (?:i|we|you)|steps to|guide to)\b/i;
-const RECENCY_REGEX = /\b(?:latest|recent|current status|timeline and crew|breaking changes|new features in|just announced|magnitude, epicenter|super bowl lviii|\b202[4-6]\b)\b/i;
+const RECENCY_REGEX = /\b(?:latest|recent|current status|breaking changes|new features in|just announced)\b/i;
 
 const QUANTIFIER_COUNT_PREFIX = /^(?:(?:there are|there is|only|about|roughly|nearly|over|almost)?\s*(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|fifty|hundred|thousand|million|billion)\s+(?:persons?|people|individuals?|countries|nations|states|percent|%|species|types|ways|reasons|things))/i;
 

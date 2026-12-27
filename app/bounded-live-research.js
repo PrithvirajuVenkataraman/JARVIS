@@ -328,7 +328,7 @@ const SOURCE_MONTH_NAMES_MAP = Object.freeze({
     sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11
 });
 
-const KNOWN_TODAY_BRANDS = /\b(?:usa\s+today|india\s+today|medical\s+news\s+today|psychology\s+today|today's\s+parent|today\s+show|today\.com|the\s+today\s+show|today\s+fm)\b/gi;
+const KNOWN_TODAY_BRANDS = /\b(?:[A-Z][\w&']*(?:\s+[A-Z][\w&']*)*\s+Today|Today'?s\s+[A-Z][\w&']*|Today\s+(?:Show|FM)|today\.[a-z]{2,})\b/g;
 const CASUAL_TODAY_PHRASES = /\b(?:in\s+today's\s+(?:world|society|market|digital\s+age|economy)|available\s+today|join\s+today|call\s+(?:us\s+)?today|apply\s+today|start\s+today|order\s+today|buy\s+today|sign\s+up\s+today|shop\s+today|visit\s+today|book\s+today)\b/gi;
 
 export function parseSourceDate(item, now = Date.now()) {

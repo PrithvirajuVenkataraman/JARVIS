@@ -51,12 +51,12 @@ const MODIFICATION_VECTOR = textToEmbeddingVector('shorter longer simpler instea
 const CORRECTION_VECTOR = textToEmbeddingVector('no i meant that is wrong you misunderstood actually not what i meant');
 const SETTINGS_VECTOR = textToEmbeddingVector('set change switch turn enable disable response dark light memory');
 const FEATURE_VECTOR = textToEmbeddingVector('weather forecast trip itinerary translate camera ocr scan vision remember export');
-const LIVE_REQUEST_VECTOR = textToEmbeddingVector('weather temperature forecast bitcoin crypto price now live score breaking news');
+const LIVE_REQUEST_VECTOR = textToEmbeddingVector('weather temperature forecast cryptocurrency asset price now live score breaking news');
 const RESUME_VECTOR = textToEmbeddingVector('back to return to resume continue with earlier previous topic again about regarding');
 const CONSTRAINT_PROTOTYPE_VECTOR = textToEmbeddingVector('must be strictly required rules constraints format budget limit price preference avoid prefer only maximum minimum deadline under');
-const DECISION_PROTOTYPE_VECTOR = textToEmbeddingVector('we will use selected architecture chosen database framework postgresql prisma redis solution implementation decision');
+const DECISION_PROTOTYPE_VECTOR = textToEmbeddingVector('we will use selected architecture chosen database framework solution implementation decision');
 
-const STANDALONE_LIVE_REQUEST = /\b(?:weather|temperature|forecast|bitcoin|btc|ethereum|eth|crypto|price now|rate now|score now|live score|ipl|nba|nfl|epl|earthquake|wildfire|flood|cyclone|hurricane|tsunami|latest news|breaking news|government news|stock price)\b/i;
+const STANDALONE_LIVE_REQUEST = /\b(?:weather|temperature|forecast|cryptocurrency|price now|rate now|score now|live score|league standings|earthquake|wildfire|flood|cyclone|hurricane|tsunami|latest news|breaking news|government news|stock price)\b/i;
 const PLACE_RELATIVE_FOLLOWUP = /\b(?:nearby|near by|around (?:there|here)|close by|tourist (?:places?|spots?|attractions?)|sightseeing|things to do|places to (?:visit|see)|what to see|where to go|hotels nearby|restaurants nearby|stay options|day trip|weekend trip)\b/i;
 const PLACE_CATEGORY_FOLLOWUP = /\b(?:hill stations?|beaches?|waterfalls?|temples?|parks?|lakes?|viewpoints?|attractions?)\b/i;
 const STANDALONE_CAPABILITY_QUESTION = /^(?:do|can|are|will)\s+you\s+(?:have|support|speak|understand|know how to|know what|act as|remember)\b|^(?:what|which)\s+(?:features?|capabilities)\s+do\s+you\s+have\b|^do\s+you\s+understand\s+[A-Za-z][A-Za-z\s-]{1,40}\??$/i;

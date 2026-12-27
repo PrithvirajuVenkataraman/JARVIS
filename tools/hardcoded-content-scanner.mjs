@@ -38,7 +38,9 @@ export const PROHIBITED_SYMBOL_PATTERNS = Object.freeze([
     { pattern: /\btamil_joke\b|\bhandleTamilJoke\b|\bgetTamilJoke\b/, category: 'legacy_catalog_symbol', reason: 'Removed single-language joke routing override returned.' },
     { pattern: /\bCITY_COORDS\b/, category: 'hardcoded_place_table', reason: 'Baked-in city coordinate table returned; geocode named places live instead.' },
     { pattern: /\bmajorCityList\b/, category: 'hardcoded_place_table', reason: 'Baked-in major-city list returned; use geocoder importance/type instead.' },
-    { pattern: /\bexpandStateAbbreviation\b/, category: 'hardcoded_place_table', reason: 'Baked-in state abbreviation table returned; let the geocoder resolve qualifiers.' }
+    { pattern: /\bexpandStateAbbreviation\b/, category: 'hardcoded_place_table', reason: 'Baked-in state abbreviation table returned; let the geocoder resolve qualifiers.' },
+    { pattern: /\bROUTING_REGRESSION_CASES\b/, category: 'production_test_fixture', reason: 'Routing regression fixtures belong in tests, not production.' },
+    { pattern: /\bflatTownSignals\b/, category: 'canned_place_fact', reason: 'Place-specific canned terrain fact returned; use retrieved evidence.' }
 ]);
 
 export const PROHIBITED_NAMED_CONTENT = Object.freeze([

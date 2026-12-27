@@ -14,7 +14,7 @@ test('production code carries no worked-example entities or place tables', async
         'api/_lib/free-live/providers.js', 'api/_lib/free-live/classifier.js',
         'app/integrations/registry.js', 'app/integrations/tool-definitions.js'
     ];
-    const banned = /Megna Foods|Meghana Foods|Jana Nayagan|Nenjukkul|CITY_COORDS|majorCityList|expandStateAbbreviation|Indian Premier League|English Premier League|ISO2_TO_ISO3/;
+    const banned = /Megna Foods|Meghana Foods|Jana Nayagan|Nenjukkul|CITY_COORDS|majorCityList|expandStateAbbreviation|Indian Premier League|English Premier League|ISO2_TO_ISO3|ROUTING_REGRESSION_CASES|flatTownSignals|Chidambaram is generally flat|generalized Cannizzaro|super bowl lviii/i;
     for (const file of files) {
         const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8');
         assert.doesNotMatch(source, banned, file);

@@ -253,11 +253,11 @@ const DOMAIN_INTENT_PROTOTYPES = Object.freeze([
     },
     {
         id: 'finance_business',
-        text: 'stock share crypto bitcoin ethereum market cap revenue sales quarterly earnings profit gdp inflation economy financial investment economic outlook budget demand growth valuation price'
+        text: 'stock share cryptocurrency market cap revenue sales quarterly earnings profit gdp inflation economy financial investment economic outlook budget demand growth valuation price'
     },
     {
         id: 'sports_live',
-        text: 'live score match cricket football soccer nba ipl premier league standings points table tournament winner world cup super bowl fixture schedule game stats'
+        text: 'live score match sport league standings points table tournament winner championship fixture schedule game stats'
     },
     {
         id: 'general_knowledge',

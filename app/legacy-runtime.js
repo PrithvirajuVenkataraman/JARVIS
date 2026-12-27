@@ -1111,13 +1111,13 @@ function ensureStructuredFormulaResponse(answer, userText, reactionNeeded = fals
     }
 
     if (!hasFormula) {
-        lines.push(reactionNeeded ? 'Formula: R-CHO + OH- -> R-COO- + R-CH2OH (generalized Cannizzaro form when applicable)' : 'Formula: [formula]');
+        return raw; // Never invent a formula; the model must supply it.
     }
     if (!hasUnits) {
         lines.push('Units: Not applicable unless the formula contains measurable physical quantities.');
     }
     if (!hasExample) {
-        lines.push('Example: Replace symbols with known values to compute the required result.');
+        return raw;
     }
     if (!hasRecap) {
         lines.push('Quick recap: Use the formula above with correct symbols and units.');
@@ -16757,22 +16757,10 @@ async function buildTopPlaceSuggestions(type, location, userText = '') {
 }
 
 
-function sanitizeHallucinatedTerrain(responseText, userText, resolvedLocationName = '') {
-    if (!responseText) return responseText;
-    const context = `${userText || ''} ${resolvedLocationName || ''}`.toLowerCase();
-    const flatTownSignals = ['chidambaram'];
-    const isFlatTownContext = flatTownSignals.some(s => context.includes(s));
-    if (!isFlatTownContext) return responseText;
-
-    const terrainPattern = /\b(hill|hills|trek|trekking|mountain|mountains|hike|hiking)\b/i;
-    if (!terrainPattern.test(responseText)) return responseText;
-
-    const safeLines = responseText
-        .split('\n')
-        .filter(line => !terrainPattern.test(line));
-
-    safeLines.push('[Note] Chidambaram is generally flat. Prefer temple walks, local heritage spots, local bus/auto-rickshaws, or a car for comfort.');
-    return safeLines.join('\n').trim();
+function sanitizeHallucinatedTerrain(responseText) {
+    // No place-specific canned facts: terrain claims must come from
+    // retrieved evidence for the resolved place, not a baked-in list.
+    return responseText;
 }
 
 async function geocodeLocationCandidates(query, limit = 5) {
@@ -19887,197 +19875,6 @@ function decideHybridResponseMode(classification) {
     return 'chat_first';
 }
 
-const ROUTING_REGRESSION_CASES = [
-    {
-        name: 'Broad factual explainer',
-        prompt: 'What is jalebi?',
-        expectedPath: 'broad_factual_web',
-        expectedMode: 'verify_first'
-    },
-    {
-        name: 'Stable biography',
-        prompt: 'Who is Morgan Vale?',
-        expectedPath: 'entity_fact',
-        expectedMode: 'verify_first'
-    },
-    {
-        name: 'Profile opinion prompt',
-        prompt: 'What do you think of this public figure?',
-        expectedPath: 'live_retrieval',
-        expectedMode: 'verify_first'
-    },
-    {
-        name: 'Strict political office',
-        prompt: 'Who currently holds this public office?',
-        expectedPath: 'entity_fact',
-        expectedMode: 'verify_first'
-    },
-    {
-        name: 'Mixed current topic',
-        prompt: "Tell me about Example Chip Corp's latest earnings",
-        expectedPath: 'current_info',
-        expectedMode: 'verify_first'
-    },
-    {
-        name: 'Technical concept should stay local',
-        prompt: 'What is HLD and LLD in system design?',
-        expectedPath: 'default_model',
-        expectedMode: 'chat_first'
-    },
-    {
-        name: 'Vague factual entity prompt',
-        prompt: 'Tell me about Example Auto Corp',
-        expectedPath: 'live_retrieval',
-        expectedMode: 'verify_first'
-    },
-    {
-        name: 'Role office factual prompt',
-        prompt: 'Who serves as CEO of Example Chip Corp?',
-        expectedPath: 'entity_fact',
-        expectedMode: 'verify_first'
-    },
-    {
-        name: 'Recipe route',
-        prompt: 'Give me a recipe for aloo fry',
-        expectedPath: 'recipe',
-        expectedMode: 'chat_first'
-    },
-    {
-        name: 'Explicit web search route',
-        prompt: 'Search the web for captain of Sample Team in Sample League 2026 with sources',
-        expectedPath: 'web_search',
-        expectedMode: 'verify_first'
-    },
-    {
-        name: 'Explicit web music route stays tolerant',
-        prompt: 'search the web for subject artist songs',
-        expectedPath: 'artist_song',
-        expectedMode: 'tolerant_entertainment',
-        expectedGeneric: { intent: 'search', domain: 'songs', subject: 'subject artist', route: 'music_catalog' }
-    },
-    {
-        name: 'Latest artist songs route',
-        prompt: 'latest subject artist songs',
-        expectedPath: 'artist_song',
-        expectedMode: 'tolerant_entertainment',
-        expectedGeneric: { intent: 'latest', domain: 'songs', subject: 'subject artist', route: 'live_music' }
-    },
-    {
-        name: 'New songs by artist route',
-        prompt: 'new songs by subject artist',
-        expectedPath: 'artist_song',
-        expectedMode: 'tolerant_entertainment',
-        expectedGeneric: { intent: 'latest', domain: 'songs', subject: 'subject artist', route: 'live_music' }
-    },
-    {
-        name: 'Recent artist tracks route',
-        prompt: 'subject artist recent tracks',
-        expectedPath: 'artist_song',
-        expectedMode: 'tolerant_entertainment',
-        expectedGeneric: { intent: 'latest', domain: 'songs', subject: 'subject artist', route: 'live_music' }
-    },
-    {
-        name: 'Top songs artist route',
-        prompt: 'top 10 subject artist songs',
-        expectedPath: 'artist_song',
-        expectedMode: 'tolerant_entertainment',
-        expectedGeneric: { intent: 'top', domain: 'songs', subject: 'subject artist', route: 'music_catalog' }
-    },
-    {
-        name: 'Latest movie of actor route',
-        prompt: 'latest movie of subject performer',
-        expectedPath: 'entity_fact',
-        expectedMode: 'verify_first',
-        expectedGeneric: { intent: 'latest', domain: 'movie', subject: 'subject performer', route: 'live_entertainment' }
-    },
-    {
-        name: 'Latest artist song route',
-        prompt: 'what is the latest song of subject artist',
-        expectedPath: 'artist_song',
-        expectedMode: 'tolerant_entertainment',
-        expectedGeneric: { intent: 'latest', domain: 'songs', subject: 'subject artist', route: 'live_music' }
-    },
-    {
-        name: 'Person identity route',
-        prompt: 'who is subject person',
-        expectedPath: 'entity_fact',
-        expectedMode: 'verify_first',
-        expectedGeneric: { intent: 'explain', domain: 'person', subject: 'subject person', route: 'entity_profile' }
-    }
-];
-
-function runRoutingRegressionSuite() {
-    return ROUTING_REGRESSION_CASES.map(testCase => {
-        const classification = classifyUserMessage(testCase.prompt);
-        const actualPath = decideAnswerPath(classification);
-        const actualMode = decideHybridResponseMode(classification);
-        const genericIntent = classification.genericIntent || {};
-        const checks = [
-            {
-                label: 'path',
-                expected: testCase.expectedPath,
-                actual: actualPath,
-                pass: actualPath === testCase.expectedPath
-            },
-            {
-                label: 'mode',
-                expected: testCase.expectedMode,
-                actual: actualMode,
-                pass: actualMode === testCase.expectedMode
-            }
-        ];
-        if (testCase.expectedGeneric) {
-            for (const [key, expectedValue] of Object.entries(testCase.expectedGeneric)) {
-                checks.push({
-                    label: `generic.${key}`,
-                    expected: expectedValue,
-                    actual: genericIntent[key],
-                    pass: String(genericIntent[key] || '').toLowerCase() === String(expectedValue || '').toLowerCase()
-                });
-            }
-        }
-
-        return {
-            ...testCase,
-            actualPath,
-            actualMode,
-            genericIntent,
-            checks,
-            passed: checks.every(check => check.pass)
-        };
-    });
-}
-
-function formatRoutingRegressionReport(results) {
-    const suite = Array.isArray(results) ? results : [];
-    const passedCount = suite.filter(result => result.passed).length;
-    const lines = [
-        `Routing regression suite: ${passedCount}/${suite.length} passed`,
-        ''
-    ];
-
-    suite.forEach(result => {
-        const prefix = result.passed ? '[PASS]' : '[FAIL]';
-        lines.push(`${prefix} ${result.name}`);
-        lines.push(`Prompt: ${result.prompt}`);
-        result.checks.forEach(check => {
-            const checkPrefix = check.pass ? 'OK' : 'Mismatch';
-            lines.push(`- ${checkPrefix} ${check.label}: expected ${check.expected}, got ${check.actual}`);
-        });
-        lines.push('');
-    });
-
-    lines.push('This suite is local only. It checks classifier/routing/fallback logic without calling the network.');
-    return lines.join('\n').trim();
-}
-
-function isRoutingRegressionCommand(text) {
-    const t = String(text || '').toLowerCase().trim();
-    if (!t) return false;
-    return /\b(run|check|show|diagnose)\b.*\b(routing|regression|fallback)\b.*\b(test|tests|suite|report)?\b/.test(t) ||
-        /\brouting regression\b/.test(t);
-}
-
 function isNewsworthyLiveTopic(text) {
     const t = String(text || '').toLowerCase().trim();
     if (!t) return false;
@@ -20556,69 +20353,10 @@ function rankSourcesByPolicy(results, domain, queryText = '') {
 }
 
 function expandKnownQueryAliases(text) {
-    const aliasMap = {
-        ipl: 'indian premier league',
-        psl: 'pakistan super league',
-        bbl: 'big bash league',
-        cpl: 'caribbean premier league',
-        isl: 'indian super league',
-        pkl: 'pro kabaddi league',
-        ucl: 'uefa champions league',
-        uel: 'uefa europa league',
-        epl: 'english premier league',
-        nba: 'national basketball association',
-        nfl: 'national football league',
-        mlb: 'major league baseball',
-        nhl: 'national hockey league',
-        atp: 'association of tennis professionals',
-        wta: 'women s tennis association',
-        f1: 'formula 1',
-        nasa: 'national aeronautics and space administration',
-        isro: 'indian space research organisation',
-        esa: 'european space agency',
-        jaxa: 'japan aerospace exploration agency',
-        cern: 'european organization for nuclear research',
-        bjp: 'bharatiya janata party',
-        aap: 'aam aadmi party',
-        dmk: 'dravida munnetra kazhagam',
-        aiadmk: 'all india anna dravida munnetra kazhagam',
-        tdp: 'telugu desam party',
-        ysrcp: 'ysr congress party',
-        bjd: 'biju janata dal',
-        rbi: 'reserve bank of india',
-        sebi: 'securities and exchange board of india',
-        imf: 'international monetary fund',
-        nato: 'north atlantic treaty organization',
-        eu: 'european union',
-        tcs: 'tata consultancy services',
-        ibm: 'international business machines',
-        amd: 'advanced micro devices',
-        ai: 'artificial intelligence',
-        ml: 'machine learning',
-        llm: 'large language model',
-        agi: 'artificial general intelligence',
-        gpu: 'graphics processing unit',
-        cpu: 'central processing unit',
-        csk: 'chennai super kings',
-        mi: 'mumbai indians',
-        rcb: 'royal challengers bengaluru',
-        kkr: 'kolkata knight riders',
-        srh: 'sunrisers hyderabad',
-        dc: 'delhi capitals',
-        pbks: 'punjab kings',
-        gt: 'gujarat titans',
-        rr: 'rajasthan royals',
-        lsg: 'lucknow super giants'
-    };
-
-    return String(text || '')
-        .split(/\s+/)
-        .map(token => aliasMap[token.toLowerCase()] || token)
-        .join(' ')
-        .trim();
+    // No baked-in alias table: abbreviations are ambiguous, so preserve the
+    // user's wording and let search/entity resolution disambiguate.
+    return String(text || '').trim();
 }
-
-
 
 function normalizeEntitySearchText(value) {
     return String(value || '')
@@ -20741,8 +20479,8 @@ function extractEntityCompetition(text, liveIntent = null) {
     const competitionMatch = raw.match(/\b(?:in|at|for|during)\s+([A-Z0-9][A-Za-z0-9&.\-\s]{2,80})$/);
     if (competitionMatch?.[1]) return competitionMatch[1].trim();
 
-    const knownCompetitionMatch = lower.match(/\b(ipl|indian premier league|fifa world cup|world cup|uefa champions league|premier league|nba|nfl|mlb|nhl|olympics|formula 1|f1|ufc|atp|wta)\b/);
-    return knownCompetitionMatch ? knownCompetitionMatch[1] : '';
+    const competitionWord = lower.match(/\b([a-z0-9&.-]+(?:\s+[a-z0-9&.-]+){0,3}\s+(?:league|cup|tournament|championship|olympics|grand prix))\b/);
+    return competitionWord ? competitionWord[1] : '';
 }
 
 function detectEntityType(text, relationType, domain) { 
@@ -23747,16 +23485,16 @@ function detectInputLanguageHint(text) {
 
         function extractPreferredAddressRequest(text) {
             const raw = String(text || '').trim();
-            const match = raw.match(/^(?:please\s+)?(?:call|address)\s+me\s+(?:as\s+)?(sir|ma'?am|mam|madam)[.!?]*$/i);
+            const match = raw.match(/^(?:please\s+)?(?:call|address)\s+me\s+(?:as\s+)?([\p{L}][\p{L}'’.-]*(?:\s+[\p{L}][\p{L}'’.-]*){0,2})[.!?]*$/iu);
             return normalizePreferredAddress(match?.[1] || '');
         }
 
         function getPreferredAddress() {
-            return normalizePreferredAddress(preferredAddress) || 'sir';
+            return normalizePreferredAddress(preferredAddress);
         }
 
         function buildWakeGreeting() {
-            return `Yes ${getPreferredAddress()}, how can I help you with?`;
+            const address = getPreferredAddress(); return address ? `Yes ${address}, how can I help you?` : 'Yes, how can I help you?';
         }
 
         function handlePreferredAddressRequest(text) {
@@ -24059,14 +23797,6 @@ function detectInputLanguageHint(text) {
 
             if (/^\s*[\d(][\d\s+\-*/%^().]*[+\-*/%^][\d\s+\-*/%^().]*=?\s*$/.test(compact) && isMathCalculationRequest(compact)) {
                 await handleMathCalculationRequest(compact);
-                return;
-            }
-
-            if (isRoutingRegressionCommand(text)) {
-                const report = formatRoutingRegressionReport(runRoutingRegressionSuite());
-                addChatMessage(report, false);
-                await prepareApiReply('routing_report_ready', {}, 'Routing regression report ready.');
-                saveToHistory(text, report);
                 return;
             }
 

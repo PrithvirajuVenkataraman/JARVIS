@@ -75,14 +75,14 @@ export function extractQueryDateIntent(query = '') {
     }
 
     // Dynamic changing topics (economic rates, inflation, stocks, markets, war, elections, polls, status, etc.)
-    if (/\b(?:rate|rates|rate\s+cut|rate\s+hike|interest\s+rate|inflation|stock|stocks|market|markets|economy|price|prices|gdp|ceasefire|war|conflict|election|elections|polls?|status|deal|talks|merger|acquisition|flight|launch|spacex|boeing)\b/i.test(raw)) {
+    if (/\b(?:rate|rates|rate\s+cut|rate\s+hike|interest\s+rate|inflation|stock|stocks|market|markets|economy|price|prices|gdp|ceasefire|war|conflict|election|elections|polls?|status|deal|talks|merger|acquisition|flight|launch|spacecraft|aircraft)\b/i.test(raw)) {
         return { type: 'current', weight: 1.1 };
     }
 
     return { type: 'neutral', weight: 0.3 };
 }
 
-const KNOWN_TODAY_BRANDS = /\b(?:usa\s+today|india\s+today|medical\s+news\s+today|psychology\s+today|today's\s+parent|today\s+show|today\.com|the\s+today\s+show|today\s+fm)\b/gi;
+const KNOWN_TODAY_BRANDS = /\b(?:[A-Z][\w&']*(?:\s+[A-Z][\w&']*)*\s+Today|Today'?s\s+[A-Z][\w&']*|Today\s+(?:Show|FM)|today\.[a-z]{2,})\b/g;
 const CASUAL_TODAY_PHRASES = /\b(?:in\s+today's\s+(?:world|society|market|digital\s+age|economy)|available\s+today|join\s+today|call\s+(?:us\s+)?today|apply\s+today|start\s+today|order\s+today|buy\s+today|sign\s+up\s+today|shop\s+today|visit\s+today|book\s+today)\b/gi;
 
 /**
