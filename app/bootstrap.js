@@ -40,7 +40,7 @@ import * as JarvisObservability from './observability.js?v=2.4.1';
 import * as JarvisSessionRecovery from './session-recovery.js?v=2.4.1';
 import * as JarvisSourceTransparency from './source-transparency.js?v=2.4.1';
 import * as JarvisContextCopilotUi from './context-copilot-ui.js?v=2.4.1';
-import * as JarvisMemoryQuality from './memory-quality.js?v=2.4.1';
+import * as JarvisMemoryQuality from './memory-quality.js?v=2.4.2';
 const JarvisAttachments = lazyModule(() => import('./attachments.js'), {
     formatBytes,
     getPendingAttachments: () => [], hasPendingAttachments: () => false, clearPendingAttachments: () => {},

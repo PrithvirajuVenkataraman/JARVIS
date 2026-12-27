@@ -10,6 +10,8 @@
  * lists or regexes here that classify raw user text.
  */
 
+import { damerauLevenshtein } from './query-spelling.js';
+
 const USER_AGENT = 'JARVIS-Assistant/1.0 (nearby places; contact via app)';
 const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
 const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
@@ -569,11 +571,51 @@ export function parseOverpassElements(elements, origin, placeRequest = {}, now =
     return places;
 }
 
+
+// --- Fuzzy name matching (places/businesses/areas) ---
+// Normalise for comparison only: diacritics folded, & -> and,
+// apostrophes dropped, punctuation -> space. Display names untouched.
+export function normalizePlaceNameKey(value = '') {
+    return String(value || '')
+        .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase().replace(/&/g, ' and ')
+        .replace(/['’]/g, '')
+        .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+function placeNameTokens(value = '') {
+    return normalizePlaceNameKey(value).split(' ').filter(Boolean);
+}
+const GENERIC_PLACE_TOKENS = new Set(['restaurant','cafe','coffee','hotel','foods','food','kitchen','bakery','bar','shop','store','the','and','of','house','point','corner','junction','nagar','road','street','centre','center','mall','plaza']);
+// One token may differ by a small edit (Megna/Meghana, biriyani/biryani)
+// only when the rest anchors it; short tokens must be exact.
+function fuzzyPlaceToken(a, b) {
+    if (a === b) return true;
+    // Numbered names are distinct places ("Place02" vs "Place15",
+    // "Hotel 24" vs "Hotel 25"): digit-bearing tokens are exact only.
+    if (/\d/.test(a) || /\d/.test(b)) return false;
+    const minLen = Math.min(a.length, b.length);
+    if (minLen < 5) return false;
+    const cap = Math.max(a.length, b.length) >= 7 ? 2 : 1;
+    return damerauLevenshtein(a, b, cap) <= cap;
+}
+export function placeNamesFuzzyMatch(a, b) {
+    const ta = placeNameTokens(a); const tb = placeNameTokens(b);
+    if (!ta.length || ta.length !== tb.length) return false;
+    let fuzzyCount = 0; let distinctive = 0;
+    for (let i = 0; i < ta.length; i++) {
+        if (ta[i] === tb[i]) { if (!GENERIC_PLACE_TOKENS.has(ta[i])) distinctive++; continue; }
+        if (!fuzzyPlaceToken(ta[i], tb[i])) return false;
+        fuzzyCount++;
+        if (!GENERIC_PLACE_TOKENS.has(ta[i])) distinctive++;
+    }
+    return fuzzyCount <= 1 && distinctive >= 1;
+}
+
 export function dedupePlaces(places) {
     const out = [];
     for (const place of places) {
         const key = place.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-        const dup = out.find(p => p.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === key
+        const dup = out.find(p => (p.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === key || placeNamesFuzzyMatch(p.name, place.name))
             && Number.isFinite(p.distanceMeters) && Number.isFinite(place.distanceMeters)
             && Math.abs(p.distanceMeters - place.distanceMeters) < 150
             && haversineMeters(p.latitude, p.longitude, place.latitude, place.longitude) < 150);
@@ -630,7 +672,10 @@ export function constraintMatchScore(place, constraints) {
     // vegetarian" and "no vegetarian" all fail a vegetarian constraint.
     const matches = token => words.some((word, i) => {
         const normalized = CONSTRAINT_SYNONYMS[word] || word;
-        if (normalized !== token) return false;
+        // Misspelt constraint ("biriyani", "vegeterian") matches the
+        // haystack word by small edit; short tokens stay exact so
+        // "bar" never matches "barbecue"/"barn".
+        if (normalized !== token && !fuzzyPlaceToken(token, normalized)) return false;
         const before = words[i - 1] || '';
         const after = words[i + 1] || '';
         if (['no', 'non', 'not', 'never'].includes(before)) return false;
@@ -740,19 +785,33 @@ const RATING_CANDIDATE_PATTERNS = [
     /[\d,]+\s*(?:reviews?|ratings?)\b\s*[-·•|,]?\s*(?<rating>\d\.\d{1,2})/gid
 ];
 
-function nameOccurrences(lowerText, nameKey) {
-    const out = [];
-    if (!nameKey) return out;
-    let at = lowerText.indexOf(nameKey);
-    while (at >= 0) {
-        const before = lowerText[at - 1] || '';
-        const after = lowerText[at + nameKey.length] || '';
-        const edgeIsWord = ch => /[\p{L}\p{N}]/u.test(ch);
-        if ((!edgeIsWord(nameKey[0]) || !edgeIsWord(before))
-            && (!edgeIsWord(nameKey[nameKey.length - 1]) || !edgeIsWord(after))) {
-            out.push({ start: at, end: at + nameKey.length });
+// Occurrences of a place name in source text, tolerant of diacritics,
+// punctuation, &/and, apostrophes and one small token edit
+// ("Meghana Foods" for "Megna Foods", "Cafe Aroma" for "Café Aroma").
+// Positions map back to the original text so rating distance/boundary
+// guards operate unchanged. A fuzzy occurrence that also matches a
+// different listed place is dropped by the caller (ambiguity guard).
+function nameOccurrences(text, name) {
+    const nameTokens = placeNameTokens(name);
+    if (!nameTokens.length) return [];
+    const tokens = [];
+    for (const m of String(text || '').matchAll(/[\p{L}\p{N}&'’]+/gu)) {
+        for (const tok of placeNameTokens(m[0])) {
+            tokens.push({ tok, start: m.index, end: m.index + m[0].length });
         }
-        at = lowerText.indexOf(nameKey, at + 1);
+    }
+    const out = [];
+    for (let i = 0; i + nameTokens.length <= tokens.length; i++) {
+        let fuzzyCount = 0; let distinctive = 0; let ok = true;
+        for (let j = 0; j < nameTokens.length; j++) {
+            const a = nameTokens[j]; const b = tokens[i + j].tok;
+            if (a === b) { if (!GENERIC_PLACE_TOKENS.has(a)) distinctive++; continue; }
+            if (!fuzzyPlaceToken(a, b)) { ok = false; break; }
+            fuzzyCount++;
+            if (!GENERIC_PLACE_TOKENS.has(a)) distinctive++;
+        }
+        if (!ok || fuzzyCount > 1 || distinctive < 1) continue;
+        out.push({ start: tokens[i].start, end: tokens[i + nameTokens.length - 1].end, fuzzy: fuzzyCount > 0 });
     }
     return out;
 }
@@ -801,16 +860,19 @@ export function attachRatingEvidence(places, sources) {
     const placeList = Array.isArray(places) ? places : [];
     for (const place of placeList) {
         if (Number(place.rating) > 0) continue; // keep verified rating
-        const nameKey = String(place.name || '').toLowerCase();
+        const nameKey = normalizePlaceNameKey(place.name || '');
         if (!nameKey) continue;
         for (const source of list) {
             const text = `${source?.title || ''} ${source?.description || source?.snippet || source?.extract || ''}`;
-            const lower = text.toLowerCase();
-            const occurrences = nameOccurrences(lower, nameKey);
-            if (!occurrences.length) continue;
             const otherOccurrences = placeList
-                .filter(other => other !== place && String(other.name || '').toLowerCase() !== nameKey)
-                .flatMap(other => nameOccurrences(lower, String(other.name || '').toLowerCase()));
+                .filter(other => other !== place && normalizePlaceNameKey(other.name || '') !== nameKey)
+                .flatMap(other => nameOccurrences(text, other.name || ''));
+            // Ambiguity guard: a fuzzy occurrence that equally matches
+            // another listed place cannot carry this place's rating.
+            const occurrences = nameOccurrences(text, place.name || '')
+                .filter(occ => !occ.fuzzy || !otherOccurrences.some(other =>
+                    other.start === occ.start && other.end === occ.end));
+            if (!occurrences.length) continue;
             let best = null;
             for (const candidate of ratingCandidates(text)) {
                 for (const occurrence of occurrences) {
@@ -991,8 +1053,26 @@ export async function resolvePlacesTimeZoneAccurate({
 }
 
 function areaTokenKey(value) {
-    return stripCoordinateText(value, 160).toLowerCase()
-        .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    return normalizePlaceNameKey(stripCoordinateText(value, 160));
+}
+// Area/city phrase match tolerant of one misspelt token
+// ("Bangaluru" -> Bengaluru, "Indiranagar" variants), exact = 4,
+// fuzzy = 3 so an exact same-named candidate still outranks it.
+function areaPhraseScore(phraseKey, haystackKey) {
+    if (!phraseKey) return 0;
+    if (` ${haystackKey} `.includes(` ${phraseKey} `)) return 4;
+    const phraseTokens = phraseKey.split(' ').filter(Boolean);
+    const hayTokens = haystackKey.split(' ').filter(Boolean);
+    for (let i = 0; i + phraseTokens.length <= hayTokens.length; i++) {
+        let fuzzy = 0; let ok = true;
+        for (let j = 0; j < phraseTokens.length; j++) {
+            if (phraseTokens[j] === hayTokens[i + j]) continue;
+            if (!fuzzyPlaceToken(phraseTokens[j], hayTokens[i + j])) { ok = false; break; }
+            fuzzy++;
+        }
+        if (ok && fuzzy <= 1) return 3;
+    }
+    return 0;
 }
 
 /**
@@ -1033,15 +1113,18 @@ export async function geocodeArea(area, { fetchFn = globalThis.fetch, signal, bi
             const display = stripCoordinateText(hit.display_name, 160);
             const address = hit.address && typeof hit.address === 'object' ? hit.address : {};
             const city = cleanText(address.city || address.town || address.village || address.county || '', 80);
-            const haystack = ` ${areaTokenKey(`${hit.name || ''} ${display} ${city} ${address.state || ''}`)} `;
-            const nameMatch = Boolean(headKey) && haystack.includes(` ${headKey} `);
+            const haystackKey = areaTokenKey(`${hit.name || ''} ${display} ${city} ${address.state || ''}`);
+            const nameScore = areaPhraseScore(headKey, haystackKey);
+            const nameMatch = nameScore > 0;
             const cityKey = areaTokenKey(city);
-            const knownCityMatch = Boolean(knownCityKey)
-                && (cityKey === knownCityKey || haystack.includes(` ${knownCityKey} `));
-            const explicitCityMatch = Boolean(explicitCityKey)
-                && (cityKey === explicitCityKey || haystack.includes(` ${explicitCityKey} `));
+            const knownCityScore = knownCityKey
+                ? Math.max(cityKey === knownCityKey ? 4 : 0, areaPhraseScore(knownCityKey, haystackKey)) : 0;
+            const knownCityMatch = knownCityScore > 0;
+            const explicitCityScore = explicitCityKey
+                ? Math.max(cityKey === explicitCityKey ? 4 : 0, areaPhraseScore(explicitCityKey, haystackKey)) : 0;
+            const explicitCityMatch = explicitCityScore > 0;
             const distanceMeters = hasBias ? haversineMeters(biasLat, biasLon, lat, lon) : null;
-            let score = (nameMatch ? 4 : 0) + (knownCityMatch ? 4 : 0) + (explicitCityMatch ? 4 : 0);
+            let score = nameScore + knownCityScore + explicitCityScore;
             if (distanceMeters !== null) {
                 if (distanceMeters <= 10000) score += 2;
                 else if (distanceMeters <= 50000) score += 1;

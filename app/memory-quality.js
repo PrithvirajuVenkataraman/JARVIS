@@ -20,10 +20,19 @@ export function forgetMemoryKey(memoryStore, key) {
         delete memoryStore[exact];
         return { removed: true, key: exact };
     }
-    const fuzzy = Object.keys(memoryStore).find(item => item.toLowerCase().includes(normalized) || normalized.includes(item.toLowerCase()));
-    if (fuzzy) {
-        delete memoryStore[fuzzy];
-        return { removed: true, key: fuzzy };
+    // Wrong-match guard: substring deletion only when it is unique and
+    // substantial. "forget my pass" must not delete whichever of
+    // password/passport happened to be first.
+    if (normalized.length >= 4) {
+        const candidates = Object.keys(memoryStore).filter(item => {
+            const key = item.toLowerCase();
+            return key.length >= 4 && (key.includes(normalized) || normalized.includes(key));
+        });
+        if (candidates.length === 1) {
+            delete memoryStore[candidates[0]];
+            return { removed: true, key: candidates[0] };
+        }
+        if (candidates.length > 1) return { removed: false, key: '', ambiguous: candidates };
     }
     return { removed: false, key: '' };
 }

@@ -164,49 +164,50 @@ function trigramDice(a, b) {
 
 function phoneticCanonical(word = '') {
     return String(word || '')
+        .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
-        .replace(/([a-z])\1+/g, '$1')
-        .replace(/sh[iu]n$/g, 'tion')
-        .replace(/zh[iu]n$/g, 'sion')
-        .replace(/ph/g, 'f')
-        .replace(/ck/g, 'k');
+        .replace(/ph/g, 'f').replace(/v/g, 'w').replace(/z/g, 'j')
+        .replace(/th/g, 't').replace(/dh/g, 'd').replace(/bh/g, 'b')
+        .replace(/kh/g, 'k').replace(/gh/g, 'g').replace(/ch/g, 'c')
+        .replace(/sh[iu]n$/g, 'tion').replace(/zh[iu]n$/g, 'sion')
+        .replace(/sh/g, 's').replace(/ck/g, 'k').replace(/q/g, 'k')
+        .replace(/([a-z])\1+/g, '$1');
 }
 
-/** Finds a closely misspelled equivalent word inside a document vocabulary set. */
+/** Finds a closely misspelled equivalent word inside a document vocabulary set.
+ *  Wrong-match guard: near-tied distinct candidates return '' (no repair)
+ *  rather than silently choosing whichever came first. */
 export function fuzzyTokenMatch(queryToken, docWords) {
-    const q = String(queryToken || '').toLowerCase();
+    const q = String(queryToken || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     if (q.length < 5 || !/^\p{L}+$/u.test(q)) return '';
     const qFold = phoneticCanonical(q);
     const maxDist = q.length >= 8 ? 2 : 1;
-    let bestWord = '';
-    let bestScore = Infinity;
+    const scored = [];
     for (const rawWord of docWords) {
-        const w = String(rawWord || '').toLowerCase();
-        if (w.length < 4 || !/^\p{L}+$/u.test(w)) continue;
-        if (w[0] !== q[0]) continue;
-        if (q.length >= 8 && w[1] !== q[1]) continue;
+        const w = String(rawWord || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        if (w.length < 4 || !/^\p{L}+$/u.test(w) || w === q) continue;
+        const wFold = phoneticCanonical(w);
+        // First sound must agree after folding (ph/f, v/w, z/j, c/k...),
+        // so a typo never jumps to an unrelated word.
+        if (wFold[0] !== qFold[0]) continue;
+        let score = Infinity;
         if (Math.abs(w.length - q.length) <= maxDist) {
             const dist = damerauLevenshtein(q, w, maxDist);
-            if (dist <= maxDist && dist < bestScore) {
-                bestScore = dist;
-                bestWord = w;
-            }
+            if (dist <= maxDist) score = Math.min(score, dist);
         }
-        if (bestScore > 1) {
-            const wFold = phoneticCanonical(w);
+        if (qFold === wFold) score = Math.min(score, 0.5);
+        else {
             const foldDist = damerauLevenshtein(qFold, wFold, maxDist);
-            if (foldDist <= maxDist && foldDist + 0.5 < bestScore) {
-                bestScore = foldDist + 0.5;
-                bestWord = w;
-            } else if (q.length >= 7 && Math.abs(w.length - q.length) <= 3 && w.slice(0, 3) === q.slice(0, 3)) {
-                if (trigramDice(q, w) >= 0.70 && bestScore > 2.5) {
-                    bestScore = 2.5;
-                    bestWord = w;
-                }
-            }
+            if (foldDist <= maxDist) score = Math.min(score, foldDist + 0.25);
+            else if (q.length >= 7 && Math.abs(w.length - q.length) <= 3 && w.slice(0, 3) === q.slice(0, 3)
+                && trigramDice(q, w) >= 0.70) score = Math.min(score, 2.5);
         }
+        if (Number.isFinite(score)) scored.push({ word: w, score });
     }
-    return bestWord;
+    if (!scored.length) return '';
+    scored.sort((a, b) => a.score - b.score || a.word.localeCompare(b.word));
+    if (scored.length > 1 && scored[1].score <= scored[0].score + 0.45) return '';
+    return scored[0].word;
 }
 
 /** Repairs split words and typos in a query using canonical vocabulary from retrieved results. */

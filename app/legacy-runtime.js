@@ -721,13 +721,13 @@ function normalizeIntentTypos(text) {
 
             let best = lower;
             let min = 99;
+            let tied = false;
             for (const word of dictionary) {
                 const d = levenshteinDistance(lower, word);
-                if (d < min) {
-                    min = d;
-                    best = word;
-                }
+                if (d < min) { min = d; best = word; tied = false; }
+                else if (d === min && word !== best) tied = true;
             }
+            if (tied) return token;
 
             const limit = lower.length <= 4 ? 1 : 2;
             return min <= limit ? best : lower;
@@ -5926,8 +5926,11 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
             for (let i = 1; i <= b.length; i++) {
                 for (let j = 1; j <= a.length; j++) {
-                    const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+                    const cost = b[i - 1] === a[j - 1] ? 0 : 1;
                     matrix[i][j] = Math.min(matrix[i - 1][j] + 1, matrix[i][j - 1] + 1, matrix[i - 1][j - 1] + cost);
+                    if (i > 1 && j > 1 && b[i - 1] === a[j - 2] && b[i - 2] === a[j - 1]) {
+                        matrix[i][j] = Math.min(matrix[i][j], matrix[i - 2][j - 2] + 1);
+                    }
                 }
             }
             return matrix[b.length][a.length];
@@ -5961,16 +5964,15 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
                     if (lower.length < 3 || INTENT_DICTIONARY.includes(lower) || !/^[a-z]+$/.test(lower)) return token;
 
                     let best = lower;
-                    let min = 3; 
-                    
+                    let min = 3;
+                    let tied = false;
                     for (const word of INTENT_DICTIONARY) {
-                        if (Math.abs(lower.length - word.length) > 1) continue;
+                        if (Math.abs(lower.length - word.length) > 2) continue;
                         const d = levenshteinDistance(lower, word);
-                        if (d < min) {
-                            min = d;
-                            best = word;
-                        }
+                        if (d < min) { min = d; best = word; tied = false; }
+                        else if (d === min && word !== best) tied = true;
                     }
+                    if (tied) return token;
                     return min <= (lower.length <= 4 ? 1 : 2) ? best : token;
                 })
                 .join('');
@@ -13120,7 +13122,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 followEntityResolution = followBudget?.entityResolution || null;
             }
             const entityNote = followEntityResolution?.matchedNames?.length
-                ? `The document entity matching the user's spelling/pronouns is: ${followEntityResolution.matchedNames.join(', ')}. Evidence was retrieved from every mention across the full document (${followEntityResolution.mentionChunkCount || 0} mention sections) plus acknowledgement/contribution sections.`
+                ? `The document ${followEntityResolution.ambiguous ? 'entities that could match the user\'s spelling (ambiguous — do not attribute one person\'s work to another; state the ambiguity)' : 'entity matching the user\'s spelling/pronouns'} is: ${followEntityResolution.matchedNames.join(', ')}. Evidence was retrieved from every mention across the full document (${followEntityResolution.mentionChunkCount || 0} mention sections) plus acknowledgement/contribution sections.`
                 : '';
             const followInstruction = [
                 entityNote,
@@ -15471,7 +15473,7 @@ async function sendTextInput(submission = {}) {
                                 customInstruction: [
                                     attachmentContext.grounding.customInstruction || '',
                                     docBudget.entityResolution?.matchedNames?.length
-                                        ? `The document entity matching the user's spelling is: ${docBudget.entityResolution.matchedNames.join(', ')}. Evidence was retrieved from every mention across the full document (${docBudget.entityResolution.mentionChunkCount || 0} mention sections) plus acknowledgement/contribution sections. Synthesise ALL of that evidence properly — do not stop at one acknowledgement sentence. Distinguish work explicitly attributed to this person from project work the document does not attribute to them; never invent personal contributions. If no other explicit attribution exists, say so plainly and summarise relevant project work only as context, clearly labelled as not personally attributed. Cite Page/Slide/Sheet references.`
+                                        ? `The document ${docBudget.entityResolution.ambiguous ? 'entities that could match the user\'s spelling (ambiguous — do not attribute one person\'s work to another; state the ambiguity)' : 'entity matching the user\'s spelling'} is: ${docBudget.entityResolution.matchedNames.join(', ')}. Evidence was retrieved from every mention across the full document (${docBudget.entityResolution.mentionChunkCount || 0} mention sections) plus acknowledgement/contribution sections. Synthesise ALL of that evidence properly — do not stop at one acknowledgement sentence. Distinguish work explicitly attributed to this person from project work the document does not attribute to them; never invent personal contributions. If no other explicit attribution exists, say so plainly and summarise relevant project work only as context, clearly labelled as not personally attributed. Cite Page/Slide/Sheet references.`
                                         : 'Synthesise all supplied document evidence properly; distinguish explicitly attributed facts from context and never invent details. Cite Page/Slide/Sheet references.'
                                 ].filter(Boolean).join(' ')
                             }

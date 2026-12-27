@@ -277,50 +277,111 @@ export function normalizeEntityToken(token = '') {
 }
 function editDistance(a, b, cap = 3) {
     if (Math.abs(a.length - b.length) > cap) return cap + 1;
+    let prev2 = null;
     let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
     for (let i = 1; i <= a.length; i++) {
         const cur = [i]; let rowMin = i;
         for (let j = 1; j <= b.length; j++) {
             cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+            // Adjacent transposition is one typo ("Prithviraju" -> "Prithvirauj").
+            if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+                cur[j] = Math.min(cur[j], prev2[j - 2] + 1);
+            }
             rowMin = Math.min(rowMin, cur[j]);
         }
         if (rowMin > cap) return cap + 1;
-        prev = cur;
+        prev2 = prev; prev = cur;
     }
     return prev[b.length];
 }
-function fuzzyTokenMatch(queryToken, docToken) {
-    if (!queryToken || !docToken) return false;
-    if (queryToken === docToken) return true;
+// Transcription/transliteration fold: sounds a speech recogniser or a
+// different romanisation commonly swaps (v/w, ph/f, z/j, aspirated
+// consonants, doubled letters). Used only to score candidates anchored
+// in the document, never to invent an entity.
+function phoneticFold(token = '') {
+    return String(token || '')
+        .replace(/ph/g, 'f').replace(/v/g, 'w').replace(/z/g, 'j')
+        .replace(/th/g, 't').replace(/dh/g, 'd').replace(/bh/g, 'b')
+        .replace(/kh/g, 'k').replace(/gh/g, 'g').replace(/ch/g, 'c')
+        .replace(/sh/g, 's').replace(/([a-z])\1+/g, '$1');
+}
+function fuzzyCandidateScore(queryToken, docToken) {
+    if (!queryToken || !docToken) return Infinity;
+    if (queryToken === docToken) return 0;
     const minLen = Math.min(queryToken.length, docToken.length);
-    if (minLen >= 6 && (queryToken.startsWith(docToken) || docToken.startsWith(queryToken))) return true;
-    const cap = minLen >= 9 ? 2 : (minLen >= 5 ? 1 : 0);
-    return cap > 0 && editDistance(queryToken, docToken, cap) <= cap;
+    if (minLen < 4) return Infinity; // short names: exact only
+    if (phoneticFold(queryToken) === phoneticFold(docToken)) return 0.5;
+    let best = Infinity;
+    if (minLen >= 5 && Math.abs(queryToken.length - docToken.length) <= 4
+        && (queryToken.startsWith(docToken) || docToken.startsWith(queryToken))) {
+        best = 0.8 + Math.abs(queryToken.length - docToken.length) * 0.2;
+    }
+    const cap = minLen >= 9 ? 2 : 1;
+    const dist = editDistance(queryToken, docToken, cap);
+    if (dist <= cap) best = Math.min(best, dist);
+    const foldDist = editDistance(phoneticFold(queryToken), phoneticFold(docToken), cap);
+    if (foldDist <= cap) best = Math.min(best, foldDist + 0.25);
+    return best;
 }
 export function resolveFuzzyEntities(query = '', chunks = []) {
-    const queryTerms = [...new Set(tokenizeWords(query).map(normalizeEntityToken)
-        .filter(t => t.length >= 4 && !QUERY_STOPWORDS.has(t)))];
-    // Name-like tokens in the document: capitalised words (names, places,
-    // organisations). Fuzzy matching is anchored to these so a misspelt
-    // name resolves, without every common word becoming an "entity".
+    const rawTerms = tokenizeWords(query).map(normalizeEntityToken)
+        .filter(t => t.length >= 3 && !QUERY_STOPWORDS.has(t));
+    const queryTerms = [...new Set(rawTerms)];
+    // Speech often splits one name ("Prithvi Raju"): joined adjacent
+    // pairs are candidates too, and a strong joined match suppresses
+    // the weaker per-part matches.
+    const joinedTerms = [];
+    for (let i = 0; i + 1 < rawTerms.length; i++) joinedTerms.push(rawTerms[i] + rawTerms[i + 1]);
+    // Name-like tokens in the document: capitalised / ALL-CAPS /
+    // Mc-/O'-style words (names, places, organisations), diacritics
+    // folded. Fuzzy matching is anchored to these so a misspelt name
+    // resolves without every common word becoming an "entity".
     const docNames = new Map();
     for (const chunk of chunks) {
         const text = `${chunk.heading || ''} ${chunk.text || ''}`;
-        for (const m of text.matchAll(/\b([A-Z][a-z]{3,}(?:[-'][A-Z]?[a-z]+)?)\b/g)) {
-            const norm = normalizeEntityToken(m[1]);
-            if (norm.length >= 4 && !QUERY_STOPWORDS.has(norm) && !docNames.has(norm)) docNames.set(norm, m[1]);
+        for (const m of text.matchAll(/[\p{L}][\p{L}'’-]*/gu)) {
+            const word = m[0];
+            const letters = word.replace(/[^\p{L}]/gu, '');
+            if (letters.length < 3) continue;
+            const isAllCaps = letters.length >= 3 && letters === letters.toUpperCase() && letters !== letters.toLowerCase();
+            const isCapitalised = /^\p{Lu}/u.test(word);
+            if (!isAllCaps && !isCapitalised) continue;
+            const norm = normalizeEntityToken(word);
+            if (norm.length >= 3 && !QUERY_STOPWORDS.has(norm) && !docNames.has(norm)) {
+                const display = isAllCaps
+                    ? norm.charAt(0).toUpperCase() + norm.slice(1)
+                    : word.replace(/['’]s$/i, '');
+                docNames.set(norm, display);
+            }
         }
     }
+    const resolveTerm = term => {
+        const scored = [...docNames.entries()]
+            .map(([norm, display]) => ({ norm, display, score: fuzzyCandidateScore(term, norm) }))
+            .filter(c => Number.isFinite(c.score))
+            .sort((a, b) => a.score - b.score || a.norm.localeCompare(b.norm));
+        if (!scored.length) return { matches: [], ambiguous: false };
+        const best = scored[0];
+        if (best.score === 0) return { matches: [best], ambiguous: false };
+        // Wrong-match guard: near-tied distinct entities are ambiguous.
+        // Keep both as evidence but flag it so the answer never claims
+        // one person when the spelling could be either.
+        const near = scored.filter(c => c.score <= best.score + 0.45);
+        return { matches: near, ambiguous: near.length > 1 };
+    };
+    let resolutions = joinedTerms.map(resolveTerm).filter(r => r.matches.length && r.matches[0].score <= 1);
+    if (!resolutions.length) resolutions = queryTerms.map(resolveTerm);
     const matched = new Map();
-    for (const term of queryTerms) {
-        for (const [norm, display] of docNames) {
-            if (fuzzyTokenMatch(term, norm)) matched.set(norm, display);
-        }
+    let ambiguous = false;
+    for (const r of resolutions) {
+        if (r.ambiguous) ambiguous = true;
+        for (const c of r.matches) matched.set(c.norm, c.display);
     }
     return {
         queryTerms,
         matchedTokens: [...matched.keys()],
         matchedNames: [...matched.values()],
+        ambiguous,
         contributionIntent: CONTRIBUTION_INTENT_RE.test(String(query || ''))
     };
 }
