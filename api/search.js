@@ -2371,8 +2371,8 @@ export async function crawlArticleBody(url, options = {}) {
         const htmlTimeout = crawl4AiEnabled
             ? Math.min(1200, remaining())
             : (tinyFishEnabled && jinaEnabled
-                ? Math.min(1800, remaining())
-                : (hasRemoteFallback ? Math.min(2400, remaining()) : remaining()));
+                ? Math.min(1500, remaining())
+                : (hasRemoteFallback ? Math.min(2000, remaining()) : remaining()));
         const html = await crawlArticleResilient(url, options.query || '', { ...options, signal: scope.signal, timeoutMs: htmlTimeout });
         if (html) return { ...html, ...metadata() };
         if (scope.signal.aborted || remaining() < 500 || !hasRemoteFallback) {
@@ -2396,21 +2396,27 @@ export async function crawlArticleBody(url, options = {}) {
             // Fall through to TinyFish / Jina below.
         }
         if (tinyFishEnabled) {
-            const tfTimeout = jinaEnabled ? Math.min(2500, remaining()) : Math.min(3500, remaining());
-            const tf = await extractWithTinyFish({ url, query: options.query || '', textLimit: 12000, timeoutMs: tfTimeout, skipCache: options.skipCache === true, signal: scope.signal, onDiagnostic: diag => options.onDiagnostic?.({ stage: 'page_reading', provider: 'tinyfish_fetch', reason: diag?.reason || 'provider_error', durationMs: Date.now() - start }) }).catch(() => null);
+            let tfDiagSent = false;
+            const tfTimeout = jinaEnabled ? Math.min(2800, Math.max(800, remaining() - 1800)) : Math.min(3800, remaining());
+            const tf = await extractWithTinyFish({ url, query: options.query || '', textLimit: 12000, timeoutMs: tfTimeout, skipCache: options.skipCache === true, signal: scope.signal, onDiagnostic: diag => { tfDiagSent = true; options.onDiagnostic?.({ stage: 'page_reading', provider: 'tinyfish_fetch', reason: diag?.reason || 'provider_error', durationMs: Date.now() - start }); } }).catch(() => null);
             const tfText = String(tf?.text || '').trim();
             if (!scope.signal.aborted && tfText.length >= 100 && assessSourceRelevance(options.query || '', { title: tf?.title, text: tfText }).relevant) {
                 return { bodyText: tfText, url: isPublicWebUrl(tf?.url) ? tf.url : url, title: tf?.title || '', pubDate: tf?.date || '', dateOrigin: 'inferred', fetchedAt: tf?.fetchedAt, extractor: 'tinyfish_fetch', links: [], ...metadata() };
             }
+            if (!tfDiagSent) {
+                options.onDiagnostic?.({ stage: 'page_reading', provider: 'tinyfish_fetch', reason: scope.signal.aborted ? 'timeout' : 'irrelevant_or_short', durationMs: Date.now() - start });
+            }
             if (!jinaEnabled || scope.signal.aborted || remaining() < 500) {
-                options.onDiagnostic?.({ stage: 'page_reading', provider: 'tinyfish_fetch', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
                 return null;
             }
         }
-        const jina = await extractWithJinaReader({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(4000, remaining()), skipCache: options.skipCache === true, signal: scope.signal, onDiagnostic: diag => options.onDiagnostic?.({ stage: 'page_reading', provider: 'jina_reader', reason: diag?.reason || 'provider_error', durationMs: Date.now() - start }) }).catch(() => null);
+        let jinaDiagSent = false;
+        const jina = await extractWithJinaReader({ url, query: options.query || '', textLimit: 12000, timeoutMs: Math.min(4500, remaining()), skipCache: options.skipCache === true, signal: scope.signal, onDiagnostic: diag => { jinaDiagSent = true; options.onDiagnostic?.({ stage: 'page_reading', provider: 'jina_reader', reason: diag?.reason || 'provider_error', durationMs: Date.now() - start }); } }).catch(() => null);
         const bodyText = String(jina?.text || '').trim();
         if (scope.signal.aborted || bodyText.length < 100 || !assessSourceRelevance(options.query || '', { title: jina?.title, text: bodyText }).relevant) {
-            options.onDiagnostic?.({ stage: 'page_reading', provider: 'jina_reader', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
+            if (!jinaDiagSent) {
+                options.onDiagnostic?.({ stage: 'page_reading', provider: 'jina_reader', reason: scope.signal.aborted ? 'timeout' : 'irrelevant_or_short', durationMs: Date.now() - start });
+            }
             return null;
         }
         return { bodyText, url: isPublicWebUrl(jina?.url) ? jina.url : url, title: jina?.title || '', pubDate: jina?.date || '', dateOrigin: 'inferred', fetchedAt: jina?.fetchedAt, extractor: 'jina_reader', links: [], ...metadata() };

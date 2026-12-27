@@ -21,11 +21,15 @@ import {
     researchSearchCacheKey,
     extractVerifiedPassagesFallback,
     composeFluentGroundedResponse,
+    selectReadPageCandidates,
     runResearch
 } from '../api/_lib/research-engine.js';
 import { callResearchModel, clearResearchModelHealth } from '../api/_lib/research-model.js';
 import { searchSearXNGRacer } from '../api/_lib/free-live/providers.js';
 import { searchBlueskyPosts, clearBlueskySessionCache, isBlueskyConfigured } from '../api/_lib/bluesky-client.js';
+import { crawlArticleResilient, isDomainTemporarilyBlocked, clearExtractorCaches as clearArticleExtractorCaches } from '../api/_lib/article-extractor.js';
+import { extractWithTinyFish, clearTinyFishState } from '../api/_lib/tinyfish-client.js';
+import { extractWithJinaReader, clearJinaReaderState } from '../api/_lib/jina-reader.js';
 import {
     buildSearchCacheKey,
     getSearchResponseCache,
@@ -723,4 +727,84 @@ test('readPages removes each read logo via readUrl/readingUrls updates as pages 
     assert.equal(readingEvents[0].readUrl, null);
     assert.ok(readingEvents.some(e => e.readUrl && e.count < readingEvents[0].count), `Expected remaining readingUrls count to shrink after readUrl: ${JSON.stringify(readingEvents)}`);
     assert.equal(readingEvents[readingEvents.length - 1].count, 0, 'All read logos should clear once reading finishes');
+});
+
+test('selectReadPageCandidates caps duplicate domains so JS shells cannot starve diverse hosts', () => {
+    const candidates = [
+        { url: 'https://www.msn.com/news/story-1', title: 'MSN 1', relevance: 0.9 },
+        { url: 'https://www.msn.com/news/story-2', title: 'MSN 2', relevance: 0.89 },
+        { url: 'https://www.msn.com/news/story-3', title: 'MSN 3', relevance: 0.88 },
+        { url: 'https://www.bbc.com/news/story-4', title: 'BBC 4', relevance: 0.8 },
+        { url: 'https://news.yahoo.com/story-5', title: 'Yahoo 5', relevance: 0.79 }
+    ];
+    const picked = selectReadPageCandidates(candidates, 'latest world news', 3);
+    assert.equal(picked.length, 3);
+    const hosts = picked.map(p => new URL(p.url).hostname.replace(/^www\./, ''));
+    assert.deepEqual(hosts, ['msn.com', 'bbc.com', 'news.yahoo.com']);
+});
+
+test('crawlArticleResilient skips mobile retry on cf-mitigated challenge and cools down 401 and empty shells', async () => {
+    clearArticleExtractorCaches();
+    let cfCalls = 0;
+    const diags = [];
+    await withMockedProviders(async (url) => {
+        const href = String(url);
+        if (href.includes('cf-host.example.org')) {
+            cfCalls++;
+            return new Response('<html><title>Just a moment...</title></html>', { status: 403, headers: { 'cf-mitigated': 'challenge', 'content-type': 'text/html' } });
+        }
+        if (href.includes('auth-host.example.org')) {
+            return new Response('<html><head><title>Unauthorized</title></head></html>', { status: 401, headers: { 'content-type': 'text/html' } });
+        }
+        if (href.includes('shell-host.example.org')) {
+            return new Response(`<html><head><title>App</title></head><body><div id="root">${' '.repeat(1200)}</div></body></html>`, { status: 200, headers: { 'content-type': 'text/html' } });
+        }
+        return emptyJson();
+    }, {}, async () => {
+        await crawlArticleResilient('https://cf-host.example.org/article', 'test query', { onDiagnostic: d => diags.push(d) });
+        assert.equal(cfCalls, 1, 'cf-mitigated challenge must skip wasted mobile retry');
+        assert.equal(isDomainTemporarilyBlocked('cf-host.example.org'), true);
+        assert.ok(diags.some(d => d.reason === 'cf_challenge'));
+
+        await crawlArticleResilient('https://auth-host.example.org/article', 'test query', { onDiagnostic: d => diags.push(d) });
+        assert.equal(isDomainTemporarilyBlocked('auth-host.example.org'), true, '401 DataDome/bot wall must enter cooldown');
+        assert.ok(diags.some(d => d.reason === 'http_401'));
+
+        await crawlArticleResilient('https://shell-host.example.org/article', 'test query', { onDiagnostic: d => diags.push(d) });
+        assert.equal(isDomainTemporarilyBlocked('shell-host.example.org'), true, 'Empty JS shell must enter short cooldown');
+        assert.ok(diags.some(d => d.reason === 'empty_extracted_text'));
+    });
+    clearArticleExtractorCaches();
+});
+
+test('TinyFish and Jina readers emit specific failure diagnostics and Jina rounds X-Timeout up', async () => {
+    clearTinyFishState();
+    clearJinaReaderState();
+    const tfDiags = [];
+    const jinaDiags = [];
+    let jinaTimeoutHeader = '';
+    const tfOut = await extractWithTinyFish({
+        url: 'https://news.example.org/story',
+        apiKey: 'tf-test-key',
+        timeoutMs: 2500,
+        fetchFn: async () => new Response(JSON.stringify({ results: [{ title: 'Just a moment...', text: 'Checking your browser...'.repeat(20) }] }), { status: 200, headers: { 'content-type': 'application/json' } }),
+        onDiagnostic: d => tfDiags.push(d.reason)
+    });
+    assert.equal(tfOut, null);
+    assert.deepEqual(tfDiags, ['blocked_challenge']);
+
+    const jinaOut = await extractWithJinaReader({
+        url: 'https://news.example.org/story',
+        timeoutMs: 1700,
+        fetchFn: async (_url, init) => {
+            jinaTimeoutHeader = init?.headers?.['X-Timeout'] || '';
+            return new Response('Too Many Requests', { status: 429 });
+        },
+        onDiagnostic: d => jinaDiags.push(d.reason)
+    });
+    assert.equal(jinaOut, null);
+    assert.equal(jinaTimeoutHeader, '2', 'X-Timeout should ceil 1700ms to 2s instead of flooring to 1s');
+    assert.deepEqual(jinaDiags, ['rate_limited']);
+    clearTinyFishState();
+    clearJinaReaderState();
 });

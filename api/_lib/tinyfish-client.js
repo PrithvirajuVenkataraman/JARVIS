@@ -215,7 +215,11 @@ export async function searchTinyFish(query, options = {}) {
  */
 export async function extractWithTinyFish(options = {}) {
     const apiKey = getTinyFishApiKey(options.apiKey);
-    if (!apiKey || process.env.TINYFISH_DISABLED === 'true' || isTinyFishCoolingDown() || options.signal?.aborted) {
+    if (!apiKey || process.env.TINYFISH_DISABLED === 'true' || options.signal?.aborted) {
+        return null;
+    }
+    if (isTinyFishCoolingDown()) {
+        options.onDiagnostic?.({ reason: 'cooldown' });
         return null;
     }
 
@@ -257,28 +261,42 @@ export async function extractWithTinyFish(options = {}) {
 
         if (response.status === 429) {
             cooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+            options.onDiagnostic?.({ reason: 'rate_limited' });
             await response.body?.cancel().catch(() => {});
             return null;
         }
         if (response.status === 401 || response.status === 402 || response.status === 403) {
             cooldownUntil = Date.now() + AUTH_ERROR_COOLDOWN_MS;
+            options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
             return null;
         }
         if (!response.ok) {
+            options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
             return null;
         }
 
         const raw = await readBoundedText(response, scope.signal);
-        if (scope.signal.aborted || !raw) return null;
+        if (scope.signal.aborted || !raw) {
+            options.onDiagnostic?.({ reason: scope.signal.aborted ? 'timeout' : 'empty_response' });
+            return null;
+        }
         const data = JSON.parse(raw);
         const item = Array.isArray(data?.results) ? data.results[0] : null;
-        if (!item) return null;
+        if (!item) {
+            options.onDiagnostic?.({ reason: 'empty_response' });
+            return null;
+        }
 
         const cleaned = cleanText(item.text || item.markdown || item.content || '', textLimit);
         const title = String(item.title || '').trim();
-        if (cleaned.length < 100 || BLOCKED_CONTENT_RE.test(title) || BLOCKED_CONTENT_RE.test(cleaned.slice(0, 200))) {
+        if (BLOCKED_CONTENT_RE.test(title) || BLOCKED_CONTENT_RE.test(cleaned.slice(0, 200))) {
+            options.onDiagnostic?.({ reason: 'blocked_challenge' });
+            return null;
+        }
+        if (cleaned.length < 100) {
+            options.onDiagnostic?.({ reason: 'short_text' });
             return null;
         }
 
@@ -300,7 +318,8 @@ export async function extractWithTinyFish(options = {}) {
             FETCH_CACHE.set(cacheKey, { cachedAt: Date.now(), data: result });
         }
         return result;
-    } catch {
+    } catch (err) {
+        options.onDiagnostic?.({ reason: scope.signal.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError' ? 'timeout' : 'provider_error' });
         return null;
     } finally {
         scope.dispose();

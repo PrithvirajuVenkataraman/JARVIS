@@ -112,7 +112,11 @@ function cleanExtractedText(input, limit = 12000) {
  * Returns null on disabled state, cooldown, invalid URL, timeout, bot block, or thin output.
  */
 export async function extractWithJinaReader(options = {}) {
-    if (!isJinaReaderEnabled() || isJinaReaderCoolingDown() || options.signal?.aborted) return null;
+    if (!isJinaReaderEnabled() || options.signal?.aborted) return null;
+    if (isJinaReaderCoolingDown()) {
+        options.onDiagnostic?.({ reason: 'cooldown' });
+        return null;
+    }
 
     const targetUrl = String(options.url || '').trim();
     if (!isPublicWebUrl(targetUrl) || BINARY_ASSET_RE.test(targetUrl)) return null;
@@ -141,7 +145,7 @@ export async function extractWithJinaReader(options = {}) {
         Accept: 'application/json',
         'X-Return-Format': 'markdown',
         'X-Retain-Images': 'none',
-        'X-Timeout': String(Math.max(1, Math.floor(timeoutMs / 1000))),
+        'X-Timeout': String(Math.max(2, Math.ceil(timeoutMs / 1000))),
         ...(skipCache ? { 'X-No-Cache': 'true' } : {}),
         ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
     };
@@ -160,6 +164,7 @@ export async function extractWithJinaReader(options = {}) {
 
         if (response.status === 429) {
             cooldownUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+            options.onDiagnostic?.({ reason: 'rate_limited' });
             await response.body?.cancel().catch(() => {});
             return null;
         }
@@ -167,10 +172,12 @@ export async function extractWithJinaReader(options = {}) {
             // Avoid disabling anonymous traffic for 5m if a specific target page triggered 403,
             // only cool down on auth/billing failures when an explicit API key was rejected.
             if (apiKey) cooldownUntil = Date.now() + AUTH_ERROR_COOLDOWN_MS;
+            options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
             return null;
         }
         if (!response.ok) {
+            options.onDiagnostic?.({ reason: `http_${response.status}` });
             await response.body?.cancel().catch(() => {});
             return null;
         }
@@ -207,12 +214,23 @@ export async function extractWithJinaReader(options = {}) {
             raw = String(await response.text()).slice(0, MAX_RESPONSE_BYTES);
         }
 
-        if (scope.signal.aborted) return null;
+        if (scope.signal.aborted) {
+            options.onDiagnostic?.({ reason: 'timeout' });
+            return null;
+        }
         const parsed = parseJinaReaderResponse(raw, targetUrl, contentType);
-        if (!parsed) return null;
+        if (!parsed) {
+            options.onDiagnostic?.({ reason: 'empty_response' });
+            return null;
+        }
 
         const cleaned = cleanExtractedText(parsed.text, textLimit);
-        if (cleaned.length < 100 || BLOCKED_CONTENT_RE.test(parsed.title || '') || BLOCKED_CONTENT_RE.test(cleaned.slice(0, 200))) {
+        if (BLOCKED_CONTENT_RE.test(parsed.title || '') || BLOCKED_CONTENT_RE.test(cleaned.slice(0, 200))) {
+            options.onDiagnostic?.({ reason: 'blocked_challenge' });
+            return null;
+        }
+        if (cleaned.length < 100) {
+            options.onDiagnostic?.({ reason: 'short_text' });
             return null;
         }
 
@@ -234,7 +252,8 @@ export async function extractWithJinaReader(options = {}) {
         }
 
         return result;
-    } catch {
+    } catch (err) {
+        options.onDiagnostic?.({ reason: scope.signal.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError' ? 'timeout' : 'provider_error' });
         return null;
     } finally {
         reader?.cancel().catch(() => {});

@@ -51,7 +51,9 @@ export function isDomainTemporarilyBlocked(domain) {
     if (!host) return false;
     const entry = DOMAIN_FAILURE_CACHE.get(host);
     if (!entry) return false;
-    const ttl = entry.reason === 'timeout' ? 30000 : ((entry.count || 1) >= 2 ? DOMAIN_REPEAT_FAILURE_TTL_MS : DOMAIN_FAILURE_TTL_MS);
+    const ttl = entry.reason === 'timeout' ? 30000
+        : entry.reason === 'empty_shell' ? 60000
+        : ((entry.count || 1) >= 2 ? DOMAIN_REPEAT_FAILURE_TTL_MS : DOMAIN_FAILURE_TTL_MS);
     if (Date.now() - entry.failedAt < ttl) {
         return true;
     }
@@ -595,15 +597,17 @@ export async function crawlArticleResilient(url, query = '', options = {}) {
             const { response } = page;
 
             if (!response.ok) {
-                const retryableBlock = (response.status === 403 || response.status === 406 || response.status === 429);
+                const cfMitigated = String(response.headers?.get?.('cf-mitigated') || '').toLowerCase() === 'challenge';
+                const retryableBlock = !cfMitigated && (response.status === 403 || response.status === 406 || response.status === 429);
                 await response.body?.cancel().catch(() => {});
                 if (retryableBlock && attempt + 1 < profilesToTry.length) {
                     lastBlockReason = `http_${response.status}`;
                     continue;
                 }
-                options.onDiagnostic?.({ stage: 'page_reading', provider: 'html', reason: `http_${response.status}` });
-                if (response.status === 403 || response.status === 429) {
-                    recordDomainFailure(host, `http_${response.status}`);
+                const reason = cfMitigated ? 'cf_challenge' : `http_${response.status}`;
+                options.onDiagnostic?.({ stage: 'page_reading', provider: 'html', reason });
+                if (response.status === 401 || response.status === 403 || response.status === 429 || cfMitigated) {
+                    recordDomainFailure(host, reason);
                 }
                 return null;
             }
@@ -655,6 +659,8 @@ export async function crawlArticleResilient(url, query = '', options = {}) {
             }
 
             if (lastBlockReason) recordDomainFailure(host, lastBlockReason);
+            else if (html.length >= 1000) recordDomainFailure(host, 'empty_shell');
+            options.onDiagnostic?.({ stage: 'page_reading', provider: 'html', reason: 'empty_extracted_text' });
             return null;
         }
         return null;

@@ -776,12 +776,35 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
     if (bestBritannica && cap >= 3) priorityRefs.push(bestBritannica);
 
     const selected = [];
+    const domainCounts = new Map();
+    const hostKey = source => {
+        try { return new URL(String(source?.url || '')).hostname.toLowerCase().replace(/^www\./, ''); }
+        catch { return String(source?.domain || '').toLowerCase().replace(/^www\./, ''); }
+    };
+    const isCanonicalHost = host => host.endsWith('wikipedia.org') || host.endsWith('britannica.com') || host.endsWith('.gov') || host.endsWith('.edu');
+    const tryAdd = (item, maxPerHost) => {
+        if (!item || selected.length >= cap || selected.includes(item)) return false;
+        const host = hostKey(item);
+        const count = domainCounts.get(host) || 0;
+        if (host && count >= maxPerHost) return false;
+        selected.push(item);
+        if (host) domainCounts.set(host, count + 1);
+        return true;
+    };
     for (const ref of priorityRefs) {
-        if (selected.length < cap && !selected.includes(ref)) selected.push(ref);
+        tryAdd(ref, 1);
     }
+    // Pass 1: maximize host diversity so a single JS-shell domain (e.g. msn.com x3)
+    // cannot starve fast clean HTML hosts (e.g. bbc.com, yahoo.com).
     for (const item of list) {
         if (selected.length >= cap) break;
-        if (!selected.includes(item)) selected.push(item);
+        const host = hostKey(item);
+        tryAdd(item, isCanonicalHost(host) ? 2 : 1);
+    }
+    // Pass 2: fill any remaining slots if fewer distinct hosts exist.
+    for (const item of list) {
+        if (selected.length >= cap) break;
+        tryAdd(item, cap);
     }
     return selected;
 }
@@ -1115,7 +1138,14 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const sourceKey = researchUrlDedupKey(source.url) || source.url;
             fetched.add(sourceKey);
             try {
-                const pageBudgetMs = (process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED === 'true' && String(process.env.CRAWL4AI_URL || process.env.CRAWL4AI_ENDPOINT || '').trim()) ? Math.min(8000, retrievalLeft()) : Math.min(RESEARCH_LIMITS.PAGE_MS, retrievalLeft());
+                const hasRemoteReader = Boolean(
+                    (process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED === 'true' && String(process.env.CRAWL4AI_URL || process.env.CRAWL4AI_ENDPOINT || '').trim())
+                    || (process.env.TINYFISH_DISABLED !== 'true' && String(process.env.TINYFISH_API_KEY || '').trim())
+                    || process.env.JINA_READER_DISABLED !== 'true'
+                );
+                const pageBudgetMs = (process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED === 'true' && String(process.env.CRAWL4AI_URL || process.env.CRAWL4AI_ENDPOINT || '').trim())
+                    ? Math.min(8500, retrievalLeft())
+                    : (hasRemoteReader ? Math.min(5800, retrievalLeft()) : Math.min(RESEARCH_LIMITS.PAGE_MS, retrievalLeft()));
                 const article = await bounded(signal => dependencies.extract(source.url, { query: plan.query, source, skipCache: options.skipCache === true, signal, timeoutMs: pageBudgetMs, onDiagnostic: diagnostic }), Math.min(pageBudgetMs + 100, retrievalLeft()), scope.signal).catch(() => null);
                 if (!article?.bodyText) { if (sources.has(sourceKey)) sources.set(sourceKey, { ...sources.get(sourceKey), extractionStatus: 'unavailable', accessible: false }); warnings.add('page_unavailable'); return; }
                 if (scope.signal.aborted) return;
