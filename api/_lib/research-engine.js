@@ -4,7 +4,7 @@ import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { allowGenerationAttempts } from './request-lifecycle.js';
 import { getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
-import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, researchUrlDedupKey, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps } from './research-evidence.js';
+import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, researchUrlDedupKey, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, extractExplicitEventDates, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps } from './research-evidence.js';
 import { callResearchModel } from './research-model.js';
 import { hasPresupposedPastParticipant, hashCacheKeyPayload } from './llm-router.js';
 import { classifySearchIntent } from './query-rewriter.js';
@@ -19,7 +19,7 @@ import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderInt
 import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime } from './live-search-answer.js';
 import { sourceDateLabel } from './hybrid-reranker.js';
 import { validateClaimBindings } from './claim-validator.js';
-import { requestedResearchSource, matchesRequestedResearchSource, requestedSourceDiscoveryQuery } from './research-source-target.js';
+import { requestedResearchSource, matchesRequestedResearchSource, requestedSourceDiscoveryQuery, isPreferredRequestedSource } from './research-source-target.js';
 import { isStrictSourceOnlyRequest } from './source-policy.js';
 export { isStrictSourceOnlyRequest };
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
@@ -1085,7 +1085,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         } catch { warnings.add('provider_unavailable'); }
     };
     const readPages = async () => {
-        const candidates = rankResearchEvidence(plan, [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source)), 16).filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url));
+        const candidates = rankResearchEvidence(plan, [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source)), 16).filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url))
+            .sort((a, b) => Number(isPreferredRequestedSource(sourceTarget, b, plan.entities)) - Number(isPreferredRequestedSource(sourceTarget, a, plan.entities)));
         const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(depthLimits.pagesPerRead, RESEARCH_LIMITS.MAX_PAGES + (depthLimits.deep ? 4 : 0) - fetched.size));
         if (!finalCandidates.length) return;
         status('reading', 'Reading relevant source pages…', {
@@ -1121,6 +1122,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (plan.officeholder) {
             const corroborated = corroborateOfficeholder(requirements, selected);
             if (corroborated?.verified) { validation = corroborated; return true; }
+        }
+        const preferred = selected.filter(source => isPreferredRequestedSource(sourceTarget, source, plan.entities));
+        if (preferred.length) {
+            const extracted = extractExplicitEventDates(requirements, preferred, start);
+            if (extracted?.verified) { validation = extracted; return true; }
         }
         const hasSufficientEvidence = selected.some(source =>
                 (source.evidenceLevel === 'structured_claim' || source.qualitySignals?.includes('free_public_api')) && evidenceText(source).length >= 20
@@ -1506,7 +1512,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             content = `I couldn’t verify ${plan.personCareer.name}’s earlier work from the sources I could reach.`;
         }
         const hasCustomInstructions = Boolean(options.preferences?.customSystemPrompt?.trim());
-        const enableFluentPresentation = (isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && (!plan.historicalAttribution || hasCustomInstructions) && (!plan.officeholder || hasCustomInstructions);
+        const exactDateAnswer = validation.verified && requirements.every(req => req.type === 'date' && req.requiredExplicit && req.eventPattern);
+        const enableFluentPresentation = (!exactDateAnswer || hasCustomInstructions) && (isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && (!plan.historicalAttribution || hasCustomInstructions) && (!plan.officeholder || hasCustomInstructions);
         if (lyricLookup) {
             content = lyricCredit
                 ? `The credited lyricist is **${lyricCredit.value}**. [${lyricCredit.sourceId}]`

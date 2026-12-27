@@ -62,3 +62,19 @@ export function requestedSourceDiscoveryQuery(target, question, entities = []) {
     const namedSubjects = (Array.isArray(entities) ? entities : []).map(entity => entity?.name).filter(name => name && compact(name) !== compact(target.name));
     return [target.name, namedSubjects.length ? namedSubjects.join(' ') : subject, target.pageHint || 'official source'].filter(Boolean).join(' ');
 }
+
+
+// Prefer a specifically requested overview page over news or a gallery on
+// the same domain. Match an actual subject path segment, never a guessed URL.
+export function isPreferredRequestedSource(target, source, entities = []) {
+    if (!target || !matchesRequestedResearchSource(target, source)) return false;
+    if (target.kind === 'url') return true;
+    if (target.kind !== 'named' || !target.pageHint) return false;
+    const subjectKeys = (Array.isArray(entities) ? entities : []).map(entity => compact(entity?.name)).filter(key => key.length > 3 && key !== compact(target.name));
+    const pageWords = target.pageHint.toLowerCase().split(/\W+/).filter(word => !['page','documentation','report','statement'].includes(word));
+    try {
+        const segments = new URL(source.url).pathname.split('/').filter(Boolean);
+        const tail = compact(segments.at(-1));
+        return subjectKeys.includes(tail) && pageWords.length > 0 && segments.slice(0, -1).some(segment => pageWords.some(word => segment.toLowerCase() === word || segment.toLowerCase() === word + 's'));
+    } catch { return false; }
+}

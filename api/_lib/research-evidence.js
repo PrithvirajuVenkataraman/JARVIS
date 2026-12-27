@@ -745,6 +745,43 @@ function dateBindsToEvent(value, quote, requirement) {
     return false;
 }
 
+
+// Exact event dates can be read from an explicitly requested, fetched page
+// without a generation model. Only direct action/date labels or completed
+// actions qualify. Conflicting dates, prospective language, and snippets do not.
+export function extractExplicitEventDates(requirements, sources, now = Date.now()) {
+    if (!requirements.length || !requirements.every(req => req.requiredExplicit && req.type === 'date' && req.eventPattern && requestedDatePrecision(req.query) === 'day' && /\bwhen did\b|\bdates?\b/i.test(req.query))) return null;
+    const facts = [];
+    const uncertain = /\b(?:scheduled|planned|expected|anticipated|targeted|tentative|proposed|postponed|delayed|rescheduled|will|would|could|not yet|set to|aims? to)\b/i;
+    for (const requirement of requirements) {
+        const candidates = new Map();
+        for (const source of sources.filter(source => source.pageFetched && source.fullArticleText)) {
+            const raw = String(source.fullArticleText).slice(0, 30000);
+            const text = raw.replace(/\s+/g, ' ').trim();
+            const directLabel = new RegExp('\\b(?:' + requirement.eventPattern + ')\\b\\s*(?:on\\s+|:\\s*)?(' + FULL_CALENDAR_DATE + ')', 'giu');
+            const quotes = [...text.matchAll(directLabel)].map(match => ({ quote: match[0], value: match[1], prior: text.slice(Math.max(0, match.index - 64), match.index) }));
+            for (const sentence of raw.split(/(?<=[.!?])\s+(?=[A-Z])|\n{2,}/u)) {
+                const quote = cleanText(sentence);
+                if (quote.length < 15 || quote.length > 420 || !/\b(?:launched|splashed|landed|occurred|took place|started|began|ended|finished|opened|closed|joined|departed)\b/i.test(quote)) continue;
+                for (const match of quote.matchAll(new RegExp(FULL_CALENDAR_DATE, 'giu'))) quotes.push({ quote, value: match[0], prior: '' });
+            }
+            for (const { quote, value, prior } of quotes) {
+                if (uncertain.test(quote) || uncertain.test(prior.split(/[.;!?]/u).at(-1) || '') || !dateBindsToEvent(value, quote, requirement)) continue;
+                if (/^\d{1,2}[/-]/u.test(value)) continue; // Ambiguous numeric dates.
+                const timestamp = Date.parse(value.replace(/(\d)(?:st|nd|rd|th)\b/giu, '$1'));
+                if (!Number.isFinite(timestamp) || timestamp > now) continue;
+                if (!sourceQuote(source, quote) || !valueFitsRequirement(value, quote, requirement, source)) continue;
+                const key = new Date(timestamp).toISOString().slice(0, 10);
+                if (!candidates.has(key)) candidates.set(key, { requirementId: requirement.id, sourceId: source.id, quote, value });
+            }
+        }
+        if (candidates.size !== 1) return null;
+        facts.push([...candidates.values()][0]);
+    }
+    const result = validateResearchAnswer({ facts }, requirements, sources);
+    return result.verified ? result : null;
+}
+
 /** Requirements describe the user's requested facts, independently of retrieved headlines. */
 export function buildResearchRequirements(query, _context = [], options = {}) {
     const officeholder = options.officeholder || parseCurrentOfficeholderQuery(query);

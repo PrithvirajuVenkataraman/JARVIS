@@ -219,3 +219,35 @@ test('lead-only source keeps its date origin after removing the duplicate lead f
     assert.match(text, /date inferred/);
     assert.equal(text.split('Toolkit update details.').length - 1, 1);
 });
+
+
+test('requested mission page exact date labels can answer without a model, not snippets or old plans', async () => {
+    const { buildResearchRequirements, extractExplicitEventDates } = await import('../api/_lib/research-evidence.js');
+    const question = 'When did Horizon II launch and splash down?';
+    const reqs = buildResearchRequirements(question, [], { narrowDate: true });
+    const source = { id: 1, title: 'Horizon II mission', url: 'https://nspa.example/mission/horizon-ii', pageFetched: true, fullArticleText: 'Horizon II mission. Occurred 9 months ago. Launched\nApril 1, 2026\nSplashdown\nApril 10, 2026. The crew returned safely to Earth.' };
+    const now = Date.parse('2026-12-27');
+    const extracted = extractExplicitEventDates(reqs, [source], now);
+    assert.ok(extracted?.verified);
+    assert.deepEqual(extracted.facts.map(f => [f.label, f.value]), [['Launch date', 'April 1, 2026'], ['Splashdown date', 'April 10, 2026']]);
+    assert.equal(extractExplicitEventDates(reqs, [{ ...source, pageFetched: false }], now), null);
+    assert.equal(extractExplicitEventDates(reqs, [{ ...source, fullArticleText: 'Horizon II was scheduled to launch April 1, 2026. Splashdown was expected on April 10, 2026.' }], now), null);
+    assert.equal(extractExplicitEventDates(reqs, [source, { ...source, id: 2, fullArticleText: 'Horizon II launched April 2, 2026. Splashdown April 10, 2026.' }], now), null);
+});
+
+test('production research can return the requested mission page dates with no generation call', async () => {
+    const { runResearch } = await import('../api/_lib/research-engine.js');
+    const q = 'When did Horizon II launch and splash down? Search the web and cite the official NSPA mission page for both dates.';
+    const url = 'https://nspa.example/mission/horizon-ii';
+    const body = 'Horizon II mission. Occurred 9 months ago. Launched April 1, 2026 Splashdown April 10, 2026. The crew returned safely to Earth. The mission tested the spacecraft in orbit and obtained scientific observations.';
+    const result = await runResearch(q, { productionMode: true, timeoutMs: 2000, precomputedRoute: { source: 'llm_router', standaloneQuery: 'Horizon II launch and splashdown dates', searchQueries: ['Horizon II dates'], answerScope: 'narrow_fact', entities: [{ name: 'Horizon II', type: 'event' }] } }, {
+        search: async () => [{ title: 'Horizon II mission', url, snippet: 'Horizon II launch and splashdown dates from NSPA.' }],
+        extract: async () => ({ url, bodyText: body }),
+        generate: async () => assert.fail('Do not spend model tokens for an exact fetched date pair'),
+        synthesizeText: async () => assert.fail('Do not spend tokens rephrasing the exact dates')
+    });
+    assert.equal(result.answerStatus, 'complete');
+    assert.match(result.content, /Launch date/);
+    assert.match(result.content, /Splashdown date/);
+    assert.equal(result.research.modelCalls, 0);
+});
