@@ -8171,6 +8171,23 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             jumpToLatest();
         };
 
+        function hasVisibleAssistantAnswerAfterLastUser() {
+            const chatContainer = document.getElementById('chat-container');
+            if (!chatContainer) return false;
+            const rows = Array.from(chatContainer.children || []);
+            for (let i = rows.length - 1; i >= 0; i -= 1) {
+                const row = rows[i];
+                if (!row || row.id === 'chat-thinking-indicator' || row.id === 'chat-synthesizing-blinker') continue;
+                if (row.style?.display === 'none' || row.hidden) continue;
+                if (row.dataset?.role === 'user') return false;
+                if (row.dataset?.role === 'assistant') {
+                    const text = row.querySelector?.('.assistant-message-text')?.textContent?.trim() || '';
+                    if (text && text !== 'Thinking') return true;
+                }
+            }
+            return false;
+        }
+
         function normalizeStatusLabel(rawLabel) {
             const label = String(rawLabel || '').trim();
             if (/\bsynthesiz/i.test(label)) return 'Synthesizing…';
@@ -8195,6 +8212,16 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const existingTextEl = blinker ? blinker.querySelector('.synthesizing-blinker-text') : null;
             const fallback = (existingTextEl && existingTextEl.textContent.trim()) ? existingTextEl.textContent.trim() : 'Thinking…';
             const label = normalizeStatusLabel((typeof customLabel === 'string' && customLabel.trim()) ? customLabel : fallback);
+            // Once answer text is visible, generic Thinking/Verifying/
+            // Synthesizing labels must not reappear below it; the single
+            // status sequence already retired at first token. Explicit
+            // new work (search/read/location/attachment) is exempt, and
+            // a fresh user row makes this check false again.
+            if (/^(Thinking|Verifying|Generating|Synthesizing|Finalizing|Improving answer)/i.test(label)
+                && hasVisibleAssistantAnswerAfterLastUser()) {
+                hideSynthesizingBlinker(true);
+                return;
+            }
             if (blinker) {
                 blinker.classList.remove('chat-synthesizing-blinker-leaving');
                 blinker.style.display = '';
@@ -8691,7 +8718,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return;
         }
 
-        function buildAssistantActionsHtml(messageId, canRegenerate, modelInfo = null) {
+        function buildAssistantActionsHtml(messageId, canRegenerate, modelInfo = null, options = {}) {
             const safeId = escapeHtml(messageId);
             const regenAttr = canRegenerate ? '' : 'disabled aria-disabled="true"';
             const savedRating = 0;
@@ -8703,7 +8730,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 ? `<span class="assistant-model-badge ${modelInfo.isFailover ? 'is-failover' : ''}" title="${escapeHtml(modelInfo.title || modelInfo.label)}">${modelInfo.logoHtml || ''}<span class="model-badge-label">${escapeHtml(modelInfo.label)}</span></span>`
                 : '';
             return `
-                <div class="assistant-action-row" data-message-id="${safeId}">
+                <div class="assistant-action-row" data-message-id="${safeId}"${options?.hidden ? ' hidden' : ''}>
                     ${badgeHtml}
                     <button type="button" class="assistant-action-icon" data-assistant-action="copy" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'copy') })} title="Copy" aria-label="Copy">${getActionIconSvg('copy')}</button>
                     <button type="button" class="assistant-action-icon" data-assistant-action="tts_speak" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'tts_speak') })} title="Read aloud" aria-label="Read aloud">${getActionIconSvg('speaker')}</button>
@@ -10391,7 +10418,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const rawProvider = meta?.provider || meta?.routing?.provider || meta?.quality?.provider || '';
                 const rawFailover = meta?.failover ?? meta?.routing?.failover ?? meta?.quality?.fallback ?? false;
                 const rawUpstreamAttempts = meta?.upstreamAttempts || meta?.routing?.upstreamAttempts || null;
-                const modelInfo = typeof formatModelDisplayName === 'function' ? formatModelDisplayName(rawModel, rawProvider, rawFailover, rawUpstreamAttempts) : null;
+                const modelInfo = allowEmptyAssistant ? null : (typeof formatModelDisplayName === 'function' ? formatModelDisplayName(rawModel, rawProvider, rawFailover, rawUpstreamAttempts) : null);
                 const thinkingHtml = ((thoughtContent || thoughtSteps.length > 0 || selfHealing) && !meta?.systemGreeting)
                     ? buildThinkingProcessHtml(thoughtContent, thoughtSteps, elapsedSeconds, isThinkingStreaming, selfHealing, modelInfo)
                     : '';
@@ -10432,7 +10459,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                             </div> 
                         </div> 
                         <div class="assistant-next-steps-slot" data-message-id="${messageId}"></div>
-                        ${meta?.systemGreeting ? '' : buildAssistantActionsHtml(messageId, Boolean(priorUserPrompt), modelInfo)}
+                        ${meta?.systemGreeting ? '' : buildAssistantActionsHtml(messageId, Boolean(priorUserPrompt), modelInfo, { hidden: allowEmptyAssistant })}
                         </div> 
                     </div> 
                 `;
@@ -10694,7 +10721,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             } else if (typeof hideSynthesizingBlinker === 'function') {
                 hideSynthesizingBlinker();
             }
-            if (row.style.display === 'none') {
+            // Meta-only updates (model/provider before any token) must
+            // not reveal an empty row with footer/actions. The row
+            // becomes visible when answer/thought text arrives or when
+            // the research-status bar renders into it (see
+            // renderResearchSourcesBar).
+            if (row.style.display === 'none'
+                && (String(text ?? '').trim() || String(meta?.thought || '').trim() || meta?.entity)) {
                 row.style.display = '';
             }
             if (!row.__thinkingStartedAt) {
@@ -10765,7 +10798,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         }
                     }
                 } else if (thinkingCard) {
-                    if (modelInfo && modelInfo.label) {
+                    if (modelInfo && modelInfo.label && String(cleanAnswer || '').trim()) {
                         let tagEl = thinkingCard.querySelector('.thinking-model-tag');
                         if (!tagEl) {
                             tagEl = document.createElement('span');
@@ -10873,9 +10906,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             try {
                 const actionRow = row.querySelector('.assistant-action-row');
                 const safeModelInfo = typeof modelInfo !== 'undefined' ? modelInfo : null;
-                if (actionRow && !(safeModelInfo && safeModelInfo.label)) {
+                const hasVisibleAnswer = Boolean(String(textToRender || '').trim());
+                if (actionRow) actionRow.hidden = !hasVisibleAnswer;
+                if (actionRow && (!hasVisibleAnswer || !(safeModelInfo && safeModelInfo.label))) {
                     actionRow.querySelector('.assistant-model-badge')?.remove();
-                } else if (actionRow && safeModelInfo && safeModelInfo.label) {
+                } else if (actionRow && hasVisibleAnswer && safeModelInfo && safeModelInfo.label) {
                     let badge = actionRow.querySelector('.assistant-model-badge');
                     if (!badge) {
                         badge = document.createElement('span');
@@ -13387,10 +13422,23 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 // fresh searching render replaces it.
                 if (bar && (renderOptions?.clearResearchBar || bar.dataset.researchPhase !== 'no_sources')) {
                     bar.remove();
+                    // Clearing the status from a still-empty streaming
+                    // row hides the row again instead of leaving blank
+                    // space (answer/thought rows stay visible).
+                    const answerText = bubble.querySelector('.assistant-message-text')?.textContent?.trim() || '';
+                    if (!answerText && !bubble.querySelector('.thinking-process-card')) {
+                        row.style.display = 'none';
+                    }
                 }
                 return;
             }
 
+            // The status lives inside the streaming row, which starts
+            // hidden (allowEmpty). Rendering a phase/sources bar is
+            // exactly what must make it visible — otherwise Searching
+            // → Reading → Synthesizing happens invisibly and places
+            // show a blank wait. Actions stay gated until answer text.
+            row.style.display = '';
             if (!bar) {
                 bar = document.createElement('div');
                 bar.className = 'research-dossier-bar';
@@ -29524,6 +29572,14 @@ function showThinkingIndicator(message = 'Thinking') {
     updateChatEmptyStateVisibility(true);
 
     const phaseInfo = resolveThinkingPhase(message);
+    if (['thinking', 'verifying', 'generating', 'synthesizing'].includes(phaseInfo.key)
+        && typeof hasVisibleAssistantAnswerAfterLastUser === 'function'
+        && hasVisibleAssistantAnswerAfterLastUser()) {
+        // Post-answer generic status would append below the finished
+        // answer and break the single status sequence.
+        hideThinkingIndicator(true);
+        return;
+    }
     if (window.__jarvisResearchStatusActive && ['searching', 'reading'].includes(phaseInfo.key)) {
         if (typeof hideSynthesizingBlinker === 'function') hideSynthesizingBlinker(true);
         return;
@@ -29712,6 +29768,9 @@ function resolveThinkingPhase(message = '') {
     }
     if (/\b(thinking)\b/i.test(lower)) {
         return { key: 'thinking', label: 'Thinking…' };
+    }
+    if (/\blocation\b/i.test(lower)) {
+        return { key: 'location', label: raw.replace(/\.\.\.$/, '…') || 'Getting your location…' };
     }
     if (/\b(translat|language)\b/i.test(lower)) {
         return { key: 'translating', label: 'Translating text…' };

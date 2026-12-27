@@ -147,7 +147,7 @@ export async function request(query = '', { resolvedLocation = null } = {}) {
         const text = formatLocation(value);
         const host = document.createElement('div'); host.className = 'location-reply';
         for (const line of text.split('\n')) { const paragraph = document.createElement('p'); paragraph.textContent = line; host.append(paragraph); }
-        window.addChatMessage?.(host.outerHTML, false, false);
+        window.addChatMessage?.(host.outerHTML, false, false, { provider: 'device_location', modelUsed: '' });
         // Exact coordinates are shown live only; history/context keep
         // the place name, never the coordinate pair.
         window.saveToHistory?.(query || 'Where am I?', value.place || 'Location shared');
@@ -166,7 +166,7 @@ export async function request(query = '', { resolvedLocation = null } = {}) {
                 : 'Device location is unavailable. Please retry.';
         const host = document.createElement('div'); host.className = 'location-reply'; host.textContent = text;
         const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.locationRetry = ''; retry.textContent = 'Retry location'; host.append(document.createElement('br'), retry);
-        window.addChatMessage?.(host.outerHTML, false, false);
+        window.addChatMessage?.(host.outerHTML, false, false, { provider: 'device_location', modelUsed: '' });
         globalThis.speakConverseReply?.(text);
     } finally { if (active === controller) { active = null; window.hideThinkingIndicator?.(); } }
 }

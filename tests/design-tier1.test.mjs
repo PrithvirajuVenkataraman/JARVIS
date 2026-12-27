@@ -115,3 +115,23 @@ test('dialogs can open on their heading instead of the close button', () => {
     assert.match(dialog, /data-dialog-initial-focus/);
     assert.match(permissions, /id="permission-title" tabindex="-1" data-dialog-initial-focus/);
 });
+
+test('research status reveals its streaming row; footer/actions wait for answer text', () => {
+    // Status bar render unhides the allowEmpty row it lives in.
+    assert.match(legacy, /Rendering a phase\/sources bar is[\s\S]*?row\.style\.display = '';/);
+    // Meta-only paint must not reveal the empty row.
+    assert.match(legacy, /Meta-only updates \(model\/provider before any token\)/);
+    // Empty streaming row: no model badge, action row hidden.
+    assert.match(legacy, /const modelInfo = allowEmptyAssistant \? null :/);
+    assert.match(legacy, /buildAssistantActionsHtml\(messageId, Boolean\(priorUserPrompt\), modelInfo, \{ hidden: allowEmptyAssistant \}\)/);
+    assert.match(legacy, /if \(actionRow\) actionRow\.hidden = !hasVisibleAnswer;/);
+    assert.match(coreUx, /\.assistant-action-row\[hidden\] \{ display:none !important; \}/);
+});
+
+test('generic status never reappears below a visible answer; location reply has no footer', () => {
+    assert.match(legacy, /function hasVisibleAssistantAnswerAfterLastUser\(\)/);
+    assert.match(legacy, /\['thinking', 'verifying', 'generating', 'synthesizing'\]\.includes\(phaseInfo\.key\)[\s\S]*?hasVisibleAssistantAnswerAfterLastUser\(\)/);
+    const location = read('app/location-controller.js');
+    assert.equal((location.match(/provider: 'device_location'/g) || []).length, 2,
+        'both final location reply and its error reply carry device_location so no JARVIS footer renders');
+});

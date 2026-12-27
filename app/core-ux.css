@@ -999,3 +999,5 @@ body .scroll-to-bottom-pill { width:44px; height:44px; right:max(16px, calc((100
     body .composer-web-search-active { width:44px; padding:0; }
     body .composer-web-search-active span { display:none; }
 }
+
+.assistant-action-row[hidden] { display:none !important; }
