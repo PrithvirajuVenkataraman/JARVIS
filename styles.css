@@ -11763,7 +11763,7 @@ body:not(.dark) .jarvis-mermaid-type {
 :where(button, a, input, textarea, select):focus-visible { outline: 2px solid #7dd3fc; outline-offset: 3px; }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.65; transform: scale(0.95); } }
-@keyframes converse-btn-blink { 0%, 100% { opacity: 1; transform: scale(1); } 45%, 55% { opacity: 0.2; transform: scale(0.92); } }
+@keyframes converse-btn-blink { 0%, 100% { opacity: 1; transform: scale(1); } 45%, 55% { opacity: 0.82; transform: scale(0.97); } }
 body #input-bar-inner #send-message-btn,
 body #input-bar-inner #send-message-btn:disabled,
 body #input-bar-inner #send-message-btn:not(:disabled),

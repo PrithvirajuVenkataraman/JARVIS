@@ -70,3 +70,19 @@ test('loading overlay is announced; hidden file inputs are labelled', () => {
         assert.match(index, new RegExp(`id="${id}"[^>]*aria-label=`));
     }
 });
+
+test('Converse reactor stays visible through blink and turns red when muted', () => {
+    assert.ok(styles.includes('@keyframes converse-btn-blink { 0%, 100% { opacity: 1; transform: scale(1); } 45%, 55% { opacity: 0.82; transform: scale(0.97); } }'));
+    assert.ok(!styles.includes('45%, 55% { opacity: 0.2;'));
+    assert.match(coreUx, /#send-message-btn\[data-reactor-state="muted"\] \.arc-reactor-icon \* \{ color:#f87171; stroke:#f87171; \}/);
+});
+
+test('permission setup switches mean include-in-setup, not already allowed', () => {
+    const permissions = read('app/permission-controller.js');
+    assert.match(permissions, /Choose what JARVIS can use/);
+    assert.match(permissions, /nothing is allowed yet/);
+    assert.match(permissions, /Include \$\{labels\[name\]\} in setup/);
+    assert.match(permissions, /prompt: 'Not asked yet'/);
+    assert.ok(!coreUx.includes('.permission-switch input:checked + .permission-switch-track { background:#22c55e;'));
+    assert.match(permissions, /#permission-title'\)\.focus/);
+});

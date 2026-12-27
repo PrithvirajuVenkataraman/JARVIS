@@ -154,17 +154,17 @@ export async function show() {
     modal.id = 'startup-permissions-modal'; modal.className = 'permissions-modal-backdrop';
     modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true'); modal.setAttribute('aria-labelledby', 'permission-title');
     modal.innerHTML = `<section class="permissions-modal-panel"><button type="button" class="permission-close" data-dialog-close aria-label="Close">×</button>
-        <h2 id="permission-title">Allow location &amp; microphone</h2><p>Grant device location and microphone access first for voice chat and local answers (plus optional camera access).</p>
+        <h2 id="permission-title" tabindex="-1">Choose what JARVIS can use</h2><p>Turn on only what you want to set up. Your browser will ask for approval next; nothing is allowed yet.</p>
         <div class="permission-rows">${names.map(name => {
             const desc = ({ geolocation: 'Device location & local weather', microphone: 'Voice typing & converse mode', camera: 'Camera capture for visual questions' })[name];
             const isChecked = choices[name] !== false && states[name] !== 'denied';
-            return `<div class="permission-row"><div><strong>${labels[name]}</strong><span>${desc}</span></div><div class="permission-row-controls"><span data-permission="${name}"></span><label class="permission-switch"><input type="checkbox" role="switch" data-permission-toggle="${name}" aria-label="Allow ${labels[name]}" ${isChecked ? 'checked' : ''}><span class="permission-switch-track" aria-hidden="true"></span></label></div></div>`;
+            return `<div class="permission-row"><div><strong>${labels[name]}</strong><span>${desc}</span></div><div class="permission-row-controls"><span data-permission="${name}"></span><label class="permission-switch"><input type="checkbox" role="switch" data-permission-toggle="${name}" aria-label="Include ${labels[name]} in setup" ${isChecked ? 'checked' : ''}><span class="permission-switch-track" aria-hidden="true"></span></label></div></div>`;
         }).join('')}</div>
         <p class="permission-result" role="status" aria-live="polite"></p><button type="button" class="permission-enable">Enable permissions</button><button type="button" class="permission-later">Not now</button></section>`;
     const update = (name, state) => {
         const element = modal.querySelector(`[data-permission="${name}"]`);
         if (element) {
-            element.textContent = ({ granted: 'Allowed', denied: 'Blocked', waiting: 'Awaiting approval', unavailable: 'Unavailable', prompt: 'Not requested' })[state] || 'Not requested';
+            element.textContent = ({ granted: 'Allowed', denied: 'Blocked', waiting: 'Awaiting approval', unavailable: 'Unavailable', prompt: 'Not asked yet' })[state] || 'Not asked yet';
         }
         const toggle = modal.querySelector(`[data-permission-toggle="${name}"]`);
         if (toggle && (state === 'granted' || state === 'denied')) {
@@ -204,7 +204,7 @@ export async function show() {
         button.textContent = 'Done'; button.disabled = false; button.onclick = closeAfterEnable;
         modal.querySelector('.permission-later').hidden = true;
     };
-    document.body.append(modal); modal.querySelector('.permission-enable').focus();
+    document.body.append(modal); modal.querySelector('#permission-title').focus({ preventScroll: true });
 }
 
 export function install() {
