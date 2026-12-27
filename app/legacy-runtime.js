@@ -5926,8 +5926,13 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
 function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('settings').then(() => window.showHelpModal(...args)).catch(error => window.showTemporaryMessage?.(error.message)); }
 /*end-lazy-feature*/
 
+        let settingsReturnFocusId = '';
         function switchSettingsView(viewName) {
  if (viewName !== 'custom_instructions' && window.__currentSettingsView === 'custom_instructions' && !window.JarvisSettings.allowNavigation(() => switchSettingsView(viewName))) return;
+            const previousSettingsView = window.__currentSettingsView;
+            if (viewName !== 'main' && previousSettingsView === 'main') {
+                settingsReturnFocusId = ({ custom_instructions: 'settings-row-custom-instructions', compliance: 'settings-row-compliance', byok: 'settings-row-byok', architecture_info: 'settings-row-architecture-info', workspace_durability: 'settings-row-workspace-durability', faq: 'settings-row-faq' })[viewName] || document.activeElement?.id || '';
+            }
             window.__currentSettingsView = viewName;
             currentSettingsView = viewName;
             const mainView = document.getElementById('settings-view-main');
@@ -6032,7 +6037,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 if (typeof updateByokStatusBadge === 'function') {
                     updateByokStatusBadge();
                 }
-                const rowBtn = document.getElementById('settings-row-architecture-info') || document.getElementById('settings-row-custom-instructions');
+                const rowBtn = document.getElementById(settingsReturnFocusId) || document.getElementById('settings-row-custom-instructions');
                 if (rowBtn) rowBtn.focus();
             }
         }

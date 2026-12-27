@@ -207,14 +207,13 @@ function showHelpModal() {
             modal.addEventListener('pointerdown', (e) => {
                 isBackdropPointerDown = (e.target === modal);
             });
-            modal.addEventListener('click', (e) => {
+            modal.addEventListener('click', async (e) => {
                 if (e.target === modal && isBackdropPointerDown && (Date.now() - modalOpenedAt > 250)) {
-                    if (window.__currentSettingsView === 'custom_instructions') {
-                        const input = document.getElementById('custom-system-prompt-input');
-                        if (input) setCustomSystemPrompt(input.value, false);
-                    } else if (window.__currentSettingsView === 'byok') {
-                        if (typeof saveByokKeys === 'function') saveByokKeys(false);
+                    if (window.__currentSettingsView === 'byok' && typeof saveByokKeys === 'function') {
+                        await saveByokKeys(false);
                     }
+                    // Custom instructions go through closeHelpModal's discard
+                    // confirmation; backdrop must never silently save them.
                     closeHelpModal();
                 }
                 isBackdropPointerDown = false;

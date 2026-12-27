@@ -1117,3 +1117,15 @@ test('UI/UX batch 5: swipe, long-press, destructive focus, delete confirm, top-l
     assert.match(dialog, /stopImmediatePropagation\(\); close\.click/);
     assert.match(core, /chat-session-delete-btn[^\n]*width:44px; height:44px/);
 });
+
+test('UI/UX batch 6: location off sends no manual region, backdrop save integrity, settings focus return', () => {
+    const prefs = fs.readFileSync('app/request-preferences.js', 'utf8');
+    const settings = fs.readFileSync('app/features/settings-runtime.js', 'utf8');
+    const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
+    assert.match(prefs, /personalizationEnabled && locationEnabled && region/);
+    assert.match(prefs, /if \(!locationEnabled\) delete body\.preferences\.geographicPreference/);
+    assert.match(settings, /await saveByokKeys\(false\)/);
+    assert.doesNotMatch(settings, /currentSettingsView === 'custom_instructions'[\s\S]{0,220}setCustomSystemPrompt\(input\.value/);
+    assert.match(legacy, /settingsReturnFocusId/);
+    assert.match(legacy, /getElementById\(settingsReturnFocusId\)/);
+});

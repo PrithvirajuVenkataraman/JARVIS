@@ -19,7 +19,9 @@ export function installRequestPreferences() {
                     const personalizationEnabled = preference('jarvis_personalized_experience') !== 'false' && body.preferences.personalizationEnabled !== false;
                     body.preferences.personalizationEnabled = personalizationEnabled;
                     const region = preference('jarvis_geographic_preference');
-                    if (personalizationEnabled && region) body.preferences.geographicPreference = region.trim().slice(0, 80);
+                    const locationEnabled = window.JarvisPermissions?.getPermissionChoices?.()?.geolocation !== false;
+                    if (personalizationEnabled && locationEnabled && region) body.preferences.geographicPreference = region.trim().slice(0, 80);
+                    if (!locationEnabled) delete body.preferences.geographicPreference;
                     if (!personalizationEnabled) {
                         delete body.preferences.geographicPreference;
                         body.preferences.savedMemoryContext = '';
@@ -43,9 +45,9 @@ export function installRequestPreferences() {
                     // relevant. This never prompts for location.
                     if (url.pathname !== '/api/vision' && body.intent !== 'chat_title' && !body.action
                         && (body.preferences.webMode || body.webMode) !== 'off' && !body.preferences.geographicPreference
-                        && window.JarvisPermissions?.getPermissionChoices?.()?.geolocation !== false) {
+                        && locationEnabled) {
                         const detected = await window.JarvisLocation?.waitForRoutingRegion?.(1500);
-                        if (detected && window.JarvisPermissions?.getPermissionChoices?.()?.geolocation !== false) {
+                        if (detected && locationEnabled) {
                             body.preferences.deviceRegion = detected;
                         }
                     }
