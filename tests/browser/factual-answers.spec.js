@@ -24,114 +24,152 @@ for (const width of [320, 390, 768, 1024, 1440]) test(`reduced-motion interface 
 
 test('failed evidence retrieval finishes honestly without making a fallback chat generation', async ({ page }) => {
     let generations = 0, searches = 0;
-    page.on('request', request => { if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++; });
-    await page.route('**/api/search', route => {
-        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
-        searches++;
-        return route.fulfill({ status: 503, json: { success: false, error: { message: 'Search unavailable' } } });
+    page.on('request', request => {
+        if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searches++;
+        if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++;
+    });
+    await page.route('**/api/chat-groq', route => {
+        const payload = route.request().postDataJSON();
+        if (!payload.stream) return route.fulfill({ json: { success: true, response: 'Performer company' } });
+        expect(payload.webMode).toBe('force');
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'I could not verify that from live sources; search is unavailable right now.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('Does the performer own a production company?'); await page.locator('#text-input').press('Enter');
     await expect(page.locator('.assistant-message-text').last()).toContainText(/could not finish|could not verify|could not complete|unavailable/i);
     await expect(page.locator('#request-status')).toHaveText('An answer was unavailable. Use Regenerate to retry.');
-    expect(searches).toBe(1); expect(generations).toBe(0);
+    expect(searches).toBe(0); expect(generations).toBe(1);
 });
 
 test('live research remains active beyond the generic interaction watchdog', async ({ page }) => {
-    let searches = 0;
-    let release;
-    const gate = new Promise(resolve => { release = resolve; });
-    await page.route('**/api/search', async route => {
-        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
-        searches++;
-        await gate;
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ content: 'The available sources could not establish the exact date.', sources: [], answerStatus: 'unavailable', verified: false })}\n\n` });
+    await page.evaluate(() => {
+        window.__researchRequests = 0;
+        window.__searchRequests = 0;
+        const original = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+            if (url.pathname === '/api/search') window.__searchRequests++;
+            if (url.pathname !== '/api/chat-groq') return original(input, init);
+            const payload = JSON.parse(init.body);
+            if (!payload.stream) return Response.json({ success: true, response: 'Observatory date' });
+            window.__researchRequests++;
+            return new Response(new ReadableStream({ async start(controller) {
+                const send = (event, data) => controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+                send('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
+                await new Promise(resolve => window.addEventListener('test:release-research', resolve, { once: true }));
+                send('done', { response: 'The available sources could not establish the exact date.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources' });
+                controller.close();
+            } }), { headers: { 'content-type': 'text/event-stream' } });
+        };
     });
     await page.clock.install();
     try {
         await page.evaluate(() => window.setWebSearchMode('force'));
         await page.evaluate(() => { window.__testSubmission = window.sendTextInput({ text: 'On what date did the observatory open?', source: 'text' }); });
-        await expect.poll(() => searches).toBe(1);
+        await expect.poll(() => page.evaluate(() => window.__researchRequests)).toBe(1);
         await page.clock.fastForward(36000);
         expect(await page.evaluate(() => window.JarvisInteractionState.getSnapshot().state)).toBe('SEARCHING');
-        expect(searches).toBe(1);
-    } finally { release(); }
+        expect(await page.evaluate(() => window.__researchRequests)).toBe(1);
+    } finally { await page.evaluate(() => window.dispatchEvent(new Event('test:release-research'))); }
     await expect(page.locator('.assistant-message-text').last()).toContainText('could not establish the exact date');
-    expect(searches).toBe(1);
+    expect(await page.evaluate(() => window.__researchRequests)).toBe(1);
+    expect(await page.evaluate(() => window.__searchRequests)).toBe(0);
 });
 
 test('stopping a pending live search ends the submission without starting another request', async ({ page }) => {
-    let searches = 0, generations = 0;
-    let release;
-    const gate = new Promise(resolve => { release = resolve; });
-    await page.route('**/api/chat-groq', async route => {
-        if (route.request().postDataJSON()?.stream) generations++;
-        return route.fulfill({ json: { success: true, response: 'Unexpected retry' } });
-    });
-    await page.route('**/api/search', async route => {
-        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
-        searches++;
-        await gate;
-        return route.abort().catch(() => {});
+    await page.evaluate(() => {
+        window.__researchRequests = 0;
+        window.__searchRequests = 0;
+        const original = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+            if (url.pathname === '/api/search') window.__searchRequests++;
+            if (url.pathname !== '/api/chat-groq') return original(input, init);
+            const payload = JSON.parse(init.body);
+            if (!payload.stream) return Response.json({ success: true, response: 'Observatory date' });
+            window.__researchRequests++;
+            return new Response(new ReadableStream({ async start(controller) {
+                const send = (event, data) => controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+                send('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
+                await new Promise(resolve => window.addEventListener('test:release-research', resolve, { once: true }));
+                try { send('done', { response: 'Unexpected retry', sources: [], completionStatus: 'complete' }); controller.close(); } catch {}
+            } }), { headers: { 'content-type': 'text/event-stream' } });
+        };
     });
     try {
         await page.evaluate(() => window.setWebSearchMode('force'));
         await page.evaluate(() => { window.__testSubmission = window.sendTextInput({ text: 'On what date did the observatory open?', source: 'text' }); });
-        await expect.poll(() => searches).toBe(1);
+        await expect.poll(() => page.evaluate(() => window.__researchRequests)).toBe(1);
         await page.evaluate(() => window.stopActiveGeneration('manual'));
         await expect(page.locator('#request-status')).toHaveText('Response stopped.');
-    } finally { release(); }
+    } finally { await page.evaluate(() => window.dispatchEvent(new Event('test:release-research'))); }
     await page.evaluate(() => window.__testSubmission);
-    expect(searches + generations).toBe(1);
+    expect(await page.evaluate(() => window.__researchRequests + window.__searchRequests)).toBe(1);
     expect((await page.locator('.assistant-message-text').allTextContents()).join(' ')).not.toContain('Unexpected retry');
 });
 
 test('unverified source links remain available without a second ungrounded answer request', async ({ page }) => {
-    let generations = 0;
-    page.on('request', request => { if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++; });
-    await page.route('**/api/search', route => {
-        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
+    let generations = 0, searches = 0;
+    page.on('request', request => {
+        if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searches++;
+        if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++;
+    });
+    await page.route('**/api/chat-groq', route => {
+        const payload = route.request().postDataJSON();
+        if (!payload.stream) return route.fulfill({ json: { success: true, response: 'Harbor Robotics CEO' } });
         const source = { id: 1, title: 'Related company report', url: 'https://example.com/report', description: 'The company released a report.' };
         const content = 'I couldn’t verify the current officeholder from the sources available.';
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ content, sources: [source], answerStatus: 'unavailable', verified: false, provenance: 'synthesis_fallback' })}\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ response: content, sources: [source], answerStatus: 'unavailable', verified: false, provenance: 'synthesis_fallback' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('Who is the current CEO of Harbor Robotics?');
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('.assistant-message-text').last()).toContainText('I couldn’t verify the current officeholder');
     await expect(page.locator('#request-status')).toHaveText('An answer was unavailable. Use Regenerate to retry.');
-    expect(generations).toBe(0);
+    await expect(page.locator('.research-source-card')).toHaveCount(1);
+    expect(searches).toBe(0);
+    expect(generations).toBe(1);
 });
 
 test('a hybrid explanation can finish from model knowledge when live verification is unavailable', async ({ page }) => {
-    let generations = 0;
-    page.on('request', request => { if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++; });
+    let generations = 0, searches = 0;
+    page.on('request', request => {
+        if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searches++;
+        if (request.url().endsWith('/api/chat-groq') && request.postDataJSON()?.stream) generations++;
+    });
     const content = '**General knowledge (live verification unavailable)**\n\nA lens focuses light by refraction.';
     await page.route('**/api/chat-groq', route => {
         const payload = route.request().postDataJSON();
         if (!payload.stream) return route.fulfill({ json: { success: true, response: 'Refraction explanation' } });
-        expect(payload.hybridLiveGrounded).toBe(true);
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ response: content, sources: [], verified: false, provenance: 'model_knowledge', completionStatus: 'complete' })}\n\n` });
+        expect(payload.webMode).toBe('force');
+        expect(payload.preferences.webMode).toBe('force');
+        expect(payload).not.toHaveProperty('hybridLiveGrounded');
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: done\ndata: ${JSON.stringify({ response: content, sources: [], verified: false, provenance: 'model_knowledge', completionStatus: 'complete' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('How does a lens focus light?');
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('.assistant-message-text').last()).toContainText('A lens focuses light by refraction.');
     expect(await page.evaluate(() => window.JarvisInteractionState.isBusy())).toBe(false);
+    expect(searches).toBe(0);
     expect(generations).toBe(1);
 });
 
 test('partial factual answers retain uncertainty and source references without simulated typing', async ({ page }) => {
     const content = 'The performer is credited as a singer. [1]\n\nStill unverified: ownership of a production company.';
-    await page.route('**/api/search', route => {
-        if (route.request().postDataJSON()?.action) return route.fulfill({ json: { success: true, entity: null } });
+    let searches = 0;
+    page.on('request', request => { if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searches++; });
+    await page.route('**/api/chat-groq', route => {
+        const payload = route.request().postDataJSON();
+        if (!payload.stream) return route.fulfill({ json: { success: true, response: 'Rowan Vale' } });
         const source = { id: 1, title: 'Performer credits', url: 'https://example.com/credits', description: 'The performer is credited as a singer on the official credits page.' };
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ content, sources: [source], answerStatus: 'partial', verified: false, provenance: 'web_grounded', verificationScope: 'retrieved_passages' })}\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ response: content, sources: [source], answerStatus: 'partial', verified: false, provenance: 'web_grounded', verificationScope: 'retrieved_passages' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('What does singer Rowan Vale do and which businesses does Rowan Vale own?'); await page.locator('#text-input').press('Enter');
     await expect(page.locator('.assistant-message-text').last()).toContainText('Still unverified: ownership');
     expect(await page.evaluate(() => document.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
+    expect(searches).toBe(0);
 });
 
 for (const webMode of ['auto', 'force']) {
@@ -142,16 +180,16 @@ for (const webMode of ['auto', 'force']) {
         const career = 'Before taking office, A. Mira Vale taught at a public school. [1]';
         const source = { id: 1, title: 'New Harbor mayor’s profile', url: 'https://newharbor.example.org/mayor' };
         const requests = [];
+        let searches = 0;
+        page.on('request', request => { if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searches++; });
         await page.evaluate(mode => window.setWebSearchMode(mode), webMode);
-        for (const path of ['chat-groq', 'search']) {
-            await page.route(`**/api/${path}`, async route => {
-                const body = route.request().postDataJSON();
-                if (body?.action || body?.intent === 'chat_title') return route.fulfill({ json: { success: true, response: 'New Harbor mayor' } });
-                requests.push({ path, body });
-                const text = requests.length === 1 ? answer : career;
-                return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ success: true, content: text, response: text, sources: [source], answerStatus: 'complete', verified: true, provenance: 'web_grounded', completionStatus: 'complete' })}\n\n` });
-            });
-        }
+        await page.route('**/api/chat-groq', async route => {
+            const body = route.request().postDataJSON();
+            if (!body?.stream || body?.intent === 'chat_title') return route.fulfill({ json: { success: true, response: 'New Harbor mayor' } });
+            requests.push(body);
+            const text = requests.length === 1 ? answer : career;
+            return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources: [source] })}\n\nevent: done\ndata: ${JSON.stringify({ success: true, response: text, sources: [source], answerStatus: 'complete', verified: true, provenance: 'web_grounded', completionStatus: 'complete' })}\n\n` });
+        });
         const input = page.locator('#text-input');
         const submit = async text => { await input.fill(text); await input.press('Enter'); };
         await submit(office);
@@ -160,11 +198,13 @@ for (const webMode of ['auto', 'force']) {
         await expect(page.locator('.assistant-message-text').last()).toContainText('taught at a public school');
         expect(requests).toHaveLength(2);
         const [first, second] = requests;
-        // Current-officeholder questions are live-required in Auto too, so both
-        // modes take the verified research (search) path with context retained.
-        expect(first.path).toBe('search');
-        expect(second.path).toBe(first.path);
-        expect(second.body.query || second.body.message).toBe(followup);
-        expect(JSON.stringify(second.body.context)).toContain('A. Mira Vale is the Mayor');
+        // Both modes send the raw turn plus the toggle verbatim to the
+        // chat endpoint; the server semantic router decides retrieval.
+        expect(first.webMode).toBe(webMode);
+        expect(second.webMode).toBe(webMode);
+        expect(first.message).toBe(office);
+        expect(second.message).toBe(followup);
+        expect(JSON.stringify(second.context)).toContain('A. Mira Vale is the Mayor');
+        expect(searches).toBe(0);
     });
 }

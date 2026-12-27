@@ -308,17 +308,21 @@ test('saved custom instructions reach live search after reload and clearing appl
     await page.reload();
     await page.waitForFunction(() => window.__jarvisModernReady);
     const requests = [];
-    await page.route('**/api/search', route => {
+    let searches = 0;
+    page.on('request', request => { if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searches++; });
+    await page.route('**/api/chat-groq', route => {
         const body = route.request().postDataJSON();
-        if (body.action) return route.fulfill({ json: { success: true, entity: null } });
+        if (!body.stream) return route.fulfill({ json: { success: true, response: 'Telescope research' } });
         requests.push(body);
-        return route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ content: 'No qualifying search results directly answered the question.', sources: [], answerStatus: 'unavailable', verified: false })}\n\n` });
+        return route.fulfill({ contentType: 'text/event-stream', body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'No qualifying search results directly answered the question.', sources: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources' })}\n\n` });
     });
     await page.evaluate(() => window.setWebSearchMode('force'));
     await page.locator('#text-input').fill('Latest orbital telescope research updates');
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('.assistant-message-text').last()).toContainText('No qualifying search results');
     expect(requests.at(-1).preferences.customSystemPrompt).toBe('Use concise sentences.');
+    expect(requests.at(-1).webMode).toBe('force');
+    expect(searches).toBe(0);
     await page.evaluate(() => window.showHelpModal());
     await page.locator('#settings-row-custom-instructions').click();
     await page.locator('#custom-system-prompt-input').fill('');
@@ -328,6 +332,8 @@ test('saved custom instructions reach live search after reload and clearing appl
     await page.locator('#text-input').press('Enter');
     await expect.poll(() => requests.length).toBe(2);
     expect(requests.at(-1).preferences.customSystemPrompt).toBe('');
+    expect(requests.at(-1).webMode).toBe('force');
+    expect(searches).toBe(0);
 });
 });
 
@@ -556,26 +562,22 @@ test('record a loading baseline with added network latency', async ({ browser, b
 test.describe('automatic location grounding across chat and live web search', () => {
 test.use({ serviceWorkers: 'block' });
 
-test('detects device GPS/browser location automatically for near-me chat and live web search queries', async ({ page }) => {
+test('server needs-location decision resumes with device GPS for near-me and live-search turns', async ({ page }) => {
     const chatPayloads = [];
     const searchPayloads = [];
-    await page.route('**/api/chat-groq', async route => {
-        if (route.request().method() === 'POST') chatPayloads.push(route.request().postDataJSON());
-        await route.continue();
+    page.on('request', request => {
+        if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searchPayloads.push(request.postDataJSON());
     });
-    await page.route('**/api/search', async route => {
-        if (route.request().method() === 'POST') searchPayloads.push(route.request().postDataJSON());
-        await route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-                success: true,
-                query: 'Best coffee shops near Bengaluru, Karnataka',
-                answer: 'Top coffee shops in Bengaluru include Third Wave Coffee and Blue Tokai.',
-                sources: [{ title: 'Bengaluru Coffee Guide', url: 'https://example.org/bengaluru-coffee', domain: 'example.org', description: 'Local coffee guide' }],
-                results: [{ title: 'Bengaluru Coffee Guide', url: 'https://example.org/bengaluru-coffee', domain: 'example.org', description: 'Local coffee guide' }]
-            })
-        });
+    await page.route('**/api/chat-groq', async route => {
+        const body = route.request().postDataJSON();
+        if (!body?.stream) return route.fulfill({ json: { success: true, response: 'Fixture title' } });
+        chatPayloads.push(body);
+        const done = body.userLocation
+            ? { success: true, response: 'Top coffee shops in Bengaluru include Third Wave Coffee and Blue Tokai.', sources: [{ id: 1, title: 'Bengaluru Coffee Guide', url: 'https://example.org/bengaluru-coffee' }], answerStatus: 'complete', verified: true, provenance: 'web_grounded', completionStatus: 'complete' }
+            : /coffee shops near me|local news/i.test(body.message)
+                ? { success: true, response: 'I can check near you — share your location to continue.', needsLocation: true, placeRequest: { originalQuery: body.message }, completionStatus: 'complete' }
+                : { success: true, response: '4', completionStatus: 'complete' };
+        await route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify(done)}\n\n` });
     });
 
     await page.evaluate(() => {
@@ -607,45 +609,60 @@ test('detects device GPS/browser location automatically for near-me chat and liv
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
     expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
+    expect(chatPayloads.at(-1)?.userLocation).toBeUndefined();
 
-    // Location-dependent chat query resolves GPS + sends userLocation to /api/chat-groq
+    // No client keyword gate: GPS is requested only after the server
+    // router asks for location and the user taps the chip; the resumed
+    // turn then carries userLocation to /api/chat-groq.
     await page.locator('#text-input').fill('What are the best coffee shops near me?');
     await page.locator('#text-input').press('Enter');
-    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect(page.locator('.place-location-chip').last()).toBeVisible();
+    expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
+    expect(chatPayloads.at(-1)?.userLocation).toBeUndefined();
+    await page.locator('.place-location-chip').last().click();
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Third Wave Coffee');
     expect(await page.evaluate(() => window.__geoCalls)).toBeGreaterThanOrEqual(1);
     const locationChat = chatPayloads.at(-1);
+    expect(locationChat?.message).toBe('What are the best coffee shops near me?');
     expect(locationChat?.userLocation?.latitude).toBeCloseTo(12.9716, 3);
     expect(locationChat?.userLocation?.longitude).toBeCloseTo(77.5946, 3);
     expect(locationChat?.userLocation?.label).toContain('Bengaluru');
 
-    // Toggle Live Web Search and ask a location-dependent query -> sends userLocation to /api/search
+    // Toggle Live Web Search: same server-driven handoff, toggle verbatim
+    // on the resumed turn, and still no client /api/search retrieval.
     await page.locator('#composer-plus-btn').click();
     await page.locator('#web-search-toggle-btn').click();
     await page.locator('#text-input').fill('Local news near my location');
     await page.locator('#text-input').press('Enter');
-    await expect.poll(() => searchPayloads.length).toBeGreaterThanOrEqual(1);
-    const locationSearch = searchPayloads.at(-1);
+    await expect(page.locator('.place-location-chip').last()).toBeVisible();
+    await page.locator('.place-location-chip').last().click();
+    await expect.poll(() => chatPayloads.at(-1)?.userLocation?.label || '').toContain('Bengaluru');
+    const locationSearch = chatPayloads.at(-1);
+    expect(locationSearch?.webMode).toBe('force');
     expect(locationSearch?.userLocation?.latitude).toBeCloseTo(12.9716, 3);
     expect(locationSearch?.userLocation?.longitude).toBeCloseTo(77.5946, 3);
-    expect(locationSearch?.userLocation?.label).toContain('Bengaluru');
+    expect(searchPayloads).toHaveLength(0);
 });
 
-test('first permission grant supplies a coarse default region and explicit search lasts one turn', async ({ page }) => {
+test('first permission grant supplies a coarse default region and explicit search travels raw with the toggle', async ({ page }) => {
     const reverseLookups = [], searches = [], chats = [];
     await page.route('https://nominatim.openstreetmap.org/reverse?**', async route => {
         reverseLookups.push(new URL(route.request().url()));
         await route.fulfill({ json: { address: { country: 'India', state: 'Tamil Nadu', city: 'Chennai' } } });
     });
-    await page.route('**/api/search', async route => {
-        if (route.request().method() !== 'POST') return route.continue();
-        const body = route.request().postDataJSON();
-        if (!body?.action) searches.push(body);
-        await route.fulfill({ contentType: 'text/event-stream', body: 'event: done\ndata: {"success":true,"content":"Regional sources checked.","answerStatus":"complete"}\n\n' });
+    page.on('request', request => {
+        if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searches.push(request.postDataJSON());
     });
     await page.route('**/api/chat-groq', async route => {
         const body = route.request().postDataJSON();
-        if (body?.stream && body.intent !== 'chat_title') chats.push(body);
-        await route.continue();
+        if (!body?.stream || body.intent === 'chat_title') {
+            return route.fulfill({ json: { success: true, response: 'CPI figures' } });
+        }
+        chats.push(body);
+        const response = /^use web search$/i.test(body.message)
+            ? 'What would you like me to look up?'
+            : 'Regional sources checked.';
+        await route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify({ success: true, response, sources: [], completionStatus: 'complete' })}\n\n` });
     });
     await page.evaluate(async () => {
         window.__regionPositionCalls = 0;
@@ -697,40 +714,61 @@ test('first permission grant supplies a coarse default region and explicit searc
     await page.locator('#settings-view-main .help-modal-ok-btn').click();
 
     const submit = text => page.evaluate(prompt => window.sendTextInput({ text: prompt, source: 'text' }), text);
+    // Raw turn + toggle verbatim on every turn: no client explicit-search
+    // stripping, one-turn toggle flip, or /api/search initiation. The
+    // server semantic router interprets the directive within the toggle;
+    // the coarse device region rides along only when web is not off.
     await page.evaluate(() => window.setWebSearchMode('off'));
     await submit('Use web search');
     await expect(page.locator('.assistant-message-text').last()).toContainText('What would you like me to look up?');
-    expect(searches).toHaveLength(0);
-    await submit('Use web search for the latest CPI figures');
-    expect(searches.at(-1)?.query).toBe('the latest CPI figures');
-    expect(searches.at(-1)?.preferences.deviceRegion).toEqual({ country: 'India', state: 'Tamil Nadu' });
-    expect(searches.at(-1)?.userLocation).toBeUndefined();
-    expect(await page.evaluate(() => window.getWebSearchMode())).toBe('off');
-
-    const searchCount = searches.length;
-    await submit('Hello Jarvis, how are you doing?');
-    expect(searches).toHaveLength(searchCount);
+    expect(chats.at(-1)?.message).toBe('Use web search');
     expect(chats.at(-1)?.webMode).toBe('off');
     expect(chats.at(-1)?.preferences.deviceRegion).toBeUndefined();
+    expect(searches).toHaveLength(0);
+    await submit('Use web search for the latest CPI figures');
+    expect(chats.at(-1)?.message).toBe('Use web search for the latest CPI figures');
+    expect(chats.at(-1)?.webMode).toBe('off');
+    expect(chats.at(-1)?.preferences.deviceRegion).toBeUndefined();
+    expect(chats.at(-1)?.userLocation).toBeUndefined();
+    expect(await page.evaluate(() => window.getWebSearchMode())).toBe('off');
+    expect(searches).toHaveLength(0);
+
+    await submit('Hello Jarvis, how are you doing?');
+    expect(chats.at(-1)?.message).toBe('Hello Jarvis, how are you doing?');
+    expect(chats.at(-1)?.webMode).toBe('off');
+    expect(chats.at(-1)?.preferences.deviceRegion).toBeUndefined();
+    expect(searches).toHaveLength(0);
 
     await submit('Search again');
-    expect(searches.at(-1)?.query).toBe('the latest CPI figures');
-    expect(searches).toHaveLength(searchCount + 1);
+    expect(chats.at(-1)?.message).toBe('Search again');
+    expect(chats.at(-1)?.webMode).toBe('off');
+    expect(JSON.stringify(chats.at(-1)?.context || [])).toContain('latest CPI figures');
     expect(await page.evaluate(() => window.getWebSearchMode())).toBe('off');
+    expect(searches).toHaveLength(0);
 
     await page.evaluate(() => { window.setWebSearchMode('auto'); window.JarvisPermissions.setPermissionChoice('geolocation', false); });
     await submit('Surf the web for the latest CPI data');
-    expect(searches.at(-1)?.query).toBe('the latest CPI data');
-    expect(searches.at(-1)?.preferences.deviceRegion).toBeUndefined();
+    expect(chats.at(-1)?.message).toBe('Surf the web for the latest CPI data');
+    expect(chats.at(-1)?.webMode).toBe('auto');
+    expect(chats.at(-1)?.preferences.deviceRegion).toBeUndefined();
     expect(await page.evaluate(() => window.getWebSearchMode())).toBe('auto');
+    expect(searches).toHaveLength(0);
 });
-
 for (const scenario of ['reverse lookup unavailable', 'device positioning unavailable', 'location disabled']) {
 test(`location handoff handles ${scenario}`, async ({ page }) => {
     const payloads = [];
+    const searches = [];
+    page.on('request', request => {
+        if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searches.push(request.postDataJSON());
+    });
     await page.route('**/api/chat-groq', async route => {
-        if (route.request().method() === 'POST') payloads.push(route.request().postDataJSON());
-        await route.continue();
+        const body = route.request().postDataJSON();
+        if (!body?.stream) return route.fulfill({ json: { success: true, response: 'Coffee shops' } });
+        payloads.push(body);
+        const done = body.userLocation
+            ? { success: true, response: 'Here are coffee shops near you.', completionStatus: 'complete' }
+            : { success: true, response: 'I can check near you — share your location to continue.', needsLocation: true, placeRequest: { originalQuery: body.message }, completionStatus: 'complete' };
+        await route.fulfill({ contentType: 'text/event-stream', body: `event: done\ndata: ${JSON.stringify(done)}\n\n` });
     });
     await page.evaluate(mode => {
         window.__geoCalls = 0;
@@ -754,13 +792,23 @@ test(`location handoff handles ${scenario}`, async ({ page }) => {
     }, scenario);
     await page.locator('#text-input').fill('What are the best coffee shops near me?');
     await page.locator('#text-input').press('Enter');
-    await expect(page.locator('#request-status')).toHaveText('Response finished.');
-    const payload = payloads.at(-1);
-    expect(payload).toBeTruthy();
+    // Server router asks for location; no GPS call happens before the tap.
+    await expect(page.locator('.place-location-chip').last()).toBeVisible();
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0].userLocation).toBeUndefined();
+    expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
+    await page.locator('.place-location-chip').last().click();
     if (scenario === 'location disabled') {
-        expect(payload.userLocation).toBeUndefined();
+        // Disabled in Settings: chip re-enables, no GPS call, no resume turn.
+        await expect(page.locator('.place-location-chip').last()).toBeEnabled();
+        await expect(page.locator('.place-location-chip').last()).toHaveText('Use my location');
+        expect(payloads).toHaveLength(1);
         expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
     } else {
+        await expect(page.locator('.assistant-message-text').last()).toContainText('Here are coffee shops near you.');
+        expect(payloads).toHaveLength(2);
+        const payload = payloads.at(-1);
+        expect(payload.message).toBe('What are the best coffee shops near me?');
         expect(payload.userLocation.latitude).toBeCloseTo(12.9716, 3);
         expect(payload.userLocation.longitude).toBeCloseTo(77.5946, 3);
         expect(payload.userLocation.approximate).toBe(scenario === 'device positioning unavailable');
@@ -772,6 +820,7 @@ test(`location handoff handles ${scenario}`, async ({ page }) => {
             expect(payload.userLocation.label).toBe('');
         }
     }
+    expect(searches).toHaveLength(0);
 });
 }
 });

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 
 test.use({ serviceWorkers: 'block' });
 
-test('Converse limits automatic Web search to grounded lookups and honors an explicit search', async ({ page }) => {
+test('Converse sends raw turns and the toggle verbatim for server-router decisions', async ({ page }) => {
     const modelTurns = [];
     const searchTurns = [];
     await page.addInitScript(() => localStorage.setItem('jarvis_permission_intro_v1', 'true'));
@@ -10,7 +10,7 @@ test('Converse limits automatic Web search to grounded lookups and honors an exp
     await page.route('**/api/chat-groq', async route => {
         if (route.request().method() !== 'POST') return route.continue();
         const body = route.request().postDataJSON();
-        if (body.intent !== 'chat_title') modelTurns.push(body);
+        if (body.intent !== 'chat_title' && body.stream) modelTurns.push(body);
         const answer = { success: true, response: 'I can help with that.', provider: 'fixture', completionStatus: 'complete' };
         await route.fulfill(body.stream
             ? { contentType: 'text/event-stream', body: `event: delta\ndata: {"text":"I can help with that."}\n\nevent: done\ndata: ${JSON.stringify(answer)}\n\n` }
@@ -18,61 +18,56 @@ test('Converse limits automatic Web search to grounded lookups and honors an exp
     });
     await page.route('**/api/search', async route => {
         if (route.request().method() !== 'POST') return route.continue();
-        searchTurns.push(route.request().postDataJSON());
-        await route.fulfill({
-            contentType: 'text/event-stream',
-            body: 'event: done\ndata: {"success":true,"content":"Search fixture answer.","answerStatus":"complete","sources":[]}\n\n'
-        });
+        const body = route.request().postDataJSON();
+        if (!body?.action) searchTurns.push(body);
+        await route.fulfill({ json: { success: true, entity: null } });
     });
     await page.goto('/');
     await page.waitForFunction(() => window.__jarvisModernReady);
     await page.evaluate(() => window.setWebSearchMode('auto'));
     const speak = text => page.evaluate(prompt => window.sendTextInput({ text: prompt, source: 'converse' }), text);
-    await speak('Prithviraju Venkataraman');
-    await speak('What happened today?');
-    await speak('Web search is slow today.');
-    await speak('Who is JARVIS?');
-    expect(modelTurns).toHaveLength(4);
-    expect(modelTurns.every(turn => turn.webMode === 'off' && turn.preferences.webMode === 'off')).toBe(true);
-    expect(searchTurns).toHaveLength(0);
-    await speak('Who is the CTO of Harbor Robotics?');
-    const currentRole = [...modelTurns, ...searchTurns].find(turn => /CTO of Harbor Robotics/u.test(turn.message || turn.query || ''));
-    expect(currentRole).toBeDefined();
-    expect(currentRole.webMode ?? currentRole.preferences?.webMode).not.toBe('off');
-    const beforeHistorical = searchTurns.length;
-    await speak('Who was the CTO of Harbor Robotics in 2021?');
-    expect(modelTurns.at(-1).webMode).toBe('off');
-    expect(searchTurns).toHaveLength(beforeHistorical);
     const type = text => page.evaluate(prompt => window.sendTextInput({ text: prompt, source: 'text' }), text);
+    // Every turn — grounded, explicit-search, historical, or plain chat —
+    // travels raw with the configured toggle verbatim. The client never
+    // downgrades webMode, strips an explicit-search phrase, or starts a
+    // retrieval request itself; the server semantic router decides.
+    const converseTurns = [
+        'Prithviraju Venkataraman',
+        'What happened today?',
+        'Web search is slow today.',
+        'Who is JARVIS?',
+        'Who is the CTO of Harbor Robotics?',
+        'Who was the CTO of Harbor Robotics in 2021?',
+        'Search the web for telescope calibration',
+        'How are you doing today?',
+        'Jarvis, surf the web for lunar eclipses'
+    ];
+    for (const turn of converseTurns) await speak(turn);
+    expect(modelTurns.map(turn => turn.message)).toEqual(converseTurns);
+    expect(modelTurns.every(turn => turn.webMode === 'auto' && turn.preferences.webMode === 'auto' && turn.isWebForced === false)).toBe(true);
+    expect(modelTurns.every(turn => turn.voiceMode === true)).toBe(true);
+    expect(modelTurns.every(turn => !('hybridLiveGrounded' in turn))).toBe(true);
+    expect(searchTurns).toHaveLength(0);
+
     await type('I met Jordan Mercer today.');
     await type('Who invented the telephone?');
-    expect(modelTurns.slice(-2).map(({ webMode }) => webMode)).toEqual(['off', 'auto']);
-    expect(searchTurns).toHaveLength(beforeHistorical);
-    await speak('Search the web for telescope calibration');
-    expect(searchTurns.some(turn => /telescope calibration/i.test(turn.query || turn.message || ''))).toBe(true);
-    const firstSearchCount = searchTurns.length;
-    await speak('How are you doing today?');
-    expect(modelTurns.at(-1).webMode).toBe('off');
-    expect(searchTurns).toHaveLength(firstSearchCount);
-    await speak('Jarvis, surf the web for lunar eclipses');
-    expect(searchTurns.at(-1)?.query).toBe('lunar eclipses');
+    expect(modelTurns.slice(-2).map(({ message, webMode }) => [message, webMode])).toEqual([
+        ['I met Jordan Mercer today.', 'auto'],
+        ['Who invented the telephone?', 'auto']
+    ]);
+    expect(searchTurns).toHaveLength(0);
+
     for (const submit of [type, speak]) {
-        const count = searchTurns.length;
-        await submit('Latest telescope research findings');
-        expect(searchTurns).toHaveLength(count + 1);
-        expect(searchTurns.at(-1)?.query).toBe('Latest telescope research findings');
-        await submit('Um, please trigger the web search for orbital mirrors');
-        expect(searchTurns.at(-1)?.query).toBe('orbital mirrors');
-        expect(searchTurns).toHaveLength(count + 2);
-        await submit('Check online and explain the latest telescope designs');
-        expect(modelTurns.at(-1)).toMatchObject({
-            webMode: 'force', hybridLiveGrounded: true,
-            routingMessage: 'explain the latest telescope designs',
-            preferences: { webMode: 'force', isWebForced: true }
-        });
-        await submit('No web search, explain the latest telescope designs');
-        expect(modelTurns.at(-1)?.webMode).toBe('off');
-        expect(searchTurns).toHaveLength(count + 2);
+        const prompts = [
+            'Latest telescope research findings',
+            'Um, please trigger the web search for orbital mirrors',
+            'Check online and explain the latest telescope designs',
+            'No web search, explain the latest telescope designs'
+        ];
+        for (const prompt of prompts) await submit(prompt);
+        expect(modelTurns.slice(-4).map(turn => turn.message)).toEqual(prompts);
+        expect(modelTurns.slice(-4).every(turn => turn.webMode === 'auto' && turn.preferences.webMode === 'auto')).toBe(true);
+        expect(searchTurns).toHaveLength(0);
     }
     expect(await page.evaluate(() => window.getWebSearchMode())).toBe('auto');
 });
@@ -892,20 +887,28 @@ test('Converse preserves interrupted partial reply context and normal-LLM reason
 test('Multi-turn web search preserves follow-up context and Converse speaks cleanly after custom voice fallback', async ({ page }) => {
     await setupBrowserConverseFixture(page);
 
+    const chatRequests = [];
     const searchRequests = [];
-    await page.route('**/api/search', async route => {
+    page.on('request', request => {
+        if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searchRequests.push(request.postDataJSON());
+    });
+    await page.route('**/api/chat-groq', async route => {
         if (route.request().method() !== 'POST') return route.continue();
         const body = route.request().postDataJSON();
-        searchRequests.push(body);
-        const isTurn2 = searchRequests.length >= 2;
+        if (!body.stream || body.intent === 'chat_title') {
+            return route.fulfill({ json: { success: true, response: 'Stripe CEO' } });
+        }
+        chatRequests.push(body);
+        const isTurn2 = chatRequests.length >= 2;
         const content = isTurn2
             ? 'Patrick Collison co-founded Stripe with his brother John Collison and lives in San Francisco.'
             : 'Patrick Collison is the CEO of Stripe.';
-        const payload = { success: true, content, sources: [{ id: 1, title: 'Stripe Profile', url: 'https://example.com/stripe' }], answerStatus: 'complete', verified: true };
+        const sources = [{ id: 1, title: 'Stripe Profile', url: 'https://example.com/stripe' }];
+        const payload = { success: true, response: content, sources, answerStatus: 'complete', verified: true, provenance: 'web_grounded', completionStatus: 'complete' };
         await route.fulfill({
             status: 200,
             contentType: 'text/event-stream',
-            body: `event: sources\ndata: ${JSON.stringify({ sources: payload.sources })}\n\nevent: done\ndata: ${JSON.stringify(payload)}\n\n`
+            body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources })}\n\nevent: done\ndata: ${JSON.stringify(payload)}\n\n`
         });
     });
 
@@ -931,13 +934,19 @@ test('Multi-turn web search preserves follow-up context and Converse speaks clea
     await page.evaluate(() => window.setWebSearchMode('force'));
 
     await page.evaluate(() => window.sendTextInput({ text: 'Who is the CEO of Stripe?', source: 'converse' }));
-    await expect.poll(() => searchRequests.length).toBe(1);
+    await expect.poll(() => chatRequests.length).toBe(1);
+    expect(chatRequests[0].webMode).toBe('force');
+    expect(chatRequests[0].voiceMode).toBe(true);
     await expect.poll(() => page.evaluate(() => window.__spokenLog.length)).toBeGreaterThanOrEqual(1);
 
-    // Multi-turn follow-up with pronoun reference must still hit /api/search with Turn 1 context (not skipped by reference check)
+    // Multi-turn follow-up with pronoun reference must still reach the
+    // server router with Turn 1 context (not skipped by reference check)
     await page.evaluate(() => window.sendTextInput({ text: 'What about his personal life?', source: 'converse' }));
-    await expect.poll(() => searchRequests.length).toBe(2);
-    expect(JSON.stringify(searchRequests[1].context || [])).toMatch(/Patrick Collison/i);
+    await expect.poll(() => chatRequests.length).toBe(2);
+    expect(chatRequests[1].message).toBe('What about his personal life?');
+    expect(chatRequests[1].webMode).toBe('force');
+    expect(JSON.stringify(chatRequests[1].context || [])).toMatch(/Patrick Collison/i);
     await expect.poll(() => page.evaluate(() => window.__spokenLog.some(t => /John Collison|San Francisco/i.test(t)))).toBe(true);
     expect(await page.evaluate(() => window.__spokenVoices.includes(null))).toBe(true);
+    expect(searchRequests).toHaveLength(0);
 });

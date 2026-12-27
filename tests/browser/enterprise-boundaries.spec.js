@@ -58,7 +58,10 @@ test('vague references travel from the composer to a clarification with original
     expect(requests[1].contextReference.status).toBe('ambiguous');
     expect(requests[1].contextReference.candidates.map(item => item.label)).toEqual(['Redis', 'PostgreSQL']);
     expect(requests[1].preferences.customSystemPrompt).toBe('Reply concisely.');
-    expect(requests[1].webMode).toBe('off');
+    // Toggle travels verbatim; the server router decides retrieval and
+    // clarification from the raw turn plus contextReference data.
+    expect(requests[1].webMode).toBe('force');
+    expect(requests[1].preferences.webMode).toBe('force');
     expect(JSON.stringify(requests[1].context)).toContain('relational storage');
     await page.evaluate(() => window.setWebSearchMode('off'));
     await input.fill('PostgreSQL'); await input.press('Enter');

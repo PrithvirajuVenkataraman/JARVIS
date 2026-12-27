@@ -908,7 +908,8 @@ test('bounded live research renders animated circular source logos through SEARC
         const advance = event => new Promise(resolve => window.addEventListener(event, resolve, { once: true }));
         window.fetch = async (input, init) => {
             const url = typeof input === 'string' ? input : (input?.url || '');
-            if (url.endsWith('/api/search') && String(init?.method || 'GET').toUpperCase() === 'POST') {
+            if (url.endsWith('/api/search')) window.__boundedSearchHits = (window.__boundedSearchHits || 0) + 1;
+            if (url.endsWith('/api/chat-groq') && String(init?.method || 'GET').toUpperCase() === 'POST' && JSON.parse(init?.body || '{}').stream) {
                 const enc = new TextEncoder();
                 const sources = [
                     { id: 1, domain: 'example.com', title: 'Caching Standard Spec', url: 'https://example.com/cache' },
@@ -919,12 +920,13 @@ test('bounded live research renders animated circular source logos through SEARC
                         const sendEvent = (event, data) => {
                             controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
                         };
-                        sendEvent('status', { state: 'SEARCHING', message: 'Searching web sources...' });
+                        sendEvent('meta', { provider: 'fixture', modelUsed: 'fixture' });
+                        sendEvent('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
                         await advance('test:research-reading');
                         sendEvent('status', {
                             state: 'SEARCHING',
-                            status: 'reading',
-                            message: 'Reading relevant source pages…',
+                            stage: 'reading',
+                            label: 'Reading live sources…',
                             readingUrls: [
                                 { title: 'MDN Caching', domain: 'developer.mozilla.org', url: 'https://developer.mozilla.org/cache' },
                                 { title: 'Web Dev Cache', domain: 'web.dev', url: 'https://web.dev/http-cache' }
@@ -932,15 +934,16 @@ test('bounded live research renders animated circular source logos through SEARC
                         });
                         await advance('test:research-sources');
                         sendEvent('sources', { sources, provenance: 'web_grounded' });
+                        sendEvent('status', { state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing…' });
                         await advance('test:research-token');
-                        // Server contract is { token }: the first token must
-                        // retire Synthesizing and start the 1s consulted
+                        // Server contract is delta { text }: the first delta
+                        // must retire Synthesizing and start the 1s consulted
                         // logo hold, not expand the cards immediately.
-                        sendEvent('token', { token: 'Bounded research synthesis ' });
+                        sendEvent('delta', { text: 'Bounded research synthesis ' });
                         await advance('test:research-finish');
-                        sendEvent('token', { token: 'with verified sources.' });
+                        sendEvent('delta', { text: 'with verified sources.' });
                         sendEvent('done', {
-                            content: 'Bounded research synthesis with verified sources [1][2].',
+                            response: 'Bounded research synthesis with verified sources [1][2].',
                             sources,
                             provenance: 'web_grounded',
                             answerStatus: 'complete',
@@ -1019,6 +1022,7 @@ test('bounded live research renders animated circular source logos through SEARC
         return Boolean(text && bar && (text.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING));
     });
     expect(sourcesBelowAnswer).toBe(true);
+    expect(await page.evaluate(() => window.__boundedSearchHits || 0)).toBe(0);
 });
 
 test('bounded live research NO_SOURCES renders its label, clears the pulse and flag', async ({ page }) => {
@@ -1027,18 +1031,20 @@ test('bounded live research NO_SOURCES renders its label, clears the pulse and f
         const advance = event => new Promise(resolve => window.addEventListener(event, resolve, { once: true }));
         window.fetch = async (input, init) => {
             const url = typeof input === 'string' ? input : (input?.url || '');
-            if (url.endsWith('/api/search') && String(init?.method || 'GET').toUpperCase() === 'POST') {
+            if (url.endsWith('/api/search')) window.__noSourcesSearchHits = (window.__noSourcesSearchHits || 0) + 1;
+            if (url.endsWith('/api/chat-groq') && String(init?.method || 'GET').toUpperCase() === 'POST' && JSON.parse(init?.body || '{}').stream) {
                 const enc = new TextEncoder();
                 const stream = new ReadableStream({
                     async start(controller) {
                         const sendEvent = (event, data) => {
                             controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
                         };
-                        sendEvent('status', { state: 'SEARCHING', message: 'Searching web sources...' });
+                        sendEvent('meta', { provider: 'fixture', modelUsed: 'fixture' });
+                        sendEvent('status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
                         await advance('test:research-no-sources');
                         sendEvent('sources', { sources: [], provenance: 'no_sources' });
                         sendEvent('done', {
-                            content: 'Live web search did not return usable evidence for this question.',
+                            response: 'Live web search did not return usable evidence for this question.',
                             sources: [],
                             provenance: 'no_sources',
                             answerStatus: 'unavailable',
@@ -1065,6 +1071,7 @@ test('bounded live research NO_SOURCES renders its label, clears the pulse and f
     await expect(page.locator('.research-status-pulse')).toHaveCount(0);
     await expect(page.locator('.research-source-card')).toHaveCount(0);
     expect(await page.evaluate(() => window.__jarvisResearchStatusActive)).toBe(false);
+    expect(await page.evaluate(() => window.__noSourcesSearchHits || 0)).toBe(0);
 });
 
 test('Think mode streams interactive Chain of Thought card, finishes with toggleable Thought summary, and persists across restore', async ({ page }) => {
@@ -1183,67 +1190,51 @@ test('Converse supports unlimited consecutive voice turns including repeated phr
     await expect(sendBtn).not.toHaveClass(/is-converse-active/);
 });
 
-test('Web Search Off prevents retrieval for a Today query and Auto permits an explicit lookup', async ({ page }) => {
+test('Web Search Off sends the toggle verbatim and Auto permits an explicit lookup', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await page.evaluate(() => {
-        window.__todaySearchHits = 0;
-        const origFetch = window.fetch.bind(window);
-        window.fetch = async (input, init) => {
-            const url = typeof input === 'string' ? input : (input?.url || '');
-            if (url.endsWith('/api/search') && String(init?.method || 'GET').toUpperCase() === 'POST') {
-                window.__todaySearchHits += 1;
-                const enc = new TextEncoder();
-                const sources = [
-                    { id: 1, domain: 'reuters.com', title: 'Top News Headlines Today', url: 'https://www.reuters.com/' },
-                    { id: 2, domain: 'bbc.com', title: 'World Updates Today', url: 'https://www.bbc.com/news' }
-                ];
-                const stream = new ReadableStream({
-                    async start(controller) {
-                        const sendEvent = (event, data) => {
-                            controller.enqueue(enc.encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
-                        };
-                        sendEvent('status', { state: 'SEARCHING', message: 'Searching live sources...' });
-                        await new Promise(r => setTimeout(r, 120));
-                        sendEvent('sources', { sources, provenance: 'web_grounded' });
-                        await new Promise(r => setTimeout(r, 120));
-                        sendEvent('done', {
-                            content: 'Top updates today [1][2].',
-                            sources,
-                            provenance: 'web_grounded',
-                            answerStatus: 'complete',
-                            verified: true
-                        });
-                        controller.close();
-                    }
-                });
-                return new Response(stream, {
-                    status: 200,
-                    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache' }
-                });
-            }
-            return origFetch(input, init);
-        };
+    const chatRequests = [];
+    let searches = 0;
+    page.on('request', request => {
+        if (request.url().endsWith('/api/search') && !request.postDataJSON()?.action) searches++;
     });
-
-    await page.route('**/api/chat-groq', route => route.fulfill({
-        contentType: 'text/event-stream',
-        body: 'event: done\ndata: {"success":true,"response":"Model-only fixture answer.","completionStatus":"complete"}\n\n'
-    }));
+    await page.route('**/api/chat-groq', route => {
+        const body = route.request().postDataJSON();
+        if (!body?.stream) return route.fulfill({ json: { success: true, response: 'News today' } });
+        chatRequests.push(body);
+        if (body.webMode === 'off') {
+            return route.fulfill({
+                contentType: 'text/event-stream',
+                body: 'event: done\ndata: {"success":true,"response":"Model-only fixture answer.","completionStatus":"complete"}\n\n'
+            });
+        }
+        const sources = [
+            { id: 1, domain: 'reuters.com', title: 'Top News Headlines Today', url: 'https://www.reuters.com/' },
+            { id: 2, domain: 'bbc.com', title: 'World Updates Today', url: 'https://www.bbc.com/news' }
+        ];
+        return route.fulfill({
+            contentType: 'text/event-stream',
+            body: `event: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'searching', label: 'Searching…' })}\n\nevent: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'reading', label: 'Reading live sources…' })}\n\nevent: sources\ndata: ${JSON.stringify({ sources, provenance: 'web_grounded' })}\n\nevent: status\ndata: ${JSON.stringify({ state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing…' })}\n\nevent: delta\ndata: ${JSON.stringify({ text: 'Top updates today [1][2].' })}\n\nevent: done\ndata: ${JSON.stringify({ response: 'Top updates today [1][2].', sources, provenance: 'web_grounded', answerStatus: 'complete', verified: true, completionStatus: 'complete' })}\n\n`
+        });
+    });
     await page.evaluate(() => window.setWebSearchMode('off'));
     await page.locator('#text-input').fill('What is the news today');
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('.assistant-message-text').last()).toContainText('Model-only fixture answer');
-    expect(await page.evaluate(() => window.__todaySearchHits)).toBe(0);
+    expect(chatRequests.at(-1)?.message).toBe('What is the news today');
+    expect(chatRequests.at(-1)?.webMode).toBe('off');
+    expect(chatRequests.at(-1)?.preferences.webMode).toBe('off');
+    expect(searches).toBe(0);
 
     await page.evaluate(() => window.setWebSearchMode('auto'));
     await page.locator('#text-input').fill('Search the web for news today');
     await page.locator('#text-input').press('Enter');
 
-    await expect.poll(() => page.evaluate(() => window.__todaySearchHits)).toBeGreaterThan(0);
     await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 5000 });
     await expect(page.locator('.assistant-message-text').last()).toContainText('Top updates today');
+    expect(chatRequests.at(-1)?.message).toBe('Search the web for news today');
+    expect(chatRequests.at(-1)?.webMode).toBe('auto');
+    expect(searches).toBe(0);
 });
-
 
 test('Think mode streams Chain of Thought card for explainer queries and keeps it expanded until stream finishes', async ({ page }) => {
     await page.evaluate(() => {
