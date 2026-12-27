@@ -42,7 +42,7 @@ export function vectorCosineSimilarity(a, b) {
 
 const ROUTES = Object.freeze(['llm', 'cached_latest', 'live_required', 'clarify']);
 
-const STABLE_KNOWLEDGE_VECTOR = textToEmbeddingVector('conceptual exposition didactic explanation algorithmic implementation programming mathematical proof analytical derivation linguistic creative composition tutorial timeless definition meaning poem story quicksort python');
+const STABLE_KNOWLEDGE_VECTOR = textToEmbeddingVector('conceptual exposition didactic explanation algorithmic implementation programming mathematical proof analytical derivation linguistic creative composition tutorial timeless definition meaning poem story algorithm programming');
 const SQL_GENERATION_VECTOR = textToEmbeddingVector('structured query language relational database schema relational algebra select query statement table column sql syntax');
 const UNSUPPORTED_LIVE_VECTOR = textToEmbeddingVector('hyperlocal store inventory current in-stock nearby physical retail merchant opening hours');
 const CHANGING_FACT_VECTOR = textToEmbeddingVector('dated event outcome tournament winner executive leadership champion ranking valuation release tenure');
@@ -67,14 +67,21 @@ const CATEGORY_PATTERNS = Object.freeze([
         category: 'crypto',
         route: 'live_required',
         reason: 'crypto_price_requires_live_source',
-        pattern: /\b(?:crypto|cryptocurrency|blockchain|token|coin|bitcoin|btc|ethereum|eth|solana|sol)\b/i,
-        vector: textToEmbeddingVector('cryptocurrency blockchain digital currency pricing market exchange rate tokens quotes bitcoin btc ethereum')
+        pattern: /\b(?:crypto|cryptocurrency|blockchain|token|coin)\b/i,
+        vector: textToEmbeddingVector('cryptocurrency blockchain digital currency pricing market exchange rate tokens quotes digital assets')
+    },
+    {
+        category: 'finance',
+        route: 'live_required',
+        reason: 'market_price_requires_live_source',
+        pattern: /\b(?:price|stock|stocks|shares?|ticker|exchange\s+rate|forex|currency|market\s+cap)\b/i,
+        vector: textToEmbeddingVector('market price quote trading exchange currency valuation shares ticker')
     },
     {
         category: 'sports',
         route: 'live_required',
         reason: 'sports_updates_require_live_source',
-        pattern: /\b(?:score|match|game|fixture|standings|tournament|championship|league|ipl|cricket|football|soccer|tennis|racing)\b/i,
+        pattern: /\b(?:score|match|game|fixture|standings|tournament|championship|league|cricket|football|soccer|tennis|racing)\b/i,
         vector: textToEmbeddingVector('athletic tournament match game championship standings competition score league athletics results')
     },
     {
@@ -95,14 +102,14 @@ const CATEGORY_PATTERNS = Object.freeze([
         category: 'space_science',
         route: 'live_required',
         reason: 'space_updates_require_live_source',
-        pattern: /\b(?:nasa|spacex|starship|rocket|telescope|astronomy|satellite|spaceflight)\b/i,
+        pattern: /\b(?:rocket|telescope|astronomy|satellite|spaceflight|space\s+(?:agency|mission|launch))\b/i,
         vector: textToEmbeddingVector('astronomy space exploration orbital astrophysics launch celestial planetary missions aerospace')
     },
     {
         category: 'technology',
         route: 'live_required',
         reason: 'tech_updates_require_live_source',
-        pattern: /\b(?:hardware|software|processor|semiconductor|chip|gpu|cpu|ai\s+model|llm|technology|tech\s+news|open\s+source|github|startup)\b/i,
+        pattern: /\b(?:hardware|software|processor|semiconductor|chip|gpu|cpu|ai\s+model|llm|technology|tech\s+news|open\s+source|startup)\b/i,
         vector: textToEmbeddingVector('computing technology hardware software architecture processors semiconductor devices breakthrough releases ai startups')
     },
     {

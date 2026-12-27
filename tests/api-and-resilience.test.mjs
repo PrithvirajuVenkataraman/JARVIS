@@ -173,9 +173,9 @@ const LIVE_FIXTURES = Object.freeze({
         date: '2026-06-18T00:00:00Z'
     }),
     sports: Object.freeze({
-        query: 'cricket score now',
+        query: 'Fixture Premier League standings',
         team: 'Fixture City Club',
-        league: 'Cricket Fixture League'
+        league: 'Fixture Premier League'
     }),
     places: Object.freeze({
         query: 'places to visit in Sample Harbor',
@@ -1012,7 +1012,7 @@ assert.equal(autoStableSearch.body.results.length, 0);
 globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 const datedSportsRoute = await callHandler(searchHandler, request('/api/search', {
-    query: 'Who won IPL in 2023?',
+    query: 'Who won the league championship in 2023?',
     limit: 5,
     mode: 'classify'
 }));
@@ -1494,6 +1494,9 @@ clearItems();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
+    if (href.includes('api.coingecko.com/api/v3/search')) {
+        return okJson({ coins: [{ id: LIVE_FIXTURES.crypto.asset, symbol: 'BTC', name: 'Bitcoin' }] });
+    }
     if (href.includes('api.coingecko.com/api/v3/simple/price')) {
         return okJson({
             [LIVE_FIXTURES.crypto.asset]: {
@@ -1591,6 +1594,9 @@ globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 
 globalThis.fetch = async (url) => {
     const href = String(url);
+    if (href.includes('search_all_leagues.php')) {
+        return okJson({ leagues: [{ strLeague: LIVE_FIXTURES.sports.league, strLeagueAlternate: '' }] });
+    }
     if (href.includes('thesportsdb.com')) {
         return okJson({ teams: [{ strTeam: LIVE_FIXTURES.sports.team, strLeague: LIVE_FIXTURES.sports.league, strWebsite: 'www.fixtureclub.example' }] });
     }

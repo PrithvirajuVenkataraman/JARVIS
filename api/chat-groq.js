@@ -2422,7 +2422,7 @@ async function handler(req, res) {
                 '- Do not use generic titles like New Chat, Untitled, Conversation, Help, Question, or Chat.',
                 '- Prefer the most significant or final user goal over greetings or small talk.',
                 '- Prefer concrete nouns such as place names, products, topics, or tasks.',
-                '- For weather about a place, include the place (example: Weather In Ooty).'
+                '- For weather about a place, include the place (example: Weather In <Place>).'
             ].join('\n'));
         } else if (String(intent || '') === 'pop_culture_reference') {
             parts.push([

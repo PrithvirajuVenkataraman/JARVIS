@@ -140,15 +140,15 @@ const categories = {
     economics: /\b(?:gdp|gross\s+domestic|population|world\s+bank|imf|inflation|hicp|eurostat|treasury|national\s+debt|bank\s+of\s+canada|policy\s+interest\s+rate|sec\s+edgar|10-k|10-q|ifsc|economic\s+outlook|fiscal)\b|ஜிடிபி|மக்கள் தொகை/i,
     geography: /\b(?:pincode|pin\s*code|post\s+office|postcode|commune|department|postal\s+code|zip\s+code)\b/i,
     india_services: /\b(?:pincode|pin\s*code|post\s+office|india\s*post|ifsc|micr|upi|rtgs|neft|imps)\b|\b[A-Z]{4}0[A-Z0-9]{6}\b/i,
-    tamil_culture: /\b(?:thirukkural|tirukkural|sangam|tamil\s+(?:literature|history|meaning|dictionary|word|wiki|temple|heritage)|chola|pallava|pandya|brihadeeswarar|silappathikaram)\b|திருக்குறள்|சங்க|தமிழ்|அகராதி|பொருள்/i,
+    tamil_culture: /\b(?:classical texts|tamil\s+(?:literature|history|meaning|dictionary|word|wiki|temple|heritage)|dynasty|temple|epic)\b|திருக்குறள்|சங்க|தமிழ்|அகராதி|பொருள்/i,
     indian_classical_music: /\b(?:raga|ragam|raaga|carnatic|hindustani|melakarta|janya|arohanam|avarohanam|swara|swaram|swarangal|tala|talam|thalam|adi\s+tala|rupaka|chapu)\b|ராகம்|தாளம்|ஸ்வரம்|இசை/i,
-    music_discovery: /\b(?:song|songs|track|album|singer|composer|music|playlist|ilaiyaraaja|a\.?r\.?\s*rahman|anirudh|itunes|listenbrainz|audio\s+preview|royalty\s*free\s*music|openverse|creative\s+commons\s+audio|internet\s+archive)\b|பாடல்|இசை/i,
+    music_discovery: /\b(?:song|songs|track|album|singer|composer|music|playlist|itunes|listenbrainz|audio\s+preview|royalty\s*free\s*music|openverse|creative\s+commons\s+audio|internet\s+archive)\b|பாடல்|இசை/i,
     music_theory: /\b(?:scale|chord|transpose|circle\s+of\s+fifths|midi|music\s+theory|interval|progression|key|bpm|tempo|metronome|swara|tala|melakarta)\b|இசை|ஸ்வரம்|தாளம்/i,
     video: /\b(?:video|videos|footage|documentary|peertube|sepiasearch|tutorial\s+video|youtube|vimeo|tv\s+show|television|nasa\s+video|wikimedia\s+commons)\b|வீடியோ/i,
     biodiversity: /\b(?:gbif|taxonomy|taxonomic|scientific\s+name|species|biodiversity|flora|fauna)\b/i,
     books_education: /\b(?:books?|author|isbn|open\s+library|literature|poems?|poetry|verses?|stanza|novels?|sonnet|encyclopedia|thirukkural|wikidata|wikimedia\s+commons)\b|புத்தகம்|நூல்|கவிதை/i,
     entertainment: /\b(?:tvmaze|tv\s+show|television\s+(?:show|series)|episodes?|anime|manga|anilist)\b/i,
-    food_nutrition: /\b(?:nutrition|calories|protein|ingredients?|food\s+product|barcode|open\s+food\s+facts|recipe|recipes|dish|cooking|biryani|curry)\b|உணவு|சமையல்/i
+    food_nutrition: /\b(?:nutrition|calories|protein|ingredients?|food\s+product|barcode|open\s+food\s+facts|recipe|recipes|dish|cooking|dish|cuisine)\b|உணவு|சமையல்/i
 };
 
 // Multilingual & Tanglish gloss expansion (helps local lexical retrieval without paid translation)

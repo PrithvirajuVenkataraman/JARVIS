@@ -122,7 +122,7 @@ const providers = [
         }),
 
     remote('twelveswaras', 'Twelveswaras Indian Classical Ragas MCP', 'https://twelveswaras.com/mcp', ['indian_classical_music', 'music_discovery'],
-        'carnatic hindustani raga ragam raaga melakarta janya arohanam avarohanam swara swaras kalyani mohanam bhairavi tamil film raga', 'https://twelveswaras.com/about/',
+        'carnatic hindustani raga ragam raaga melakarta janya arohanam avarohanam swara swaras film raga', 'https://twelveswaras.com/about/',
         'find_raaga', { name: '$query' }, {
             coverage: 'global',
             countries: ['IN'],
@@ -240,22 +240,22 @@ const providers = [
         'USGS-produced data is generally US public domain; retain third-party credits.', { cacheTtlMs: 60000 }),
 
     provider('nasa-media', 'NASA Image and Video Library', 'public_api', 'https://images-api.nasa.gov/search', ['astronomy', 'video'],
-        'nasa space astronomy images videos moon mars james webb spacecraft footage galaxy nebula', 'https://images.nasa.gov/docs/images.nasa.gov_api_docs.pdf',
+        'nasa space astronomy images videos spacecraft footage galaxy nebula', 'https://images.nasa.gov/docs/images.nasa.gov_api_docs.pdf',
         'NASA media guidelines apply; retain center/photographer credits.', { cacheTtlMs: 86400000 }),
 
     provider('spaceflight-news', 'Spaceflight News API', 'public_api', 'https://api.spaceflightnewsapi.net/v4/articles/', ['astronomy', 'news'],
-        'spaceflight news isro nasa spacex esa rocket mission satellite aerospace launch news', 'https://api.spaceflightnewsapi.net/v4/docs/',
+        'spaceflight news space agency rocket mission satellite aerospace launch news', 'https://api.spaceflightnewsapi.net/v4/docs/',
         'Spaceflight News index with original publisher attribution.', { cacheTtlMs: 900000 }),
 
     provider('launch-library', 'The Space Devs Launch Library 2', 'public_api', 'https://ll.thespacedevs.com/2.3.0/launches/upcoming/', ['astronomy'],
-        'upcoming rocket launches launch schedule spacex isro falcon starship orbital mission', 'https://thespacedevs.com/llapi',
+        'upcoming rocket launches launch schedule orbital mission', 'https://thespacedevs.com/llapi',
         'Launch Library 2 free tier (15 req/hr unauthenticated; cache 1h).', {
             rateLimits: { minIntervalMs: 300000, coordination: 'instance', documented: '15 requests/hour anonymous limit; a conservative instance interval and provider backoff.' },
             cacheTtlMs: 3600000, requiredTerms: ['launch library', 'upcoming launch', 'launch schedule', 'rocket launches']
         }),
 
     provider('jpl-sbdb', 'NASA JPL Small-Body Database', 'public_api', 'https://ssd-api.jpl.nasa.gov/sbdb.api', ['astronomy'],
-        'asteroid comet neo near earth object orbital elements jpl sbdb eros apophis bennu', 'https://ssd-api.jpl.nasa.gov/doc/sbdb.html',
+        'asteroid comet neo near earth object orbital elements jpl sbdb', 'https://ssd-api.jpl.nasa.gov/doc/sbdb.html',
         'NASA/JPL public scientific orbital data.'
     ),
 
@@ -282,7 +282,7 @@ const providers = [
 
     // ==================== INDIA & TAMIL NADU ECOSYSTEM ====================
     provider('india-post', 'Postal PIN Code Directory of India', 'public_api', 'https://api.postalpincode.in/pincode/', ['india_services', 'geography'],
-        'india post pincode postal code pin code post office district tamil nadu chennai madurai coimbatore division', 'https://www.postalpincode.in/Api-Details',
+        'india post pincode postal code pin code post office district division', 'https://www.postalpincode.in/Api-Details',
         'Public Indian postal directory lookup for pincodes and post offices.', {
             coverage: 'country',
             countries: ['IN'],
@@ -293,7 +293,7 @@ const providers = [
         }),
 
     provider('razorpay-ifsc', 'Razorpay IFSC Bank Branch Directory', 'public_api', 'https://ifsc.razorpay.com/', ['india_services', 'economics'],
-        'ifsc micr indian bank branch code sbi hdfc icici rtgs neft imps upi address tamil nadu india', 'https://github.com/razorpay/ifsc',
+        'ifsc micr indian bank branch code rtgs neft imps upi address india', 'https://github.com/razorpay/ifsc',
         'MIT-licensed open-source RBI NEFT/RTGS/IMPS bank branch directory.', {
             coverage: 'country',
             countries: ['IN'],
@@ -304,7 +304,7 @@ const providers = [
         }),
 
     provider('tamil-wikisource', 'Tamil Wikisource & Classical Literature', 'public_api', 'https://ta.wikisource.org/w/api.php', ['tamil_culture', 'books_education'],
-        'thirukkural திருக்குறள் sangam literature கம்பராமாயணம் சிலப்பதிகாரம் புறநானூறு tamil wikisource classical tamil literature', 'https://ta.wikisource.org/wiki/',
+        'classical literature tamil wikisource tamil literature', 'https://ta.wikisource.org/wiki/',
         'CC BY-SA 4.0 Wikimedia Foundation Tamil Wikisource public corpus.', {
             coverage: 'global',
             regions: ['IN-TN'],
@@ -313,7 +313,7 @@ const providers = [
         }),
 
     provider('tamil-wikipedia', 'Tamil Wikipedia', 'public_api', 'https://ta.wikipedia.org/w/api.php', ['tamil_culture'],
-        'தமிழ் விக்கிப்பீடியா tamil nadu history temples monuments chola pandya pallava heritage tamil article', 'https://ta.wikipedia.org/wiki/',
+        'தமிழ் விக்கிப்பீடியா history temples monuments heritage tamil article', 'https://ta.wikipedia.org/wiki/',
         'CC BY-SA 4.0 Wikimedia Foundation Tamil Wikipedia.', {
             coverage: 'global',
             regions: ['IN-TN'],
@@ -361,14 +361,14 @@ const providers = [
         }),
 
     provider('uk-gov-search', 'GOV.UK Official Search API', 'public_api', 'https://www.gov.uk/api/search.json', ['government'],
-        'gov.uk uk government united kingdom hmrc visa nhs rules public guidance benefits', 'https://docs.publishing.service.gov.uk/repos/search-api.html',
+        'gov.uk uk government united kingdom visa rules public guidance benefits', 'https://docs.publishing.service.gov.uk/repos/search-api.html',
         'Open Government Licence v3.0 (UK Crown Copyright).', {
             coverage: 'country', countries: ['GB'], requiredCountry: 'GB',
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://docs.publishing.service.gov.uk/repos/search-api.html', evidence: 'docs/integrations/regional-api-validation.json' }
         }),
 
     provider('uk-postcodes', 'UK Postcodes.io', 'public_api', 'https://api.postcodes.io/postcodes/', ['geography'],
-        'uk postcode london manchester constituency eastings northings parish district', 'https://postcodes.io/docs',
+        'uk postcode constituency eastings northings parish district', 'https://postcodes.io/docs',
         'Open Government Licence / MIT open UK postcode lookup.', {
             coverage: 'country', countries: ['GB'], requiredCountry: 'GB',
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://postcodes.io/docs', evidence: 'docs/integrations/regional-api-validation.json' }
@@ -382,7 +382,7 @@ const providers = [
         }),
 
     provider('canada-opendata', 'Open Government Canada Catalog', 'public_api', 'https://open.canada.ca/data/en/api/3/action/package_search', ['government'],
-        'canada open government federal datasets statistics environment transit ontario quebec', 'https://open.canada.ca/en/access-our-application-programming-interface-api',
+        'canada open government federal datasets statistics environment transit', 'https://open.canada.ca/en/access-our-application-programming-interface-api',
         'Open Government Licence - Canada.', {
             coverage: 'country', countries: ['CA'], requiredCountry: 'CA',
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://open.canada.ca/en/access-our-application-programming-interface-api', evidence: 'docs/integrations/regional-api-validation.json' }
@@ -404,14 +404,14 @@ const providers = [
         }),
 
     provider('france-geo', 'France API Geo Communes', 'public_api', 'https://geo.api.gouv.fr/communes', ['geography', 'government'],
-        'france french commune department postal code population paris lyon marseille', 'https://geo.api.gouv.fr/decoupage-administratif',
+        'france french commune department postal code population', 'https://geo.api.gouv.fr/decoupage-administratif',
         'Etalab Open License 2.0 French Government open data.', {
             coverage: 'country', countries: ['FR'], requiredCountry: 'FR',
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://geo.api.gouv.fr/decoupage-administratif', evidence: 'docs/integrations/regional-api-validation.json' }
         }),
 
     provider('germany-nina', 'Germany BBK NINA Civil Warnings', 'public_api', 'https://warnung.bund.de/api31/mowas/mapData.json', ['weather', 'government'],
-        'germany deutschland nina bbk civil alerts emergency weather warnings berlin munich', 'https://nina.api.bund.dev/',
+        'germany deutschland nina bbk civil alerts emergency weather warnings', 'https://nina.api.bund.dev/',
         'German Federal Office of Civil Protection (DL-DE-BY-2.0).', {
             coverage: 'country', countries: ['DE'], requiredCountry: 'DE', cacheTtlMs: 300000,
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://nina.api.bund.dev/', evidence: 'docs/integrations/regional-api-validation.json' }
@@ -426,7 +426,7 @@ const providers = [
 
     // ==================== MUSIC DISCOVERY, AUDIO ARCHIVES & VIDEO ====================
     provider('itunes-music', 'iTunes Music Search Catalog', 'public_api', 'https://itunes.apple.com/search', ['music_discovery'],
-        'song track album singer composer music discovery tamil hindi telugu malayalam kannada ilaiyaraaja arr rahman anirudh spotify preview', 'https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/',
+        'song track album singer composer music discovery tamil hindi telugu malayalam kannada preview', 'https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/',
         'Public catalog titles, release metadata and Apple Music links. Promotional media is omitted.', {
             languages: ['en', 'ta']
         }),
@@ -489,7 +489,7 @@ const providers = [
     ),
 
     provider('themealdb', 'TheMealDB Culinary Recipes', 'public_api', 'https://www.themealdb.com/api/json/v1/1/search.php', ['food_nutrition'],
-        'recipe recipes cooking ingredients dish meal cuisine biryani curry', 'https://www.themealdb.com/api.php',
+        'recipe recipes cooking ingredients dish meal cuisine', 'https://www.themealdb.com/api.php',
         'Public educational recipe database using documented free endpoint key 1.'
     ),
 

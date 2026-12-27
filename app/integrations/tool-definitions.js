@@ -45,11 +45,11 @@ const EXISTING_MCP_TOOL_DEFINITIONS = Object.freeze([
             properties: {
                 timezone: {
                     type: 'string',
-                    description: 'Optional IANA timezone name (e.g., "UTC", "Asia/Kolkata", "America/New_York") or fixed offset (e.g., "UTC+5:30").'
+                    description: 'Optional IANA timezone name (<Area>/<City>) or fixed offset (UTC±HH:MM).'
                 },
                 place: {
                     type: 'string',
-                    description: 'Optional city, state, or country name (e.g., "Tokyo", "London, Ontario", "Sao Paulo") to resolve local time dynamically.'
+                    description: 'Optional city, state, or country name to resolve local time dynamically.'
                 },
                 location: {
                     type: 'string',
@@ -66,11 +66,11 @@ const EXISTING_MCP_TOOL_DEFINITIONS = Object.freeze([
             properties: {
                 libraryName: {
                     type: 'string',
-                    description: 'Official library or framework name (e.g., "Next.js", "React", "FastAPI", "Tailwind CSS").'
+                    description: 'Official library or framework name.'
                 },
                 libraryId: {
                     type: 'string',
-                    description: 'Optional explicit Context7 library ID (e.g., "/vercel/next.js").'
+                    description: 'Optional explicit Context7 library ID (/<owner>/<library>).'
                 },
                 query: {
                     type: 'string',
@@ -78,7 +78,7 @@ const EXISTING_MCP_TOOL_DEFINITIONS = Object.freeze([
                 },
                 language: {
                     type: 'string',
-                    description: 'Optional programming language filter (e.g., "TypeScript", "Python").'
+                    description: 'Optional programming language filter.'
                 },
                 version: {
                     type: 'string',
@@ -142,11 +142,11 @@ const EXISTING_MCP_TOOL_DEFINITIONS = Object.freeze([
                 },
                 from: {
                     type: 'string',
-                    description: '3-letter ISO 4217 source currency code (e.g., "USD").'
+                    description: '3-letter ISO 4217 source currency code.'
                 },
                 to: {
                     type: 'string',
-                    description: '3-letter ISO 4217 target currency code (e.g., "INR").'
+                    description: '3-letter ISO 4217 target currency code.'
                 },
                 date: {
                     type: 'string',
@@ -254,11 +254,11 @@ const EXISTING_AGENTIC_TOOL_DEFINITIONS = [
                 properties: {
                     timezone: {
                         type: 'string',
-                        description: 'Optional IANA timezone name (e.g., "America/New_York", "Asia/Kolkata", "UTC"). Defaults to local user timezone.'
+                        description: 'Optional IANA timezone name (<Area>/<City>). Defaults to local user timezone.'
                     },
                     operation: {
                         type: 'string',
-                        description: 'Optional date operation or query (e.g., "current_time", "day_of_week", "utc_offset").'
+                        description: 'Optional date operation or query name.'
                     }
                 }
             }

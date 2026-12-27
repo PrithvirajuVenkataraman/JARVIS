@@ -41,6 +41,7 @@ const OPEN_METEO_FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
 const COINGECKO_SIMPLE_PRICE_URL = 'https://api.coingecko.com/api/v3/simple/price';
 const EONET_EVENTS_URL = 'https://eonet.gsfc.nasa.gov/api/v3/events';
 const SPORT_SEARCH_URL = 'https://www.thesportsdb.com/api/v1/json/3/search_all_teams.php';
+const SPORT_LEAGUE_SEARCH_URL = 'https://www.thesportsdb.com/api/v1/json/3/search_all_leagues.php';
 const WIKIPEDIA_SEARCH_URL = 'https://en.wikipedia.org/w/api.php';
 const WIKIPEDIA_SUMMARY_URL = 'https://en.wikipedia.org/api/rest_v1/page/summary';
 const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
@@ -86,7 +87,7 @@ async function resolveDynamicCryptoAsset(query, options = {}) {
                 String(c?.symbol || '').toLowerCase() === lower ||
                 String(c?.id || '').toLowerCase() === lower ||
                 String(c?.name || '').toLowerCase() === lower
-            ) || coins[0];
+            ) || (options.requireExactAsset ? null : coins[0]);
             if (exact?.id) {
                 const asset = {
                     id: String(exact.id).toLowerCase(),
@@ -102,6 +103,7 @@ async function resolveDynamicCryptoAsset(query, options = {}) {
         // Fall through to normalized candidate slug
     }
 
+    if (options.requireExactAsset) return null;
     const fallbackSlug = candidate.toLowerCase().replace(/\s+/g, '-');
     return {
         id: fallbackSlug,
@@ -1067,22 +1069,55 @@ export async function searchWorldWireRss(query, options = {}) {
     }
 }
 
-const EXCHANGE_CURRENCY_ALIASES = Object.freeze({
-    dollar: 'USD', dollars: 'USD', usd: 'USD',
-    rupee: 'INR', rupees: 'INR', inr: 'INR',
-    euro: 'EUR', euros: 'EUR', eur: 'EUR',
-    pound: 'GBP', pounds: 'GBP', gbp: 'GBP', sterling: 'GBP',
-    yen: 'JPY', jpy: 'JPY', cad: 'CAD', aud: 'AUD', chf: 'CHF', cny: 'CNY', yuan: 'CNY', sgd: 'SGD'
-});
+// Currency codes/names come from ICU data at runtime, not a baked-in
+// alias table: every ISO 4217 code and its English name/singular forms
+// resolve, and unknown tokens fail instead of defaulting.
+const CURRENCY_CODES = new Set(
+    (typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('currency') : [])
+        .map(code => code.toUpperCase()));
+const CURRENCY_NAME_TO_CODE = (() => {
+    const map = new Map();
+    try {
+        const names = new Intl.DisplayNames(['en'], { type: 'currency' });
+        for (const code of CURRENCY_CODES) {
+            const name = String(names.of(code) || '').toLowerCase();
+            if (!name || name === code.toLowerCase()) continue;
+            map.set(name, code);
+            // Singular/plural and short forms derived from the ICU name:
+            // "US Dollar" -> "dollar"/"dollars" only when unambiguous.
+            const words = name.split(/\s+/);
+            const last = words[words.length - 1];
+            for (const form of [last, `${last}s`, last.replace(/s$/, '')]) {
+                if (form.length < 3) continue;
+                if (map.has(form) && map.get(form) !== code) map.set(form, '');
+                else if (!map.has(form)) map.set(form, code);
+            }
+        }
+    } catch { /* ICU unavailable: codes still resolve */ }
+    return map;
+})();
+
+function resolveCurrencyToken(token) {
+    const raw = String(token || '').trim();
+    if (/^[A-Za-z]{3}$/.test(raw) && CURRENCY_CODES.has(raw.toUpperCase())) return raw.toUpperCase();
+    return CURRENCY_NAME_TO_CODE.get(raw.toLowerCase()) || '';
+}
 
 function parseFxPair(query = '') {
     const cleanQ = String(query || '').trim();
-    const pairMatch = cleanQ.match(/\b(\d+(?:\.\d+)?)?\s*([A-Za-z]{3,8})\s*(?:to|in|\/|vs\.?)\s*([A-Za-z]{3,8})\b/i);
-    if (!pairMatch) return null;
-    const base = EXCHANGE_CURRENCY_ALIASES[pairMatch[2].toLowerCase()] || (/^[A-Z]{3}$/.test(pairMatch[2]) ? pairMatch[2] : '');
-    const quote = EXCHANGE_CURRENCY_ALIASES[pairMatch[3].toLowerCase()] || (/^[A-Z]{3}$/.test(pairMatch[3]) ? pairMatch[3] : '');
+    const sep = cleanQ.match(/\b(?:to|in|vs\.?)\b|\//i);
+    if (!sep) return null;
+    const left = cleanQ.slice(0, sep.index).trim();
+    const right = cleanQ.slice(sep.index + sep[0].length).trim();
+    const amount = Number(left.match(/(\d+(?:\.\d+)?)\s*$/)?.[1] || left.match(/^\s*(\d+(?:\.\d+)?)\b/)?.[1]);
+    const leftWords = left.replace(/^\s*\d+(?:\.\d+)?\s*/, '').split(/\s+/).filter(Boolean);
+    const rightWords = right.split(/\s+/).filter(Boolean);
+    const candidates = words => [words.slice(-2).join(' '), words.at(-1)].filter(Boolean);
+    const prefixes = words => [words.slice(0, 2).join(' '), words[0]].filter(Boolean);
+    let base = ''; let quote = '';
+    for (const candidate of candidates(leftWords)) { base = resolveCurrencyToken(candidate); if (base) break; }
+    for (const candidate of prefixes(rightWords)) { quote = resolveCurrencyToken(candidate); if (quote) break; }
     if (!base || !quote || base === quote) return null;
-    const amount = Number(pairMatch[1]);
     return { base, quote, amount: Number.isFinite(amount) && amount > 0 ? amount : 1 };
 }
 
@@ -1898,6 +1933,14 @@ export async function runFreeLiveSearch(query, route = {}, options = {}) {
     const limit = clampInt(options.limit, 8, 1, 20);
     if (category === 'weather') return searchWeather(query, { limit, slots });
     if (category === 'crypto') return searchCrypto(query, { limit, slots });
+    if (category === 'finance') {
+        const fx = await searchExchangeRate(query, { limit, slots }).catch(() => []);
+        if (fx.length) return summary(fx, 'exchange_rate', 'finance', []);
+        const crypto = await searchCrypto(query, { limit, slots, requireExactAsset: true }).catch(() => null);
+        if (crypto?.results?.length) return crypto;
+        const quotes = await searchYahooFinanceQuotes(query, { limit, slots }).catch(() => []);
+        if (quotes.length) return summary(quotes, 'yahoo_finance', 'finance', []);
+    }
     if (category === 'disasters') return searchDisasters(query, { limit });
     if (category === 'sports') return searchSports(query, { limit, slots });
     if (category === 'transportation_itineraries') {
@@ -1966,7 +2009,7 @@ export async function runFreeLiveSearch(query, route = {}, options = {}) {
 export async function searchWeather(query, options = {}) {
     const location = String(options.slots?.location || '').trim() || extractLocation(query);
     if (!location) {
-        return unsupportedFreeLive(query, 'weather', 'Weather needs a location. Ask with a city, for example "weather in Chennai".');
+        return unsupportedFreeLive(query, 'weather', 'Weather needs a location. Ask with a city, for example "weather in <city>".');
     }
     const source = FREE_LIVE_SOURCES.openMeteo;
     try {
@@ -2175,11 +2218,12 @@ export async function searchDisasters(query, options = {}) {
 }
 
 export async function searchSports(query, options = {}) {
-    const league = String(options.slots?.league || '').trim() || extractSportsLeague(query);
-    if (!league) {
-        return unsupportedFreeLive(query, 'sports', 'Free sports coverage needs a league or sport name; live scores may be unavailable on permanent-free sources.');
+    const leagueTerm = String(options.slots?.league || '').trim() || extractSportsLeague(query);
+    if (!leagueTerm) {
+        return unsupportedFreeLive(query, 'sports', 'Free sports coverage needs a league name; live scores may be unavailable on permanent-free sources.');
     }
     const source = FREE_LIVE_SOURCES.theSportsDb;
+    const league = await resolveSportsLeagueName(leagueTerm, source.timeoutMs);
     const url = new URL(SPORT_SEARCH_URL);
     url.searchParams.set('l', league);
     const response = await fetchWithTimeout(url.toString(), {
@@ -2434,9 +2478,9 @@ function normalizePlaceTopic(value) {
 export function inferCategory(query) {
     const t = String(query || '').toLowerCase();
     if (/\bweather|forecast|temperature|aqi|air quality\b/.test(t)) return 'weather';
-    if (/\bbitcoin|btc|ethereum|eth|crypto\b/.test(t)) return 'crypto';
-    if (/\b(?:stock|stocks|share\s+price|shares|ticker|nasdaq|nyse|sensex|nifty|exchange\s+rate|forex|currency|usd|inr|eur|gbp|jpy|cad|aud|chf|cny)\b/.test(t)) return 'finance';
-    if (/\bsports?|score|fixture|standings|ipl|nba|nfl|epl\b/.test(t)) return 'sports';
+    if (/\bcrypto(?:currency)?\b/.test(t)) return 'crypto';
+    if (/\b(?:price|stock|stocks|shares|ticker|index|exchange\s+rate|forex|currency)\b/.test(t) || parseFxPair(query)) return 'finance';
+    if (/\bsports?|scores?|fixtures?|standings|league\b/.test(t)) return 'sports';
     if (/\bearthquake|wildfire|flood|cyclone|hurricane|tsunami|volcano\b/.test(t)) return 'disasters';
     if (/\b(?:itinerary|itineraries|day trip|days in|plan a?\s*trip|route from|how to get (?:from|to)|public transit|metro|subway|train route|airport transfer|transportation)\b/i.test(t)) return 'transportation_itineraries';
     if (/\b(?:places to visit|tourist attractions?|sightseeing|things to do in|hotels? in|museums? in|temples? in)\b/i.test(t)) return 'tourism_food_places';
@@ -2459,21 +2503,33 @@ function extractLocation(query) {
 }
 
 function extractSportsLeague(query) {
-    const t = String(query || '').toLowerCase();
-    const aliases = [
-        ['ipl', 'Indian Premier League'],
-        ['nba', 'NBA'],
-        ['nfl', 'NFL'],
-        ['epl', 'English Premier League'],
-        ['premier league', 'English Premier League'],
-        ['cricket', 'Indian Premier League'],
-        ['football', 'English Premier League'],
-        ['soccer', 'English Premier League']
-    ];
-    for (const [key, value] of aliases) {
-        if (t.includes(key)) return value;
-    }
-    return '';
+    // Generic phrase extraction only: the league name the user actually
+    // wrote (or the router slot), never an assumed league for a sport.
+    const text = String(query || '').replace(/[?.!]+$/g, '').trim();
+    const cleaned = text
+        .replace(/\b(?:latest|current|today|live|scores?|fixtures?|standings?|table|results?|matches|schedule|points)\b/gi, ' ')
+        .replace(/^(?:what|who|when|show|tell|give|find|search|get)\b[^,]*?\b(?:in|for|of)\s+/i, '')
+        .replace(/\s+/g, ' ').trim();
+    if (!cleaned || cleaned.split(/\s+/).length > 6) return '';
+    // A bare generic sport word names no league; do not assume one.
+    if (/^(?:cricket|football|soccer|basketball|baseball|hockey|tennis|golf|rugby|sports?)$/i.test(cleaned)) return '';
+    return cleaned;
+}
+
+async function resolveSportsLeagueName(term, timeoutMs) {
+    try {
+        const url = new URL(SPORT_LEAGUE_SEARCH_URL);
+        url.searchParams.set('l', term);
+        const response = await fetchWithTimeout(url.toString(), { headers: { Accept: 'application/json' } }, timeoutMs);
+        if (!response?.ok) return term;
+        const data = await response.json().catch(() => null);
+        const leagues = Array.isArray(data?.leagues) ? data.leagues : [];
+        const lower = term.toLowerCase();
+        const exact = leagues.find(row =>
+            String(row?.strLeague || '').toLowerCase() === lower
+            || String(row?.strLeagueAlternate || '').toLowerCase().split(/[,/]/).map(v => v.trim()).includes(lower));
+        return String(exact?.strLeague || leagues[0]?.strLeague || term).trim() || term;
+    } catch { return term; }
 }
 
 function extractPlaceTopic(query) {

@@ -1310,11 +1310,11 @@ export function isFastSimpleQuery(text, context = {}) {
  *
  * Shape categories:
  *   'entity_bare'       - Short phrase with no verb/question/freshness words; likely a title/name lookup.
- *                         e.g. "Nenjukkul Peidhidum", "Inception", "Billie Eilish", "OpenAI"
+ *                         e.g. a named work, title, artist, or organisation
  *   'entity_question'   - Question about a specific entity with media or lookup context.
- *                         e.g. "Who sang Nenjukkul Peidhidum?", "What film is Inception from?"
+ *                         e.g. who created a named work, or which work a title belongs to
  *   'entity_with_verb'  - Entity name + action verb; still potentially an entity lookup.
- *                         e.g. "iPhone 16 release date", "Tesla stock today"
+ *                         e.g. a named product release date or company stock today
  *   'conceptual'        - Explanation/definition request; best handled by normal LLM.
  *                         e.g. "Explain what a transformer is", "How does photosynthesis work?"
  *   'command'           - Explicit action; handled by transform, study, etc. routers.
@@ -1402,7 +1402,7 @@ export function classifyQueryShape(text) {
         return { shape: 'entity_bare', entityCandidate: raw, tokenCount, titleCaseRatio, hasQueryVerb: false, hasMediaContext, hasNonLatinScript };
     }
 
-    // Entity with verb or descriptor context (e.g. "iPhone 16 release date", "Tesla stock today", "Nenjukkul peidhidum song")
+    // Entity with verb or descriptor context (release date, stock, song, etc.)
     if (tokenCount <= 8 && !hasInterrogative && (titleCaseRatio >= 0.4 || hasNonLatinScript || hasMediaContext || hasDescriptorOrTopic)) {
         return { shape: 'entity_with_verb', entityCandidate: null, tokenCount, titleCaseRatio, hasQueryVerb: true, hasMediaContext, hasNonLatinScript, hasDescriptorOrTopic };
     }

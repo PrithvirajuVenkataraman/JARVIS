@@ -636,7 +636,7 @@ export function renderMarkdown(rawText = '', options = {}) {
             chunk = chunk.replace(/(?<=^|[\s(>[{"'/,;-])___(\S[^\n]*?\S|\S)___(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong><em>$1</em></strong>');
 
             // Bold (** or __) scoped strictly within a single block/line using flanking rules
-            // so stray closing tokens like "Rahman**:" cannot open bold across subsequent words.
+            // so stray closing tokens after a word cannot open bold across subsequent words.
             chunk = chunk.replace(/(?<=^|[\s(>[{"'/,;-])\*\*(\S(?:[^*\n]|(?<!\*)\*(?!\*))*?\S|\S)\*\*(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong>$1</strong>');
             chunk = chunk.replace(/(?<=^|[\s(>[{"'/,;-])__(\S(?:[^_\n]|(?<!_)_(?!_))*?\S|\S)__(?=$|[\s.,;:!?)\]}>"'/,-]|<)/g, '<strong>$1</strong>');
 
@@ -647,7 +647,7 @@ export function renderMarkdown(rawText = '', options = {}) {
             chunk = chunk.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, '<em>$1</em>');
             chunk = chunk.replace(/(?<![\w\\])_(?![\s_])([^\n_]+?)(?<![\s_])_(?![\w])/g, '<em>$1</em>');
 
-            // Strip any dangling/unpaired ** tokens (e.g., "Rahman**:") while keeping code exponents like x**2
+            // Strip dangling/unpaired ** tokens while keeping code exponents like x**2
             chunk = chunk.replace(/\*\*(?=[^\w]|$)|(?<=^|[^\w])\*\*/g, '');
 
             if (savedCode.length) {

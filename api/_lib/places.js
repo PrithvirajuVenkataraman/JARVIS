@@ -586,7 +586,7 @@ function placeNameTokens(value = '') {
     return normalizePlaceNameKey(value).split(' ').filter(Boolean);
 }
 const GENERIC_PLACE_TOKENS = new Set(['restaurant','cafe','coffee','hotel','foods','food','kitchen','bakery','bar','shop','store','the','and','of','house','point','corner','junction','nagar','road','street','centre','center','mall','plaza']);
-// One token may differ by a small edit (Megna/Meghana, biriyani/biryani)
+// One token may differ by a small edit (spelling variants of a name or dish)
 // only when the rest anchors it; short tokens must be exact.
 function fuzzyPlaceToken(a, b) {
     if (a === b) return true;
@@ -672,7 +672,7 @@ export function constraintMatchScore(place, constraints) {
     // vegetarian" and "no vegetarian" all fail a vegetarian constraint.
     const matches = token => words.some((word, i) => {
         const normalized = CONSTRAINT_SYNONYMS[word] || word;
-        // Misspelt constraint ("biriyani", "vegeterian") matches the
+        // A misspelt constraint matches the
         // haystack word by small edit; short tokens stay exact so
         // "bar" never matches "barbecue"/"barn".
         if (normalized !== token && !fuzzyPlaceToken(token, normalized)) return false;
@@ -787,7 +787,7 @@ const RATING_CANDIDATE_PATTERNS = [
 
 // Occurrences of a place name in source text, tolerant of diacritics,
 // punctuation, &/and, apostrophes and one small token edit
-// ("Meghana Foods" for "Megna Foods", "Cafe Aroma" for "Café Aroma").
+// (spelling/diacritic variants of the same business name).
 // Positions map back to the original text so rating distance/boundary
 // guards operate unchanged. A fuzzy occurrence that also matches a
 // different listed place is dropped by the caller (ambiguity guard).
@@ -1056,7 +1056,7 @@ function areaTokenKey(value) {
     return normalizePlaceNameKey(stripCoordinateText(value, 160));
 }
 // Area/city phrase match tolerant of one misspelt token
-// ("Bangaluru" -> Bengaluru, "Indiranagar" variants), exact = 4,
+// (one misspelt token in an area/city name), exact = 4,
 // fuzzy = 3 so an exact same-named candidate still outranks it.
 function areaPhraseScore(phraseKey, haystackKey) {
     if (!phraseKey) return 0;
@@ -1592,7 +1592,7 @@ function normalizedAreaKey(value) {
         .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
-/** "Indiranagar" matches a stored "Indiranagar, Bengaluru" label. */
+/** A neighbourhood matches a stored "Neighbourhood, City" label. */
 export function areasMatch(a, b) {
     const left = normalizedAreaKey(a);
     const right = normalizedAreaKey(b);

@@ -286,7 +286,7 @@ export function deterministicResearchPlan(query, context = [], officeLocation = 
         ? switchedUserEntities
         : unique([...protectedEntities(anchor), ...extractProperEntities(anchor)]);
     const assistantPersonCandidates = unique(extractProperEntities(lastAssistant).filter(n => /\s/.test(n) && !NON_PERSON_ENTITY_WORDS.test(n) && !/\d/.test(n)));
-    // Extract newly introduced works/products from the previous answer (e.g. "Vijay's Jana Nayagan..." or quoted titles)
+    // Extract newly introduced works/products from the previous answer (possessive titles or quoted titles)
     // so "Who directed it?" resolves "it" to the movie/work rather than repeating the actor's name.
     const userEntityTermSet = new Set(userEntityList.flatMap(e => researchTerms(e).map(t => t.toLowerCase())));
     const possessiveWorkCandidates = [];

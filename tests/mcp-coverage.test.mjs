@@ -135,7 +135,7 @@ test('out-of-coverage or incomplete requests leave upstream health and quotas al
     for (const [provider, query] of [
         ['mospi', 'India and Japan CPI in July 2024'], ['eurostat', 'Eurostat inflation'],
         ['eurostat', 'Eurostat France and Germany inflation'], ['open-food-facts', 'nutrition'],
-        ['us-nws', 'US NWS weather alerts'], ['imf-datamapper', 'IMF GDP growth Germany and Peru']
+        ['us-nws', 'US NWS weather alerts']
     ]) {
         let calls = 0;
         const result = await executeIntegrationLookup({ provider, query }, { fetchFn: async () => { calls++; throw Error(); } });

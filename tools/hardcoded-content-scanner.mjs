@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HARDCODED_CONTENT_ALLOWLIST } from './hardcoded-content-allowlist.mjs';
 
-export const SCANNER_VERSION = 'hardcoded-content-scanner-v4';
+export const SCANNER_VERSION = 'hardcoded-content-scanner-v5';
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CACHE_DIR = path.join(tmpdir(), 'unify-hardcoded-content-scanner');
@@ -19,6 +19,7 @@ const ROOT_FILES = new Set(['index.html', 'README.md', 'package.json']);
 const SKIP_PARTS = new Set(['node_modules', '.git', '.cache', 'dist', 'build']);
 const SKIP_FILES = new Set([
     path.normalize('tests/hygiene-scanner.test.mjs'),
+    path.normalize('tests/no-hardcoded-examples.test.mjs'),
     path.normalize('tools/hardcoded-content-scanner.mjs'),
     path.normalize('tools/hardcoded-content-allowlist.mjs')
 ]);
@@ -34,7 +35,10 @@ export const PROHIBITED_SYMBOL_PATTERNS = Object.freeze([
     { pattern: /\bgetCuratedLanguageEraHits\b/, category: 'legacy_catalog_symbol', reason: 'Curated language-era song catalog helper returned.' },
     { pattern: /\bknownArtistCorrections\b|\btypoMap\b/, category: 'legacy_catalog_symbol', reason: 'Named local subject correction table returned.' },
     { pattern: /\blandmarkKnowledge\b/, category: 'legacy_catalog_symbol', reason: 'Removed monument knowledge catalog returned.' },
-    { pattern: /\btamil_joke\b|\bhandleTamilJoke\b|\bgetTamilJoke\b/, category: 'legacy_catalog_symbol', reason: 'Removed single-language joke routing override returned.' }
+    { pattern: /\btamil_joke\b|\bhandleTamilJoke\b|\bgetTamilJoke\b/, category: 'legacy_catalog_symbol', reason: 'Removed single-language joke routing override returned.' },
+    { pattern: /\bCITY_COORDS\b/, category: 'hardcoded_place_table', reason: 'Baked-in city coordinate table returned; geocode named places live instead.' },
+    { pattern: /\bmajorCityList\b/, category: 'hardcoded_place_table', reason: 'Baked-in major-city list returned; use geocoder importance/type instead.' },
+    { pattern: /\bexpandStateAbbreviation\b/, category: 'hardcoded_place_table', reason: 'Baked-in state abbreviation table returned; let the geocoder resolve qualifiers.' }
 ]);
 
 export const PROHIBITED_NAMED_CONTENT = Object.freeze([
@@ -48,7 +52,13 @@ export const PROHIBITED_NAMED_CONTENT = Object.freeze([
     'Sean Roldan',
     'Sundari',
     'Billie Jean',
-    'Shape of You'
+    'Shape of You',
+    // Worked examples from bug reports belong in tests only, never in
+    // production code, prompts, or comments.
+    'Megna Foods',
+    'Meghana Foods',
+    'Jana Nayagan',
+    'Nenjukkul Peidhidum'
 ]);
 
 export const STRUCTURAL_SYSTEM_TERMS = new Set([
@@ -225,7 +235,7 @@ export function scanContent(content, options = {}) {
     if (!isTest) {
         for (const name of PROHIBITED_NAMED_CONTENT) {
             const regex = new RegExp(`\\b${escapeRegex(name)}\\b`, 'i');
-            const match = cleanSource.match(regex);
+            const match = source.match(regex);
             if (match && !isAllowed(name)) {
                 addFinding('prohibited_named_content', `Prohibited named content in runtime code: ${name}`, name, match.index || 0);
             }

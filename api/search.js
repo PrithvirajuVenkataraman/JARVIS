@@ -552,6 +552,12 @@ export async function searchResearchSources(query, options = {}) {
         } else if (verticalCategory === 'sports') generalProviders.push(['sports_vertical', async (q, cfg) => unwrapVertical(await searchSports(q, { ...cfg, ...slotOptions }))]);
         else if (verticalCategory === 'disasters') generalProviders.push(['disasters_vertical', async (q, cfg) => unwrapVertical(await searchDisasters(q, cfg))]);
         else if (verticalCategory === 'tourism_food_places') generalProviders.push(['places_vertical', async (q, cfg) => unwrapVertical(await searchTourismFoodPlaces(q, cfg))]);
+        // No named-asset keyword list: a price query probes the crypto
+        // catalog dynamically and only an exact asset match contributes.
+        if (!['crypto', 'weather', 'sports', 'disasters'].includes(verticalCategory)
+            && /\bprice\b/i.test(options.originalQuery || query)) {
+            generalProviders.push(['crypto_probe', async (q, cfg) => unwrapVertical(await searchCrypto(q, { ...cfg, ...slotOptions, requireExactAsset: true }))]);
+        }
         const docsQuery = isTechnicalDocumentationQuery(options.originalQuery || query);
         const isCurrentOrExecutiveQuery = !docsQuery && /\b(?:ceo|cfo|cto|founder|cofounder|co-founder|president|prime\s+minister|chancellor|minister|director|chair(?:man|person)?|leader|incumbent|current|currently|today|latest|recent|recently|news|update|updates|breaking|happened|ipo|valuation|acquired|acquisition|launch|launched|released?|price|stock|market)\b/i.test(options.originalQuery || query);
         if (isCurrentOrExecutiveQuery && !['weather', 'sports', 'disasters', 'history'].includes(verticalCategory)) {

@@ -16807,7 +16807,6 @@ async function resolveLocationForTravel(rawLocation) {
     const input = String(rawLocation || '').trim();
     if (!input) return null;
 
-    const hasQualifier = /,|\b(india|usa|us|united states|uk|england|canada|australia)\b/i.test(input);
     const candidates = await geocodeLocationCandidates(input, 6);
     if (!candidates.length) {
         return {
@@ -16829,6 +16828,9 @@ async function resolveLocationForTravel(rawLocation) {
         deduped.push(c);
     }
 
+    const inputLower = input.toLowerCase();
+    const hasQualifier = input.includes(',') || deduped.some(c =>
+        [c.state, c.country].some(part => part && inputLower.includes(String(part).toLowerCase())));
     const countries = new Set(deduped.map(c => c.countryCode).filter(Boolean));
     if (!hasQualifier && countries.size > 1) {
         return { needsClarification: true, options: deduped.slice(0, 5), rawInput: input };
@@ -16837,12 +16839,7 @@ async function resolveLocationForTravel(rawLocation) {
     const best = deduped[0];
     const type = (best.type || '').toLowerCase();
     const isSmallTown = ['village', 'hamlet', 'suburb', 'town'].includes(type) || best.importance < 0.45;
-    const majorCityList = [
-        'chennai', 'bangalore', 'bengaluru', 'delhi', 'mumbai', 'kolkata', 'hyderabad',
-        'new york', 'los angeles', 'chicago', 'san francisco', 'seattle', 'boston',
-        'london', 'paris', 'tokyo', 'singapore', 'dubai', 'toronto', 'sydney'
-    ];
-    const isMajorCity = majorCityList.some(c => (best.city || '').toLowerCase().includes(c)) || (!isSmallTown && best.importance >= 0.55);
+    const isMajorCity = !isSmallTown && best.importance >= 0.55;
 
     const parts = [best.city, best.state, best.country].filter(Boolean);
     return {
@@ -16856,33 +16853,10 @@ async function resolveLocationForTravel(rawLocation) {
     };
 }
 
-function getTransportRideApps(countryCode) {
-    const cc = (countryCode || '').toUpperCase();
-    if (cc === 'IN') return 'Uber / Ola / local auto-rickshaw';
-    if (cc === 'US' || cc === 'CA') return 'Uber / Lyft / local taxis';
-    if (cc === 'GB') return 'Uber / Bolt / local black cabs';
-    if (cc === 'IE') return 'Free Now / Uber / local taxis';
-    if (cc === 'AU') return 'Uber / DiDi / local taxis';
-    if (cc === 'NZ') return 'Uber / Ola (select cities) / local taxis';
-    if (cc === 'SG') return 'Grab / Gojek / taxis';
-    if (cc === 'MY') return 'Grab / local taxis';
-    if (cc === 'ID') return 'Grab / Gojek / taxis';
-    if (cc === 'TH') return 'Grab / Bolt (limited) / local taxis';
-    if (cc === 'PH') return 'Grab / local taxis';
-    if (cc === 'VN') return 'Grab / Xanh SM / taxis';
-    if (cc === 'AE') return 'Careem / Uber / local taxis';
-    if (cc === 'SA') return 'Careem / Uber / local taxis';
-    if (cc === 'QA') return 'Karwa / Uber / Careem';
-    if (cc === 'EG') return 'Uber / Careem / local taxis';
-    if (cc === 'TR') return 'BiTaksi / Uber (limited) / local taxis';
-    if (cc === 'BR') return 'Uber / 99 / local taxis';
-    if (cc === 'MX') return 'Uber / DiDi / local taxis';
-    if (cc === 'AR' || cc === 'CL' || cc === 'CO' || cc === 'PE') return 'Uber / Cabify / local taxis';
-    if (cc === 'ZA' || cc === 'NG' || cc === 'KE') return 'Uber / Bolt / local taxis';
-    if (cc === 'DE' || cc === 'FR' || cc === 'IT' || cc === 'ES' || cc === 'NL' || cc === 'BE') return 'Uber / Bolt / local taxis';
-    if (cc === 'JP') return 'GO Taxi / Uber Taxi / local taxis';
-    if (cc === 'KR') return 'Kakao T / Uber Taxi / local taxis';
-    return 'Uber / local taxis / regional rideshare apps';
+function getTransportRideApps() {
+    // Availability varies by place and changes over time; never assert a
+    // brand from a baked-in country table. Search links verify locally.
+    return 'local taxi / rideshare apps';
 }
 
 
@@ -16893,7 +16867,7 @@ async function buildTransportMessage(locationInfo) {
     const countryCode = (locationInfo?.countryCode || '').toUpperCase();
     const isMajorCity = !!locationInfo?.isMajorCity;
     const isSmallTown = !!locationInfo?.isSmallTown;
-    const rideApps = getTransportRideApps(countryCode);
+    const rideApps = getTransportRideApps();
 
     const transitAgencySearch = `https://www.google.com/search?q=${encodeURIComponent(`${fullLocation} official transit agency`)}`;
     const busMap = `https://www.google.com/maps/search/${encodeURIComponent(`bus stops in ${fullLocation}`)}`;
@@ -25337,7 +25311,7 @@ If user asks for 2 days, provide both days with balanced pacing.`;
                     await deliverApiReply('itinerary_retry_prompt', {
                         reason: aiResponse.intent
                     }, {
-                        fallbackText: 'I could not confidently build a clean itinerary right now. Please retry once, or ask with this format: "Plan a 3-day itinerary in Gokarna".'
+                        fallbackText: 'I could not confidently build a clean itinerary right now. Please retry once, or ask with this format: "Plan a 3-day itinerary in <place>".'
                     });
                     return;
                 }
@@ -25352,7 +25326,7 @@ If user asks for 2 days, provide both days with balanced pacing.`;
                     await deliverApiReply('itinerary_retry_prompt', {
                         reason: 'empty_response'
                     }, {
-                        fallbackText: 'I could not generate that itinerary right now. Please retry with city + number of days, like: "Plan a 3-day itinerary in Gokarna".'
+                        fallbackText: 'I could not generate that itinerary right now. Please retry with city + number of days, like: "Plan a 3-day itinerary in <place>".'
                     });
                     return;
                 }
@@ -26057,7 +26031,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
         async function getWeatherByCity(cityName, originalQuery = null) {
             showThinkingIndicator('Checking weather...');
             try {
-                const searchName = expandStateAbbreviation(cityName.trim());
+                const searchName = cityName.trim(); // geocoder resolves abbreviations/qualifiers itself
                 
                 
                 const nominatimResponse = await fetch(
@@ -26070,7 +26044,7 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
                 if (!nominatimData || nominatimData.length === 0) {
                     await deliverApiReply('weather_location_not_found', {
                         cityName,
-                        examples: ['Boston', 'Paris, France']
+                        examples: ['City', 'City, Country']
                     });
                     return;
                 }
@@ -26435,25 +26409,6 @@ DO NOT make up dish names! Only include dishes you're 100% sure exist in that re
             }
         }
 
-        function expandStateAbbreviation(location) {
-            const states = {
-                'AL':'Alabama','AK':'Alaska','AZ':'Arizona','AR':'Arkansas','CA':'California','CO':'Colorado',
-                'CT':'Connecticut','DE':'Delaware','FL':'Florida','GA':'Georgia','HI':'Hawaii','ID':'Idaho',
-                'IL':'Illinois','IN':'Indiana','IA':'Iowa','KS':'Kansas','KY':'Kentucky','LA':'Louisiana',
-                'ME':'Maine','MD':'Maryland','MA':'Massachusetts','MI':'Michigan','MN':'Minnesota','MS':'Mississippi',
-                'MO':'Missouri','MT':'Montana','NE':'Nebraska','NV':'Nevada','NH':'New Hampshire','NJ':'New Jersey',
-                'NM':'New Mexico','NY':'New York','NC':'North Carolina','ND':'North Dakota','OH':'Ohio',
-                'OK':'Oklahoma','OR':'Oregon','PA':'Pennsylvania','RI':'Rhode Island','SC':'South Carolina',
-                'SD':'South Dakota','TN':'Tennessee','TX':'Texas','UT':'Utah','VT':'Vermont','VA':'Virginia',
-                'WA':'Washington','WV':'West Virginia','WI':'Wisconsin','WY':'Wyoming'
-            };
-            
-            for (const [abbr, full] of Object.entries(states)) {
-                const regex = new RegExp(`\\b${abbr}\\b`, 'gi');
-                if (regex.test(location)) return location.replace(regex, full);
-            }
-            return location;
-        }
         function createTimeoutSignal(ms) {
             if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
                 try {
@@ -29351,7 +29306,7 @@ function buildChatTitlePrompt(messages = []) {
         '- Base the title SOLELY on the user\'s substantive topic, inquiry, or goal.',
         '- NEVER output generic error messages, assistant fallback text, apologies, or failures (e.g. "I Could Not Generate A Response", "Error", "Service Unavailable"). If an error occurred, title the conversation after the user\'s original request.',
         '- Prefer concrete nouns: place names, products, topics, or tasks.',
-        '- For weather or travel about a place, include the place name (example: Weather In Ooty).',
+        '- For weather or travel about a place, include the place name (example: Weather In <Place>).',
         '- For coding or debugging, name the technology or bug area.',
         '- Do not include quotation marks.',
         '- Do not end with punctuation.',

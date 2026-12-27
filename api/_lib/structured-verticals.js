@@ -336,7 +336,7 @@ export async function searchTmdb(query, options = {}) {
     const out = [];
 
     try {
-        // 1. Movie title search (e.g. "Jana Nayagan director")
+        // 1. Movie title search (named title plus a role/fact term)
         const movieUrl = withKey('/search/movie');
         movieUrl.searchParams.set('query', cleaned);
         movieUrl.searchParams.set('include_adult', 'false');
@@ -378,7 +378,7 @@ export async function searchTmdb(query, options = {}) {
             });
         }
 
-        // 2. Person filmography lookup (e.g. "most recent movie starring Vijay")
+        // 2. Person filmography lookup (most recent work for a named person)
         if (/\b(?:actor|actress|starring|movie|movies|film|films|filmography)\b/i.test(q)) {
             const personUrl = withKey('/search/person');
             personUrl.searchParams.set('query', cleaned);

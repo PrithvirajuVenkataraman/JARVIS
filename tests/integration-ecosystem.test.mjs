@@ -111,17 +111,37 @@ test('an authorized device region selects matching public tools for underspecifi
     assert.equal(result.sources[0]?.url, 'https://www.gov.uk/renew-adult-passport');
 });
 
-test('a named ephemeris destination takes precedence over authorized coordinates', () => {
+test('a named ephemeris destination is geocoded live, never from a baked-in city table', async () => {
     const entry = getIntegration('sunrise-sunset');
     const context = { locationAuthorized: true, userLocation: { latitude: 13.08, longitude: 80.27 } };
-    const explicit = new URL(buildIntegrationRequest(entry, 'Sunrise in Tokyo', context));
-    assert.equal(explicit.searchParams.get('lat'), '35.6762');
-    assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near Osaka, Japan', context), /City or authorized coordinates/);
-    assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near Osaka', context), /City or authorized coordinates/);
-    assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near Manchester', context), /City or authorized coordinates/);
+    // Sync request building has no city table: a named place without a
+    // geocoded target must not fall back to device coordinates.
+    assert.throws(() => buildIntegrationRequest(entry, 'Sunrise in Tokyo', context), /City or authorized coordinates/);
+    const resolved = new URL(buildIntegrationRequest(entry, 'Sunrise in Tokyo',
+        { ...context, resolvedCoordinateTarget: { lat: 35.6762, lon: 139.6503, label: 'Tokyo, Japan' } }));
+    assert.equal(resolved.searchParams.get('lat'), '35.6762');
     const local = new URL(buildIntegrationRequest(entry, 'Sunrise near me', context));
     assert.equal(local.searchParams.get('lat'), '13.08');
     assert.throws(() => buildIntegrationRequest(entry, 'Sunrise near me', { ...context, userLocation: { latitude: null, longitude: null } }), /City or authorized coordinates/);
+    // Any city the geocoding source knows works, including ones that were
+    // never in the old hardcoded table.
+    resetIntegrationHealth();
+    const hosts = [];
+    const result = await executeIntegrationLookup({ provider: 'sunrise-sunset', query: 'Sunrise near Osaka, Japan' }, {
+        ...context, quotaStore: createMemoryQuotaStore(),
+        fetchFn: async target => {
+            const url = new URL(target); hosts.push(url.hostname);
+            if (url.hostname === 'geocoding-api.open-meteo.com') {
+                assert.equal(url.searchParams.get('name'), 'Osaka');
+                return json({ results: [{ name: 'Osaka', latitude: 34.6937, longitude: 135.5023, admin1: 'Osaka', country: 'Japan', country_code: 'JP' }] });
+            }
+            assert.equal(url.hostname, 'api.sunrise-sunset.org');
+            assert.equal(url.searchParams.get('lat'), '34.6937');
+            return json({ status: 'OK', results: { sunrise: '2024-01-01T02:00:00Z' } });
+        }
+    });
+    assert.equal(result.isError, false);
+    assert.deepEqual(hosts, ['geocoding-api.open-meteo.com', 'api.sunrise-sunset.org']);
 });
 
 test('ephemeris realtime lookup follows the resolved coordinates and invalid locations preserve provider health', async t => {
@@ -129,6 +149,7 @@ test('ephemeris realtime lookup follows the resolved coordinates and invalid loc
     const lookedUp = [];
     t.mock.method(globalThis, 'fetch', async target => {
         const url = new URL(target);
+        if (url.hostname === 'geocoding-api.open-meteo.com') return json({ results: [] });
         assert.equal(url.hostname, 'api.sunrise-sunset.org');
         const latitude = url.searchParams.get('lat');
         lookedUp.push(latitude);
@@ -149,6 +170,26 @@ test('ephemeris realtime lookup follows the resolved coordinates and invalid loc
     const invalid = await lookup(13.08, 'Sunrise near Osaka');
     assert.equal(invalid.isError, true);
     assert.equal(getIntegrationHealth('sunrise-sunset').status, 'healthy');
+});
+
+test('IMF country codes resolve live for any country, not a baked-in table', async () => {
+    resetIntegrationHealth();
+    const hosts = [];
+    const result = await executeIntegrationLookup({ provider: 'imf-datamapper', query: 'IMF GDP growth in Peru' }, {
+        quotaStore: createMemoryQuotaStore(),
+        fetchFn: async target => {
+            const url = new URL(target); hosts.push(url.hostname);
+            if (url.hostname === 'api.worldbank.org') {
+                return json([{ page: 1 }, [{ id: 'PER', iso2Code: 'PE', name: 'Peru' }]]);
+            }
+            assert.match(url.pathname, /NGDP_RPCH\/PER$/);
+            const year = String(new Date().getUTCFullYear());
+            return json({ values: { NGDP_RPCH: { PER: { [year]: 2.5 } } }, indicators: { NGDP_RPCH: {} } });
+        }
+    });
+    assert.equal(result.isError, false);
+    assert.deepEqual(hosts, ['api.worldbank.org', 'www.imf.org']);
+    assert.match(result.structuredContent.records[0].summary, /Peru real GDP growth/);
 });
 
 test('free selection uses a small relevant shortlist and respects web-off, health and multiple tools', () => {

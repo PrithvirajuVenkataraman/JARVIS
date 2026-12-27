@@ -969,7 +969,7 @@ function deriveEntity(text) {
         const place = cleanText(travelPlace[1]).replace(/[?.!,;]+$/g, '').slice(0, 80);
         if (place && !PLACE_RELATIVE_FOLLOWUP.test(place)) return place;
     }
-    // Bare named topics ("Bengaluru", "SpaceX") become the thread entity.
+    // Bare named topics become the thread entity.
     if (looksLikeStandaloneNamedTopic(raw)) {
         return raw.replace(/[?.!,;]+$/g, '').slice(0, 80);
     }

@@ -623,7 +623,7 @@ export function validateAndSanitizeTemporalClaims(answerText, query = '', source
 
         const personInAnswer = entityInAnswerMatch ? (entityInAnswerMatch[1] || '').trim() : '';
 
-        // If person in answer is contradicted by authoritative incumbent (e.g. Vijay vs Stalin)
+        // If the person in the answer is contradicted by the authoritative incumbent
         if (authoritativePerson && personInAnswer && authoritativePerson.toLowerCase() !== personInAnswer.toLowerCase()) {
             const candidateCheck = classifyTemporalStatus(personInAnswer, target.role, sourceList);
             if (candidateCheck.status === 'candidate' || candidateCheck.status === 'unknown') {

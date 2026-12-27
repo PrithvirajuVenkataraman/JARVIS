@@ -76,9 +76,9 @@ async function handleBudgetPlanLookup(req, res) {
 function parseBudgetQuery(text) {
     const query = String(text || '');
 
-    const budgetPhraseMatch = query.match(/\b(?:under|within|budget\s*(?:of)?|up to|max(?:imum)?(?: of)?)\s*(rs\.?|inr|usd|eur|gbp|\$)?\s*(\d+[\d,]*)\s*(usd|inr|eur|gbp)?\b/i);
+    const budgetPhraseMatch = query.match(/\b(?:under|within|budget\s*(?:of)?|up to|max(?:imum)?(?: of)?)\s*([A-Za-z]{3}|\$)?\s*(\d+[\d,]*)\s*([A-Za-z]{3})?\b/i);
     const dollarMatch = budgetPhraseMatch ? null : query.match(/\$\s*(\d+[\d,]*)/i);
-    const trailingCurrencyMatch = budgetPhraseMatch || dollarMatch ? null : query.match(/\b(\d+[\d,]*)\s*(usd|inr|eur|gbp)\b/i);
+    const trailingCurrencyMatch = budgetPhraseMatch || dollarMatch ? null : query.match(/\b(\d+[\d,]*)\s*([A-Za-z]{3})\b/i);
 
     const daysMatch = query.match(/(\d+)\s*(?:day|days|night|nights)/i);
     const destinationMatch = query.match(/\b(?:to|in)\s+([a-zA-Z][a-zA-Z\s,.-]{1,60}?)(?=\s+(?:for|under|within|budget|up to|max(?:imum)?|\d+\s*(?:day|days|night|nights))\b|$)/i);
@@ -95,10 +95,13 @@ function parseBudgetQuery(text) {
     return { budget, currency, days, destination };
 }
 
+const BUDGET_CURRENCY_CODES = new Set(
+    (typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('currency') : [])
+        .map(code => code.toUpperCase()));
 function normalizeBudgetCurrency(input) {
-    const c = String(input || 'USD').toUpperCase();
-    if (['USD', 'INR', 'EUR', 'GBP'].includes(c)) return c;
-    return 'USD';
+    const c = String(input || '').toUpperCase();
+    // Any real ISO 4217 code is honoured; only an absent token defaults.
+    return BUDGET_CURRENCY_CODES.has(c) ? c : 'USD';
 }
 
 function buildBudgetPlan({ budget, currency, days, destination }) {

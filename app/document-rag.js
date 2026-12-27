@@ -263,8 +263,8 @@ export function exactEntityPhrases(query = '') {
     const phrases = new Set();
     const q = String(query || '');
     for (const m of q.matchAll(/["'“]([^"'”]{2,80})["'”]/g)) phrases.add(m[1].trim());
-    // Capitalised name phrases anywhere in the question (e.g. Prithviraju,
-    // Julian Wang) — exact-entity evidence must never be ranked away.
+    // Capitalised name phrases anywhere in the question — exact-entity
+    // evidence must never be ranked away.
     for (const m of q.matchAll(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3})\b/g)) {
         if (!/^(What|Who|When|Where|Why|How|Did|Does|The|This|That|Paper|Document)$/.test(m[1])) phrases.add(m[1]);
     }
@@ -283,7 +283,7 @@ function editDistance(a, b, cap = 3) {
         const cur = [i]; let rowMin = i;
         for (let j = 1; j <= b.length; j++) {
             cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-            // Adjacent transposition is one typo ("Prithviraju" -> "Prithvirauj").
+            // Adjacent transposition counts as one typo.
             if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
                 cur[j] = Math.min(cur[j], prev2[j - 2] + 1);
             }
@@ -327,7 +327,7 @@ export function resolveFuzzyEntities(query = '', chunks = []) {
     const rawTerms = tokenizeWords(query).map(normalizeEntityToken)
         .filter(t => t.length >= 3 && !QUERY_STOPWORDS.has(t));
     const queryTerms = [...new Set(rawTerms)];
-    // Speech often splits one name ("Prithvi Raju"): joined adjacent
+    // Speech often splits one name: joined adjacent
     // pairs are candidates too, and a strong joined match suppresses
     // the weaker per-part matches.
     const joinedTerms = [];

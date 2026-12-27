@@ -77,51 +77,66 @@ function extractSearchTopic(query, stripWords = '') {
     return cleaned || String(query || '').trim();
 }
 
-const CITY_COORDS = {
-    chennai: [13.0827, 80.2707, 'Chennai, Tamil Nadu'],
-    madurai: [9.9252, 78.1198, 'Madurai, Tamil Nadu'],
-    coimbatore: [11.0168, 76.9558, 'Coimbatore, Tamil Nadu'],
-    trichy: [10.7905, 78.7047, 'Tiruchirappalli, Tamil Nadu'],
-    tiruchirappalli: [10.7905, 78.7047, 'Tiruchirappalli, Tamil Nadu'],
-    salem: [11.6643, 78.146, 'Salem, Tamil Nadu'],
-    bengaluru: [12.9716, 77.5946, 'Bengaluru, India'],
-    bangalore: [12.9716, 77.5946, 'Bengaluru, India'],
-    mumbai: [19.076, 72.8777, 'Mumbai, India'],
-    delhi: [28.6139, 77.209, 'New Delhi, India'],
-    hyderabad: [17.385, 78.4867, 'Hyderabad, India'],
-    kolkata: [22.5726, 88.3639, 'Kolkata, India'],
-    london: [51.5074, -0.1278, 'London, UK'],
-    paris: [48.8566, 2.3522, 'Paris, France'],
-    berlin: [52.52, 13.405, 'Berlin, Germany'],
-    tokyo: [35.6762, 139.6503, 'Tokyo, Japan'],
-    singapore: [1.3521, 103.8198, 'Singapore'],
-    'new york': [40.7128, -74.006, 'New York, US'],
-    toronto: [43.6532, -79.3832, 'Toronto, Canada'],
-    sydney: [-33.8688, 151.2093, 'Sydney, Australia']
-};
+// Named places are resolved live through a geocoding data source at
+// request time. No city/coordinate table is baked into production code:
+// any place the source knows works, and unknown/ambiguous places fail
+// honestly instead of silently using device coordinates.
+function extractNamedPlacePhrase(query) {
+    const match = String(query || '').match(/\b(?:sunrise|sunset|solar noon|forecast|weather)\b[^?\n]*?\b(?:in|near|at|for)\s+(.+?)\s*[?.!]*$/iu);
+    if (!match) return '';
+    const phrase = match[1]
+        .replace(/\b(?:today|tomorrow|tonight|this morning|this evening|this week|right now|now)\b.*$/iu, '')
+        .replace(/\s+/g, ' ').trim();
+    if (!phrase || /^(?:me|here|my (?:location|area|city)|the (?:area|city))$/iu.test(phrase)) return '';
+    return phrase.slice(0, 120);
+}
+
+function validCoordinateTarget(value) {
+    const lat = Number(value?.lat ?? value?.latitude);
+    const lon = Number(value?.lon ?? value?.longitude);
+    if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180) return null;
+    return { lat, lon, label: clean(value?.label || `${lat.toFixed(2)}, ${lon.toFixed(2)}`, 120) };
+}
+
+async function geocodeNamedPlace(query, options = {}) {
+    const phrase = extractNamedPlacePhrase(query);
+    if (!phrase) return null;
+    const head = phrase.split(',')[0].trim();
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(head)}&count=10&language=en&format=json`;
+    const response = await fetchPublicResource(url,
+        { signal: options.signal, headers: { Accept: 'application/json', 'User-Agent': USER_AGENT } },
+        { timeoutMs: 4000, maxBytes: 128000, fetchFn: options.fetchFn });
+    if (!response.ok) return null;
+    const data = await response.json().catch(() => null);
+    const results = (Array.isArray(data?.results) ? data.results : [])
+        .map(row => ({ row, target: validCoordinateTarget({
+            lat: row?.latitude, lon: row?.longitude,
+            label: [row?.name, row?.admin1, row?.country].filter(Boolean).join(', ')
+        }) }))
+        .filter(item => item.target && item.row?.name);
+    if (!results.length) return null;
+    const phraseLower = phrase.toLowerCase();
+    const qualified = results.filter(({ row }) =>
+        [row.admin1, row.country, row.country_code].some(part =>
+            part && phraseLower.includes(String(part).toLowerCase())));
+    const pool = qualified.length ? qualified : results;
+    // Same place name in several countries with no qualifier in the
+    // question is ambiguous: do not guess a country.
+    const countries = new Set(pool.map(({ row }) => row.country_code).filter(Boolean));
+    const sameName = pool.filter(({ row }) => String(row.name).toLowerCase() === head.toLowerCase());
+    if (!qualified.length && sameName.length > 1 && countries.size > 1) return null;
+    return pool[0].target;
+}
 
 function resolveCoordinateTarget(query, options = {}) {
-    const qLower = String(query || '').toLowerCase();
-    const namedCities = [];
-    for (const [name, coords] of Object.entries(CITY_COORDS)) {
-        if (new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])${name}(?![\\p{L}\\p{M}\\p{N}])`, 'u').test(qLower)
-            && !namedCities.some(city => city[2] === coords[2])) namedCities.push(coords);
-    }
-    if (namedCities.length === 1) {
-        const [lat, lon, label] = namedCities[0];
-        const explicit = resolveIntegrationGeography(query);
-        const cityCountries = resolveIntegrationGeography(label).countries;
-        if (explicit.countries.some(country => !cityCountries.includes(country))) return null;
-        return { lat, lon, label };
-    }
-    if (namedCities.length || resolveIntegrationGeography(query).source === 'query') return null;
-    const namedTarget = /\b(?:sunrise|sunset|solar noon|forecast|weather)\b[^?\n]*?\b(?:in|near|at|for)\s+(?!me\b|here\b|my (?:location|area|city)\b|today\b|tomorrow\b|this (?:morning|evening|week)\b|[\d])\p{L}/iu;
-    if (namedTarget.test(qLower)) return null;
+    const resolved = validCoordinateTarget(options.resolvedCoordinateTarget);
+    if (resolved) return resolved;
+    // A named destination must be geocoded (async, in the executor);
+    // never substitute authorized device coordinates for it.
+    if (extractNamedPlacePhrase(query)) return null;
     if (options.locationAuthorized === true && isLocationDependentQuery(query)) {
         const { latitude: lat, longitude: lon } = options.userLocation || {};
-        if (Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lon) && Math.abs(lon) <= 180) {
-            return { lat, lon, label: clean(options.userLocation?.label || `${lat.toFixed(2)}, ${lon.toFixed(2)}`, 80) };
-        }
+        return validCoordinateTarget({ lat, lon, label: options.userLocation?.label });
     }
     return null;
 }
@@ -184,10 +199,22 @@ const WORLD_BANK_INDICATORS = [
     { match: /\b(?:gdp|economic output)\b|ஜிடிபி/i, code: 'NY.GDP.MKTP.CD', label: 'GDP (current US dollars)', unit: 'current US dollars' }
 ];
 
-const ISO2_TO_ISO3 = {
-    IN: 'IND', US: 'USA', DE: 'DEU', GB: 'GBR', JP: 'JPN', FR: 'FRA', CA: 'CAN',
-    CN: 'CHN', BR: 'BRA', AU: 'AUS', SG: 'SGP', KR: 'KOR', AE: 'ARE', NZ: 'NZL', RU: 'RUS', IT: 'ITA', ES: 'ESP'
-};
+// ISO alpha-2 -> alpha-3 is resolved live from the World Bank country
+// catalog at request time; no country table is baked into production.
+async function resolveIso3Countries(iso2Codes, options = {}) {
+    const codes = [...new Set((iso2Codes || []).map(c => String(c).toUpperCase()).filter(c => /^[A-Z]{2}$/.test(c)))];
+    if (!codes.length) return {};
+    const url = `https://api.worldbank.org/v2/country/${codes.join(';')}?format=json&per_page=${codes.length}`;
+    const response = await fetchPublicResource(url,
+        { signal: options.signal, headers: { Accept: 'application/json', 'User-Agent': USER_AGENT } },
+        { timeoutMs: 4000, maxBytes: 128000, fetchFn: options.fetchFn });
+    if (!response.ok) return {};
+    const data = await response.json().catch(() => null);
+    const rows = Array.isArray(data?.[1]) ? data[1] : [];
+    return Object.fromEntries(rows
+        .filter(row => /^[A-Z]{3}$/.test(row?.id || '') && /^[A-Z]{2}$/.test(row?.iso2Code || ''))
+        .map(row => [row.iso2Code, row.id]));
+}
 
 export function buildIntegrationRequest(entry, query, options = {}) {
     const req = buildIntegrationRequestSpec(entry, query, options);
@@ -236,7 +263,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'opencitations') {
         const doi = q.match(/\b(10\.\d{4,9}\/[^\s,;)]+)/i)?.[1];
-        if (!doi) throw new Error('A valid DOI (e.g. 10.1038/nature14539) is required for OpenCitations.');
+        if (!doi) throw new Error('A valid DOI (10.<registrant>/<suffix>) is required for OpenCitations.');
         spec.url = `${entry.endpoint}doi:${doi.split('/').map(part => encodeURIComponent(part)).join('/')}`;
         return spec;
     }
@@ -280,7 +307,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'rcsb-pdb') {
         const pdbId = q.match(/\b([0-9][A-Za-z0-9]{3})\b/)?.[1]?.toUpperCase();
-        if (!pdbId) throw new Error('Provide a 4-character PDB ID (e.g. 4HHB) for RCSB PDB lookup.');
+        if (!pdbId) throw new Error('Provide a 4-character PDB ID for RCSB PDB lookup.');
         spec.url = `${entry.endpoint}${pdbId}`;
         return spec;
     }
@@ -401,10 +428,11 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'imf-datamapper') {
         const geography = options.geography || resolveIntegrationGeography(q, options);
-        const countries = geography.countries.map(c => ISO2_TO_ISO3[c]).filter(Boolean);
+        const countries = geography.countries.map(c => options.iso3ByCountry?.[c]).filter(Boolean);
         if (!countries.length || countries.length !== geography.countries.length || countries.length > 3) throw new Error('Specify one to three supported countries for IMF DataMapper.');
         const indicator = /\binflation\b|\bcpi\b/i.test(q) ? 'PCPIPCH' : 'NGDP_RPCH';
-        const years = [...new Set(q.match(/\b(?:20\d\d)\b/g) || ['2024', '2025', '2026'])].slice(0, 4);
+        const currentYear = new Date().getUTCFullYear();
+        const years = [...new Set(q.match(/\b(?:20\d\d)\b/g) || [String(currentYear - 1), String(currentYear), String(currentYear + 1)])].slice(0, 4);
         const u = new URL(`${entry.endpoint}${indicator}/${countries.slice(0, 3).join('/')}`);
         u.searchParams.set('periods', years.join(','));
         spec.url = u.href;
@@ -423,7 +451,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'razorpay-ifsc') {
         const ifsc = q.toUpperCase().match(/\b([A-Z]{4}0[A-Z0-9]{6})\b/)?.[1];
-        if (!ifsc) throw new Error('Provide a valid 11-character Indian IFSC code (e.g. SBIN0000800).');
+        if (!ifsc) throw new Error('Provide a valid 11-character Indian IFSC code.');
         spec.url = `${entry.endpoint}${ifsc}`;
         return spec;
     }
@@ -487,7 +515,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     }
     if (entry.id === 'uk-postcodes') {
         const pc = q.toUpperCase().match(/\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/)?.[1]?.replace(/\s+/g, '');
-        if (!pc) throw new Error('Provide a valid UK postcode (e.g. SW1A 1AA).');
+        if (!pc) throw new Error('Provide a valid UK postcode.');
         spec.url = `${entry.endpoint}${encodeURIComponent(pc)}`;
         return spec;
     }
@@ -755,7 +783,7 @@ export function normalizeIntegrationResponse(id, data, _options = {}) {
         const projectionYear = Number(meta['projection-year']);
         const regions = new Intl.DisplayNames(['en'], { type: 'region' });
         records = (_options.geography?.countries || []).slice(0, 3).flatMap(country => {
-            const iso3 = ISO2_TO_ISO3[country];
+            const iso3 = _options.iso3ByCountry?.[country];
             const series = byCountry[iso3];
             if (!series) return [];
             const requestedYear = _options.years?.[0];
@@ -990,8 +1018,16 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
         if (entry.coverage === 'country' && !geography.countries.every(country => entry.countries.includes(country))) throw new Error('The selected provider does not cover the requested country.');
         // Resolve coordinate requests before cache or quota access. A device
         // lookup can share a country and query with a different destination.
+        let iso3ByCountry = options.iso3ByCountry || {};
+        if (entry.id === 'imf-datamapper' && geography.countries.some(c => !iso3ByCountry[c])) {
+            iso3ByCountry = { ...iso3ByCountry, ...await resolveIso3Countries(geography.countries, options).catch(() => ({})) };
+        }
+        let resolvedCoordinateTarget = validCoordinateTarget(options.resolvedCoordinateTarget);
+        if (!resolvedCoordinateTarget && ['sunrise-sunset', 'met-norway'].includes(entry.id)) {
+            resolvedCoordinateTarget = await geocodeNamedPlace(query, options).catch(() => null);
+        }
         const requestSpec = entry.type === 'public_api' && entry.id !== 'world-bank'
-            ? buildIntegrationRequestSpec(entry, query, { ...options, geography }) : null;
+            ? buildIntegrationRequestSpec(entry, query, { ...options, geography, resolvedCoordinateTarget, iso3ByCountry }) : null;
         const cacheKey = buildCacheKey('integration-v2', query, {
             provider: entry.id, countries: geography.countries, regions: geography.regions,
             ...(['sunrise-sunset', 'met-norway'].includes(entry.id) ? { coordinateTarget: requestSpec.url } : {})
@@ -1054,7 +1090,7 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
                         throw new Error(`Provider HTTP ${response.status}`);
                     }
                     records = normalizeIntegrationResponse(entry.id, await response.json(), {
-                        ...options, geography, indicator: /\binflation\b|\bcpi\b/i.test(query) ? 'PCPIPCH' : 'NGDP_RPCH',
+                        ...options, geography, iso3ByCountry, indicator: /\binflation\b|\bcpi\b/i.test(query) ? 'PCPIPCH' : 'NGDP_RPCH',
                         years: [...new Set(query.match(/\b(?:20\d\d)\b/g) || [])]
                     });
                     sources = recordSources(entry, records);
