@@ -89,7 +89,7 @@ const CASUAL_TODAY_PHRASES = /\b(?:in\s+today's\s+(?:world|society|market|digita
  * Robustly parses publication/update timestamp from document metadata, URL paths, or snippets
  * Supports ISO, US formats (Month DD, YYYY & MM/DD/YYYY), UK formats (DD Month YYYY & DD/MM/YYYY), and relative times.
  */
-const DATE_ORIGINS = new Set(['published', 'inferred', 'event']);
+const DATE_ORIGINS = new Set(['published', 'modified', 'inferred', 'event']);
 const EVENT_DATE_CONTEXT_RE = /\b(?:event|match|game|concert|show|festival|ceremony|launch|release|released|premiere|scheduled|kickoff|tournament|election|summit|conference|held on|takes place|taking place|starts? on|begins? on)\b/i;
 
 function parseDateValue(value) {
@@ -119,9 +119,22 @@ export function parseDocumentDateWithOrigin(doc = {}, now = Date.now()) {
     const publishedField = doc.publishedAt ?? doc.pubDate ?? doc.publishedDate ?? doc.published_date ?? doc.timestamp ?? doc.datetime;
     const publishedMs = parseDateValue(publishedField);
     if (publishedMs) return { ms: publishedMs, origin: declared === 'published' || !declared ? 'published' : declared };
+    const modifiedMs = parseDateValue(doc.modifiedDate ?? doc.dateModified ?? doc.modifiedAt ?? doc.updatedAt);
+    if (modifiedMs) return { ms: modifiedMs, origin: 'modified' };
     if (eventMs && !doc.date) return { ms: eventMs, origin: 'event' };
     const genericMs = parseDateValue(doc.date ?? doc.time);
+    // Search result dates may describe a crawl/update rather than the original
+    // article. When a dated URL conflicts substantially with generic metadata,
+    // do not promote it into the current news window. Explicit publishing
+    // metadata above remains authoritative.
+    const urlDate = String(doc.url || '').match(/(?:^|\/)((?:19|20)\d\d)[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])(?:\/|$|\?|\.)/);
+    const pathDateMs = urlDate ? Date.UTC(Number(urlDate[1]), Number(urlDate[2]) - 1, Number(urlDate[3])) : null;
+    const candidateMs = genericMs || (declared ? parseDateValue(doc.dateMs) : null);
+    if (candidateMs && pathDateMs && (!declared || declared === 'published') && Math.abs(candidateMs - pathDateMs) > 7 * 86400000) {
+        return { ms: pathDateMs, origin: 'inferred' };
+    }
     if (genericMs) return { ms: genericMs, origin: declared || 'published' };
+    if (declared && candidateMs) return { ms: candidateMs, origin: declared };
     if (eventMs) return { ms: eventMs, origin: 'event' };
     if (Number.isFinite(doc.publishedMs) && doc.publishedMs > 0 && declared === 'published') return { ms: doc.publishedMs, origin: 'published' };
     const found = extractInferredDocumentDate(doc, now);
@@ -144,6 +157,7 @@ export function sourceDateLabel(source = {}, now = Date.now()) {
     if (!ms) return '';
     const formatted = formatDocumentDate(ms, now);
     if (!formatted) return '';
+    if (origin === 'modified') return `Updated: ${formatted}`;
     if (origin === 'event') return `Event date: ${formatted}`;
     if (origin === 'inferred') return `${formatted} (date inferred)`;
     return formatted;

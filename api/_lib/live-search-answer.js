@@ -1,3 +1,4 @@
+import { requestedResearchSource, matchesRequestedResearchSource } from './research-source-target.js';
 import { parseDocumentDateWithOrigin, publishedDocumentTime, sourceDateLabel } from './hybrid-reranker.js';
 
 export const LIVE_SEARCH_ANSWER_RULES = `You answer the user's question using only the search results and verified facts provided.
@@ -23,14 +24,19 @@ Writing the answer
 - Output clean Markdown directly, without a headline before the direct answer or a JSON wrapper.`;
 
 export function wantsRecentSearchNews(question = '') {
-    return /\b(?:latest|news|updates?|recent(?:ly)?|newest|breaking)\b/iu.test(question);
+    const text = String(question || '');
+    if (/\b(?:news|updates?|breaking|headlines)\b/iu.test(text)) return true;
+    // Latest-version/last-release lookups are not recent-news roundups.
+    // A stable release may legitimately be older than the news window.
+    if (/\b(?:latest|newest|most recent|last|current)\b[^?\n]{0,90}\b(?:stable|lts|version|release|changelog)\b/iu.test(text)) return false;
+    return /\b(?:latest|recent(?:ly)?|newest)\b/iu.test(text);
 }
 
 // Publication time only (P1-05): explicit publication metadata, never a
 // date inferred from URL/snippet text or an event date the page is about.
-export function searchPublicationTime(source = {}) {
+export function searchPublicationTime(source = {}, now = Date.now()) {
     if (!source || typeof source !== 'object') return null;
-    const published = publishedDocumentTime(source);
+    const published = publishedDocumentTime(source, now);
     return published && Number.isFinite(new Date(published).getTime()) ? published : null;
 }
 
@@ -40,9 +46,10 @@ export function sourceDateOrigin(source = {}) {
 
 export { sourceDateLabel };
 
-export function selectAnswerSources(question, sources = [], { now = Date.now() } = {}) {
+export function selectAnswerSources(question, sources = [], { now = Date.now(), sourceTarget = requestedResearchSource(question) } = {}) {
     const recent = wantsRecentSearchNews(question);
     return sources.filter(source => {
+        if (!matchesRequestedResearchSource(sourceTarget, source)) return false;
         const title = String(source.title || '');
         let path = '';
         try { path = new URL(source.url).pathname; } catch { return false; }
@@ -60,16 +67,16 @@ export function selectAnswerSources(question, sources = [], { now = Date.now() }
             || (source.sourceType === 'encyclopedia' && /\b(?:born|biography)\b/iu.test(`${title} ${source.snippet || ''}`));
         if (encyclopediaBio && !/\b(?:who (?:is|was)|biograph(?:y|ies)|life story|tell me about)\b/iu.test(question)) return false;
         if (recent) {
-            const published = searchPublicationTime(source);
+            const published = searchPublicationTime(source, now);
             if (!published || published > now || now - published > 60 * 86400000) return false;
         }
         return true;
-    }).sort((a, b) => (searchPublicationTime(b) || 0) - (searchPublicationTime(a) || 0));
+    }).sort((a, b) => (searchPublicationTime(b, now) || 0) - (searchPublicationTime(a, now) || 0));
 }
 
 export function liveSearchPresentationData(question, facts, sources, options = {}) {
     const now = options.now ?? Date.now();
-    const eligible = selectAnswerSources(question, sources, { now });
+    const eligible = selectAnswerSources(question, sources, { now, sourceTarget: options.sourceTarget ?? requestedResearchSource(question) });
     const ids = new Set(eligible.map(source => Number(source.id)));
     const sourceOrder = new Map(eligible.map((source, index) => [Number(source.id), index]));
     const supported = sources.length ? facts.filter(fact => ids.has(Number(fact.sourceId)))

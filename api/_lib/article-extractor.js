@@ -273,7 +273,7 @@ function extractJsonLdEntityName(value) {
     return '';
 }
 
-function collectJsonLdStrings(node, out = { bodies: [], titles: [], dates: [] }) {
+function collectJsonLdStrings(node, out = { bodies: [], titles: [], dates: [], modifiedDates: [] }) {
     if (!node || typeof node !== 'object') return out;
     if (Array.isArray(node)) {
         for (const item of node) collectJsonLdStrings(item, out);
@@ -313,7 +313,7 @@ function collectJsonLdStrings(node, out = { bodies: [], titles: [], dates: [] })
     }
     if (typeof node.headline === 'string' && node.headline.trim()) out.titles.push(node.headline.trim());
     if (typeof node.datePublished === 'string' && node.datePublished.trim()) out.dates.push(node.datePublished.trim());
-    if (typeof node.dateModified === 'string' && node.dateModified.trim()) out.dates.push(node.dateModified.trim());
+    if (typeof node.dateModified === 'string' && node.dateModified.trim()) out.modifiedDates.push(node.dateModified.trim());
     if (node['@graph']) collectJsonLdStrings(node['@graph'], out);
     return out;
 }
@@ -342,7 +342,7 @@ function collectHydratedText(node, out, depth = 0, seen = new Set()) {
 }
 
 function extractJsonLdAndMetaFallback(html) {
-    const out = { bodies: [], titles: [], dates: [] };
+    const out = { bodies: [], titles: [], dates: [], modifiedDates: [] };
     for (const m of String(html || '').matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
         try {
             const parsed = JSON.parse(m[1].trim());
@@ -409,8 +409,9 @@ export function extractArticleFromHtml(html, url = '', query = '') {
 
     // 1. Extract metadata (title & pubDate)
     let pubDate = '';
-    const dateMatch = html.match(/<meta\s+(?:property|name)=["'](?:article:published_time|pubdate|date|og:published_time|dc\.date)["']\s+content=["']([^"']+)["']/i)
-        || html.match(/<meta\s+content=["']([^"']+)["']\s+(?:property|name)=["'](?:article:published_time|pubdate|date|og:published_time|dc\.date)["']/i);
+    const modifiedDate = structured.modifiedDates[0] || '';
+    const dateMatch = html.match(/<meta\s+(?:property|name)=["'](?:article:published_time|pubdate|og:published_time|dc\.date\.issued)["']\s+content=["']([^"']+)["']/i)
+        || html.match(/<meta\s+content=["']([^"']+)["']\s+(?:property|name)=["'](?:article:published_time|pubdate|og:published_time|dc\.date\.issued)["']/i);
     if (dateMatch?.[1]) {
         pubDate = dateMatch[1].trim();
     } else if (structured.dates[0]) {
@@ -534,6 +535,7 @@ export function extractArticleFromHtml(html, url = '', query = '') {
     return {
         title: pageTitle,
         pubDate,
+        modifiedDate,
         bodyText,
         url,
         paragraphCount: qualifiedParagraphs.length,

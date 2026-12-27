@@ -301,7 +301,39 @@ function hasTokenOrStem(words, token) {
     return false;
 }
 
-function assessSingleQueryRelevance(query, source = {}) {
+// A lexical match on common words such as "API", "release" or "date"
+// is not sufficient when the question identifies a concrete subject.
+function topicWords(value = '') {
+    const roman = { ii: '2', iii: '3', iv: '4', v: '5', vi: '6', vii: '7', viii: '8', ix: '9' };
+    return (normalizeResearchAliases(value).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])
+        .map(word => roman[word] || word).join(' ');
+}
+
+function containsTopicName(text, name) {
+    const phrase = topicWords(name);
+    return Boolean(phrase && (' ' + topicWords(text) + ' ').includes(' ' + phrase + ' '));
+}
+
+function matchesNamedTopic(query, source, options = {}) {
+    const original = String(options.topicQuery || query);
+    const question = `${query} ${original}`;
+    // Mixed-case identifiers (including products and software names) remain
+    // exact anchors even if a planner rewrites the question in lower case.
+    const identifiers = [...new Set((question.match(/[\p{L}\p{N}]+/gu) || [])
+        .filter(word => word.length >= 4 && /[a-z][A-Z]/u.test(word)))];
+    const named = (Array.isArray(options.entities) ? options.entities : [])
+        .filter(entity => entity?.name && entity.name.length >= 3 && containsTopicName(question, entity.name))
+        .map(entity => entity.name);
+    const comparison = isComparison(query) || isComparison(original);
+    const comparisonNames = comparison ? [...comparisonParts(query).entities, ...comparisonParts(original).entities] : [];
+    const anchors = identifiers.length && !comparison ? identifiers : [...identifiers, ...named, ...comparisonNames];
+    if (!anchors.length) return true;
+    const identityText = [source.title, source.description, source.snippet, source.domain, source.url,
+        String(source.fullArticleText || source.extract || source.text || '').slice(0, 1800)].filter(Boolean).join(' ');
+    return anchors.some(name => containsTopicName(identityText, name));
+}
+
+function assessSingleQueryRelevance(query, source = {}, options = {}) {
     const repairedQuery = normalizeQueryCompoundSplits(query);
     const text = `${source.title || ''} ${source.description || source.snippet || ''} ${source.fullArticleText || source.text || ''}`;
     const domain = source.domain || (() => { try { return new URL(source.url).hostname; } catch { return ''; } })();
@@ -327,6 +359,7 @@ function assessSingleQueryRelevance(query, source = {}) {
     const totalHits = directHits + compoundHitCount;
     const isStructuredApi = ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event', 'free_sports_reference'].includes(source.sourceType)
         || (Array.isArray(source.qualitySignals) && source.qualitySignals.includes('free_public_api'));
+    if (!isStructuredApi && !matchesNamedTopic(repairedQuery, source, options)) return { relevant: false, score: 0 };
     const GENERIC_INCIDENT_TERMS = new Set(['attack', 'attacks', 'bombing', 'blast', 'terror', 'terrorist', 'terrorism', 'incident', 'event', 'history', 'war', 'battle', 'crash', 'disaster', 'shooting', 'strike', 'strikes', 'india', 'indian', 'detail', 'details', 'happened', 'movie', 'movies', 'film', 'films', 'actor', 'actress', 'starring', 'released', 'release', 'recent', 'latest', 'news', 'report', 'update', 'updates', 'study', 'studies', 'paper', 'papers', 'research']);
     const distinctiveAnchors = terms.filter(t => !GENERIC_INCIDENT_TERMS.has(t) && (t.length >= 4 || /^\d{2,4}$/.test(t)));
     const hasGenericOnlyMismatch = !isStructuredApi && distinctiveAnchors.length > 0 && !distinctiveAnchors.some(anchor => hasTokenOrStem(words, anchor));
@@ -337,21 +370,23 @@ function assessSingleQueryRelevance(query, source = {}) {
     return { relevant: effectiveTerms.length === 0 || totalHits >= threshold, score: totalHits / Math.max(1, effectiveTerms.length) };
 }
 
-export function assessSourceRelevance(query, source = {}) {
+export function assessSourceRelevance(query, source = {}, options = {}) {
     const subQuestions = splitResearchQuestions(query);
     if (subQuestions.length >= 2) {
-        const evaluated = subQuestions.map(subQ => assessSingleQueryRelevance(subQ, source));
+        const evaluated = subQuestions.map(subQ => assessSingleQueryRelevance(subQ, source, { ...options, topicQuery: subQ }));
         return {
             relevant: evaluated.some(r => r.relevant),
             score: Math.max(0, ...evaluated.map(r => r.score))
         };
     }
-    return assessSingleQueryRelevance(query, source);
+    return assessSingleQueryRelevance(query, source, options);
 }
 
-export function normalizeEvidence(source, query) {
+export function normalizeEvidence(source, query, options = {}) {
     const url = canonicalResearchUrl(source?.url);
-    if (!url || !source.title || !assessSourceRelevance(query, source).relevant) return null;
+    if (!url || !source.title) return null;
+    const relevance = assessSourceRelevance(query, source, options);
+    if (!relevance.relevant && !options.explicitExtractedUrl) return null;
     const domain = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
     if (classifyDomainTrustTier(domain, url).tier === 4) return null;
     const desc = String(source.description || '').trim();
@@ -374,7 +409,7 @@ export function normalizeEvidence(source, query) {
         evidenceKind: body ? (isStructuredApi ? 'structured' : 'article') : source.evidenceLevel === 'structured_claim' ? 'structured' : 'snippet',
         extractionStatus: source.extractionStatus || (body ? 'extracted' : source.accessible === false ? 'blocked' : 'not_fetched'),
         pageFetched: Boolean(body), fetchedAt: source.fetchedAt || null,
-        relevance: assessSourceRelevance(query, source).score
+        relevance: relevance.score
     };
 }
 
@@ -658,6 +693,59 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     return requirements;
 }
 
+const DATE_ACTIONS = [
+    ['launch', 'launch(?:ed|es|ing)?'], ['splashdown', 'splash[ -]?down|splash(?:ed|es|ing)?\\s+down'],
+    ['landing', 'land(?:ed|s|ing)?'], ['start', 'start(?:ed|s|ing)?|beg(?:an|in|ins|un)'],
+    ['end', 'end(?:ed|s|ing)?|finish(?:ed|es|ing)?|conclud(?:ed|e|es)'],
+    ['opening', 'open(?:ed|s|ing)?'], ['closure', 'clos(?:ed|e|es|ing)'],
+    ['joining', 'join(?:ed|s|ing)?'], ['departure', 'leave|left|depart(?:ed|s|ure)?']
+];
+
+function explicitFactRequirements(query, options = {}) {
+    const original = String(options.originalQuery || query).replace(/https?:\/\/\S+/gi, ' ');
+    const q = String(query);
+    const text = original + ' ' + q;
+    const make = (type, label, description, extra = {}) => ({ type, label, description, query: q, searchQuery: q, requiredExplicit: true, ...extra });
+    const requestsRelease = /\breleases?\b/i.test(text);
+    const asksVersion = /\b(?:exact|latest|newest|current|stable|lts|what(?: is| was)?|which|give(?: me)?|the)\s+(?:[\w.-]+\s+){0,4}version\b/i.test(text)
+        || /\b(?:latest|newest|current)\s+(?:stable|lts|software|runtime|package)\b[^?\n]{0,70}\brelease\b/i.test(text);
+    if (requestsRelease && asksVersion && !isComparison(q)) {
+        const facts = [make('version', 'Version', 'Establish the exact software version identifier for the requested release, not merely its release date.')];
+        if (/\b(?:date|when|published|publication)\b/i.test(text)) facts.push(make('date', 'Release date', 'Establish the complete calendar date of the same release.'));
+        if (/\b(?:release type|release channel|release status|type of release)\b/i.test(text)) facts.push(make('release_type', 'Release type', 'Establish the explicitly documented release type or channel.'));
+        if (/\b(?:distinguish|differentiate)\b[^?\n]{0,100}\bfrom\b/i.test(text)) facts.push(make('explanation', 'Distinction', 'Explain the requested distinction from the other version or release line with evidence.'));
+        return facts.map((fact, index) => ({ ...fact, id: 'r' + (index + 1) }));
+    }
+    // Distinct actions in one date question need separate slots even when
+    // the router classifies the turn as one narrow date lookup.
+    if (/\bwhen\b|\bdates?\b/i.test(text) && /\band\b/i.test(original)) {
+        const clauses = original.split(/\band\b/i);
+        if (clauses.length === 2) {
+            const actions = clauses.map(clause => DATE_ACTIONS.find(([, pattern]) => new RegExp('\\b(?:' + pattern + ')\\b', 'i').test(clause)));
+            if (actions.every(Boolean) && actions[0][0] !== actions[1][0]) return actions.map(([action, pattern], index) => ({
+                ...make('date', action[0].toUpperCase() + action.slice(1) + ' date', 'Establish the exact calendar date of the ' + action + ' of the requested subject. Quote a passage connecting that action to its date.', { eventAction: action, eventPattern: pattern }), id: 'r' + (index + 1)
+            }));
+        }
+    }
+    return [];
+}
+
+function dateBindsToEvent(value, quote, requirement) {
+    if (!requirement.eventAction) return true;
+    const target = normalizeDateSpelling(value);
+    for (const sentence of String(quote).split(/(?<=[.!?])\s+/u)) {
+        const dates = [...sentence.matchAll(new RegExp(FULL_CALENDAR_DATE, 'giu'))];
+        const actions = DATE_ACTIONS.flatMap(([action, pattern]) => [...sentence.matchAll(new RegExp('\\b(?:' + pattern + ')\\b','gi'))].map(match => ({ action, index: match.index, length: match[0].length })));
+        for (const date of dates) {
+            if (normalizeDateSpelling(date[0]) !== target) continue;
+            const gap = action => Math.min(Math.abs(date.index - (action.index + action.length)), Math.abs(action.index - (date.index + date[0].length)));
+            const nearest = actions.sort((a,b) => gap(a) - gap(b))[0];
+            if (nearest?.action === requirement.eventAction && gap(nearest) <= 120) return true;
+        }
+    }
+    return false;
+}
+
 /** Requirements describe the user's requested facts, independently of retrieved headlines. */
 export function buildResearchRequirements(query, _context = [], options = {}) {
     const officeholder = options.officeholder || parseCurrentOfficeholderQuery(query);
@@ -667,6 +755,8 @@ export function buildResearchRequirements(query, _context = [], options = {}) {
             searchQuery: `${jurisdiction} ${role} current official profile`,
             description: `Verify the name of the current ${role} of ${jurisdiction}. Quote evidence that identifies the present holder in the stated jurisdiction.` }];
     }
+    const explicit = explicitFactRequirements(query, options);
+    if (explicit.length) return explicit;
     if (options.narrowDate) {
         const precision = requestedDatePrecision(query);
         return [{ id: 'r1', type: 'date', query, searchQuery: `${query} exact event date`,
@@ -778,7 +868,11 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
     } else if (requirement.type === 'date') {
         const precision = requestedDatePrecision(requirement.query);
         const pattern = precision === 'year' ? DATE_YEAR : precision === 'month' ? `\\b${DATE_MONTH}\\b` : FULL_CALENDAR_DATE;
-        if (!new RegExp(pattern, 'iu').test(val)) return false;
+        if (!new RegExp(pattern, 'iu').test(val) || !dateBindsToEvent(val, quote, requirement)) return false;
+    } else if (requirement.type === 'version') {
+        if (!/\bv?\d+\.\d+(?:\.\d+)*(?:[-+][\w.-]+)?\b/i.test(val)) return false;
+    } else if (requirement.type === 'release_type') {
+        if (!/\b(?:security|stable|lts|long.term support|maintenance|alpha|beta|release candidate|pre.release|current|patch|major|minor)\b/i.test(val)) return false;
     } else if (requirement.type === 'value') {
         if (!/\d|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|million|billion|trillion)\b/i.test(val)) return false;
     } else if (requirement.type === 'qualification') {
@@ -832,6 +926,7 @@ function publicGapDetail(requirement, countOnly) {
     if (countOnly) return 'whether the list is exhaustive';
     if (requirement.officeholder) return 'the current officeholder';
     if (requirement.careerPerson) return 'the earlier career details';
+    if (requirement.label) return requirement.label.toLowerCase();
     if (requirement.type === 'date') return requestedDatePrecision(requirement.query) === 'day' ? 'the exact date' : `the requested ${requestedDatePrecision(requirement.query)}`;
     if (requirement.type === 'value') return 'the requested figure';
     if (requirement.type === 'names') return requirement.expectedCount > 1 ? 'the complete list' : 'the requested identity';
@@ -911,7 +1006,7 @@ export function validateResearchAnswer(data, requirements, sources) {
             return shorter.length >= 2 && new RegExp(`(?:^|[\\s,.])${regexLiteral(shorter)}(?:$|[\\s,.])`, 'u').test(longer);
         });
         if (facts.some(f => f.requirementId === requirement.id && normalizedText(f.value) === normVal) || isDuplicateName) continue;
-        facts.push({ id: cleanText(input.id) || `f${index + 1}`, requirementId: requirement.id, value, sourceId: source.id, sourceUrl: source.url, quote });
+        facts.push({ id: cleanText(input.id) || `f${index + 1}`, requirementId: requirement.id, value, sourceId: source.id, sourceUrl: source.url, quote, ...(requirement.label ? { label: requirement.label } : {}) });
     }
     const correction = countContradiction(data?.premise, requested, available);
     if (correction) facts.push(correction);
@@ -973,7 +1068,7 @@ export function validateResearchAnswer(data, requirements, sources) {
     let content = '';
     content = lines.map(line => line.text).join('\n\n');
     const hasUnmetCountClaim = requested.some(r => r.countIsClaim && missing.some(m => m.id === r.id));
-    const hasUnmetExplicitRequirement = missing.some(m => m.type === 'date' || m.type === 'value' || m.type === 'names' || m.type === 'comparison' || m.type === 'attribution' || m.type === 'qualification' || m.officeholder || m.careerPerson);
+    const hasUnmetExplicitRequirement = missing.some(m => m.requiredExplicit || m.type === 'date' || m.type === 'value' || m.type === 'names' || m.type === 'comparison' || m.type === 'attribution' || m.type === 'qualification' || m.officeholder || m.careerPerson);
     if (gaps.length) {
         const details = formatPublicResearchGaps(gaps);
         if (!content) {

@@ -443,7 +443,8 @@ export async function searchResearchSources(query, options = {}) {
     const startedAt = Date.now();
     const results = [];
     const limit = Math.min(8, options.limit || 8);
-    const relevant = () => dedupeSearchResults(results).filter(s => (assessSourceRelevance(query, s).relevant || (options.originalQuery && assessSourceRelevance(options.originalQuery, s).relevant)) && !isUnrelatedSoftwareIncident(options.originalQuery || query, s) && matchesComparisonAttribute(options.originalQuery || query, s));
+    const topicOptions = { topicQuery: options.originalQuery || query, entities: options.entities || options.precomputedRoute?.entities };
+    const relevant = () => dedupeSearchResults(results).filter(s => (assessSourceRelevance(query, s, topicOptions).relevant || (options.originalQuery && assessSourceRelevance(options.originalQuery, s, topicOptions).relevant)) && !isUnrelatedSoftwareIncident(options.originalQuery || query, s) && matchesComparisonAttribute(options.originalQuery || query, s));
     // Dedup by provider + normalized query (A2): the same provider must run
     // again for a refined query (official-docs / comparison subjects), while
     // an identical provider+query pair still runs only once.
@@ -2370,7 +2371,7 @@ export async function crawlArticleBody(url, options = {}) {
             const rendered = await extractWithCrawl4Ai({ url, query: options.query || '', textLimit: 12000, timeoutMs: crawl4AiTimeout, skipCache: options.skipCache === true, signal: scope.signal }).catch(() => null);
             const bodyText = String(rendered?.text || rendered?.markdown || '').trim();
             if (!scope.signal.aborted && bodyText.length >= 100 && assessSourceRelevance(options.query || '', { title: rendered?.title, text: bodyText }).relevant) {
-                return { bodyText, url: rendered.url || url, title: rendered.title, pubDate: rendered.date || '', fetchedAt: rendered.fetchedAt, extractor: 'crawl4ai', links: [], ...metadata() };
+                return { bodyText, url: rendered.url || url, title: rendered.title, pubDate: rendered.date || '', dateOrigin: 'inferred', fetchedAt: rendered.fetchedAt, extractor: 'crawl4ai', links: [], ...metadata() };
             }
             options.onDiagnostic?.({ stage: 'page_reading', provider: 'crawl4ai', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
             if (scope.signal.aborted || remaining() < 500 || !hasExtractorFallback) return null;
@@ -2381,7 +2382,7 @@ export async function crawlArticleBody(url, options = {}) {
             const tf = await extractWithTinyFish({ url, query: options.query || '', textLimit: 12000, timeoutMs: tfTimeout, skipCache: options.skipCache === true, signal: scope.signal, onDiagnostic: diag => options.onDiagnostic?.({ stage: 'page_reading', provider: 'tinyfish_fetch', reason: diag?.reason || 'provider_error', durationMs: Date.now() - start }) }).catch(() => null);
             const tfText = String(tf?.text || '').trim();
             if (!scope.signal.aborted && tfText.length >= 100 && assessSourceRelevance(options.query || '', { title: tf?.title, text: tfText }).relevant) {
-                return { bodyText: tfText, url: isPublicWebUrl(tf?.url) ? tf.url : url, title: tf?.title || '', pubDate: tf?.date || '', fetchedAt: tf?.fetchedAt, extractor: 'tinyfish_fetch', links: [], ...metadata() };
+                return { bodyText: tfText, url: isPublicWebUrl(tf?.url) ? tf.url : url, title: tf?.title || '', pubDate: tf?.date || '', dateOrigin: 'inferred', fetchedAt: tf?.fetchedAt, extractor: 'tinyfish_fetch', links: [], ...metadata() };
             }
             if (!jinaEnabled || scope.signal.aborted || remaining() < 500) {
                 options.onDiagnostic?.({ stage: 'page_reading', provider: 'tinyfish_fetch', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
@@ -2394,7 +2395,7 @@ export async function crawlArticleBody(url, options = {}) {
             options.onDiagnostic?.({ stage: 'page_reading', provider: 'jina_reader', reason: scope.signal.aborted ? 'timeout' : 'page_extraction_failed', durationMs: Date.now() - start });
             return null;
         }
-        return { bodyText, url: isPublicWebUrl(jina?.url) ? jina.url : url, title: jina?.title || '', pubDate: jina?.date || '', fetchedAt: jina?.fetchedAt, extractor: 'jina_reader', links: [], ...metadata() };
+        return { bodyText, url: isPublicWebUrl(jina?.url) ? jina.url : url, title: jina?.title || '', pubDate: jina?.date || '', dateOrigin: 'inferred', fetchedAt: jina?.fetchedAt, extractor: 'jina_reader', links: [], ...metadata() };
     } finally { scope.abort(); scope.dispose(); }
 }
 

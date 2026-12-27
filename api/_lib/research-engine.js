@@ -18,8 +18,8 @@ import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
 import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime } from './live-search-answer.js';
 import { validateClaimBindings } from './claim-validator.js';
+import { requestedResearchSource, matchesRequestedResearchSource } from './research-source-target.js';
 import { isStrictSourceOnlyRequest } from './source-policy.js';
-import { sourceDateLabel } from './hybrid-reranker.js';
 export { isStrictSourceOnlyRequest };
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
 
@@ -596,30 +596,26 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
     return true;
 }
 
-export function formatVerifiedFactsMarkdown(validation = {}, _question = '', sources = []) {
+export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _sources = []) {
     const facts = Array.isArray(validation?.facts) ? validation.facts : [];
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
     if (!facts.length) return normalizeReplyText(String(validation?.content || '').trim());
-    const bySource = new Map();
-    for (const fact of facts) {
-        const text = String(fact.value || '').trim();
-        if (!text) continue;
-        const group = bySource.get(fact.sourceId) || [];
-        group.push(text);
-        bySource.set(fact.sourceId, group);
-    }
-    const sourceById = new Map(sources.map(source => [Number(source.id), source]));
-    const groups = [...bySource].sort(([a], [b]) => (searchPublicationTime(sourceById.get(Number(b))) || 0) - (searchPublicationTime(sourceById.get(Number(a))) || 0));
-    const items = groups.slice(0, 5).map(([id, values]) => {
-        const source = sourceById.get(Number(id));
-        const date = source ? sourceDateLabel(source) : '';
-        return `- ${values.map(text => `${text} [${id}]`).join(' ')}${date ? ` (${date})` : ''}`;
+    const seen = new Set();
+    const uniqueFacts = facts.filter(fact => {
+        const key = `${String(fact.label || '').toLowerCase()}: ${String(fact.value || '').trim().toLowerCase()}`;
+        if (!String(fact.value || '').trim() || seen.has(key)) return false;
+        seen.add(key);
+        return true;
     });
-    const lead = groups.length ? `${groups[0][1][0]} [${groups[0][0]}]` : '';
+    const rows = uniqueFacts.map(fact => {
+        const label = fact.label ? `**${fact.label}:** ` : '';
+        return `${label}${String(fact.value).trim()} [${fact.sourceId}]`;
+    });
     const details = formatPublicResearchGaps(gaps);
+    const answer = rows.length === 1 ? rows[0] : rows.map(row => '- ' + row).join('\n');
     return normalizeReplyText([
-        lead, items.join('\n'),
-        groups.length < 3 ? 'Coverage was limited to the qualifying results.' : '',
+        answer,
+        validation.answerStatus !== 'complete' && new Set(uniqueFacts.map(f => f.sourceId)).size < 3 ? 'Coverage was limited to the qualifying results.' : '',
         details ? `*Note: Live sources did not confirm ${details}.*` : ''
     ].filter(Boolean).join('\n\n'));
 }
@@ -891,6 +887,20 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
     return collect(buildBuckets(true, true), true);
 }
 
+// Page publication metadata outranks an inferred discovery date. A
+// modification timestamp or an unqualified remote extractor date does not
+// become proof that an article was recently published.
+export function articleDateFields(article = {}, source = {}) {
+    if (article.pubDate && article.dateOrigin !== 'inferred' && article.dateOrigin !== 'event' && article.dateOrigin !== 'modified') {
+        return { publishedAt: article.pubDate, publishedDate: article.pubDate, date: article.pubDate,
+            dateOrigin: 'published', dateMs: undefined, publishedMs: undefined };
+    }
+    if (searchPublicationTime(source)) return article.modifiedDate ? { modifiedDate: article.modifiedDate } : {};
+    if (article.modifiedDate) return { modifiedDate: article.modifiedDate, dateOrigin: 'modified', dateMs: undefined };
+    if (article.pubDate) return { date: article.pubDate, dateOrigin: article.dateOrigin || 'inferred', dateMs: undefined };
+    return {};
+}
+
 export async function runResearch(query, options = {}, dependencies = {}) {
     const start = Date.now();
     const integrationQuery = query;
@@ -916,6 +926,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const pre = options.precomputedRoute;
     let plan = routerResearchPlan(query, pre)
         || deterministicResearchPlan(query, context, userLocation || region);
+    let sourceTarget = requestedResearchSource(query, plan.entities);
     let focusedLookup = Boolean(plan.officeholder || plan.personCareer || plan.narrowDate);
     const maxResearchMs = focusedLookup ? 24000 : RESEARCH_LIMITS.TOTAL_MS;
     const totalMs = Math.min(maxResearchMs, Math.max(100, Number(options.timeoutMs) || maxResearchMs));
@@ -952,7 +963,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const snippetGuard = sanitizeRetrievedSnippetSafety(item.snippet || item.description || '');
         if (!snippetGuard.safe) return;
         const sanitizedItem = item.snippet ? { ...item, snippet: snippetGuard.text } : item;
-        const record = normalizeEvidence(sanitizedItem, plan.query);
+        const record = normalizeEvidence(sanitizedItem, plan.query, { topicQuery: plan.originalQuery, entities: plan.entities,
+            explicitExtractedUrl: sourceTarget?.kind === 'url' && item.pageFetched === true && Boolean(item.fullArticleText) && matchesRequestedResearchSource(sourceTarget, item) });
         if (!record || isBlockedSafetyDomain(record.url || record.domain || '')) return;
         if (regionLabel && geography.countries.length === 1) {
             const detected = extractIntegrationGeography(`${record.title} ${record.snippet} ${evidenceText(record).slice(0, 4000)}`);
@@ -965,7 +977,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (!old || record.pageFetched || !old.pageFetched) sources.set(dedupKey, record);
     };
     const rankedSources = () => {
-        const eligible = selectAnswerSources(plan.query, [...sources.values()], { now: start });
+        const eligible = selectAnswerSources(plan.query, [...sources.values()], { now: start, sourceTarget });
         const ranked = rankResearchEvidence(plan, eligible, RESEARCH_LIMITS.MAX_SOURCES);
         const selected = ranked.map(source => ({ ...source, id: sourceIds.get(researchUrlDedupKey(source.url) || source.url) }));
         // Cited sources first, then ranked fill, under the same
@@ -1039,7 +1051,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             if (!scope.signal.aborted) {
                 for (const item of batch || []) retain(item);
                 if (sources.size > beforeCount) {
-                    const previewUrls = rankResearchEvidence(plan, [...sources.values()], 8)
+                    const previewUrls = rankResearchEvidence(plan, [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source)), 8)
                         .slice(0, 6)
                         .map(c => ({ title: c.title, domain: c.domain || '', url: c.url }));
                     if (previewUrls.length) {
@@ -1054,7 +1066,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         } catch { warnings.add('provider_unavailable'); }
     };
     const readPages = async () => {
-        const candidates = rankResearchEvidence(plan, [...sources.values()], 16).filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url));
+        const candidates = rankResearchEvidence(plan, [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source)), 16).filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url));
         const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(depthLimits.pagesPerRead, RESEARCH_LIMITS.MAX_PAGES + (depthLimits.deep ? 4 : 0) - fetched.size));
         if (!finalCandidates.length) return;
         status('reading', 'Reading relevant source pages…', {
@@ -1073,7 +1085,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const url = canonicalResearchUrl(article.url) || source.url;
             const urlKey = researchUrlDedupKey(url) || url;
             sourceIds.set(urlKey, sourceIds.get(sourceKey));
-            const enriched = normalizeEvidence({ ...source, url, originalUrl: source.originalUrl || source.url, publisher: article.publisher || source.publisher, fullArticleText: article.bodyText, extract: article.bodyText, pageFetched: true, deepCrawled: true, isScraped: true, extractionStatus: article.extractor || 'extracted', fetchedAt: article.fetchedAt || new Date().toISOString(), date: source.date || article.pubDate }, plan.query);
+            const enriched = normalizeEvidence({ ...source, url, originalUrl: source.originalUrl || source.url, publisher: article.publisher || source.publisher, fullArticleText: article.bodyText, extract: article.bodyText, pageFetched: true, deepCrawled: true, isScraped: true, extractionStatus: article.extractor || 'extracted', fetchedAt: article.fetchedAt || new Date().toISOString(), ...articleDateFields(article, source) }, plan.query, { topicQuery: plan.originalQuery, entities: plan.entities });
             if (enriched) { sources.delete(sourceKey); retain(enriched); }
             for (const link of (article.links || []).slice(0, 20)) {
                 if (sources.size >= 24 || rounds > 1) break;
@@ -1212,7 +1224,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const contextualQuery = deterministicResearchPlan(query, context).query;
             plan = { ...plan, historicalAttribution: true, query: contextualQuery, queries: [contextualQuery], entities: [], facets: [] };
         }
-        requirements = buildResearchRequirements(plan.query, context, { answerScope: plan.answerScope, entities: plan.entities,
+        sourceTarget = requestedResearchSource(query, plan.entities) || sourceTarget;
+        requirements = buildResearchRequirements(plan.query, context, { originalQuery: plan.originalQuery, answerScope: plan.answerScope, entities: plan.entities,
             officeholder: plan.officeholder, personCareer: plan.personCareer, narrowDate: plan.narrowDate,
             llmRouted: plan.llmRouted === true, historicalAttribution: plan.historicalAttribution, workAttribution: plan.workAttribution, slots: plan.slots });
         validation = validateResearchAnswer({}, requirements, []);
@@ -1251,7 +1264,31 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 : hasNamedEntityPlan && reqQueries.length
                     ? Math.min(depthLimits.initialQueries, depthLimits.maxQueries)
                     : Math.min(depthLimits.deep ? 4 : 3, Math.max(2, seedQueries.length)));
-        let pending = unsearchedQueries(seedQueries).slice(0, initialRoundLimit);
+        // An explicit URL is a page-reading request, not a general search.
+        // The production extraction dependency applies the existing public
+        // URL and redirect/SSRF checks. Never accept a different page as a
+        // substitute for the exact requested URL.
+        if (sourceTarget?.kind === 'url' && typeof dependencies.extract === 'function') {
+            status('reading', 'Reading the requested source…', { readingUrls: sourceTarget.urls.map(url => ({ url })) });
+            await mapLimited(sourceTarget.urls, RESEARCH_LIMITS.MAX_CONCURRENCY, async url => {
+                const budget = Math.min(8000, retrievalLeft());
+                if (budget < 150 || scope.signal.aborted) return;
+                fetched.add(researchUrlDedupKey(url) || url);
+                const article = await bounded(signal => dependencies.extract(url, { query: plan.query, signal, timeoutMs: budget,
+                    skipCache: options.skipCache === true, onDiagnostic: diagnostic }), budget, scope.signal).catch(() => null);
+                if (!article?.bodyText || scope.signal.aborted) return;
+                const resolved = canonicalResearchUrl(article.url || url);
+                if (!resolved || !matchesRequestedResearchSource(sourceTarget, { url: resolved })) return;
+                retain({ url: resolved, title: article.title || resolved, fullArticleText: article.bodyText,
+                    description: article.bodyText.slice(0, 700), pageFetched: true, isScraped: true,
+                    ...articleDateFields(article), fetchedAt: article.fetchedAt || new Date().toISOString(),
+                    extractionStatus: article.extractor || 'extracted' });
+            });
+            emit('sources', { sources: rankedSources(), coverage: validation.coverage });
+        }
+        const exactSourcesRead = sourceTarget?.kind === 'url' && sourceTarget.urls.every(url =>
+            [...sources.values()].some(source => source.pageFetched && researchUrlDedupKey(source.url) === researchUrlDedupKey(url)));
+        let pending = exactSourcesRead ? [] : unsearchedQueries(sourceTarget?.kind === 'url' ? sourceTarget.urls : seedQueries).slice(0, initialRoundLimit);
         for (let round = 0; round < RESEARCH_LIMITS.MAX_ROUNDS && pending.length && retrievalLeft() > 200 && !scope.signal.aborted; round++) {
             rounds = round + 1;
             status(round ? 'researching' : 'searching', round ? 'Searching for the missing names, values or details…' : 'Finding relevant sources…', {
@@ -1274,7 +1311,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 const evidenceRepaired = repairQueryFromEvidence(plan.query, [...sources.values()]);
                 if (evidenceRepaired && evidenceRepaired.toLowerCase() !== plan.query.toLowerCase() && matchesProtectedEntities(plan.query, evidenceRepaired)) {
                     plan.query = evidenceRepaired;
-                    requirements = buildResearchRequirements(plan.query, context, { answerScope: plan.answerScope, entities: plan.entities, llmRouted: plan.llmRouted === true, historicalAttribution: plan.historicalAttribution, workAttribution: plan.workAttribution, slots: plan.slots });
+                    requirements = buildResearchRequirements(plan.query, context, { originalQuery: plan.originalQuery, answerScope: plan.answerScope, entities: plan.entities, llmRouted: plan.llmRouted === true, historicalAttribution: plan.historicalAttribution, workAttribution: plan.workAttribution, slots: plan.slots });
                     validation = validateResearchAnswer({}, requirements, []);
                     if (!searchedKeys.has(searchKey(groundQuery(evidenceRepaired))) && sources.size < 4 && retrievalLeft() > 1200) {
                         await gather(evidenceRepaired);
@@ -1352,6 +1389,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         const gaps = validation.gaps || [];
         let content = validation.facts.length ? formatVerifiedFactsMarkdown(validation, plan.query, finalSources) : researchFallback(plan.query, finalSources, gaps);
+        if (sourceTarget && !finalSources.length) {
+            content = 'I could not verify the answer from the requested source. I have not substituted a different source.';
+            warnings.add('requested_source_unavailable');
+        }
         let answerStatus = validation.answerStatus || 'unavailable';
         let verified = answerStatus === 'complete' && validation.verified === true;
         let provenanceOverride = '';
@@ -1361,7 +1402,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         // (or a precise focused lookup where model memory is exactly the
         // wrong source), answer from model knowledge, clearly labelled,
         // never verified. Bounded by the same deadline and model ledger.
-        const strictSourceOnly = isStrictSourceOnlyRequest(`${query} ${plan.query} ${options.originalTask || ''}`, options);
+        const strictSourceOnly = Boolean(sourceTarget) || isStrictSourceOnlyRequest(`${query} ${plan.query} ${options.originalTask || ''}`, options);
         const modelHardBlocked = ledger.attempts.length > 0
             && ledger.attempts.every(attempt => ['rate_limited', 'no_available_credentials'].includes(attempt.outcome));
         if (options.answer !== false
@@ -1452,7 +1493,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         } else if (enableFluentPresentation && validation.facts.length > 0 && !scope.signal.aborted && timeLeft() > 1500) {
             const hasUnmetExplicitGap = (validation.gaps || []).some(g => {
                 const req = requirements.find(r => r.id === g.requirementId);
-                return req && (req.countIsClaim || req.type === 'date' || req.type === 'value' || req.type === 'names' || req.type === 'comparison' || req.type === 'attribution' || req.type === 'qualification' || req.officeholder || req.careerPerson);
+                return req && (req.requiredExplicit || req.countIsClaim || req.type === 'date' || req.type === 'value' || req.type === 'names' || req.type === 'comparison' || req.type === 'attribution' || req.type === 'qualification' || req.officeholder || req.careerPerson);
             });
             const fluentHistory = selectFollowUpHistoryWindow(context, { maxTurns: 10, maxCharsPerTurn: 600 });
             const fluent = await composeFluentGroundedResponse(plan.query, validation, finalSources, {
@@ -1461,6 +1502,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 forceFluentModel: hasCustomInstructions,
                 fallbackContent: content,
                 now: start,
+                sourceTarget,
                 timeZone: options.timeZone,
                 answerScope: plan.answerScope,
                 conversationHistory: fluentHistory,
