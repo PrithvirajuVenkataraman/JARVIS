@@ -8,7 +8,7 @@ import { readStreamChunk, releaseStreamReader } from '../../app/stream-reader.js
 import { groqApiKeys } from './groq-keys.js';
 
 const cooldowns = new Map();
-const TRANSIENT_COOLDOWN_MS = 90_000;
+const TRANSIENT_COOLDOWN_MS = 180_000;
 const DEPRECATED_COOLDOWN_MS = 10 * 60_000;
 const providerHealthKey = provider => createHash('sha256').update(`provider:${provider.name}:${provider.key}`).digest('hex');
 const modelHealthKey = provider => createHash('sha256').update(`model:${provider.name}:${provider.model}:${provider.key}`).digest('hex');
@@ -161,7 +161,10 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
 
         const hasRemainingAlternative = candidates.length > 1 || (networkAttempts === 0 && allowance > 1 && available > 6000);
         const fallbackReserve = hasRemainingAlternative ? Math.min(5000, Math.max(1, Math.floor(available * 0.38))) : 0;
-        const primaryCap = (stage === 'initial_answer' || stage === 'final_answer') && available > 12000 ? 11000 : 8500;
+        const isHeavyPrimaryGemini = provider.name === 'gemini' && provider.model === 'gemini-3.8-flash';
+        const primaryCap = isHeavyPrimaryGemini && hasRemainingAlternative
+            ? 7500
+            : ((stage === 'initial_answer' || stage === 'final_answer') && available > 12000 ? 11000 : 8500);
         const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? primaryCap : 14000, available - fallbackReserve));
         const scope = researchTimeoutSignal(attemptMs, signal);
         const attempt = { stage, provider: provider.name, model: provider.model, outcome: 'network_error', durationMs: 0 };
@@ -197,8 +200,9 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     attempt.outcome = response.headers?.get('x-jarvis-error-category') || (response.status === 429 ? 'rate_limited' : `http_${response.status}`);
                     const isLocalRejection = response.headers?.get('x-jarvis-local-rejection') === 'true';
                     const isSizeOrTokenQuota = attempt.outcome === 'request_too_large' || attempt.outcome === 'token_quota_exhausted';
+                    const isFastUpstream503 = response.status >= 500 && (Date.now() - started) < 4000;
                     if (isLocalRejection) ledger.calls--;
-                    else if (!isSizeOrTokenQuota) networkAttempts++;
+                    else if (!isSizeOrTokenQuota && !isFastUpstream503) networkAttempts++;
                     if (attempt.outcome === 'request_too_large' && provider.name === 'groq') {
                         skipGroqForCall = true;
                     }

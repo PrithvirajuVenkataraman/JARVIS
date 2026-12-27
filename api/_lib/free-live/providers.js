@@ -15,10 +15,10 @@ import {
 } from '../../../app/search/circuitBreaker.mjs';
 
 let VERIFIED_SEARXNG_POOL = [
-    'https://search.sapti.me/search',
+    'https://searxng.world/search',
     'https://etsi.me/search',
-    'https://baresearch.org/search',
     'https://priv.au/search',
+    'https://baresearch.org/search',
     'https://searx.be/search',
     'https://searx.tiekoetter.com/search',
     'https://search.disroot.org/search',
@@ -411,7 +411,7 @@ export async function searchSearXNGRacer(query, options = {}) {
     // to answer instead of being cut at 1.4s, self-hosted up to the full stage.
     const timeoutMs = configuredUrl
         ? Math.min(options.timeoutMs || 6000, 6000)
-        : Math.min(options.timeoutMs || 4000, 4000);
+        : Math.min(options.timeoutMs || 2600, 2600);
     let formatDiagnosticSent = false;
     const reportFormatDisabled = () => {
         if (formatDiagnosticSent || options.signal?.aborted) return;
@@ -427,6 +427,7 @@ export async function searchSearXNGRacer(query, options = {}) {
         url.searchParams.set('q', rawQ);
         url.searchParams.set('format', 'json');
         url.searchParams.set('categories', 'general');
+        url.searchParams.set('language', String(options.language || 'en'));
         if (useDateFilter && dateFilter?.searx) {
             url.searchParams.set('time_range', dateFilter.searx);
         }
@@ -600,8 +601,10 @@ export async function searchSearXNGRacer(query, options = {}) {
     try {
         return await raceTier(primaryCandidates);
     } catch (_) {
-        // If all 4 in Tier 1 fail or return empty, immediately launch Tier 2
-        if (secondaryCandidates.length > 0) {
+        // Public pool nodes frequently return 429/HTML challenges on cloud IPs.
+        // Only run Tier 2 when self-hosted or enough stage budget remains.
+        const allowTier2 = Boolean(configuredUrl) || timeoutMs >= 2000;
+        if (allowTier2 && secondaryCandidates.length > 0 && !options.signal?.aborted) {
             const tier2 = secondaryCandidates.slice(0, 4);
             try {
                 return await raceTier(tier2);

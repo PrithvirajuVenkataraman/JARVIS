@@ -20,9 +20,12 @@ import {
     cachedResearchSearch,
     researchSearchCacheKey,
     extractVerifiedPassagesFallback,
+    composeFluentGroundedResponse,
     runResearch
 } from '../api/_lib/research-engine.js';
 import { callResearchModel, clearResearchModelHealth } from '../api/_lib/research-model.js';
+import { searchSearXNGRacer } from '../api/_lib/free-live/providers.js';
+import { searchBlueskyPosts, clearBlueskySessionCache, isBlueskyConfigured } from '../api/_lib/bluesky-client.js';
 import {
     buildSearchCacheKey,
     getSearchResponseCache,
@@ -601,4 +604,97 @@ test('extractVerifiedPassagesFallback prefers canonical overview leads and demot
     assert.ok(newsFacts.length >= 1);
     assert.match(newsFacts[0].value, new RegExp(String(currentYear)), `Expected current-year news fact first, got: ${newsFacts[0].value}`);
     assert.ok(!/we sensed/i.test(newsFacts[0].value), 'Editorial first-person filler must not lead');
+});
+
+test('health-aware Gemini fast-path selects flash-lite for fluent rewrite after heavy Gemini 503/timeout', async () => {
+    clearResearchModelHealth();
+    const models = [];
+    await withMockedProviders(async (url) => {
+        const match = String(url).match(/models\/([^:]+)/);
+        if (match) models.push(match[1]);
+        return Response.json({
+            candidates: [{ content: { parts: [{ text: 'Verified update summary. [1]' }] }, finishReason: 'STOP' }]
+        });
+    }, { GEMINI_API_KEY: 'gem-fastpath-fixture' }, async () => {
+        const ledger = {
+            calls: 1,
+            maxCalls: 4,
+            attempts: [{ stage: 'initial_answer', provider: 'gemini', model: 'gemini-3.8-flash', outcome: 'model_failure', durationMs: 900 }]
+        };
+        const out = await composeFluentGroundedResponse(
+            'Latest science update',
+            { facts: [{ id: 'f1', sourceId: 1, value: 'Verified update summary with newly published benchmark details.', quote: 'Verified update summary with newly published benchmark details.' }], gaps: [] },
+            [{ id: 1, url: 'https://science.example.org/update', title: 'Update', date: new Date().toISOString(), dateOrigin: 'published' }],
+            { ledger, timeLeftMs: 18000 }
+        );
+        assert.match(out || '', /Verified update summary/);
+        assert.equal(models[0], 'gemini-3.5-flash-lite', `Expected flash-lite fast-path after heavy Gemini failure, got ${models.join(', ')}`);
+    });
+    clearResearchModelHealth();
+});
+
+test('SearXNG pool prioritizes verified node and passes language=en query parameter', async () => {
+    const pool = JSON.parse(fs.readFileSync(new URL('../app/search/searxng-pool.json', import.meta.url), 'utf8'));
+    assert.equal(pool.instances[0].url, 'https://searxng.world/search');
+    const requested = [];
+    const results = await searchSearXNGRacer('example research topic', {
+        endpoints: ['https://searxng.world/search'],
+        circuitBreaker: false,
+        fetchFn: async url => {
+            requested.push(String(url));
+            return Response.json({
+                results: [{ title: 'Example Research', url: 'https://research.example.org/doc', content: 'Detailed summary of example research topic.', engine: 'wikipedia' }]
+            });
+        }
+    });
+    assert.equal(results.length, 1);
+    assert.ok(requested[0].includes('language=en'), `Expected language=en in ${requested[0]}`);
+    assert.ok(requested[0].includes('format=json'));
+});
+
+test('Bluesky client no-ops without credentials and returns normalized social_discussion posts when configured', async () => {
+    clearBlueskySessionCache();
+    let fetchCount = 0;
+    await withMockedProviders(async () => {
+        fetchCount++;
+        return emptyJson();
+    }, {}, async () => {
+        delete process.env.BSKY_IDENTIFIER;
+        delete process.env.BSKY_APP_PASSWORD;
+        assert.equal(isBlueskyConfigured(), false);
+        const empty = await searchBlueskyPosts('breaking AI news');
+        assert.deepEqual(empty, []);
+        assert.equal(fetchCount, 0, 'Unconfigured Bluesky client must make zero network calls');
+    });
+
+    const calls = [];
+    await withMockedProviders(async (url, init) => {
+        calls.push({ url: String(url), auth: init?.headers?.Authorization || '' });
+        if (String(url).includes('createSession')) {
+            return Response.json({ accessJwt: 'jwt-fixture-token' });
+        }
+        if (String(url).includes('searchPosts')) {
+            return Response.json({
+                posts: [{
+                    uri: 'at://did:plc:abc/app.bsky.feed.post/3ktestpost',
+                    author: { handle: 'alice.bsky.social', displayName: 'Alice' },
+                    record: { text: 'Breaking benchmark results were just published for the open model release.', createdAt: '2026-12-27T10:00:00Z' }
+                }]
+            });
+        }
+        return emptyJson();
+    }, { BSKY_IDENTIFIER: 'bot.bsky.social', BSKY_APP_PASSWORD: 'app-password-fixture' }, async () => {
+        assert.equal(isBlueskyConfigured(), true);
+        const first = await searchBlueskyPosts('open model release', { limit: 4 });
+        const second = await searchBlueskyPosts('open model benchmark', { limit: 4 });
+        assert.equal(first.length, 1);
+        assert.equal(first[0].url, 'https://bsky.app/profile/alice.bsky.social/post/3ktestpost');
+        assert.equal(first[0].sourceType, 'social_discussion');
+        assert.equal(first[0].trusted, false);
+        assert.equal(first[0].dateOrigin, 'published');
+        assert.equal(second.length, 1);
+        assert.equal(calls.filter(c => c.url.includes('createSession')).length, 1, 'JWT session should be cached across calls');
+        assert.equal(calls.filter(c => c.auth === 'Bearer jwt-fixture-token').length, 2);
+    });
+    clearBlueskySessionCache();
 });

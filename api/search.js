@@ -12,6 +12,7 @@ import { runFreeLiveSearch, searchDuckDuckGoHtml, searchSearXNGRacer, searchYaho
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
 import { extractWithJinaReader, getJinaApiKey, isJinaReaderEnabled, searchJina } from './_lib/jina-reader.js';
 import { extractWithTinyFish, getTinyFishApiKey, isTinyFishEnabled, searchTinyFish } from './_lib/tinyfish-client.js';
+import { isBlueskyConfigured, searchBlueskyPosts } from './_lib/bluesky-client.js';
 import { searchStructuredVerticals } from './_lib/structured-verticals.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from './_lib/query-target-cleanup.js';
@@ -1913,6 +1914,7 @@ export async function searchPublicSources(query, options = {}) {
     if (!options.disablePaidSearch && shouldIncludeExaProvider()) keyedProviders.push(['exa', searchExa]);
     if (!options.disablePaidSearch && isJinaReaderEnabled() && getJinaApiKey()) keyedProviders.push(['jina_search', searchJina]);
     if (!options.disablePaidSearch && isTinyFishEnabled() && getTinyFishApiKey()) keyedProviders.push(['tinyfish_search', searchTinyFish]);
+    if (!isTechDocs && isBlueskyConfigured()) keyedProviders.push(['bluesky', searchBlueskyPosts]);
     if (tracker) tracker.startProvider('keyed_search');
     const taskKeyed = keyedProviders.length
         ? Promise.allSettled(keyedProviders.map(([provider, search]) =>

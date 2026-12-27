@@ -89,6 +89,7 @@ export function buildDiagnosticsStatus(access = getGateStatus(null, 'admin')) {
             serperConfigured: hasEnv('SERPER_API_KEY') || hasEnv('SERPER_KEY'),
             jinaConfigured: hasEnv('JINA_API_KEY'),
             tinyfishConfigured: hasEnv('TINYFISH_API_KEY'),
+            blueskyConfigured: hasEnv('BSKY_IDENTIFIER') && hasEnv('BSKY_APP_PASSWORD'),
             tmdbConfigured: hasEnv('TMDB_API_KEY'),
             nvidiaConfigured: hasEnv('NVIDIA_API_KEY') || hasEnv('NVIDIA_NIM_API_KEY'),
             crawl4aiConfigured: hasEnv('CRAWL4AI_URL') || hasEnv('CRAWL4AI_ENDPOINT')

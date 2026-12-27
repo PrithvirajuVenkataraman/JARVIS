@@ -672,6 +672,12 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             explicitFormat ? `The user explicitly requested this format: ${explicitFormat}. Preserve that format and the evidence rules.` : '',
             userPreferenceDirective(options.preferences)].filter(Boolean).join('\n\n');
         const prompt = JSON.stringify({ ...data, ...(history.length ? { conversationHistory: history } : {}) });
+        const heavyGeminiDegraded = Boolean(options.ledger?.attempts?.some(a =>
+            a.provider === 'gemini'
+            && (a.model === 'gemini-3.8-flash' || a.model === 'gemini-3.6-flash')
+            && ['timeout', 'model_failure', 'http_503', 'http_504'].includes(a.outcome)
+        ));
+        const preferFastRewrite = wantsBrevity || heavyGeminiDegraded || (options.timeLeftMs ?? 99999) < 14000;
         const modelText = await (synthesizeFn
             ? synthesizeFn({ system, prompt })
             : callResearchModel({
@@ -680,8 +686,8 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 json: false,
                 budget: presentationLedger,
                 stage: 'fluent_answer',
-                complexity: wantsBrevity ? 'instant' : 'standard',
-                preferSpeed: wantsBrevity,
+                complexity: preferFastRewrite ? 'instant' : 'standard',
+                preferSpeed: preferFastRewrite,
                 timeoutMs: Math.min(10000, Math.max(1500, (options.timeLeftMs ?? 10000) - 200)),
                 maxOutputTokens: wantsBrevity ? 1500 : 4096,
                 maxAttempts: 2,
