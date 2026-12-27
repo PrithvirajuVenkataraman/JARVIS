@@ -135,3 +135,16 @@ test('generic status never reappears below a visible answer; location reply has 
     assert.equal((location.match(/provider: 'device_location'/g) || []).length, 2,
         'both final location reply and its error reply carry device_location so no JARVIS footer renders');
 });
+
+test('empty and timeout streams end in one visible Retry surface, never silent success or duplicate generation', () => {
+  assert.match(legacy, /code: 'empty_response',\s*assistantMessageId/);
+  assert.match(legacy, /if \(error\?\.code === 'empty_response'\) \{[\s\S]*?completionStatus: 'unavailable'/);
+  assert.match(legacy, /completionStatus: 'timeout', assistantMessageId: error\?\.assistantMessageId/);
+  assert.match(legacy, /renderTerminalResponseError\(streamedMessageId, \{/);
+  assert.doesNotMatch(legacy, /if \(!safeText\.trim\(\)\) \{\s*if \(streamedMessageId\) discardStreamingAssistantMessage/);
+  assert.match(legacy, /surface\.className = 'response-terminal-error'/);
+  assert.match(legacy, /retry\.textContent = 'Retry'/);
+  assert.match(legacy, /retryLastRequest\(options\.userMessage \|\| '', id\)/);
+  assert.match(legacy, /dispatchEvent\(new CustomEvent\('jarvis:response-completion', \{ detail: \{ status \} \}\)\)/);
+  assert.match(legacy, /status !== 'cancelled'/);
+});

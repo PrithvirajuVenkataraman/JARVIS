@@ -3515,7 +3515,21 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
     let safeText = canonical ? String(finalized || '') : String(finalized || '').trim();
     safeText = safeText.replace(/\u2014/g, '-');
     if (!safeText.trim()) {
-        if (streamedMessageId) discardStreamingAssistantMessage(streamedMessageId);
+        const meta = options?.messageMeta || {};
+        const status = meta.completionStatus === 'cancelled' || meta.aborted
+            ? 'cancelled'
+            : (window.JarvisResponseProtocol?.notices?.[meta.completionStatus]
+                ? meta.completionStatus
+                : meta.code === 'timeout' || meta.timedOut ? 'timeout' : 'unavailable');
+        if (status !== 'cancelled') {
+            renderTerminalResponseError(streamedMessageId, {
+                status,
+                userMessage,
+                turnId: options?.turnId || meta.turnId || ''
+            });
+        } else if (streamedMessageId) {
+            discardStreamingAssistantMessage(streamedMessageId);
+        }
         return false;
     }
     if ((!canonical || options?.messageMeta?.completionStatus === 'complete') && options?.skipPythonAutoExec !== true && typeof autoExecutePythonInResponse === 'function') {
@@ -4474,7 +4488,14 @@ async function streamChatCompletion(payload, options = {}) {
     }
 
     const finalResponse = typeof donePayload?.response === 'string' ? donePayload.response : accumulated;
-    if (!finalResponse.trim() && window.JarvisResponseProtocol.publicCompletion(donePayload) === 'complete') throw new Error('The streamed answer was empty.');
+    if (!finalResponse.trim() && window.JarvisResponseProtocol.publicCompletion(donePayload) === 'complete') {
+        // A completed-but-empty stream is terminal: surface it with Retry
+        // instead of silently generating a second answer behind the user.
+        throw Object.assign(new Error('The streamed answer was empty.'), {
+            code: 'empty_response',
+            assistantMessageId
+        });
+    }
     logLatencyTrace('chat_stream_complete', {
         requestId: latencyTrace.requestId || donePayload?.requestId || '',
         chars: finalResponse.length,
@@ -5038,7 +5059,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             // Deadline/idle timeout is not the user pressing Stop: surface
             // it so callers disclose + offer retry instead of silently
             // stopping after e.g. PDF OCR extraction.
-            return { response: '', intent: 'timeout', code: 'timeout', timedOut: true, assistantMessageId: error?.assistantMessageId || '' };
+            return { response: '', intent: 'timeout', code: 'timeout', timedOut: true, completionStatus: 'timeout', assistantMessageId: error?.assistantMessageId || '' };
         }
         if (controller.signal.aborted || isAbortError(error)) {
             return {
@@ -5046,6 +5067,15 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 intent: 'aborted',
                 aborted: true,
                 abortedReason: abortReason || (controller.signal.aborted ? 'manual' : '')
+            };
+        }
+        if (error?.code === 'empty_response') {
+            return {
+                response: '',
+                intent: 'empty_response',
+                code: 'empty_response',
+                completionStatus: 'unavailable',
+                assistantMessageId: error?.assistantMessageId || ''
             };
         }
         if (data && (data.streamedToChat || data.assistantMessageId) && (data.response || data.text)) {
@@ -11106,6 +11136,71 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             notice.textContent = message;
             if (!previous) row.querySelector('.assistant-message-text')?.after(notice);
             window.dispatchEvent(new CustomEvent('jarvis:response-completion', { detail: { status } }));
+        }
+
+        function renderTerminalResponseError(messageId, options = {}) {
+            const status = window.JarvisResponseProtocol?.notices?.[options.status]
+                ? options.status
+                : 'unavailable';
+            const message = window.JarvisResponseProtocol.notices[status];
+            let id = String(messageId || '').trim();
+            let row = id ? findAssistantMessageRow(id) : null;
+            if (!row) {
+                id = addChatMessage(message, false, false, {
+                    userMessage: options.userMessage || '',
+                    turnId: options.turnId || activeResponseRenderContext?.turnId || '',
+                    completionStatus: status,
+                    failureCode: status,
+                    provider: 'system',
+                    modelUsed: 'none',
+                    skipRecord: true,
+                    skipAutoSpeak: true
+                });
+                row = id ? findAssistantMessageRow(id) : null;
+            }
+            if (!row) return '';
+            hideThinkingIndicator();
+            if (typeof finishResearchStatus === 'function') finishResearchStatus(id, 'clear', []);
+            row.style.display = '';
+            row.dataset.terminalError = status;
+            const textElement = row.querySelector('.assistant-message-text');
+            if (textElement) {
+                textElement.classList.remove('is-streaming');
+                textElement.innerHTML = '';
+                const surface = document.createElement('div');
+                surface.className = 'response-terminal-error';
+                surface.setAttribute('role', 'status');
+                const copy = document.createElement('p');
+                copy.textContent = message;
+                const retry = document.createElement('button');
+                retry.type = 'button';
+                retry.className = 'response-terminal-retry';
+                retry.textContent = 'Retry';
+                retry.addEventListener('click', () => retryLastRequest(options.userMessage || '', id));
+                surface.append(copy, retry);
+                textElement.appendChild(surface);
+            }
+            row.querySelector('.thinking-process-card')?.remove();
+            row.querySelector('.assistant-model-badge')?.remove();
+            const actionRow = row.querySelector('.assistant-action-row');
+            if (actionRow) actionRow.hidden = true;
+            const meta = getAssistantMessageMeta(id) || {};
+            registerAssistantMessageMeta(id, {
+                ...meta,
+                text: message,
+                priorUserPrompt: meta.priorUserPrompt || options.userMessage || '',
+                completionStatus: status,
+                failureCode: status
+            });
+            window.dispatchEvent(new CustomEvent('jarvis:response-completion', { detail: { status } }));
+            if ((activeResponseRenderContext?.source === 'converse'
+                || window.JarvisSpeechInput?.getState?.().converseEnabled === true)
+                && typeof speakConverseReply === 'function'
+                && !isConverseSpeechActive()) {
+                speakConverseReply(message);
+            }
+            maybeAutoScroll(document.getElementById('chat-container'));
+            return id;
         }
 
         function discardStreamingAssistantMessage(messageId) {
