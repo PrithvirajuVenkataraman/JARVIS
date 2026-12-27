@@ -1796,8 +1796,10 @@ export async function searchPublicSources(query, options = {}) {
     // Uses SEARXNG_URL env if configured (own/hosted instance); otherwise races 4 public fallback instances.
     // No API key required. Works on Vercel free tier out of the box.
     if (tracker) tracker.startProvider('searxng');
+    const hasSelfHostedSearx = Boolean(String(process.env.SEARXNG_URL || process.env.SEARX_URL || '').trim());
+    const searxTimeoutMs = hasSelfHostedSearx ? webSearchTimeoutMs : Math.min(webSearchTimeoutMs, 2600);
     const searxngTasks = webQueries.map(candidate =>
-        searchSearXNGRacer(candidate, { limit: 6, timeoutMs: webSearchTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter, precomputedRoute: routerRoute, onDiagnostic: options.onDiagnostic })
+        searchSearXNGRacer(candidate, { limit: 6, timeoutMs: searxTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter, precomputedRoute: routerRoute, onDiagnostic: options.onDiagnostic })
             .then(res => {
                 if (Array.isArray(res) && res.length) {
                     res.forEach(item => { item.__provider = 'searxng'; });

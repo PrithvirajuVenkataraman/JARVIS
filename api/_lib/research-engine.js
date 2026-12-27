@@ -16,7 +16,7 @@ import { normalizeUserLocation, applyLocationToSearchQuery } from './user-locati
 import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrationGeography } from './integration-selector.js';
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
-import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime } from './live-search-answer.js';
+import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews } from './live-search-answer.js';
 import { sourceDateLabel } from './hybrid-reranker.js';
 import { validateClaimBindings } from './claim-validator.js';
 import { requestedResearchSource, matchesRequestedResearchSource, requestedSourceDiscoveryQuery, isPreferredRequestedSource } from './research-source-target.js';
@@ -682,7 +682,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 stage: 'fluent_answer',
                 complexity: wantsBrevity ? 'instant' : 'standard',
                 preferSpeed: wantsBrevity,
-                timeoutMs: Math.min(16000, Math.max(1500, (options.timeLeftMs ?? 16000) - 200)),
+                timeoutMs: Math.min(10000, Math.max(1500, (options.timeLeftMs ?? 10000) - 200)),
                 maxOutputTokens: wantsBrevity ? 1500 : 4096,
                 maxAttempts: 2,
                 customGroqKey: options.customGroqKey,
@@ -780,7 +780,9 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
     return selected;
 }
 
-const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*©|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+the\s+app|enable\s+javascript)\b/i;
+const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*©|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+the\s+app|enable\s+javascript|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column))\b/i;
+const EXTRACTIVE_DANGLING_LEAD_RE = /^(?:the\s+(?:veteran|former|late|young|senior|other|same)\s+(?:politician|leader|minister|official|man|woman|actor|person)\b|this\s+(?:week|month|year)\s*,?\s*(?:we|they|it)\b|(?:we|they)\s+(?:sensed|felt|thought|believe|noticed|spoke|talked|chatted|discussed)\b)/i;
+const EXTRACTIVE_EDITORIAL_WE_RE = /\bwe\s+(?:sensed|felt|thought|noticed|chatted)\b/i;
 
 function sentenceTokenSet(text = '') {
     return new Set(researchTerms(text));
@@ -858,9 +860,16 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                     if (overlap < minOverlap && matchedTerms < 2) return;
                     if (allowTruncatedFragment && sTokens.size < 8) return;
                 }
-                const leadBonus = idx < 5 ? 0.45 : (idx < 12 ? 0.2 : 0);
-                const numBonus = /\b(?:1[89]\d{2}|20\d{2})\b/.test(sentence) ? 0.25 : (/\d/.test(sentence) ? 0.12 : 0);
-                const score = overlap * 1.6 + leadBonus + refBonus + numBonus;
+                const isRecentQuery = wantsRecentSearchNews(query);
+                const currentYear = new Date().getUTCFullYear();
+                const yearsInSentence = (sentence.match(/\b(1[89]\d{2}|20\d{2})\b/g) || []).map(Number);
+                const onlyStaleYears = isRecentQuery && yearsInSentence.length > 0 && Math.max(...yearsInSentence) < currentYear - 1;
+                const leadBonus = idx < 2 && refBonus >= 0.8 && overlap >= 0.3 ? 1.1 : (idx < 5 ? 0.45 : (idx < 12 ? 0.2 : 0));
+                const numBonus = isRecentQuery
+                    ? (yearsInSentence.some(y => y >= currentYear - 1) ? 0.25 : (onlyStaleYears ? -0.9 : (/\d/.test(sentence) ? 0.1 : 0)))
+                    : (yearsInSentence.length ? 0.25 : (/\d/.test(sentence) ? 0.12 : 0));
+                const danglingPenalty = EXTRACTIVE_DANGLING_LEAD_RE.test(sentence) || EXTRACTIVE_EDITORIAL_WE_RE.test(sentence) ? -1.5 : 0;
+                const score = overlap * 1.6 + leadBonus + refBonus + numBonus + danglingPenalty;
                 scored.push({ sentence, score, idx, tokens: sTokens, source, snippetFallback: useSnippets });
             });
             scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
@@ -1354,13 +1363,16 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const initialDone = generations === 0 && options.answer !== false ? await generate(false) : false;
             const shallowOverview = !focusedLookup && !wantsBrevity && isProductionRetrieval
                 && round === 0
+                && validation?.answerStatus !== 'complete'
                 && ((validation?.facts?.length || 0) < 8 || String(validation?.content || '').length < 900)
-                && retrievalLeft() > 5000
+                && retrievalLeft() > 7000
+                && timeLeft() > 24000
                 && sources.size > 0;
             if (initialDone && !shallowOverview) break;
             if (validation.answerStatus === 'complete' && !shallowOverview) break;
             if (options.answer === false && sources.size >= 2) break;
             if (options.answer === false && [...sources.values()].some(source => source.pageFetched)) break;
+            if (rounds >= 2 && sources.size >= 6 && timeLeft() < 22000) break;
             pending = gapQueries();
             if (!pending.length && shallowOverview) {
                 pending = unsearchedQueries([...(plan.queries || []), ...requirements.map(r => r.searchQuery).filter(Boolean)])

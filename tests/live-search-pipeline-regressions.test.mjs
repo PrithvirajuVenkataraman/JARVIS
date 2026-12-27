@@ -19,8 +19,10 @@ import {
     researchDepthLimits,
     cachedResearchSearch,
     researchSearchCacheKey,
+    extractVerifiedPassagesFallback,
     runResearch
 } from '../api/_lib/research-engine.js';
+import { callResearchModel, clearResearchModelHealth } from '../api/_lib/research-model.js';
 import {
     buildSearchCacheKey,
     getSearchResponseCache,
@@ -521,4 +523,82 @@ test('buildVerifiedSearchSummary never fabricates a "Recent 2026" date for undat
     const src = fs.readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
     assert.ok(!src.includes("Recent 2026"), 'legacy-runtime.js must not fabricate "Recent 2026" dates');
     assert.match(src, /Publication date unknown/);
+});
+
+test('callResearchModel skips remaining Groq models after request_too_large and recovers on Gemini', async () => {
+    clearResearchModelHealth();
+    const called = [];
+    await withMockedProviders(async (url, init) => {
+        const href = String(url);
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        called.push({ href, model: body.model || href.match(/models\/([^:]+)/)?.[1] || '' });
+        if (href.includes('api.groq.com')) {
+            return new Response(JSON.stringify({ error: { message: 'Request too large for model on tokens per minute (TPM): Limit 8000, Used 1000, Requested 12000' } }), {
+                status: 429,
+                headers: { 'content-type': 'application/json' }
+            });
+        }
+        if (href.includes('gemini-3.8-flash')) {
+            return new Response(JSON.stringify({ error: { message: 'Service unavailable' } }), {
+                status: 503,
+                headers: { 'content-type': 'application/json', 'x-jarvis-error-category': 'model_failure' }
+            });
+        }
+        if (href.includes('gemini-3.6-flash')) {
+            return Response.json({
+                candidates: [{ content: { parts: [{ text: JSON.stringify({ facts: [{ id: 'f1', value: 'Recovered fact' }] }) }] }, finishReason: 'STOP' }]
+            });
+        }
+        return emptyJson();
+    }, { GROQ_API_KEY: 'gsk-fixture-1', GEMINI_API_KEY: 'gem-fixture-1' }, async () => {
+        const ledger = { calls: 0, maxCalls: 6, attempts: [] };
+        const result = await callResearchModel({
+            system: 'Extract facts as JSON.',
+            prompt: 'x'.repeat(12000),
+            json: true,
+            stage: 'initial_answer',
+            budget: ledger,
+            maxAttempts: 2,
+            timeoutMs: 12000
+        });
+        assert.deepEqual(result, { facts: [{ id: 'f1', value: 'Recovered fact' }] });
+        const groqCalls = called.filter(c => c.href.includes('api.groq.com'));
+        assert.ok(groqCalls.length >= 1 && groqCalls.every(c => c.model === 'openai/gpt-oss-120b'), `Expected no fallback to secondary Groq models after request_too_large, got ${groqCalls.map(c => c.model).join(', ')}`);
+        assert.ok(called.some(c => c.href.includes('gemini-3.6-flash')), 'Expected recovery on gemini-3.6-flash');
+    });
+    clearResearchModelHealth();
+});
+
+test('extractVerifiedPassagesFallback prefers canonical overview leads and demotes dangling or stale news snippets', () => {
+    const historicalSources = [
+        {
+            id: 1,
+            url: 'https://news.example.org/mumbai-column',
+            title: 'Remembering the attacks',
+            fullArticleText: 'The veteran politician faced severe public backlash as home minister in 2008 when he appeared in three outfits during the Mumbai attacks.'
+        },
+        {
+            id: 2,
+            url: 'https://en.wikipedia.org/wiki/2008_Mumbai_attacks',
+            title: '2008 Mumbai attacks',
+            fullArticleText: 'The 2008 Mumbai attacks were a series of twelve coordinated terrorist attacks carried out by ten members of Lashkar-e-Taiba in November 2008. The siege lasted four days across major landmarks in Mumbai.'
+        }
+    ];
+    const histFacts = extractVerifiedPassagesFallback('Explain the 2008 Mumbai attacks in detail', historicalSources, [], [], 4);
+    assert.ok(histFacts.length >= 2);
+    assert.match(histFacts[0].value, /twelve coordinated terrorist attacks/i, `Expected canonical Wikipedia lead first, got: ${histFacts[0].value}`);
+
+    const currentYear = new Date().getUTCFullYear();
+    const newsSources = [
+        {
+            id: 3,
+            url: 'https://blog.example.org/ai-weekly',
+            title: 'AI weekly roundup',
+            fullArticleText: `This week we sensed that AI companies too are thinking about it and forming a strategy. In 2022, this was the first proper AI model that marked a major shift in research. OpenAI unveiled a new reasoning benchmark update in ${currentYear} for enterprise developers.`
+        }
+    ];
+    const newsFacts = extractVerifiedPassagesFallback('Latest AI news this week', newsSources, [], [], 3);
+    assert.ok(newsFacts.length >= 1);
+    assert.match(newsFacts[0].value, new RegExp(String(currentYear)), `Expected current-year news fact first, got: ${newsFacts[0].value}`);
+    assert.ok(!/we sensed/i.test(newsFacts[0].value), 'Editorial first-person filler must not lead');
 });

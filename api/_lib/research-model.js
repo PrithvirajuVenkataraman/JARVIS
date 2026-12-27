@@ -138,6 +138,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         return null;
     }
     const tried = new Set();
+    let skipGroqForCall = false;
     let lastProviderName = '';
     let networkAttempts = 0;
     const maxLoopIterations = Math.max(allowance, 6);
@@ -146,7 +147,9 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         const available = deadline - Date.now();
         if (available <= 0) break;
         const avoidSet = new Set(Array.isArray(options.avoidModels) ? options.avoidModels : []);
-        const rawCandidates = researchModelProviders({ ...options, stage, promptChars, excludeModels: tried }).filter(p => !tried.has(`${p.name}:${p.model}:${p.key}`));
+        const rawCandidates = researchModelProviders({ ...options, stage, promptChars, excludeModels: tried })
+            .filter(p => !tried.has(`${p.name}:${p.model}:${p.key}`))
+            .filter(p => !(skipGroqForCall && p.name === 'groq'));
         const preferredPool = avoidSet.size ? rawCandidates.filter(p => !avoidSet.has(`${p.name}:${p.model}`)) : rawCandidates;
         const candidates = preferredPool.length ? preferredPool : rawCandidates;
         if (!candidates.length) break;
@@ -157,8 +160,9 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         if (options.onProviderSelected) options.onProviderSelected(`${provider.name}:${provider.model}`);
 
         const hasRemainingAlternative = candidates.length > 1 || (networkAttempts === 0 && allowance > 1 && available > 6000);
-        const fallbackReserve = hasRemainingAlternative ? Math.min(6000, Math.max(1, Math.floor(available * 0.42))) : 0;
-        const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? 8500 : 14000, available - fallbackReserve));
+        const fallbackReserve = hasRemainingAlternative ? Math.min(5000, Math.max(1, Math.floor(available * 0.38))) : 0;
+        const primaryCap = (stage === 'initial_answer' || stage === 'final_answer') && available > 12000 ? 11000 : 8500;
+        const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? primaryCap : 14000, available - fallbackReserve));
         const scope = researchTimeoutSignal(attemptMs, signal);
         const attempt = { stage, provider: provider.name, model: provider.model, outcome: 'network_error', durationMs: 0 };
         const started = Date.now();
@@ -192,8 +196,12 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                 if (!response.ok) {
                     attempt.outcome = response.headers?.get('x-jarvis-error-category') || (response.status === 429 ? 'rate_limited' : `http_${response.status}`);
                     const isLocalRejection = response.headers?.get('x-jarvis-local-rejection') === 'true';
+                    const isSizeOrTokenQuota = attempt.outcome === 'request_too_large' || attempt.outcome === 'token_quota_exhausted';
                     if (isLocalRejection) ledger.calls--;
-                    else networkAttempts++;
+                    else if (!isSizeOrTokenQuota) networkAttempts++;
+                    if (attempt.outcome === 'request_too_large' && provider.name === 'groq') {
+                        skipGroqForCall = true;
+                    }
                     if (attempt.outcome === 'authentication_failed') {
                         recordCooldown(providerHealthKey(provider), 900000);
                     } else if (attempt.outcome === 'quota_exhausted') {
