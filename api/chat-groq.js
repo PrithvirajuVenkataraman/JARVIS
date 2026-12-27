@@ -1,7 +1,6 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
 import { GEMMA_CHAT_MODELS, getModelKnowledgeCutoff, isGoogleChatModel } from '../app/model-capabilities.js';
-import { buildAttachmentSearchQuery, classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isPossibleWorkTitle, parseCurrentOfficeholderQuery, requiresTurnSearch, resolveAttachmentSearchPolicy, resolveConverseWebMode } from '../app/frontend-routing.js';
-import { resolveCareerFollowup } from './_lib/research-engine.js';
+import { buildAttachmentSearchQuery, resolveAttachmentSearchPolicy } from '../app/frontend-routing.js';
 import { normalizeUsage } from './_lib/provider-transport.js';
 import { groqApiKeys } from './_lib/groq-keys.js';
 import { createSseDecoder } from '../app/sse-decoder.js';
@@ -17,8 +16,7 @@ import { normalizeUserInstructions, userPreferenceDirective, conversationalVoice
 import { answerEvidencePolicy, factualAnswer, enforceHybridCitationPolicy } from './_lib/factual-answer.js';
 import { selectAnswerSources } from './_lib/live-search-answer.js';
 import { annotateDateOrigin } from './_lib/hybrid-reranker.js';
-import { isStrictSourceOnlyRequest } from './_lib/source-policy.js';
-import { asksForLyricist, includesSongCredit, classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './_lib/work-attribution.js';
+import { includesSongCredit, classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './_lib/work-attribution.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { trimPromptSection, recordLatency } from './_lib/latency.js';
@@ -34,7 +32,7 @@ import { applyApiSecurity, unsealSecret } from './_lib/security.js';
 import { validateAndRepairCodeAndMath } from './_lib/code-math-validator.js';
 import { inspectPromptSecurity } from './_lib/prompt-guard.js';
 import { inspectInputSafety, inspectOutputSafety, UNIFIED_SAFETY_POLICY_DIRECTIVE } from './_lib/safety-guard.js';
-import { normalizeUserLocation, isLocationDependentQuery, applyLocationToSearchQuery, buildUserLocationDirective } from './_lib/user-location.js';
+import { normalizeUserLocation, applyLocationToSearchQuery, buildUserLocationDirective } from './_lib/user-location.js';
 import { redactSensitiveData } from './_lib/pii-redactor.js';
 import { scanDlp } from '../app/dlp-engine.js';
 import { exportTraceSpan } from './_lib/telemetry-exporter.js';
@@ -49,8 +47,7 @@ import {
 } from './_lib/entity-verifier.js';
 import {
     isStableGeographyOrGeneralFactQuery,
-    classifyQueryIntent,
-    classifySemanticWebRoute
+    classifyQueryIntent
 } from './_lib/intent-separator.js';
 import {
     BM25Index,
@@ -1114,11 +1111,6 @@ async function handler(req, res) {
                     { policy: attachmentSearchPolicy }
                 )
                 : '';
-            const lookupProbe = hasAttachmentContent ? attachmentUserQuestion : sanitizedMessage;
-            const lookupIntent = classifyLookupIntent(lookupProbe);
-            const currentOfficeholder = parseCurrentOfficeholderQuery(lookupProbe);
-            const officeholderCandidate = isOfficeholderIntentCandidate(lookupProbe);
-            const lookupDisallowed = lookupIntent === 'assistant' || lookupIntent === 'offline';
             if (attachmentSearchPolicy) {
                 // Search only with a policy-approved query (or sources the
                 // client already retrieved under the same policy); a
@@ -1128,16 +1120,18 @@ async function handler(req, res) {
                     || (attachmentSearchPolicy.includeAttachmentText && Array.isArray(images) && images.length > 0));
                 preferences.webMode = canSearch ? 'force' : 'off';
                 preferences.isWebForced = Boolean(canSearch);
-            } else if (lookupDisallowed || preferences.webMode === 'off') {
-                preferences.webMode = 'off';
+            } else if (preferences.webMode === 'off') {
                 preferences.isWebForced = false;
-            } else if (intent !== 'chat_title' && requiresTurnSearch(sanitizedMessage, preferences.webMode, lookupIntent)) {
+            }
+            // Slash force is a hard user directive; all other search /
+            // opt-out meaning is the semantic router's userDirective.
+            if (!attachmentSearchPolicy && preferences.webMode !== 'off'
+                && /^\/(?:search|live|web)\b/i.test(sanitizedMessage)) {
                 preferences.webMode = 'force';
                 preferences.isWebForced = true;
             }
             const referenceMetadata = req.body?.contextReference;
             const reference = referenceMetadata?.status === 'missing' && (images?.length || grounding?.selectedText || grounding?.sourceAnswer) ? { status: 'resolved' } : referenceMetadata;
-            const personCareer = resolveCareerFollowup(lookupProbe, context);
             const userLocation = normalizeUserLocation(req.body?.userLocation || req.body?.location);
             const locationDirective = buildUserLocationDirective(userLocation);
             // Hard web-off (user toggle or explicit opt-out) vs derived off
@@ -1145,12 +1139,13 @@ async function handler(req, res) {
             // the semantic nearby-places tool.
             const userWebOff = preferences.webMode === 'off';
             const isVoiceConverse = req.body?.voiceMode === true || String(req.body?.source || '').toLowerCase() === 'converse';
-            const officeCareer = Boolean(!isVoiceConverse && personCareer?.name && personCareer.office && preferences.webMode !== 'off');
-            if (isVoiceConverse) {
+            // Converse web mode is the user's toggle passthrough; the
+            // semantic router decides retrieval within it.
+            if (isVoiceConverse && !attachmentSearchPolicy) {
                 if (!preferences.isWebForced && (preferences.webMode === 'off' || req.body?.webMode === 'off')) {
                     preferences.webMode = 'off';
-                } else {
-                    preferences.webMode = attachmentSearchPolicy ? preferences.webMode : resolveConverseWebMode(sanitizedMessage, preferences.isWebForced ? 'force' : preferences.webMode);
+                } else if (!preferences.webMode) {
+                    preferences.webMode = 'auto';
                 }
                 preferences.isWebForced = preferences.webMode === 'force';
             }
@@ -1168,7 +1163,7 @@ async function handler(req, res) {
                 retrievedTurns: request.value.retrievedTurns || null,
                 query: routingMessage || effectiveMessage
             });
-            let needsContextClarification = !currentOfficeholder && !officeCareer && ['ambiguous', 'missing'].includes(reference?.status);
+            let needsContextClarification = ['ambiguous', 'missing'].includes(reference?.status);
             const isInternalSummary = isInternalSummarizerPrompt(effectiveMessage, '');
             if (intent === 'verify_answer') {
                 return await handleVerifyAnswerRequest(res, {
@@ -1203,58 +1198,26 @@ async function handler(req, res) {
             const hasRequestImages = Array.isArray(images) && images.length > 0;
             const ungroundedChat = !hadForcedWebMode && !pendingClarification && !isInternalSummary && !isAttachmentGrounding
                 && !hasRequestImages && !hasPreloadedHybridEvidence && !hybridRequested && !req.body?.ragText;
-            const hasMultiTurnPronounFollowUp = !isVoiceConverse && preferences.webMode === 'auto'
-                && Array.isArray(request.value.context) && request.value.context.some(t => t?.role === 'assistant')
-                && scoreChatIntent(String(sanitizedMessage || '').toLowerCase(), 'pronominal_reference') >= 0.20
-                && !/\b(?:what did i (?:say|tell you)|how are you|who am i)\b/i.test(sanitizedMessage);
-            // P1-03: source-only phrasing never takes a model-first or
-            // conversational shortcut (attachment turns keep their own
-            // search policy, which is evaluated separately).
-            const strictSourceOnly = !hasAttachmentContent && isStrictSourceOnlyRequest(sanitizedMessage);
-            let conversationalTurn = !strictSourceOnly && ungroundedChat && (lookupDisallowed || (lookupIntent === 'conversation' && !hasMultiTurnPronounFollowUp && !officeholderCandidate));
-            let modelFirst = !strictSourceOnly && ungroundedChat && preferences.webMode === 'auto' && !currentOfficeholder && !officeCareer
-                && (!officeholderCandidate || hasHistoricalOfficeholderScope(sanitizedMessage)) && (lookupIntent === 'factual' || hasMultiTurnPronounFollowUp);
-            const explicitLyricist = asksForLyricist(sanitizedMessage);
-            const explicitMusic = explicitLyricist || /\b(?:song|soundtrack|lyrics|paattu|paadal)\b|பாடல்|பாட்டு/iu.test(sanitizedMessage);
-            const checkSongCredits = ungroundedChat && !needsContextClarification && !req.body?.isContinuation
-                && intent !== 'chat_title' && !grounding?.selectedText && !grounding?.sourceAnswer
-                && !/^(?:write|draft|create|compose|translate|rewrite|imagine|invent)\b/i.test(sanitizedMessage)
-                && (isPossibleWorkTitle(sanitizedMessage) || explicitMusic);
-            const allowCreditSearch = checkSongCredits && preferences.webMode === 'auto' && !lookupDisallowed && !isVoiceConverse;
-            if (conversationalTurn) preferences.webMode = 'off';
-            let skipExternalEnrichment = preferences.webMode === 'off' || modelFirst;
-            const workAttribution = !isInternalSummary && !isAttachmentGrounding && !hasRequestImages && !hasPreloadedHybridEvidence
-                && !isVoiceConverse && !hadForcedWebMode && !pendingClarification && !needsContextClarification && !req.body?.isContinuation
-                && !req.body?.forceReasoning && !preferences?.forceReasoning && !req.body?.ragText && !grounding?.selectedText && !grounding?.sourceAnswer
-                && ['chat', 'pop_culture_reference', 'fast_simple', 'fast_explainer', 'casual_chat'].includes(intent)
-                && !needsPreStreamSafetyReview(sanitizedMessage)
-                ? classifyWorkAttribution(sanitizedMessage, context) : null;
+            // Turn shape is the semantic router's decision, derived
+            // after routing below. Nothing keyword-classifies here.
+            let conversationalTurn = false;
+            let modelFirst = false;
+            let explicitLyricist = false;
+            let explicitMusic = false;
+            let checkSongCredits = false;
+            let allowCreditSearch = false;
+            let skipExternalEnrichment = preferences.webMode === 'off';
+            let workAttribution = null;
             const answerWork = (extra = {}) => handleWorkAttribution(res, {
                 work: workAttribution, stream: req.body?.stream === true, requestId,
                 systemPrompt, selectedModel: preferences?.selectedModel, customGroqKey, customGeminiKey,
                 ...extra
             });
-            if (workAttribution && preferences.webMode === 'off' && !(allowCreditSearch && explicitLyricist)) return await answerWork({ allowWebFallback: false });
-            const skipVoiceLlmRouter = isVoiceConverse
-                && !hadForcedWebMode
-                && !(officeholderCandidate && preferences.webMode === 'auto')
-                && !pendingClarification
-                && !isAttachmentGrounding
-                && !hasRequestImages
-                && !needsContextClarification
-                && req.body?.tier !== 'deep'
-                && req.body?.forceReasoning !== true
-                && intent !== 'deep_reasoning'
-                && !/\b(?:compare|versus|vs\.?|prove|derive|architect|debug)\b/i.test(routingMessage);
-            const resolvedOfficeholder = currentOfficeholder?.jurisdiction || (currentOfficeholder && !context.length);
-            // Semantic nearby-places: turns the heuristics would skip the
-            // router for (conversational, model-first, voice) still get a
-            // router probe, but only a places decision is acted on - any
-            // other probe result is discarded so existing behaviour for
-            // those turns is unchanged. No keyword matching is involved.
-            const routerProbeOnly = skipVoiceLlmRouter || conversationalTurn || modelFirst;
-            const probeRestore = { conversationalTurn, modelFirst, skipExternalEnrichment,
-                webMode: preferences.webMode, isWebForced: preferences.isWebForced };
+            // Voice keeps a tighter router budget, never a router skip.
+            const routerBudgetMs = isVoiceConverse && !hadForcedWebMode && !pendingClarification
+                && !isAttachmentGrounding && !hasRequestImages && !needsContextClarification
+                && req.body?.tier !== 'deep' && req.body?.forceReasoning !== true
+                && intent !== 'deep_reasoning' ? 900 : undefined;
             // "Use my location" chip resume: the structured placeRequest
             // from the needs-location turn is reused directly - no
             // duplicate user turn and no router rerun.
@@ -1270,7 +1233,7 @@ async function handler(req, res) {
             // semantic routing. Discarded if router decides places,
             // self-location, clarify or no-search (never cached/reused).
             const speculativeSearchPromise = (hadForcedWebMode && !hasPreloadedHybridEvidence && !(grounding?.sources?.length) && !isPlacesResume && !hasAttachmentContent && !hasRequestImages && !isInternalSummary && !needsContextClarification)
-                ? buildLiveRagContext(applyLocationToSearchQuery(routingMessage, userLocation).query || routingMessage, req, context, null).catch(() => null)
+                ? buildLiveRagContext(routingMessage, req, context, null).catch(() => null)
                 : null;
             const routeStartedAt = Date.now();
             let llmRoute = isPlacesResume
@@ -1283,13 +1246,13 @@ async function handler(req, res) {
                 // self-location/places meaning the router must classify.
                 // Location grounding happens downstream on search queries.
                 // The semantic router still runs with web off (including
-                // probe-only conversational/voice turns): places and
+                // conversational/voice turns): places and
                 // self-location detection must not depend on the web
                 // toggle. Execution stays gated below - self-location is
                 // device-only, cached places follow-ups need no lookup,
                 // and fresh places get an honest web-off answer instead
                 // of model-invented venues.
-                : (!resolvedOfficeholder && !officeCareer && !isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
+                : (!isInternalSummary && intent !== 'chat_title' && !hasPreloadedHybridEvidence && isLlmRouterEnabled({ useLlmRouter: req.body?.useLlmRouter }))
                 ? await routeWithLlm(routingMessage || sanitizedMessage, {
                     context,
                     attachments: grounding?.attachments,
@@ -1299,7 +1262,7 @@ async function handler(req, res) {
                     webMode: userWebOff || needsContextClarification ? 'off' : (preferences.webMode === 'off' ? 'auto' : preferences.webMode),
                     isWebForced: hadForcedWebMode,
                     placesContext: sanitizePlacesContext(req.body?.placesContext),
-                    timeoutMs: routerProbeOnly ? 900 : undefined,
+                    timeoutMs: routerBudgetMs,
                     isInternalSummary,
                     intent,
                     preferGemini: isGoogleChatModel(preferences?.selectedModel),
@@ -1324,8 +1287,58 @@ async function handler(req, res) {
                 ? Number(llmRoute.businessFactRequest.confidence) || 0 : 0;
             // Named-business facts (menu/signature/price/hours/reviews)
             // always live-search before the model answers, including on
-            // voice/conversational probe turns; not a nearby list unless
+            // voice/conversational turns; not a nearby list unless
             // the places signal is at least as confident.
+            const routerDecided = llmRoute?.source === 'llm_router';
+            if (routerDecided) {
+                // Honor the router fully: userDirective was applied in
+                // validation; reflect opt-out/explicit in turn web mode
+                // unless a hard toggle/slash/attachment policy governs.
+                if (!attachmentSearchPolicy && !userWebOff && !hadForcedWebMode) {
+                    if (llmRoute.userDirective === 'opt_out') { preferences.webMode = 'off'; preferences.isWebForced = false; }
+                    else if (llmRoute.userDirective === 'explicit_search') { preferences.webMode = 'force'; preferences.isWebForced = true; }
+                }
+                conversationalTurn = ungroundedChat && ['direct_chat', 'fast_simple'].includes(llmRoute.strategy)
+                    && !llmRoute.retrievalRequired && !llmRoute.evidenceRequired
+                    && !(llmRoute.requiredTools || []).length;
+                modelFirst = ungroundedChat && ['direct_chat', 'fast_simple'].includes(llmRoute.strategy)
+                    && !llmRoute.retrievalRequired && !llmRoute.sourceOnly;
+                skipExternalEnrichment = preferences.webMode === 'off' || conversationalTurn
+                    || (modelFirst && !(llmRoute.requiredTools || []).length);
+                explicitLyricist = llmRoute.slots?.work?.facet === 'lyricist';
+                explicitMusic = llmRoute.workAttribution === true && llmRoute.slots?.work?.kind === 'song';
+                checkSongCredits = ungroundedChat && !needsContextClarification && !req.body?.isContinuation
+                    && intent !== 'chat_title' && !grounding?.selectedText && !grounding?.sourceAnswer
+                    && llmRoute.workAttribution === true && llmRoute.slots?.work?.kind === 'song';
+                allowCreditSearch = checkSongCredits && preferences.webMode === 'auto' && !isVoiceConverse
+                    && llmRoute.userDirective !== 'opt_out';
+                // Work-attribution shortcut only on router indication;
+                // the classifier then merely extracts fragment/credit
+                // structure from the already-selected turn.
+                workAttribution = llmRoute.workAttribution === true
+                    && !isInternalSummary && !isAttachmentGrounding && !hasRequestImages && !hasPreloadedHybridEvidence
+                    && !isVoiceConverse && !hadForcedWebMode && !pendingClarification && !needsContextClarification
+                    && !req.body?.isContinuation && !req.body?.forceReasoning && !preferences?.forceReasoning
+                    && !req.body?.ragText && !grounding?.selectedText && !grounding?.sourceAnswer
+                    && !needsPreStreamSafetyReview(sanitizedMessage)
+                    ? (classifyWorkAttribution(sanitizedMessage, context)
+                        // Bare-title/identity turns stay on the normal
+                        // model path (song-credit withholding applies);
+                        // only an explicit credit facet synthesizes a
+                        // work request the classifier could not parse.
+                        || (['lyricist', 'composer', 'singer', 'author', 'speaker'].includes(llmRoute.slots?.work?.facet)
+                            ? { question: sanitizedMessage, previous: [], wantsCredit: true,
+                                language: /[\u0b80-\u0bff]/u.test(sanitizedMessage) ? 'ta' : 'en' }
+                            : null))
+                    : null;
+                if (workAttribution && preferences.webMode === 'off' && !(allowCreditSearch && explicitLyricist)) {
+                    return await answerWork({ allowWebFallback: false });
+                }
+            }
+            const officeCareer = Boolean(routerDecided && !isVoiceConverse
+                && llmRoute.slots?.office?.role
+                && (llmRoute.entities || []).some(e => e?.type === 'person' && e?.name)
+                && llmRoute.freshness === 'historical' && preferences.webMode !== 'off');
             const businessFactSignal = Boolean(llmRoute?.source === 'llm_router'
                 && businessFactConf >= 0.6
                 && !hasAttachmentContent && !hasRequestImages && !isInternalSummary
@@ -1356,14 +1369,7 @@ async function handler(req, res) {
                 || (Array.isArray(llmRoute?.requiredTools)
                     && llmRoute.requiredTools.some(t => !['nearby_places', 'web_search', 'verify'].includes(t)))
                 || selfLocationAlso);
-            if (routerProbeOnly && placesAction === 'chat' && !webOffPlaces && !businessFactSignal
-                && !(selfLocationConf >= 0.7 && llmRoute?.strategy !== 'clarify')) {
-                // Probe leak guard: a conversational/model-first/voice
-                // turn only acts on a places or confident self-location
-                // decision; every other probe field (clarify, search
-                // queries, strategy) is discarded.
-                llmRoute = null;
-            } else if (placesAction !== 'chat' || businessFactSignal) {
+            if (placesAction !== 'chat' || businessFactSignal) {
                 // A cached follow-up executing with web off must not
                 // silently turn web back on for the rest of the turn.
                 preferences.webMode = userWebOff ? 'off' : hadForcedWebMode ? 'force' : 'auto';
@@ -1583,21 +1589,14 @@ async function handler(req, res) {
                     }
                 }
             }
-            if ((routerProbeOnly || isPlacesResume) && !placesHandled && !businessFactSignal && llmRoute) {
-                // Places execution did not produce an answer: restore the
-                // pre-probe turn shape so probe fields cannot leak into
-                // a conversational/model-first/voice answer.
+            if (isPlacesResume && !placesHandled && llmRoute?.source === 'places_resume') {
                 llmRoute = null;
-                conversationalTurn = probeRestore.conversationalTurn;
-                modelFirst = probeRestore.modelFirst;
-                skipExternalEnrichment = probeRestore.skipExternalEnrichment;
-                preferences.webMode = probeRestore.webMode;
-                preferences.isWebForced = probeRestore.isWebForced;
             }
             setRequestTokenProfile({ complexity: req.body?.forceReasoning === true || req.body?.tier === 'deep' ? 'deep' : llmRoute?.complexity || 'standard', responseRequirements: llmRoute?.responseRequirements, responseLength: preferences?.responseLength });
             const skipStaticProfileForLiveLlm = Boolean(llmRoute?.source === 'llm_router' && (llmRoute.evidenceRequired || llmRoute.retrievalRequired || llmRoute.strategy === 'live_web' || llmRoute.strategy === 'hybrid_live_llm'));
-            const profileReply = skipExternalEnrichment || skipStaticProfileForLiveLlm ? null
-                : await personProfileReply(sanitizedMessage, { intent, grounding, images, webMode: preferences.webMode, isWebForced: preferences.isWebForced });
+            const profileReply = llmRoute?.source !== 'llm_router' || llmRoute.personProfile !== true || skipStaticProfileForLiveLlm ? null
+                : await personProfileReply(sanitizedMessage, { intent, grounding, images, webMode: preferences.webMode, isWebForced: preferences.isWebForced,
+                    routerPersonProfile: true, routerEntities: llmRoute.entities });
             if (profileReply) {
                 if (res.destroyed || res.writableEnded) return;
                 if (req.aborted || req.signal?.aborted) {
@@ -1653,7 +1652,7 @@ async function handler(req, res) {
             const mcpToolPlan = (!isInternalSummary && intent !== 'chat_title' && !hasRequestImages && !isAttachmentGrounding && !hasAttachmentContent && !needsContextClarification)
                 ? await planAndRunMcpToolsForQuery({
                     message: sanitizedMessage,
-                    routingMessage: applyLocationToSearchQuery(routingMessage, userLocation).query,
+                    routingMessage: applyLocationToSearchQuery(routingMessage, userLocation, { locationDependent: llmRoute?.source === 'llm_router' ? llmRoute.locationDependent === true : false }).query,
                     llmRoute,
                     conversationHistory: context,
                     geographicPreference: preferences?.personalizationEnabled !== false ? preferences?.geographicPreference || '' : '',
@@ -1661,7 +1660,7 @@ async function handler(req, res) {
                     userLocation,
                     locationAuthorized: Boolean(userLocation),
                     timeZone: String(req.body?.timeZone || 'UTC').trim() || 'UTC',
-                    webMode: modelFirst ? 'off' : preferences?.webMode || req.body?.webMode || 'auto',
+                    webMode: preferences?.webMode || req.body?.webMode || 'auto',
                     signal: currentRequestSignal()
                 })
                 : { contextNote: '', sources: [], ragText: '', satisfiesQueryWithoutScrape: false, results: [] };
@@ -1701,9 +1700,8 @@ async function handler(req, res) {
                 routeDecision.strategy = 'direct';
                 routeDecision.reason = modelFirst ? 'model_answer_first' : 'offline_forced_by_user';
             }
-            const evidencePolicy = (modelFirst || conversationalTurn) && !mcpToolPlan.satisfiesQueryWithoutScrape
-                ? { mode: 'model_knowledge', required: false } : answerEvidencePolicy({
-                message: currentOfficeholder || officeCareer ? sanitizedMessage : routingMessage,
+            const evidencePolicy = answerEvidencePolicy({
+                message: routingMessage,
                 intent,
                 route: routeDecision,
                 webMode: preferences.webMode,
@@ -1722,13 +1720,10 @@ async function handler(req, res) {
                 routeDecision.webEligible = true;
                 routeDecision.semanticBucket = 'LIVE_ONLY';
                 if (req.body?.webMode !== 'off') routeDecision.strategy = 'live_first';
-            } else if (preferences?.webMode === 'auto' && evidencePolicy.mode === 'model_knowledge' && !hadForcedWebMode && !isInternalSummary) {
-                const semanticCheck = classifySemanticWebRoute(routingMessage, { webMode: 'auto' });
-                if (semanticCheck.bucket === 'NO_SEARCH' && !['temporal_fact_separator', 'lyrics_retrieval_grounding', 'user_requested_sources', 'time_sensitive_query'].includes(routeDecision.reason)) {
-                    routeDecision.semanticBucket = 'NO_SEARCH';
-                    routeDecision.strategy = 'direct';
-                    routeDecision.webEligible = false;
-                }
+            } else if (evidencePolicy.mode === 'model_knowledge' && llmRoute?.source === 'llm_router' && !hadForcedWebMode) {
+                routeDecision.semanticBucket = 'NO_SEARCH';
+                routeDecision.strategy = 'direct';
+                routeDecision.webEligible = false;
             }
             const deliverFactualResponse = async ({ fallbackWorkResult = null, creditQuery = '', alreadyStreaming = false } = {}) => {
                 const streaming = req.body?.stream === true;
@@ -1866,7 +1861,7 @@ async function handler(req, res) {
                     isContinuation: Boolean(request.value.isContinuation),
                     continuationPreviousText: request.value.continuationPreviousText || '',
                     voiceMode: isVoiceConverse,
-                    lookupIntent,
+                    llmRoute,
                     skipExternalEnrichment,
                     attachmentSearchPolicy,
                     attachmentSearchQuery,
@@ -1923,7 +1918,7 @@ async function handler(req, res) {
                     sources: mcpToolPlan.sources,
                     ragText: mcpToolPlan.ragText || mcpToolPlan.contextNote || ''
                 };
-            } else if (!attachmentSearchDone && preferences?.webMode !== 'off' && (preferences?.isWebForced === true || (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding) || (userLocation && isLocationDependentQuery(routingMessage) && !isAttachmentGrounding))) {
+            } else if (!attachmentSearchDone && preferences?.webMode !== 'off' && (preferences?.isWebForced === true || (['search', 'live_first'].includes(routeDecision.strategy) && !isAttachmentGrounding) || (userLocation && llmRoute?.source === 'llm_router' && llmRoute.locationDependent === true && llmRoute.retrievalRequired && !isAttachmentGrounding))) {
                 const searchStart = Date.now();
                 // Attachment turns search with the policy-approved query
                 // only (user text, plus attachment text solely on an
@@ -1934,8 +1929,8 @@ async function handler(req, res) {
                         ? await buildMediaAwareSearchQuery(attachmentUserQuestion, grounding, images, { customGroqKey, customGeminiKey, attachmentSearchPolicy })
                         : attachmentSearchQuery)
                     : await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey });
-                const locSearchTarget = applyLocationToSearchQuery(mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), userLocation).query;
-                const locRoutingTarget = applyLocationToSearchQuery(routingMessage, userLocation).query;
+                const locSearchTarget = applyLocationToSearchQuery(mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), userLocation, { locationDependent: llmRoute?.source === 'llm_router' ? llmRoute.locationDependent === true : false }).query;
+                const locRoutingTarget = applyLocationToSearchQuery(routingMessage, userLocation, { locationDependent: llmRoute?.source === 'llm_router' ? llmRoute.locationDependent === true : false }).query;
                 const isParallelHybridPreload = Boolean(evidencePolicy?.hybrid || routeDecision?.semanticBucket === 'PARALLEL_HYBRID');
                 preloadedLiveRag = isParallelHybridPreload
                     ? await prepareParallelHybridContext({
@@ -2076,7 +2071,8 @@ async function handler(req, res) {
             let continuationInput = { prompt: firstPrompt, images: imagesToPass, options: firstModelOptions };
             let liveRag = preloadedLiveRag;
             const escalation = (isAttachmentGrounding || hasAttachmentContent || preferences?.webMode === 'off'
-                || (preferences?.webMode === 'auto' && lookupIntent !== 'factual'))
+                || (llmRoute?.source === 'llm_router' && llmRoute.escalationAllowed !== true)
+                || (llmRoute?.source !== 'llm_router' && preferences?.webMode === 'auto'))
                 ? { escalate: false, reason: (isAttachmentGrounding || hasAttachmentContent) ? 'attachment_grounded_direct' : 'web_off' }
                 : resolveRouteEscalation(routeDecision, routingMessage, firstPass.parsedResponse?.response || '', {
                     strictMode: isStrictSinglePassRouter(),
@@ -2215,7 +2211,8 @@ async function handler(req, res) {
                 isAttachmentGrounding,
                 isWebForced: Boolean(preferences?.isWebForced),
                 webMode: preferences?.webMode || '',
-                hasSources: Boolean(liveRag.ragText || liveRag.sources?.length)
+                hasSources: Boolean(liveRag.ragText || liveRag.sources?.length),
+                llmRoute
             });
             if (nonStreamTip && finalParsed) {
                 finalParsed.response += nonStreamTip;
@@ -2388,7 +2385,10 @@ async function handler(req, res) {
 
     function ensureEntityWebSearchTip(text = '', query = '', options = {}) {
         if (options.isWebForced || options.webMode === 'force' || options.hasSources) return '';
-        if (classifyLookupIntent(query) !== 'factual') return '';
+        const route = options.llmRoute || options.routeDecision?.llmRoute;
+        if (route?.source === 'llm_router') {
+            if (!(route.personProfile || route.retrievalRequired || route.evidenceRequired)) return '';
+        }
         if (!isBareOrVagueEntityLookup(query, options)) return '';
         const clean = String(text || '').trim();
         if (clean.length < 40 || /\bweb\s*search\b/i.test(clean)) return '';
@@ -2398,7 +2398,10 @@ async function handler(req, res) {
 
     function buildIntentPromptHint(intent, message = '', options = {}) {
         const parts = [];
-        const lookupIntent = classifyLookupIntent(message);
+        const route = options.llmRoute || options.routeDecision?.llmRoute;
+        const lookupIntent = route?.source === 'llm_router'
+            ? (route.personProfile || route.retrievalRequired || route.evidenceRequired ? 'factual' : 'conversation')
+            : 'conversation';
         if (lookupIntent === 'assistant') {
             parts.push('JARVIS refers to this assistant. Answer questions about your identity or behavior using the available context. If the user only calls your name, acknowledge them naturally.');
         } else if (lookupIntent === 'conversation' && isBareOrVagueEntityLookup(message, { ...options, intent })) {
@@ -2857,8 +2860,9 @@ async function handler(req, res) {
                 routeDecision.strategy === 'search' ||
                 routeDecision.strategy === 'live_first' ||
                 Boolean(options?.forceLiveSearch) ||
-                (Boolean(userLocation) && isLocationDependentQuery(options?.routingMessage || effectiveMessage)) ||
-                (routeDecision.webEligible && (
+                (Boolean(userLocation) && options?.llmRoute?.source === 'llm_router'
+                    && options.llmRoute.locationDependent === true && options.llmRoute.retrievalRequired) ||
+                (options?.llmRoute?.source !== 'llm_router' && routeDecision.webEligible && (
                     isTimeSensitiveInfoRequest(effectiveMessage) ||
                     isMutableEntityFactQuery(effectiveMessage) ||
                     scoreChatIntent(effectiveMessage, 'asks_sources') >= 0.25
@@ -2904,8 +2908,8 @@ async function handler(req, res) {
                 : (hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent))
                     ? await buildMediaAwareSearchQuery(effectiveMessage, grounding, images, { customGroqKey, customGeminiKey })
                     : effectiveMessage;
-            const streamSearchTarget = applyLocationToSearchQuery(mediaQuery || (options?.hasAttachmentContent ? '' : effectiveMessage), userLocation).query;
-            const streamRoutingTarget = applyLocationToSearchQuery(options?.routingMessage || effectiveMessage, userLocation).query;
+            const streamSearchTarget = applyLocationToSearchQuery(mediaQuery || (options?.hasAttachmentContent ? '' : effectiveMessage), userLocation, { locationDependent: options?.llmRoute?.source === 'llm_router' ? options.llmRoute.locationDependent === true : false }).query;
+            const streamRoutingTarget = applyLocationToSearchQuery(options?.routingMessage || effectiveMessage, userLocation, { locationDependent: options?.llmRoute?.source === 'llm_router' ? options.llmRoute.locationDependent === true : false }).query;
             const useParallelHybrid = Boolean(options?.hybridLiveGrounded || options?.routeDecision?.semanticBucket === 'PARALLEL_HYBRID');
             liveRag = useParallelHybrid
                 ? await prepareParallelHybridContext({
@@ -3154,7 +3158,7 @@ async function handler(req, res) {
             let autoEscalatedFactual = null;
             const canAutoEscalateStream = completionStatus === 'complete'
                 && options?.webMode === 'auto'
-                && options.lookupIntent === 'factual'
+                && options?.llmRoute?.source === 'llm_router' && options.llmRoute.escalationAllowed === true
                 && !requiresLiveRetrievalBeforeStream
                 && !liveRag.ragText
                 && !hasStreamImagesInput
@@ -3238,7 +3242,8 @@ async function handler(req, res) {
                 hasImages: Boolean(streamImages?.length),
                 isWebForced: Boolean(options?.isWebForced),
                 webMode: options?.webMode || '',
-                hasSources: Boolean(liveRag.ragText || liveRag.sources?.length)
+                hasSources: Boolean(liveRag.ragText || liveRag.sources?.length),
+                llmRoute: options?.llmRoute || null
             });
             if (streamTip) {
                 finalText += streamTip;
@@ -5221,6 +5226,9 @@ async function handler(req, res) {
             return { escalate: false, reason: 'live_preloaded_first_pass' };
         }
         if (strategy === 'direct') {
+            if (routeDecision?.llmRoute?.source === 'llm_router' && routeDecision.llmRoute.escalationAllowed !== true) {
+                return { escalate: false, reason: 'router_escalation_not_allowed' };
+            }
             if (webMode === 'off' || reason === 'offline_forced_by_user' || reason === 'context_clarification') {
                 return { escalate: false, reason: 'web_disabled_for_turn' };
             }
@@ -5561,9 +5569,9 @@ async function handler(req, res) {
         return `${cleanMsg} ${snippet}`.slice(0, 260).trim();
     }
 
-    async function buildLiveRagContext(message, req, contextTurns = [], precomputedQueries = null) {
+    async function buildLiveRagContext(message, req, contextTurns = [], precomputedQueries = null, routeOptions = {}) {
         const userLocation = normalizeUserLocation(req?.body?.userLocation || req?.body?.location);
-        const groundQuery = value => applyLocationToSearchQuery(value, userLocation).query;
+        const groundQuery = value => applyLocationToSearchQuery(value, userLocation, typeof routeOptions.locationDependent === 'boolean' ? { locationDependent: routeOptions.locationDependent } : {}).query;
         const query = groundQuery(resolveContextualLiveQuery(message, contextTurns));
         if (!isFactSearchConfigured()) return { ragText: '', sources: [] };
         const routerQueries = Array.isArray(precomputedQueries)

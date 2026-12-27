@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import handler, { __test as chatApi } from '../api/chat-groq.js';
 import { answerEvidencePolicy, factualAnswer } from '../api/_lib/factual-answer.js';
-import { validateRoutingDecision } from '../api/_lib/llm-router.js';
+import { clearLlmRouterState, validateRoutingDecision } from '../api/_lib/llm-router.js';
 import { bindAnswerConversation } from '../api/_lib/answer-preferences.js';
 import { buildResearchRequirements, validateResearchAnswer } from '../api/_lib/research-evidence.js';
 import { runResearch } from '../api/_lib/research-engine.js';
@@ -181,15 +181,18 @@ test('historical research preserves the attribution and independently sourced un
     assert.equal(duplicate.answerStatus, 'partial');
 });
 
-test('chat keeps a past-participant follow-up unverified if the router misses it or is disabled', async t => {
+test('chat keeps a past-participant follow-up unverified on router evidence or router-down fallback', async t => {
     const originalKey = process.env.GROQ_API_KEY;
     process.env.GROQ_API_KEY = 'fixture-historical-router';
     t.after(() => {
         if (originalKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = originalKey;
     });
     const question = 'Who was the Indian who took part in the SMS Emden raid?';
-    const classification = { intent: 'person lookup', strategy: 'direct_chat', answerScope: 'narrow_fact',
-        historicalAttribution: false, retrievalRequired: false, standaloneQuery: question };
+    const classification = { intent: 'historical attribution', strategy: 'live_web', answerScope: 'narrow_fact',
+        historicalAttribution: true, retrievalRequired: true, requiredTools: ['web_search'],
+        evidence: { required: true, mode: 'retrieved_passages', claim: question, facets: ['participant'], sourcePolicy: 'scholarly' },
+        standaloneQuery: question, searchQueries: [question] };
+    clearLlmRouterState();
     const calls = [];
     t.mock.method(globalThis, 'fetch', async (url, init) => {
         calls.push({ url: String(url), body: String(init?.body) });
@@ -341,15 +344,24 @@ test('bare names in Auto go to the selected model without a lookup or unsolicite
                 if (!['generativelanguage.googleapis.com', 'api.groq.com'].includes(host)) return Response.json({});
                 const body = JSON.parse(init.body);
                 bodies.push(body);
+                const isRouter = JSON.stringify(body).includes('centralized semantic router');
+                if (isRouter) {
+                    const decision = JSON.stringify({ intent: 'bare name mention', strategy: 'direct_chat', answerScope: 'overview',
+                        entities: [{ name: 'Jordan Mercer', type: 'person', roleOrContext: '' }], requiredTools: [], retrievalRequired: false,
+                        personProfile: false, escalationAllowed: false, evidence: { required: false, mode: 'none', claim: '', facets: [], sourcePolicy: 'none' },
+                        standaloneQuery: 'Jordan mercer', searchQueries: [] });
+                    return host === 'generativelanguage.googleapis.com'
+                        ? Response.json({ candidates: [{ content: { parts: [{ text: decision }] }, finishReason: 'STOP' }] })
+                        : Response.json({ choices: [{ message: { content: decision }, finish_reason: 'stop' }] });
+                }
                 if (host === 'generativelanguage.googleapis.com') return stream ? new Response(`data: {"candidates":[{"content":{"parts":[{"text":${JSON.stringify(reply)}}]},"finishReason":"STOP"}]}\n\n`, { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ candidates: [{ content: { parts: [{ text: reply }] } }] });
                 return stream ? new Response(`data: {"choices":[{"delta":{"content":${JSON.stringify(reply)}},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }) : Response.json({ choices: [{ message: { content: reply } }] });
             };
             const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { useLlmRouter: true, message: 'Jordan mercer', stream, webMode: 'auto', preferences: { selectedModel } } });
             const res = response(); await handler(req, res);
             assert.equal(res.statusCode, 200);
-            // Semantic nearby-places probe: the router may run first on
-            // model-first turns, but a non-places decision is discarded -
-            // the answer still comes only from the selected model, with
+            // The router decision (bare-name conversation, no tools) is
+            // honored in full: answer from the selected model only, with
             // no lookup/search hosts involved.
             assert.equal(hosts.at(-1), selectedModel.startsWith('gemini') ? 'generativelanguage.googleapis.com' : 'api.groq.com');
             assert.ok(hosts.every(host => ['generativelanguage.googleapis.com', 'api.groq.com'].includes(host)));
@@ -1038,6 +1050,7 @@ test('webMode off separates Normal LLM access from live search without evidence_
         strategy: 'live_web',
         answerScope: 'overview',
         retrievalRequired: true,
+        evidence: { required: false, mode: 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' },
         standaloneQuery: 'Explain React Server Components',
         searchQueries: ['React Server Components overview']
     };
@@ -1564,7 +1577,7 @@ test('non-streaming deep chat also cascades past preview 503 unavailability on G
     }
 });
 
-test('Voice Converse streaming prioritizes low-latency Groq and skips blocking LLM router round-trip for straightforward voice queries', async () => {
+test('Voice Converse streaming honors the semantic router within its latency budget and streams from Groq', async () => {
     const { default: handler, __test: chatApi } = await import('../api/chat-groq.js');
     const { EventEmitter } = await import('node:events');
     const response = () => {
@@ -1594,10 +1607,19 @@ test('Voice Converse streaming prioritizes low-latency Groq and skips blocking L
     process.env.JARVIS_CHAT_PROVIDER_ORDER = 'gemini';
     const calledUrls = [];
     try {
-        globalThis.fetch = async (input) => {
+        globalThis.fetch = async (input, init = {}) => {
             const url = String(input);
             calledUrls.push(url);
             if (url.includes('api.groq.com')) {
+                const body = JSON.parse(init.body || '{}');
+                if (String(body.messages?.[0]?.content || '').includes('centralized semantic router')) {
+                    return Response.json({ choices: [{ message: { content: JSON.stringify({
+                        intent: 'explain concept', strategy: 'direct_chat', answerScope: 'how_to',
+                        requiredTools: [], retrievalRequired: false, escalationAllowed: false,
+                        evidence: { required: false, mode: 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' },
+                        standaloneQuery: 'Explain how photosynthesis works in simple terms.', searchQueries: []
+                    }) } }] });
+                }
                 return new Response('data: {"choices":[{"delta":{"content":"Photosynthesis converts light into chemical energy."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
                     headers: { 'content-type': 'text/event-stream' }
                 });
@@ -1619,8 +1641,9 @@ test('Voice Converse streaming prioritizes low-latency Groq and skips blocking L
         const res = response();
         await handler(req, res);
         assert.equal(res.statusCode, 200);
-        // Only 1 upstream HTTP call (direct streaming answer, no blocking LLM router round-trip)
-        assert.equal(calledUrls.length, 1);
+        // Router decision honored in full (900ms voice budget), then the
+        // direct streaming answer: exactly those two upstream calls.
+        assert.equal(calledUrls.length, 2);
         assert.match(calledUrls[0], /api\.groq\.com/);
         const payload = res.chunks.flatMap(c => String(c).split('\n').filter(l => l.startsWith('data:')).map(l => JSON.parse(l.slice(5)))).find(row => row.success === true);
         assert.equal(payload.provider, 'groq');

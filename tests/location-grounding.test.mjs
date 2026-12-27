@@ -47,7 +47,7 @@ test('evidence-based chat forwards device location into research and grounds rou
     const queries = [];
     const result = await factualAnswer('Coffee shops near me', {
         userLocation: location,
-        precomputedRoute: { source: 'llm_router', standaloneQuery: 'Coffee shops near me', searchQueries: ['coffee near me opening hours'], strategy: 'live_web' }
+        precomputedRoute: { source: 'llm_router', standaloneQuery: 'Coffee shops near me', searchQueries: ['coffee near me opening hours'], strategy: 'live_web', retrievalRequired: true, locationDependent: true, evidence: { required: true, mode: 'retrieved_passages', claim: '', facets: [], sourcePolicy: 'general' } }
     }, (query, options) => {
         assert.deepEqual(options.userLocation, location);
         return runResearch(query, { ...options, answer: false, timeoutMs: 1200 }, {

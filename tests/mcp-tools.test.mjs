@@ -327,6 +327,7 @@ test('End-to-end integration: Router, /api/search tools/list + tools/call, app/t
     let netCalls = 0;
     const offlinePlan = await planAndRunMcpToolsForQuery({
         message: 'What is the time in Tokyo?',
+        llmRoute: routeCheck.decision,
         webMode: 'off',
         fetchFn: async () => { netCalls++; return new Response('{}', { status: 200 }); }
     });
@@ -351,8 +352,15 @@ test('End-to-end integration: Router, /api/search tools/list + tools/call, app/t
             if (u.includes('api.groq.com/openai/v1/chat/completions')) {
                 const body = JSON.parse(init.body);
                 llmBodies.push(body);
+                const isRouter = String(body.messages?.[0]?.content || '').includes('centralized semantic router');
                 return new Response(JSON.stringify({
-                    choices: [{ message: { content: 'It is currently evening in Tokyo (Asia/Tokyo).' } }],
+                    choices: [{ message: { content: isRouter ? JSON.stringify({
+                        intent: 'time in place', strategy: 'direct_chat', answerScope: 'narrow_fact',
+                        requiredTools: ['datetime_context'], retrievalRequired: false,
+                        toolRequests: [{ name: 'datetime_context', args: { place: 'Tokyo' }, terminal: true }],
+                        evidence: { required: false, mode: 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' },
+                        slots: { location: 'Tokyo' }, standaloneQuery: 'What is the time in Tokyo?', searchQueries: []
+                    }) : 'It is currently evening in Tokyo (Asia/Tokyo).' } }],
                     usage: { prompt_tokens: 100, completion_tokens: 12, total_tokens: 112 }
                 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
             }
@@ -373,7 +381,6 @@ test('End-to-end integration: Router, /api/search tools/list + tools/call, app/t
             body: {
                 message: 'What is the time in Tokyo?',
                 stream: false,
-                useLlmRouter: false,
                 webMode: 'auto'
             }
         }, chatRes);

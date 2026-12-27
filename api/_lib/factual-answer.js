@@ -37,20 +37,44 @@ export function isHybridLiveAndReasoningQuery(message = '', { grounded = false, 
 
 export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}, webMode = '', grounded = false, internal = false, referenceStatus = '', hybridLiveGrounded = false, precomputedRoute = null, officeCareer = false, strictNoFallback = false, sourceOnly = false } = {}) {
     if (grounded) return { mode: 'supplied_material', required: false };
-    // P1-03: source-only/verified-only phrasing (or the semantic router's
-    // strict signal) applies the research path's strict policy in every
-    // lane — it must not be downgraded to hybrid/model knowledge.
-    if (!internal && intent !== 'chat_title'
-        && isStrictSourceOnlyRequest(message, { strictNoFallback, sourceOnly, precomputedRoute })) {
+    if (internal || intent === 'chat_title') return { mode: 'conversation', required: false };
+    // Router-first: with a semantic-router decision, evidence derives
+    // solely from that decision plus hard constraints (web toggle/force,
+    // explicit strict flags). No keyword pre-check may upgrade or
+    // downgrade it.
+    if (precomputedRoute?.source === 'llm_router') {
+        const routerSourceOnly = sourceOnly === true || strictNoFallback === true
+            || precomputedRoute.sourceOnly === true
+            || ['source_only', 'verified_only'].includes(precomputedRoute.evidence?.sourcePolicy);
+        if (routerSourceOnly) {
+            return webMode === 'off'
+                ? { mode: 'evidence_unavailable', required: true, strict: true }
+                : { mode: 'retrieved_passages', required: true, strict: true, semanticBucket: 'LIVE_ONLY' };
+        }
+        if (hybridLiveGrounded) return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
+        const evidence = precomputedRoute.evidence || {};
+        const required = evidence.required === true || precomputedRoute.evidenceRequired === true;
+        if (webMode === 'off') {
+            return required || precomputedRoute.retrievalRequired
+                ? { mode: 'evidence_unavailable', required: true }
+                : { mode: 'model_knowledge', required: false };
+        }
+        if (precomputedRoute.strategy === 'hybrid_live_llm' || evidence.mode === 'hybrid_grounded') {
+            return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
+        }
+        if (required || precomputedRoute.retrievalRequired || webMode === 'force'
+            || precomputedRoute.strategy === 'live_web' || evidence.mode === 'retrieved_passages') {
+            return { mode: 'retrieved_passages', required: true };
+        }
+        return { mode: 'model_knowledge', required: false };
+    }
+    // No router decision (router down / bypassed): legacy keyword policy.
+    if (isStrictSourceOnlyRequest(message, { strictNoFallback, sourceOnly, precomputedRoute })) {
         return webMode === 'off'
             ? { mode: 'evidence_unavailable', required: true, strict: true }
             : { mode: 'retrieved_passages', required: true, strict: true, semanticBucket: 'LIVE_ONLY' };
     }
     if (hybridLiveGrounded) return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
-    if (internal || intent === 'chat_title') return { mode: 'conversation', required: false };
-    // Settled historical/overview explainers are model knowledge in Auto;
-    // explicit source-only/verify cues are excluded inside the helper, and
-    // Force mode still retrieves.
     if (webMode !== 'force' && isSettledHistoricalExplainerQuery(message)) {
         return { mode: 'model_knowledge', required: false, semanticBucket: 'NO_SEARCH' };
     }
@@ -64,19 +88,6 @@ export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}
     }
     const forced = webMode === 'force';
     if (['ambiguous', 'missing'].includes(referenceStatus) && !forced) return { mode: 'conversation', required: false };
-    if (precomputedRoute?.source === 'llm_router') {
-        if (webMode === 'off' && (precomputedRoute.evidenceRequired || precomputedRoute.retrievalRequired)) {
-            return { mode: 'evidence_unavailable', required: true };
-        }
-        if (webMode === 'off') return { mode: 'model_knowledge', required: false };
-        if (precomputedRoute.strategy === 'hybrid_live_llm') {
-            return { mode: 'hybrid_grounded_llm', required: false, hybrid: true };
-        }
-        if (precomputedRoute.retrievalRequired || forced || precomputedRoute.strategy === 'live_web') {
-            return { mode: 'retrieved_passages', required: true };
-        }
-        return { mode: 'model_knowledge', required: false };
-    }
     const classification = classifyQueryIntent(message);
     const opinion = /\b(?:what do you think|your (?:opinion|take|assessment)|how do you feel|would you rather)\b/i.test(message);
     const creative = /^(?:write|draft|rewrite|translate|imagine|compose|create|generate|draw)\b/i.test(message);

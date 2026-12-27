@@ -423,7 +423,8 @@ test('frontend wiring: coarse cached location, cards, chip, spokenSummary prefer
     assert.match(legacy, /escapeHtml\(place\.address\)/);
 
     const chat = await readFile(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
-    assert.match(chat, /routerProbeOnly/);
+    assert.doesNotMatch(chat, /routerProbeOnly|probeRestore/);
+    assert.match(chat, /routerDecided/);
     assert.match(chat, /Searching nearby/);
     assert.match(chat, /Reading live sources/);
     assert.match(chat, /resolvePlacesTurn/);
@@ -639,14 +640,14 @@ test('batch4: follow-up preserves full cache and does not re-trigger search', as
     assert.equal(checked.decision.retrievalRequired, false);
 });
 
-test('batch4: chat/legacy wiring - probe leak, multi-intent, verified, resume, TTL, history', async () => {
+test('batch4: chat/legacy wiring - router honored, multi-intent, verified, resume, TTL, history', async () => {
     const chat = await readFile(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
     assert.doesNotMatch(chat, /search_only|modelUsed: 'semantic_router'/);
     assert.match(chat, /multiIntentPlaces/);
     assert.match(chat, /withPlacesPayload/);
     assert.match(chat, /placesResumePlaceRequest/);
     assert.match(chat, /verified: false,\s*\n\s*verificationScope: 'none',\s*\n\s*sourceType: placesResult\.places/);
-    assert.match(chat, /routerProbeOnly && placesAction === 'chat'/);
+    assert.doesNotMatch(chat, /routerProbeOnly/);
     assert.match(chat, /selfLocationWins/);
 
     const legacy = await readFile(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');

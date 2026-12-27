@@ -187,7 +187,8 @@ test('hybrid: source-only phrasing is strict, never hybrid', () => {
     ]) {
         const policy = answerEvidencePolicy({
             message, webMode: 'auto',
-            precomputedRoute: { source: 'llm_router', strategy: 'hybrid_live_llm' }
+            precomputedRoute: { source: 'llm_router', strategy: 'hybrid_live_llm', sourceOnly: true,
+                evidence: { required: true, mode: 'retrieved_passages', claim: message, facets: ['funding'], sourcePolicy: 'source_only' } }
         });
         assert.equal(policy.mode, 'retrieved_passages', message);
         assert.equal(policy.required, true, message);
@@ -196,6 +197,11 @@ test('hybrid: source-only phrasing is strict, never hybrid', () => {
     }
     assert.equal(answerEvidencePolicy({ message: 'source-only: latest Acme funding', webMode: 'off' }).mode,
         'evidence_unavailable');
+    // Router-vs-keyword conflict: source-only wording, router hybrid
+    // without sourceOnly. Router wins.
+    assert.equal(answerEvidencePolicy({ message: 'source-only: latest Acme funding in a table', webMode: 'auto',
+        precomputedRoute: { source: 'llm_router', strategy: 'hybrid_live_llm', sourceOnly: false,
+            evidence: { required: false, mode: 'hybrid_grounded', claim: '', facets: [], sourcePolicy: 'general' } } }).hybrid, true);
     // Ordinary hybrid requests still route hybrid.
     assert.equal(answerEvidencePolicy({ message: 'make a table of the latest Acme funding', webMode: 'auto' }).hybrid, true);
 });

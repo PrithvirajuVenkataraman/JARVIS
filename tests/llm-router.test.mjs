@@ -85,8 +85,16 @@ test('semantic incumbent routing keeps historical scope and redacts private prio
     const adapter = async ({ prompt }) => {
         assert.doesNotMatch(prompt, /synthetic\.person@example\.net/u);
         assert.match(prompt, /Harbor Robotics/u);
-        return { intent: 'identify role holder', strategy: 'direct_chat', freshness: 'current', answerScope: 'narrow_fact',
-            standaloneQuery: 'Who is the current CTO of Harbor Robotics?' };
+        const historical = /2010/.test(JSON.parse(prompt).query || '');
+        return historical
+            ? { intent: 'identify past role holder', strategy: 'direct_chat', freshness: 'historical', answerScope: 'narrow_fact',
+                slots: { office: { role: 'CTO', jurisdiction: 'Harbor Robotics' } },
+                temporal: { anchorYear: 2010 }, standaloneQuery: 'Who was the CTO of Harbor Robotics in 2010?' }
+            : { intent: 'identify role holder', strategy: 'live_web', freshness: 'current', answerScope: 'narrow_fact',
+                retrievalRequired: true, requiredTools: ['web_search'],
+                evidence: { required: true, mode: 'retrieved_passages', claim: 'current CTO', facets: ['current CTO'], sourcePolicy: 'official' },
+                slots: { office: { role: 'CTO', jurisdiction: 'Harbor Robotics' } },
+                standaloneQuery: 'Who is the current CTO of Harbor Robotics?', searchQueries: ['current CTO Harbor Robotics'] };
     };
     const options = { adapter, webMode: 'auto', context: [{ user: `Harbor Robotics, contact ${contact}`, ai: 'Thanks.' }] };
     const current = await routeWithLlm('Who leads the engineering organization there?', options);
@@ -559,12 +567,84 @@ test('named-business facts always live-search before model, never nearby list un
     assert.equal(off.decision.retrievalRequired, false);
     assert.ok(!off.decision.requiredTools.includes('web_search'));
 
-    // Voice/conversational probe turns must retain the business-fact route
-    // instead of discarding it like other probe fields (Megna in Converse).
+    // Voice/conversational turns retain the business-fact route
+    // because the router decision is honored in full (Megna in Converse).
     const { readFile } = await import('node:fs/promises');
     const chat = await readFile(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
     assert.match(chat, /businessFactSignal/);
-    assert.match(chat, /!webOffPlaces && !businessFactSignal/);
-    assert.match(chat, /!placesHandled && !businessFactSignal/);
+    // No probe-only discard: conversational/voice router decisions are
+    // honored in full, business facts included.
+    assert.doesNotMatch(chat, /routerProbeOnly|probeRestore/);
     assert.match(chat, /businessFactActionable\s*\n?\s*\|\| \(Array\.isArray\(llmRoute\?\.intents\)/);
+});
+
+test('expanded router schema sanitizes strictly and derives legacy fields', () => {
+    const checked = validateRoutingDecision({
+        intent: 'weather and markets', strategy: 'live_web', answerScope: 'narrow_fact',
+        retrievalRequired: true, freshness: 'current', temporalWindow: 'day', verticalHint: 'weather',
+        evidence: { required: true, mode: 'retrieved_passages', claim: 'conditions now', facets: ['temperature', 'temperature', 'alerts'], sourcePolicy: 'official' },
+        structuredVerticals: ['weather', 'finance', 'bogus', 'weather'],
+        toolRequests: [
+            { name: 'weather', args: { location: 'Fixture City', evil: { nested: true } }, terminal: true },
+            { name: 'markets', args: { assetOrTicker: 'FIX' }, terminal: false },
+            { name: 'shell_exec', args: {}, terminal: true }
+        ],
+        integration: { categories: ['weather', 'economics', 'bogus'], providerHint: 'Fixture-Provider', geography: { countries: ['in', 'IND', 'us'], regions: ['in-tn', 'bad region'], source: 'query' } },
+        temporal: { anchorDate: '2026-02-30', anchorYear: 2026, rangeStart: '2026-12-10', rangeEnd: '2026-12-01', timeZone: 'Not/AZone' },
+        userDirective: 'none', sourceOnly: false, locationDependent: false, escalationAllowed: false,
+        personProfile: true, workAttribution: true,
+        slots: { location: 'Fixture City', office: { role: 'CTO', jurisdiction: 'Fixture Org' }, work: { kind: 'song', facet: 'lyricist' } },
+        standaloneQuery: 'weather and markets', searchQueries: ['fixture weather']
+    }, 'near me latest weather and price', { webMode: 'auto' });
+    const d = checked.decision;
+    assert.deepEqual(d.structuredVerticals, ['weather', 'finance']);
+    assert.deepEqual(d.requiredTools, ['weather', 'markets']);
+    assert.equal(d.toolRequests[0].terminal, true);
+    assert.deepEqual(d.toolRequests[0].args, { location: 'Fixture City' });
+    assert.deepEqual(d.integration.categories, ['weather', 'economics']);
+    assert.equal(d.integration.providerHint, 'fixture-provider');
+    assert.deepEqual(d.integration.geography, { countries: ['IN', 'US'], regions: ['IN-TN'], source: 'query' });
+    assert.equal(d.temporal.anchorDate, '');
+    assert.equal(d.temporal.rangeStart, '2026-12-01');
+    assert.equal(d.temporal.rangeEnd, '2026-12-10');
+    assert.equal(d.temporal.timeZone, '');
+    // Router-vs-keyword conflict: wording is location/latest flavoured,
+    // router said not location-dependent and no escalation. Router wins.
+    assert.equal(d.locationDependent, false);
+    assert.equal(d.escalationAllowed, false);
+    assert.equal(d.personProfile, true);
+    assert.equal(d.workAttribution, true);
+    assert.deepEqual(d.slots.office, { role: 'CTO', jurisdiction: 'Fixture Org' });
+    assert.deepEqual(d.slots.work, { kind: 'song', facet: 'lyricist' });
+    assert.deepEqual(d.evidence.facets, ['temperature', 'alerts']);
+
+    const optOut = validateRoutingDecision({
+        intent: 'explain', strategy: 'live_web', retrievalRequired: true, requiredTools: ['web_search', 'weather', 'music_theory'],
+        userDirective: 'opt_out', standaloneQuery: 'explain', searchQueries: ['explain']
+    }, 'search the web for this', { webMode: 'auto' }).decision;
+    assert.equal(optOut.strategy, 'direct_chat');
+    assert.equal(optOut.retrievalRequired, false);
+    assert.deepEqual(optOut.requiredTools, ['music_theory']);
+    assert.equal(optOut.webDisabled, true);
+
+    const sourceOnly = validateRoutingDecision({
+        intent: 'verify claim', strategy: 'direct_chat', retrievalRequired: false,
+        evidence: { required: false, mode: 'model_knowledge', claim: 'fixture claim', facets: [], sourcePolicy: 'source_only' },
+        standaloneQuery: 'fixture claim', searchQueries: []
+    }, 'just answer from memory', { webMode: 'auto' }).decision;
+    assert.equal(sourceOnly.sourceOnly, true);
+    assert.equal(sourceOnly.retrievalRequired, true);
+    assert.equal(sourceOnly.evidence.mode, 'retrieved_passages');
+    assert.ok(sourceOnly.requiredTools.includes('web_search'));
+
+    const fallback = minimalDeterministicFallbackRoute('latest weather near me, who is the president?', { webMode: 'auto' });
+    assert.deepEqual(fallback.requiredTools, []);
+    assert.deepEqual(fallback.toolRequests, []);
+    assert.equal(fallback.locationDependent, false);
+    assert.equal(fallback.escalationAllowed, false);
+    assert.deepEqual(fallback.slots.office, { role: '', jurisdiction: '' });
+    const prompt = buildRouterSystemPrompt();
+    for (const field of ['evidence', 'structuredVerticals', 'toolRequests', 'integration', 'temporal', 'userDirective', 'sourceOnly', 'locationDependent', 'escalationAllowed', 'personProfile', 'workAttribution', 'integration_lookup', 'weather', 'markets', 'verify', 'music_theory']) {
+        assert.match(prompt, new RegExp(field), field);
+    }
 });

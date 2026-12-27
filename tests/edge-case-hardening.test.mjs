@@ -555,28 +555,41 @@ test('Edge 31: explicit "Latest" and equivalents automatically trigger web searc
         assert.equal(isExplicitLatestOrFreshnessRequest(q), true, `isExplicitLatest failed for: ${q}`);
         assert.equal(classifyLookupIntent(q), 'fresh', `classifyLookupIntent failed for: ${q}`);
         assert.equal(classifyLiveVsNormal(q, { webMode: 'auto' }).route, 'live_required', `classifyLiveVsNormal failed for: ${q}`);
+        // Router-down minimal fallback never keyword-classifies: no
+        // specialized/live route from wording alone.
         const fb = minimalDeterministicFallbackRoute(q, { webMode: 'auto' });
-        assert.equal(fb.strategy, 'live_web', `fallback strategy failed for: ${q}`);
-        assert.equal(fb.retrievalRequired, true, `fallback retrievalRequired failed for: ${q}`);
+        assert.equal(fb.strategy, 'direct_chat', `fallback strategy failed for: ${q}`);
+        assert.equal(fb.retrievalRequired, false, `fallback retrievalRequired failed for: ${q}`);
+        assert.deepEqual(fb.requiredTools, []);
     }
 
-    // LLM router returning clarify or creative must still force live_web on explicit "Latest"
+    // Router-vs-keyword conflict: wording says latest, router says
+    // clarify/creative direct. The router wins.
     const normalizedClarify = validateRoutingDecision(
         { intent: 'clarify_latest', strategy: 'clarify', retrievalRequired: false, answerScope: 'overview', clarification: 'Latest what?', searchQueries: [] },
         'Latest',
         { webMode: 'auto', activeModel: 'openai/gpt-oss-120b' }
     );
-    assert.equal(normalizedClarify.decision.strategy, 'live_web');
-    assert.equal(normalizedClarify.decision.retrievalRequired, true);
-    assert.ok(normalizedClarify.decision.searchQueries.length > 0);
+    assert.equal(normalizedClarify.decision.strategy, 'clarify');
+    assert.equal(normalizedClarify.decision.retrievalRequired, false);
 
     const normalizedCreative = validateRoutingDecision(
         { intent: 'latest_query', strategy: 'direct_chat', retrievalRequired: false, answerScope: 'creative', searchQueries: [] },
         "What's the latest?",
         { webMode: 'auto', activeModel: 'openai/gpt-oss-120b' }
     );
-    assert.ok(['live_web', 'hybrid_live_llm'].includes(normalizedCreative.decision.strategy));
-    assert.equal(normalizedCreative.decision.retrievalRequired, true);
+    assert.equal(normalizedCreative.decision.strategy, 'direct_chat');
+    assert.equal(normalizedCreative.decision.retrievalRequired, false);
+
+    // The semantic explicit-search directive is what forces live.
+    const explicit = validateRoutingDecision(
+        { intent: 'latest_query', strategy: 'direct_chat', retrievalRequired: false, answerScope: 'overview', userDirective: 'explicit_search', searchQueries: [] },
+        'Latest',
+        { webMode: 'auto', activeModel: 'openai/gpt-oss-120b' }
+    );
+    assert.equal(explicit.decision.strategy, 'live_web');
+    assert.equal(explicit.decision.retrievalRequired, true);
+    assert.ok(explicit.decision.searchQueries.length > 0);
 
     // Idioms, quoted titles, and explicit webMode='off' / "without the web" MUST stay off web search
     assert.equal(isExplicitLatestOrFreshnessRequest('Explain latest common ancestor in biology'), false);

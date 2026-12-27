@@ -134,7 +134,7 @@ function resolveCoordinateTarget(query, options = {}) {
     // A named destination must be geocoded (async, in the executor);
     // never substitute authorized device coordinates for it.
     if (extractNamedPlacePhrase(query)) return null;
-    if (options.locationAuthorized === true && isLocationDependentQuery(query)) {
+    if (options.locationAuthorized === true && (typeof options.locationDependent === 'boolean' ? options.locationDependent : isLocationDependentQuery(query))) {
         const { latitude: lat, longitude: lon } = options.userLocation || {};
         return validCoordinateTarget({ lat, lon, label: options.userLocation?.label });
     }

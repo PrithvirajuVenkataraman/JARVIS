@@ -7,7 +7,12 @@
 export function isStrictSourceOnlyRequest(query = '', options = {}) {
     if (options?.strictNoFallback === true || options?.sourceOnly === true
         || options?.verifiedOnly === true || options?.requireSources === true) return true;
-    // Semantic-router signal, when the router supplies one.
+    // Semantic-router signal, when the router supplies one. A router
+    // decision is authoritative: wording never overrides it either way.
+    if (options?.precomputedRoute?.source === 'llm_router') {
+        return options.precomputedRoute.sourceOnly === true
+            || ['source_only', 'verified_only'].includes(options.precomputedRoute.evidence?.sourcePolicy);
+    }
     if (options?.precomputedRoute?.sourceOnly === true
         || options?.precomputedRoute?.strictNoFallback === true
         || options?.precomputedRoute?.verifiedOnly === true) return true;

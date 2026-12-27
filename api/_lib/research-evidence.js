@@ -510,11 +510,13 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     const add = (type, description, extra = {}) => requirements.push({ id: `r${requirements.length + 1}`, type,
         description: type === 'date' && requestedDatePrecision(q) === 'day' ? `${description}. Establish the complete calendar date (day, month and year) explicitly supported by the event passage.` : description,
         query: q, ...extra });
-    if (asksForLyricist(q)) {
+    if (options.llmRouted ? options.slots?.work?.facet === 'lyricist' : asksForLyricist(q)) {
         add('names', 'Find the lyricist of this exact track and recording. Return the exact name as value and an explicit lyrics credit as quote.', { entityKind: 'person', lyricist: true });
         return requirements;
     }
-    const work = classifyWorkAttribution(q);
+    const work = options.llmRouted
+        ? (options.workAttribution === true ? (classifyWorkAttribution(q) || { wantsCredit: ['credit','lyricist','composer','singer','author','speaker'].includes(options.slots?.work?.facet) }) : null)
+        : classifyWorkAttribution(q);
     if (work) {
         add('explanation', work.wantsCredit
             ? 'Identify the work from the supplied clues and verify the requested credit for that exact work.'

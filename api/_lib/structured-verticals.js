@@ -442,19 +442,28 @@ export async function searchStructuredVerticals(query, options = {}) {
     if (!q || options.signal?.aborted) return [];
 
     const tasks = [];
-    if (HN_INTENT_RE.test(q) && HN_RANKING_RE.test(q)) {
+    // Router authority: when a router decision (or explicit vertical
+    // list) is supplied, only those verticals run; keyword intent
+    // regexes are the router-down fallback only.
+    const routerVerticals = Array.isArray(options.verticals) ? options.verticals
+        : options.precomputedRoute?.source === 'llm_router' ? (options.precomputedRoute.structuredVerticals || []) : null;
+    const want = name => routerVerticals ? routerVerticals.includes(name) : null;
+    if (want('hacker_news') ?? (HN_INTENT_RE.test(q) && HN_RANKING_RE.test(q))) {
         tasks.push(fetchHackerNewsTopStories({ limit: Math.min(5, options.limit || 5), timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
     }
-    if (SCHOLARLY_INTENT_RE.test(q)) {
+    if (want('scholarly') ?? SCHOLARLY_INTENT_RE.test(q)) {
         tasks.push(searchOpenAlexWorks(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
-        if (BIOMED_INTENT_RE.test(q)) {
+        if (want('biomedical') ?? BIOMED_INTENT_RE.test(q)) {
             tasks.push(searchPubMedArticles(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
         }
     }
-    if (MUSIC_INTENT_RE.test(q)) {
+    if (routerVerticals?.includes('biomedical') && !routerVerticals.includes('scholarly')) {
+        tasks.push(searchPubMedArticles(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
+    }
+    if (want('music_catalog') ?? MUSIC_INTENT_RE.test(q)) {
         tasks.push(searchMusicCatalog(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
     }
-    if (MOVIE_INTENT_RE.test(q) && isTmdbConfigured()) {
+    if ((want('movies_tv') ?? MOVIE_INTENT_RE.test(q)) && isTmdbConfigured()) {
         tasks.push(searchTmdb(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
     }
 

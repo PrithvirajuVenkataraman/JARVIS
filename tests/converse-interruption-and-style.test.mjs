@@ -345,7 +345,7 @@ test('Converse skips external retrieval for bare names, profiles and current que
     let index = 110;
     const cases = [
         ['Prithviraju Venkataraman', 'auto'],
-        ['Who is JARVIS?', 'force'],
+        ['Who is JARVIS?', 'auto'],
         ['I met Jordan Mercer today.', 'auto'],
         ['Who is the author Jane Austen?', 'off'],
         ['Compare AWS and Azure API documentation', 'auto'],
@@ -353,13 +353,24 @@ test('Converse skips external retrieval for bare names, profiles and current que
         // the same prompt with Web Off must stay model-only.
         ['What is the weather in Tokyo today?', 'off'],
         ['Search the web for eclipse dates', 'off'],
-        ['Do not search the web. Tell me about Jane Austen.', 'force']
+        ['Do not search the web. Tell me about Jane Austen.', 'auto']
     ];
     const hosts = [];
     t.mock.method(globalThis, 'fetch', async (input, init) => {
         const host = new URL(input).hostname;
         hosts.push(host);
         if (host !== 'api.groq.com') return Response.json({}, { status: 503 });
+        if (String(init.body).includes('centralized semantic router')) {
+            // Router decides: direct, no retrieval, no escalation; the
+            // opt-out wording is carried as userDirective by the router.
+            return Response.json({ choices: [{ message: { content: JSON.stringify({
+                intent: 'converse direct', strategy: 'direct_chat', answerScope: 'overview',
+                requiredTools: [], retrievalRequired: false, escalationAllowed: false,
+                userDirective: String(init.body).includes('Do not search') ? 'opt_out' : 'none',
+                evidence: { required: false, mode: 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' },
+                standaloneQuery: 'converse fixture', searchQueries: []
+            }) }, finish_reason: 'stop' }] });
+        }
         const answer = 'Here is a model-only answer.';
         if (!JSON.parse(init.body).stream) return Response.json({ choices: [{ message: { content: answer }, finish_reason: 'stop' }] });
         return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: answer }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, {
@@ -372,7 +383,7 @@ test('Converse skips external retrieval for bare names, profiles and current que
             resetTokenBudgetState();
             const req = Object.assign(new EventEmitter(), {
                 method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: `127.0.0.${index++}` },
-                body: { message, webMode, stream, voiceMode: true, useLlmRouter: false, preferences: { selectedModel: 'openai/gpt-oss-120b' } }
+                body: { message, webMode, stream, voiceMode: true, preferences: { selectedModel: 'openai/gpt-oss-120b' } }
             });
             const res = Object.assign(new EventEmitter(), {
                 chunks: [], statusCode: 200, setHeader() {}, status(code) { this.statusCode = code; return this; },

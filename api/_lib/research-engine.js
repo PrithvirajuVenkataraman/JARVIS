@@ -151,6 +151,32 @@ export function stripRhetoricalInterjections(query = '') {
     return q || query.trim();
 }
 
+export function routerResearchPlan(query, route) {
+    if (route?.source !== 'llm_router') return null;
+    const standalone = clean(route.standaloneQuery || query);
+    const office = route.slots?.office || {};
+    const queries = unique([...(Array.isArray(route.searchQueries) ? route.searchQueries.map(clean) : []), standalone].filter(Boolean)).slice(0, 6);
+    const facets = unique([...(Array.isArray(route.evidence?.facets) ? route.evidence.facets.map(clean) : []), standalone].filter(Boolean)).slice(0, 4);
+    const base = { query: standalone, originalQuery: clean(query), queries, facets, answerScope: route.answerScope || 'overview',
+        entities: Array.isArray(route.entities) ? route.entities : [], historicalAttribution: route.historicalAttribution === true,
+        researchIntent: route.requiredTools?.includes('verify') ? 'verify_claim' : 'answer_question', ambiguous: route.strategy === 'clarify',
+        clarification: route.clarification || '', interpretations: route.clarificationOptions || [], llmRouted: true,
+        workAttribution: route.workAttribution === true, personProfile: route.personProfile === true, slots: route.slots || {} };
+    if (office.role && route.freshness === 'current') {
+        if (!office.jurisdiction) return { ...base, officeholder: { role: office.role, jurisdiction: '' }, answerScope: 'narrow_fact', queries: [], facets: [], ambiguous: true,
+            clarification: `Which organization or jurisdiction do you mean for ${office.role}?` };
+        const question = `Who is the current ${office.role} of ${office.jurisdiction}?`;
+        return { ...base, query: question, officeholder: { role: office.role, jurisdiction: office.jurisdiction }, answerScope: 'narrow_fact',
+            queries: unique([...queries, `current ${office.role} of ${office.jurisdiction}`, `${office.jurisdiction} ${office.role} official office holder`]).slice(0, 6), facets: [question], ambiguous: false };
+    }
+    const person = (route.entities || []).find(e => e?.type === 'person' && e?.name);
+    if (office.role && person && route.freshness === 'historical') {
+        return { ...base, personCareer: { name: person.name, question: standalone, office: { role: office.role, jurisdiction: office.jurisdiction || '' } },
+            answerScope: 'narrow_fact', ambiguous: false };
+    }
+    return base;
+}
+
 export function deterministicResearchPlan(query, context = [], officeLocation = null) {
     const rawClean = clean(query);
     const strippedQ = stripRhetoricalInterjections(rawClean);
@@ -829,24 +855,25 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const userLocation = normalizeUserLocation(options.userLocation);
     const context = sanitizeModelHistory(options.context);
     const region = normalizeUserLocation(options.preferences?.deviceRegion);
-    const regionalLookup = !parseCurrentOfficeholderQuery(query) && isRegionalToolLookup(query);
+    const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+    const regionalLookup = routerRoute ? Boolean(routerRoute.integration?.categories?.length || routerRoute.locationDependent)
+        : !parseCurrentOfficeholderQuery(query) && isRegionalToolLookup(query);
     const geography = regionalLookup ? resolveIntegrationGeography(query, { ...options.preferences,
+        routerIntegration: routerRoute?.integration, locationDependent: routerRoute?.locationDependent,
         geographicPreference: options.preferences?.personalizationEnabled === false ? '' : options.preferences?.geographicPreference,
         conversationHistory: context, userLocation, locationAuthorized: Boolean(userLocation) }) : { countries: [], regions: [], source: 'global' };
     const explicitPlace = /\b(?:in|for|across|within)\s+(?!the\s+past|the\s+last|this|my|our|here|percent|real\b|nominal\b)[\p{Lu}][\p{L}\p{M}]+/u.test(query);
     const regionLabel = regionalLookup && (!explicitPlace || geography.source === 'query') ? integrationGeographyLabel(geography) : '';
     const groundQuery = value => {
-        const grounded = applyLocationToSearchQuery(value, userLocation);
+        const grounded = applyLocationToSearchQuery(value, userLocation, routerRoute ? { locationDependent: routerRoute.locationDependent === true } : {});
         if (grounded.grounded || !regionLabel || resolveIntegrationGeography(grounded.query).source === 'query') return grounded.query;
         return `${grounded.query.replace(/[?]+$/u, '')} in ${regionLabel}`;
     };
     query = groundQuery(query);
     allowGenerationAttempts(8);
     const pre = options.precomputedRoute;
-    const semanticOfficeQuery = pre?.source === 'llm_router' && pre.freshness === 'current' && !hasHistoricalOfficeholderScope(query)
-        ? redactModelText(pre.standaloneQuery) : '';
-    const officeQuery = parseCurrentOfficeholderQuery(semanticOfficeQuery)?.jurisdiction ? semanticOfficeQuery : integrationQuery;
-    let plan = deterministicResearchPlan(parseCurrentOfficeholderQuery(officeQuery) ? officeQuery : query, context, userLocation || region);
+    let plan = routerResearchPlan(query, pre)
+        || deterministicResearchPlan(query, context, userLocation || region);
     let focusedLookup = Boolean(plan.officeholder || plan.personCareer || plan.narrowDate);
     const maxResearchMs = focusedLookup ? 24000 : RESEARCH_LIMITS.TOTAL_MS;
     const totalMs = Math.min(maxResearchMs, Math.max(100, Number(options.timeoutMs) || maxResearchMs));
@@ -1132,7 +1159,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         // Search variants may help with transliteration, but they must not
         // replace the user's target or remove a request for a specific role.
-        const requestedLyricist = asksForLyricist(query) && splitResearchQuestions(query).length === 1;
+        const requestedLyricist = (routerRoute ? routerRoute.slots?.work?.facet === 'lyricist' : asksForLyricist(query)) && splitResearchQuestions(query).length === 1;
         if (requestedLyricist) plan.query = query;
         focusedLookup = Boolean(plan.officeholder || plan.personCareer || plan.narrowDate || requestedLyricist);
         if (userLocation) {
@@ -1164,13 +1191,13 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const result = { success: true, content: normalizeReplyText(question), results: [], sources: [], answerStatus: 'clarification', verified: false, provenance: 'clarification', clarification: true, research: { plan, rounds: 0, modelCalls: 0, modelGenerations: 0, modelAttempts: [], warnings: [], diagnostics, events, elapsedMs: Date.now() - start } };
             emit('sources', { sources: [] }); emit('done', result); return result;
         }
-        if (!focusedLookup && plan.answerScope !== 'creative' && hasPresupposedPastParticipant(query) && !plan.historicalAttribution) {
+        if (!routerRoute && !focusedLookup && plan.answerScope !== 'creative' && hasPresupposedPastParticipant(query) && !plan.historicalAttribution) {
             const contextualQuery = deterministicResearchPlan(query, context).query;
             plan = { ...plan, historicalAttribution: true, query: contextualQuery, queries: [contextualQuery], entities: [], facets: [] };
         }
         requirements = buildResearchRequirements(plan.query, context, { answerScope: plan.answerScope, entities: plan.entities,
             officeholder: plan.officeholder, personCareer: plan.personCareer, narrowDate: plan.narrowDate,
-            llmRouted: plan.llmRouted === true, historicalAttribution: plan.historicalAttribution });
+            llmRouted: plan.llmRouted === true, historicalAttribution: plan.historicalAttribution, workAttribution: plan.workAttribution, slots: plan.slots });
         validation = validateResearchAnswer({}, requirements, []);
         const subQuestions = splitResearchQuestions(plan.query);
         const reqQueries = requirements.map(r => r.searchQuery).filter(Boolean);
@@ -1178,12 +1205,16 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             || (plan.answerScope !== 'comparison' && Array.isArray(plan.entities) && plan.entities.some(e => e?.name));
         const isFastVertical = subQuestions.length < 2
             && !['overview', 'person_bio', 'comparison'].includes(plan.answerScope)
-            && (['weather', 'sports', 'disasters'].includes(options.precomputedRoute?.verticalHint)
-                || /\b(?:weather|temperature|forecast|aqi|air\s+quality|bitcoin|btc|eth|crypto\s+price|stock\s+price|exchange\s+rate|live\s+score)\b/i.test(plan.query));
+            && (routerRoute
+                ? (['weather', 'sports', 'disasters'].includes(routerRoute.verticalHint)
+                    || (routerRoute.structuredVerticals || []).some(v => ['weather', 'sports', 'disasters', 'finance'].includes(v))
+                    || (routerRoute.requiredTools || []).some(t => ['weather', 'markets'].includes(t)))
+                : /\b(?:weather|temperature|forecast|aqi|air\s+quality|bitcoin|btc|eth|crypto\s+price|stock\s+price|exchange\s+rate|live\s+score)\b/i.test(plan.query));
         const needsCurrentYearBias = !focusedLookup && !plan.historicalAttribution
             && !isFastVertical
             && !/\b(19\d{2}|20\d{2})\b/.test(plan.query)
-            && /\b(?:ceo|founder|president|prime\s+minister|leader|version|pricing|cost|release|changelog|documentation|status|valuation|ipo|market|funding|funds?\s+raised|raised|investors?|controvers(?:y|ies)|scandals?)\b/i.test(plan.query);
+            && (routerRoute ? ['current', 'recent'].includes(routerRoute.freshness) && !routerRoute.temporal?.anchorYear
+                : /\b(?:ceo|founder|president|prime\s+minister|leader|version|pricing|cost|release|changelog|documentation|status|valuation|ipo|market|funding|funds?\s+raised|raised|investors?|controvers(?:y|ies)|scandals?)\b/i.test(plan.query));
         const yearBiasQuery = needsCurrentYearBias ? clean(`${researchTerms(plan.query).slice(0, 5).join(' ')} ${new Date().getUTCFullYear()}`) : '';
         const seedQueries = plan.historicalAttribution
             ? unique([plan.query, ...(plan.queries || []).slice(0, 2), ...reqQueries])
@@ -1213,7 +1244,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             if (round === 0 && dependencies.integrations && options.preferences?.webMode !== 'off') {
                 tasks.splice(1, 0, async () => {
                     const results = await bounded(signal => dependencies.integrations(focusedLookup || regionLabel ? plan.query : integrationQuery, {
-                        context, userLocation: options.userLocation, preferences: options.preferences,
+                        context, userLocation: options.userLocation, preferences: options.preferences, precomputedRoute: options.precomputedRoute || null,
                         skipCache: options.skipCache || options.forceLive, signal
                     }), Math.min(6500, retrievalLeft()), scope.signal).catch(() => []);
                     for (const result of results || []) retain(result);
@@ -1224,7 +1255,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 const evidenceRepaired = repairQueryFromEvidence(plan.query, [...sources.values()]);
                 if (evidenceRepaired && evidenceRepaired.toLowerCase() !== plan.query.toLowerCase() && matchesProtectedEntities(plan.query, evidenceRepaired)) {
                     plan.query = evidenceRepaired;
-                    requirements = buildResearchRequirements(plan.query, context, { answerScope: plan.answerScope, entities: plan.entities, llmRouted: plan.llmRouted === true, historicalAttribution: plan.historicalAttribution });
+                    requirements = buildResearchRequirements(plan.query, context, { answerScope: plan.answerScope, entities: plan.entities, llmRouted: plan.llmRouted === true, historicalAttribution: plan.historicalAttribution, workAttribution: plan.workAttribution, slots: plan.slots });
                     validation = validateResearchAnswer({}, requirements, []);
                     if (!searchedKeys.has(searchKey(groundQuery(evidenceRepaired))) && sources.size < 4 && retrievalLeft() > 1200) {
                         await gather(evidenceRepaired);
@@ -1318,7 +1349,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             // Current-officeholder identity is exactly where stale model
             // memory misleads, even when the jurisdiction is unrecognized
             // and no structured officeholder plan was built.
-            && !(isOfficeholderIntentCandidate(plan.query) && !hasHistoricalOfficeholderScope(plan.query))
+            && !(!routerRoute && isOfficeholderIntentCandidate(plan.query) && !hasHistoricalOfficeholderScope(plan.query))
             // Production retrieval (runWebResearch) or an explicit opt-in.
             // An injected synthesizeText alone is fluent-presentation wiring,
             // not consent to substitute model knowledge.

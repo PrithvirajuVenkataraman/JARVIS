@@ -3,9 +3,7 @@ import { clarificationCandidates, normalizeClarification } from '../../app/conve
 import { fetchRouterWithLifecycle as defaultFetch, fetchWithLifecycle } from './request-lifecycle.js';
 import { normalizeGeminiGenerationConfig } from './model-failure.js';
 import { redactModelText, sanitizeModelHistory } from './model-context.js';
-import { hasHistoricalOfficeholderScope, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { getModelKnowledgeCutoff, evaluateKnowledgeCutoff, isValidYearMonth } from '../../app/model-capabilities.js';
-import { isExplicitLatestOrFreshnessRequest } from '../../app/frontend-routing.js';
 import { sanitizePlaceRequest, sanitizePlacesContext, PLACES_EXECUTE_CONFIDENCE } from './places.js';
 import { groqApiKeys } from './groq-keys.js';
 
@@ -71,6 +69,18 @@ const VALID_VERTICALS = new Set([
     'history',
     'other'
 ]);
+
+export const STRUCTURED_VERTICALS = Object.freeze(['hacker_news','scholarly','biomedical','music_catalog','movies_tv','weather','finance','sports','disasters','places']);
+export const INTEGRATION_CATEGORIES = Object.freeze(['programming','ai_ml','security','academic','medical','biology','chemistry','earthquakes','astronomy','weather','government','economics','geography','india_services','tamil_culture','indian_classical_music','music_discovery','music_theory','video','biodiversity','books_education','entertainment','food_nutrition','developer_docs','finance','sports','news','general']);
+const VALID_STRUCTURED_VERTICALS = new Set(STRUCTURED_VERTICALS);
+const VALID_INTEGRATION_CATEGORIES = new Set(INTEGRATION_CATEGORIES);
+const VALID_EVIDENCE_MODES = new Set(['none','model_knowledge','retrieved_passages','hybrid_grounded','supplied_material','evidence_unavailable']);
+const VALID_SOURCE_POLICIES = new Set(['none','general','primary','official','scholarly','source_only','verified_only']);
+const VALID_USER_DIRECTIVES = new Set(['none','explicit_search','opt_out']);
+const VALID_GEO_SOURCES = new Set(['none','query','conversation','preference','authorized_device','global']);
+const VALID_WORK_KINDS = new Set(['','song','poem','quote','novel','film','album','book','other']);
+const VALID_WORK_FACETS = new Set(['','identity','credit','lyricist','composer','singer','author','speaker','title','other']);
+const EXTERNAL_TOOLS = new Set(['web_search','web_fetch','context7_docs','deepwiki_ask','dictionary_lookup','currency_fx','package_registry_lookup','science_literature_lookup','integration_lookup','weather','nearby_places','markets','verify']);
 
 const SLASH_COMMAND_RE = /^\/(?:help|clear|reset|export|settings|memories?|voice|think|web|search|live|verify|math|py|python|calc|code|new)\b/i;
 
@@ -287,6 +297,96 @@ export function sanitizeBusinessFactRequest(raw) {
     };
 }
 
+function cleanStringList(value, maxItems, maxLen) {
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value.map(v => cleanText(v, maxLen)).filter(Boolean))].slice(0, maxItems);
+}
+function sanitizeEnumList(value, valid, maxItems) {
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value.map(v => String(v || '').trim()).filter(v => valid.has(v)))].slice(0, maxItems);
+}
+function sanitizeToolArgs(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [key, value] of Object.entries(raw).slice(0, 12)) {
+        if (!/^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(key)) continue;
+        if (typeof value === 'string') { const v = cleanText(value, 300); if (v) out[key] = v; }
+        else if (typeof value === 'number' && Number.isFinite(value)) out[key] = value;
+        else if (typeof value === 'boolean') out[key] = value;
+        else if (Array.isArray(value)) { const v = cleanStringList(value, 8, 120); if (v.length) out[key] = v; }
+    }
+    return out;
+}
+export function sanitizeToolRequests(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = []; const seen = new Set();
+    for (const item of raw.slice(0, 12)) {
+        if (!item || typeof item !== 'object') continue;
+        const name = String(item.name || '').trim();
+        if (!isAuthorizedTool(name)) continue;
+        const args = sanitizeToolArgs(item.args);
+        const key = `${name}:${JSON.stringify(args)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ name, args, terminal: item.terminal === true });
+        if (out.length >= 6) break;
+    }
+    return out;
+}
+function validIsoDate(value) {
+    const v = String(value || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return '';
+    const d = new Date(`${v}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v ? '' : v;
+}
+function sanitizeTemporal(raw, freshness, temporalWindow) {
+    const t = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    let rangeStart = validIsoDate(t.rangeStart);
+    let rangeEnd = validIsoDate(t.rangeEnd);
+    if (rangeStart && rangeEnd && rangeStart > rangeEnd) [rangeStart, rangeEnd] = [rangeEnd, rangeStart];
+    const anchorDate = validIsoDate(t.anchorDate);
+    let anchorYear = Number.isInteger(t.anchorYear) && t.anchorYear >= 1000 && t.anchorYear <= 9999 ? t.anchorYear : null;
+    if (!anchorYear && anchorDate) anchorYear = Number(anchorDate.slice(0, 4));
+    let timeZone = cleanText(t.timeZone, 64);
+    if (timeZone) { try { new Intl.DateTimeFormat('en', { timeZone }); } catch { timeZone = ''; } }
+    return { anchorDate, anchorYear, rangeStart, rangeEnd, timeZone, freshness, window: temporalWindow };
+}
+function sanitizeIntegration(raw) {
+    const v = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const geo = v.geography && typeof v.geography === 'object' && !Array.isArray(v.geography) ? v.geography : {};
+    const countries = Array.isArray(geo.countries)
+        ? [...new Set(geo.countries.map(c => String(c || '').trim().toUpperCase()).filter(c => /^[A-Z]{2}$/.test(c)))].slice(0, 8) : [];
+    const regions = Array.isArray(geo.regions)
+        ? [...new Set(geo.regions.map(r => String(r || '').trim().toUpperCase()).filter(r => /^[A-Z]{2}(?:-[A-Z0-9]{1,3})?$/.test(r)))].slice(0, 8) : [];
+    const providerHint = cleanText(v.providerHint, 64).toLowerCase();
+    return {
+        categories: sanitizeEnumList(v.categories, VALID_INTEGRATION_CATEGORIES, 6),
+        providerHint: /^[a-z0-9][a-z0-9-]*$/.test(providerHint) ? providerHint : '',
+        geography: { countries, regions, source: VALID_GEO_SOURCES.has(geo.source) ? geo.source : (countries.length || regions.length ? 'query' : 'none') }
+    };
+}
+function sanitizeEvidence(raw, derived) {
+    const v = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return {
+        required: typeof v.required === 'boolean' ? v.required : derived.required,
+        mode: VALID_EVIDENCE_MODES.has(v.mode) ? v.mode : derived.mode,
+        claim: cleanText(v.claim, 300),
+        facets: cleanStringList(v.facets, 6, 160),
+        sourcePolicy: VALID_SOURCE_POLICIES.has(v.sourcePolicy) ? v.sourcePolicy : derived.sourcePolicy
+    };
+}
+function defaultRouteFields(overrides = {}) {
+    return {
+        evidence: { required: false, mode: 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' },
+        structuredVerticals: [], toolRequests: [],
+        integration: { categories: [], providerHint: '', geography: { countries: [], regions: [], source: 'none' } },
+        temporal: { anchorDate: '', anchorYear: null, rangeStart: '', rangeEnd: '', timeZone: '', freshness: 'none', window: 'none' },
+        userDirective: 'none', sourceOnly: false, locationDependent: false,
+        escalationAllowed: false, personProfile: false, workAttribution: false,
+        ...overrides
+    };
+}
+
 export function validateRoutingDecision(raw, message, options = {}) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         return { valid: false, reason: 'non_object_response', decision: null };
@@ -329,11 +429,23 @@ export function validateRoutingDecision(raw, message, options = {}) {
             .slice(0, 8)
         : [];
 
-    let requiredTools = sanitizeRequiredTools(raw.requiredTools);
-    const historicalAttribution = (raw.historicalAttribution === true || hasPresupposedPastParticipant(message)) &&
+    let toolRequests = sanitizeToolRequests(raw.toolRequests);
+    let requiredTools = sanitizeRequiredTools([...(Array.isArray(raw.requiredTools) ? raw.requiredTools : []), ...toolRequests.map(t => t.name)]);
+    const historicalAttribution = raw.historicalAttribution === true &&
         answerScope !== 'creative' && !['vision_qa', 'document_rag', 'clarify'].includes(strategy);
-    let evidenceRequired = raw.retrievalRequired === true || historicalAttribution;
-    let retrievalRequired = evidenceRequired;
+    const userDirective = VALID_USER_DIRECTIVES.has(raw.userDirective) ? raw.userDirective : 'none';
+    const structuredVerticals = sanitizeEnumList(raw.structuredVerticals, VALID_STRUCTURED_VERTICALS, 5);
+    const integration = sanitizeIntegration(raw.integration);
+    const temporal = sanitizeTemporal(raw.temporal, freshness, temporalWindow);
+    const evidenceInput = sanitizeEvidence(raw.evidence, {
+        required: raw.retrievalRequired === true || historicalAttribution || raw.evidenceRequired === true,
+        mode: strategy === 'hybrid_live_llm' ? 'hybrid_grounded' : (raw.retrievalRequired === true || historicalAttribution) ? 'retrieved_passages' : 'model_knowledge',
+        sourcePolicy: raw.sourceOnly === true ? 'source_only' : 'none'
+    });
+    const sourceOnly = raw.sourceOnly === true || ['source_only', 'verified_only'].includes(evidenceInput.sourcePolicy);
+    let evidenceRequired = evidenceInput.required || historicalAttribution || sourceOnly;
+    let retrievalRequired = raw.retrievalRequired === true || historicalAttribution || sourceOnly
+        || (evidenceInput.required && ['retrieved_passages', 'hybrid_grounded'].includes(evidenceInput.mode));
     let finalStrategy = strategy;
     const userContext = historicalAttribution ? [message, ...(Array.isArray(options.context) ? options.context : [])
         .filter(turn => turn?.role === 'user' || (!turn?.role && turn?.user)).map(turn => turn.text || turn.content || turn.user)].join(' ') : '';
@@ -346,12 +458,19 @@ export function validateRoutingDecision(raw, message, options = {}) {
         : [];
 
     const rawSlots = raw.slots && typeof raw.slots === 'object' ? raw.slots : {};
+    const rawOffice = rawSlots.office && typeof rawSlots.office === 'object' ? rawSlots.office : {};
+    const rawWork = rawSlots.work && typeof rawSlots.work === 'object' ? rawSlots.work : {};
     const slots = {
         location: cleanText(rawSlots.location, 100),
         assetOrTicker: cleanText(rawSlots.assetOrTicker, 60),
         league: cleanText(rawSlots.league, 80),
         make: cleanText(rawSlots.make, 50),
-        model: cleanText(rawSlots.model, 50)
+        model: cleanText(rawSlots.model, 50),
+        office: { role: cleanText(rawOffice.role, 80), jurisdiction: cleanText(rawOffice.jurisdiction, 120) },
+        work: {
+            kind: VALID_WORK_KINDS.has(rawWork.kind) ? rawWork.kind : '',
+            facet: VALID_WORK_FACETS.has(rawWork.facet) ? rawWork.facet : ''
+        }
     };
 
     const clarification = finalStrategy === 'clarify'
@@ -359,8 +478,12 @@ export function validateRoutingDecision(raw, message, options = {}) {
         : '';
 
     const webMode = String(options.webMode || '').trim().toLowerCase();
-    const isWebForced = Boolean(options.isWebForced || webMode === 'force');
-    const isWebOff = webMode === 'off';
+    // Hard constraints only: the user's web toggle / slash force wins over
+    // the router; the router's semantic userDirective is next.
+    const hardWebOff = webMode === 'off';
+    const hardWebForced = Boolean(options.isWebForced || webMode === 'force');
+    const isWebOff = hardWebOff || (!hardWebForced && userDirective === 'opt_out');
+    const isWebForced = hardWebForced || (!hardWebOff && userDirective === 'explicit_search');
     const hasImages = Array.isArray(options.images) && options.images.length > 0;
     const hasAttachments = Boolean(options.hasAttachments || (Array.isArray(options.attachments) && options.attachments.length > 0));
 
@@ -421,28 +544,27 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const effectiveCutoff = isValidYearMonth(options.modelKnowledgeCutoff)
         ? options.modelKnowledgeCutoff.trim()
         : getModelKnowledgeCutoff(options.activeModel || options.selectedModel || '');
-    const msgCutoffCheck = evaluateKnowledgeCutoff(message, effectiveCutoff, { now: options.now });
-    const cutoffCheck = (msgCutoffCheck.detectedYearMonth || hasHistoricalOfficeholderScope(message))
-        ? msgCutoffCheck
-        : evaluateKnowledgeCutoff(standaloneQuery || message, effectiveCutoff, { now: options.now });
-    const explicitLatest = !isWebOff && isExplicitLatestOrFreshnessRequest(message);
-    const isTransformOrCreative = ['creative'].includes(answerScope) && !cutoffCheck.postCutoff && !explicitLatest
-        || /\b(?:write\s+(?:a\s+)?(?:poem|story|joke|essay|email|function|script|code)|translate\s+this|summarize\s+this|rephrase\s+this)\b/i.test(message);
-    const forcePostCutoffWeb = (cutoffCheck.postCutoff || explicitLatest) && !isWebOff && !hasImages && (explicitLatest ? finalStrategy !== 'document_rag' : !['document_rag', 'clarify'].includes(finalStrategy)) && !isTransformOrCreative && (explicitLatest || answerScope !== 'creative');
+    // Date-vs-cutoff arithmetic is a capability constraint, not intent
+    // classification: a router temporal anchor (or a date the router put
+    // in standaloneQuery) at/after the model cutoff cannot be answered
+    // from memory. Wording alone never forces search.
+    const cutoffCheck = evaluateKnowledgeCutoff(temporal.anchorDate || standaloneQuery || '', effectiveCutoff, { now: options.now });
+    const isTransformOrCreative = answerScope === 'creative' || raw.needsWebReason === 'transform';
+    const forcePostCutoffWeb = cutoffCheck.postCutoff && cutoffCheck.reason !== 'relative_after_cutoff' && !isWebOff && !hasImages
+        && !['document_rag', 'clarify'].includes(finalStrategy) && !isTransformOrCreative;
 
     if (isWebOff) {
         retrievalRequired = false;
         // Keep Normal LLM access separate from live search: only keep strict evidence
         // gating when historical attribution or explicit verification requires proof.
-        if (!historicalAttribution && raw.evidenceRequired !== true) {
+        if (!historicalAttribution && !sourceOnly && evidenceInput.required !== true) {
             evidenceRequired = false;
         }
-        requiredTools = requiredTools.filter(t => t !== 'web_search' && t !== 'web_fetch' && t !== 'verify' && t !== 'nearby_places');
+        requiredTools = requiredTools.filter(t => !EXTERNAL_TOOLS.has(t));
         if (['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
             finalStrategy = 'direct_chat';
         }
-    } else if ((isWebForced || historicalAttribution || businessFactActionable || forcePostCutoffWeb || (freshness === 'current' && !hasHistoricalOfficeholderScope(message)
-        && parseCurrentOfficeholderQuery(standaloneQuery)?.jurisdiction)) && !hasImages && (explicitLatest ? finalStrategy !== 'document_rag' : !['document_rag', 'clarify'].includes(finalStrategy))) {
+    } else if ((isWebForced || historicalAttribution || businessFactActionable || forcePostCutoffWeb || sourceOnly) && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)) {
         retrievalRequired = true;
         if (businessFactActionable) {
             evidenceRequired = true;
@@ -481,6 +603,27 @@ export function validateRoutingDecision(raw, message, options = {}) {
             ? raw.needsWebReason
             : (retrievalRequired ? (historicalAttribution ? 'verification' : 'mutable_fact') : 'static_knowledge'));
 
+    // Sync derived legacy fields from the final router decision.
+    toolRequests = toolRequests.filter(t => requiredTools.includes(t.name));
+    for (const name of requiredTools) {
+        if (!toolRequests.some(t => t.name === name)) toolRequests.push({ name, args: {}, terminal: false });
+    }
+    toolRequests = toolRequests.slice(0, 6);
+    const locationDependent = typeof raw.locationDependent === 'boolean' ? raw.locationDependent
+        : Boolean(placeRequest?.isLocalPlaceRequest || selfLocationRequest.isSelfLocationRequest);
+    const escalationAllowed = !isWebOff && !sourceOnly && finalStrategy !== 'clarify'
+        && (typeof raw.escalationAllowed === 'boolean' ? raw.escalationAllowed : !retrievalRequired);
+    const evidence = {
+        ...evidenceInput,
+        required: evidenceRequired,
+        mode: isWebOff && evidenceRequired ? 'evidence_unavailable'
+            : finalStrategy === 'hybrid_live_llm' ? 'hybrid_grounded'
+            : retrievalRequired ? 'retrieved_passages'
+            : evidenceInput.mode === 'retrieved_passages' || evidenceInput.mode === 'hybrid_grounded' ? 'model_knowledge'
+            : evidenceInput.mode,
+        sourcePolicy: sourceOnly && evidenceInput.sourcePolicy === 'none' ? 'source_only' : evidenceInput.sourcePolicy
+    };
+
     return {
         valid: true,
         reason: '',
@@ -517,6 +660,17 @@ export function validateRoutingDecision(raw, message, options = {}) {
                 ...Object.fromEntries(['targetOutputTokens', 'minOutputTokens'].filter(key => Number.isFinite(raw.responseRequirements?.[key]) && raw.responseRequirements[key] > 0).map(key => [key, Math.min(key === 'minOutputTokens' ? 8192 : 32768, Math.ceil(raw.responseRequirements[key]))])),
                 ...(['none', 'low', 'medium', 'high'].includes(raw.responseRequirements?.reasoningEffort) ? { reasoningEffort: raw.responseRequirements.reasoningEffort } : {})
             },
+            evidence,
+            structuredVerticals,
+            toolRequests,
+            integration,
+            temporal,
+            userDirective,
+            sourceOnly,
+            locationDependent,
+            escalationAllowed,
+            personProfile: raw.personProfile === true,
+            workAttribution: raw.workAttribution === true,
             standaloneQuery,
             searchQueries,
             clarification,
@@ -547,8 +701,8 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
     const effectiveCutoff = isValidYearMonth(options.modelKnowledgeCutoff)
         ? options.modelKnowledgeCutoff.trim()
         : getModelKnowledgeCutoff(options.activeModel || options.selectedModel || '');
-    const cutoffCheck = (!isWebOff && raw) ? evaluateKnowledgeCutoff(raw, effectiveCutoff, { now: options.now }) : { postCutoff: false };
-    const explicitLatest = !isWebOff && raw ? isExplicitLatestOrFreshnessRequest(raw) : false;
+    const rawCutoff = (!isWebOff && raw) ? evaluateKnowledgeCutoff(raw, effectiveCutoff, { now: options.now }) : { postCutoff: false };
+    const cutoffCheck = rawCutoff.reason === 'relative_after_cutoff' ? { postCutoff: false } : rawCutoff;
 
     if (hasImages) {
         strategy = 'vision_qa';
@@ -558,7 +712,7 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         strategy = 'document_rag';
         documentScope = 'pinpoint';
         requiredTools.push('document_qa');
-    } else if ((isWebForced || cutoffCheck.postCutoff || explicitLatest) && !isWebOff) {
+    } else if ((isWebForced || cutoffCheck.postCutoff) && !isWebOff) {
         strategy = 'live_web';
         retrievalRequired = true;
         postCutoffTriggered = Boolean(cutoffCheck.postCutoff);
@@ -579,13 +733,18 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         modelKnowledgeCutoff: effectiveCutoff,
         postCutoffTriggered,
         needsWebReason,
-        freshness: (isWebForced || postCutoffTriggered || explicitLatest) ? 'recent' : 'none',
+        freshness: (isWebForced || postCutoffTriggered) ? 'recent' : 'none',
         temporalWindow: 'none',
         verticalHint: 'general',
         placeRequest: null,
         businessFactRequest: null,
         selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 },
-        slots: { location: '', assetOrTicker: '', league: '', make: '', model: '' },
+        slots: { location: '', assetOrTicker: '', league: '', make: '', model: '', office: { role: '', jurisdiction: '' }, work: { kind: '', facet: '' } },
+        ...defaultRouteFields({
+            evidence: { required: retrievalRequired, mode: retrievalRequired ? 'retrieved_passages' : 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' },
+            toolRequests: requiredTools.map(name => ({ name, args: {}, terminal: false })),
+            temporal: { anchorDate: '', anchorYear: null, rangeStart: '', rangeEnd: '', timeZone: '', freshness: (isWebForced || postCutoffTriggered) ? 'recent' : 'none', window: 'none' }
+        }),
         documentScope,
         visionLane,
         complexity: 'standard',
@@ -622,7 +781,17 @@ export function buildRouterSystemPrompt() {
         '- Nearby places tool "nearby_places": choose it whenever the user semantically wants real-world places to eat, drink, visit, stay, shop, exercise, or do something, anchored to where they are or to a named area - however it is phrased, in any language or code-switched mix, including implied needs with no explicit place noun (feeling hungry or thirsty, boredom, planning a date night or an outing, needing a haircut, a dentist, groceries, a pharmacy run, a library or bookstore, a vet, parking, somewhere quiet to work) and follow-up refinements of a previous places answer (cheaper, closer, open later, a different cuisine, only vegetarian). Judge meaning, not wording. Emit placeRequest {isLocalPlaceRequest, confidence 0..1, category (restaurant|cafe|coffee|bar|bakery|park|attraction|sightseeing|museum|shopping|hotel|gym|pharmacy|hospital|atm|fuel|cinema|place_of_worship|haircut|dentist|grocery|library|veterinary|police|school|university|parking|bookstore|post_office|bank|transit|airport|playground|swimming_pool|spa|laundry|car_repair|pet_store|florist|optician|childcare|fire_station|government|doctor|generic), constraints (short strings such as a cuisine, dietary need, vibe, budget, or refinement), area (named area/city only, empty when the user means around themselves), radiusMeters (only when the user implies a distance), openNow, followUpOfPreviousPlaces}. Set isLocalPlaceRequest=false with low confidence for metaphors, recipes or cooking at home, history or facts about a place, a named-business fact (see businessFactRequest above), code, and general knowledge - those are not requests for nearby real places. When previousPlaces is present in the input and the turn refines that list, set followUpOfPreviousPlaces=true and carry the refined category/constraints. For a genuine places request set verticalHint="places", strategy="live_web", retrievalRequired=true and include "nearby_places" in requiredTools. If the turn ALSO asks something else distinct (multi-intent), list every intent in intents and emit searchQueries for the non-places part too - never drop the other question. If they ask both where they are AND for nearby places, emit both selfLocationRequest and placeRequest with their own confidences.',
         '- Specialized free MCP tools: pick "datetime_context" (and put city/country in slots.location and entities with type="place") when asked the current time, date, or timezone anywhere; pick "context7_docs" for programming library/SDK documentation and versioned code examples; pick "deepwiki_ask" for GitHub repository architecture/codebase Q&A (owner/repo); pick "dictionary_lookup" for definitions/etymology; pick "currency_fx" for currency conversion/exchange rates; pick "package_registry_lookup" for npm/PyPI package versions/metadata; pick "science_literature_lookup" for academic DOIs, PubMed biomedical papers, CrossRef citations, or scientific summaries.',
         'JSON schema (optional fields: historicalAttribution: true, clarificationOptions: [{"label":""}], interpretation: {"action":"corrected|assumption|select|reject|refine|answer|topic_change","candidateId":""}):',
-        '{"intent":"free-form intent description","intents":["primary","optional secondary"],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":["web_search"],"retrievalRequired":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":""},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":["up to 4 focused queries"],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"businessFactRequest":{"isNamedBusinessFactRequest":false,"confidence":0,"businessName":"","factType":"other"},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false}}'
+        '- You are the single routing authority: downstream code will not re-classify by keywords, so every field below must carry your semantic decision, including for conversational, voice, office-holder, career, places, self-location and named-business turns.',
+        '- evidence {required, mode (none|model_knowledge|retrieved_passages|hybrid_grounded|supplied_material|evidence_unavailable), claim (the exact checkable claim or empty), facets (up to 6 facts to establish), sourcePolicy (none|general|primary|official|scholarly|source_only|verified_only)}: required=true whenever the answer must be grounded in retrieved passages; mode=hybrid_grounded when live facts feed writing/analysis/code; sourceOnly=true plus sourcePolicy=source_only|verified_only only when the user semantically demands verified/source-backed answers only.',
+        '- userDirective: explicit_search when the user semantically asks to search/look up/check online, opt_out when they semantically say not to search/use the web, otherwise none. Judge meaning in any language; a topic merely being current is not explicit_search.',
+        '- toolRequests [{name,args,terminal}] mirrors requiredTools with extracted arguments; terminal=true only when that tool result alone fully satisfies the turn and no web scrape/synthesis search is needed. Fill args from the request/context (place, timezone, word, amount/from/to, packageName/ecosystem, libraryName/query, repoName/question, provider/query, assetOrTicker, location). Never invent argument values.',
+        '- Tool selection: web_search for live/general retrieval; web_fetch only for a specific supplied URL/page; verify when the user asks to fact-check a claim/answer (evidence.sourcePolicy accordingly); weather for conditions/forecast/alerts at a place/time (slots.location, temporal); markets for prices/quotes/indices/crypto (slots.assetOrTicker); integration_lookup for a specialized official/domain data source, with integration {categories, providerHint (only when a named provider/service is meant, else empty), geography {countries ISO2, regions, source}}; music_theory for computable theory (scales/chords/intervals/transposition/tempo), not music facts/credits; code_interpreter for execution/computation; knowledge_lookup for stable reference lookup; session_memory only for recalling this conversation/user memory; document_qa/vision_qa only with attachments/images; nearby_places/datetime_context as above. Do not select a specialized tool merely because a keyword appears.',
+        '- structuredVerticals: subset of hacker_news|scholarly|biomedical|music_catalog|movies_tv|weather|finance|sports|disasters|places that should supplement retrieval; empty when none semantically fits.',
+        '- temporal {anchorDate YYYY-MM-DD or empty, anchorYear or null, rangeStart, rangeEnd, timeZone IANA or empty}: resolve relative dates against currentUtcDate and context; preserve historical periods instead of rewriting them as current.',
+        '- locationDependent=true only when the correct answer depends on where the user currently is (not merely a named place); slots.location holds a named place, placeRequest/selfLocationRequest carry places/self meaning.',
+        '- escalationAllowed=true only when a direct model answer that turns out insufficient may then escalate to live search; false for conversation, creative/transform, clarify, opt_out, source-only, and turns already retrieving.',
+        '- slots.office {role,jurisdiction} for any current/former holder-of-a-position meaning (resolve jurisdiction from context; empty jurisdiction when genuinely ambiguous, with clarify only if essential); slots.work {kind (song|poem|quote|novel|film|album|book|other|empty), facet (identity|credit|lyricist|composer|singer|author|speaker|title|other|empty)} for creative-work identity/credit meaning. personProfile=true only for a broad profile/biography of a named person suitable for a reference-profile answer; workAttribution=true only for identifying a creative work/fragment or its credit from clues. Both false otherwise, however the wording looks.',
+        '{"intent":"","intents":[],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":[],"toolRequests":[{"name":"","args":{},"terminal":false}],"retrievalRequired":false,"evidence":{"required":false,"mode":"model_knowledge","claim":"","facets":[],"sourcePolicy":"none"},"structuredVerticals":[],"integration":{"categories":[],"providerHint":"","geography":{"countries":[],"regions":[],"source":"none"}},"temporal":{"anchorDate":"","anchorYear":null,"rangeStart":"","rangeEnd":"","timeZone":""},"userDirective":"none|explicit_search|opt_out","sourceOnly":false,"locationDependent":false,"escalationAllowed":false,"personProfile":false,"workAttribution":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":"","office":{"role":"","jurisdiction":""},"work":{"kind":"","facet":""}},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":[],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"businessFactRequest":{"isNamedBusinessFactRequest":false,"confidence":0,"businessName":"","factType":"other"},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false}}'
     ].join('\n');
 }
 
@@ -660,7 +829,7 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
                     { role: 'user', content: prompt }
                 ],
                 temperature: 0,
-                max_tokens: 1536,
+                max_tokens: 2048,
                 response_format: { type: 'json_object' },
                 ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {})
             }
@@ -669,7 +838,7 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
                 contents: [{ parts: [{ text: prompt }] }],
                 generationConfig: normalizeGeminiGenerationConfig(provider.model, {
                     temperature: 0,
-                    maxOutputTokens: 1536,
+                    maxOutputTokens: 2048,
                     thinkingConfig: { thinkingBudget: 0 },
                     responseMimeType: 'application/json'
                 })
@@ -863,6 +1032,7 @@ export function buildRouterFallbackFromLegacyRoute(legacy = {}, message = '') {
         source: 'legacy_bridge',
         strategy: legacy.strategy === 'live_first' || legacy.strategy === 'search' ? 'live_web' : base.strategy,
         retrievalRequired: Boolean(legacy.strategy === 'live_first' || legacy.strategy === 'search' || legacy.webEligible),
-        requiredTools: legacy.strategy === 'live_first' || legacy.strategy === 'search' ? ['web_search'] : []
+        requiredTools: legacy.strategy === 'live_first' || legacy.strategy === 'search' ? ['web_search'] : [],
+        toolRequests: legacy.strategy === 'live_first' || legacy.strategy === 'search' ? [{ name: 'web_search', args: {}, terminal: false }] : []
     };
 }

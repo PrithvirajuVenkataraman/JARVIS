@@ -215,7 +215,17 @@ export async function listRemoteMcpTools(options = {}) {
 }
 
 export async function retrieveIntegrationEvidence(query, options = {}) {
-    const candidates = selectIntegrations(query, {
+    // Router authority: specialized integrations run only when the
+    // semantic router selected integration_lookup (or a direct caller
+    // explicitly supplied a provider). No router decision = minimal
+    // fallback, no keyword-selected integrations.
+    const route = options.precomputedRoute;
+    const routerSelected = route?.source === 'llm_router'
+        && (route.requiredTools?.includes('integration_lookup') || route.toolRequests?.some(t => t.name === 'integration_lookup'));
+    if (!routerSelected && !options.provider) return [];
+    const candidates = options.provider ? [{ id: options.provider, geography: route?.integration?.geography }] : selectIntegrations(query, {
+        routerIntegration: route?.integration,
+        locationDependent: route?.locationDependent,
         conversationHistory: options.context,
         geographicPreference: options.preferences?.personalizationEnabled === false ? '' : options.preferences?.geographicPreference,
         deviceRegion: options.preferences?.deviceRegion,
@@ -1136,7 +1146,7 @@ function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = '
     const requests = [];
     const q = String(text || '').trim();
     const required = new Set(Array.isArray(llmRoute?.requiredTools) ? llmRoute.requiredTools : []);
-    const isTimeQuery = required.has('datetime_context') || detectStructuralTimeInPlaceIntent(q);
+    const isTimeQuery = required.has('datetime_context');
 
     if (isTimeQuery) {
         const places = extractPlacesForClockQuery(q, llmRoute);
@@ -1151,7 +1161,7 @@ function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = '
     const ghRepo = q.match(/https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i)?.[1]
         || (!isTimeQuery ? q.match(/(?:^|\s)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?=$|[\s?,.:;])/)?.[1] : '');
     const normalizedRepo = ghRepo && !ghRepo.startsWith('http') && !/^\d/.test(ghRepo) ? normalizeGitHubRepoName(ghRepo) : '';
-    if (required.has('deepwiki_ask') || (normalizedRepo && /\b(?:repo|repository|github|architecture|work|works|explain|how|code|docs?|structure)\b/i.test(q))) {
+    if (required.has('deepwiki_ask')) {
         const targetRepo = normalizedRepo || (Array.isArray(llmRoute?.entities) ? normalizeGitHubRepoName(llmRoute.entities[0]?.name || '') : '');
         if (targetRepo) {
             requests.push({ name: 'deepwiki_ask', args: { repoName: targetRepo, question: q } });
@@ -1161,7 +1171,7 @@ function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = '
     // Currency FX trigger
     const fxMatch = q.match(/\b(\d+(?:[.,]\d+)?)\s*([A-Za-z]{3})\s+(?:to|in|into)\s+([A-Za-z]{3})\b/i)
         || q.match(/\bexchange\s+rate\s+(?:from\s+|for\s+|between\s+)?([A-Za-z]{3})\s+(?:to|and|in)\s+([A-Za-z]{3})\b/i);
-    if (required.has('currency_fx') || fxMatch) {
+    if (required.has('currency_fx')) {
         if (fxMatch && fxMatch.length === 4) {
             requests.push({ name: 'currency_fx', args: { amount: Number(fxMatch[1].replace(',', '')), from: fxMatch[2].toUpperCase(), to: fxMatch[3].toUpperCase() } });
         } else if (fxMatch && fxMatch.length === 3) {
@@ -1176,7 +1186,7 @@ function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = '
 
     // Dictionary / Etymology trigger
     const dictMatch = q.match(/^(?:define|definition\s+of|meaning\s+of|etymology\s+of|what\s+(?:is\s+the\s+(?:meaning|definition|etymology)\s+of|does)\s+)["']?([a-zA-Z-]+)["']?(?:\s+mean)?\??$/i);
-    if (required.has('dictionary_lookup') || dictMatch) {
+    if (required.has('dictionary_lookup')) {
         const word = dictMatch?.[1] || llmRoute?.entities?.[0]?.name || '';
         if (word && /^[a-zA-Z-]{2,40}$/.test(word)) {
             requests.push({ name: 'dictionary_lookup', args: { word } });
@@ -1186,7 +1196,7 @@ function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = '
     // Package Registry trigger
     const npmMatch = q.match(/\bnpm\s+(?:package\s+)?(@?[a-z0-9-~][a-z0-9-._~/]*)\b/i);
     const pypiMatch = q.match(/\bpypi\s+(?:package\s+)?([a-z0-9][a-z0-9._-]*)\b/i);
-    if (required.has('package_registry_lookup') || npmMatch || pypiMatch) {
+    if (required.has('package_registry_lookup')) {
         if (npmMatch?.[1] && !['install', 'run', 'ci', 'build', 'test'].includes(npmMatch[1].toLowerCase())) {
             requests.push({ name: 'package_registry_lookup', args: { ecosystem: 'npm', packageName: npmMatch[1] } });
         } else if (pypiMatch?.[1]) {
@@ -1197,7 +1207,7 @@ function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = '
     // Science Literature (CrossRef / PubMed) trigger
     const doiMatch = q.match(/\b(10\.\d{4,9}\/[^\s,;)]+)/i);
     const pmidMatch = q.match(/\bPMID\s*[:#]?\s*(\d{5,10})\b/i);
-    if (required.has('science_literature_lookup') || doiMatch || pmidMatch || /\b(?:pubmed|crossref|doi)\b/i.test(q)) {
+    if (required.has('science_literature_lookup')) {
         requests.push({
             name: 'science_literature_lookup',
             args: {
@@ -1211,22 +1221,11 @@ function extractFallbackToolRequests(text = '', llmRoute = null, reqTimeZone = '
 
     // Context7 Library Docs (when explicit tool requested or clear SDK/docs phrasing)
     const explicitDocsMatch = q.match(/\b(?:context7\s+(?:docs?\s+)?(?:for\s+)?|(?:official\s+)?docs?\s+(?:for|of)\s+|documentation\s+(?:for|of)\s+|api\s+reference\s+(?:for|of)\s+)([A-Za-z0-9_.-]{2,40})/i);
-    if (required.has('context7_docs') || (explicitDocsMatch?.[1] && !normalizedRepo && !isTimeQuery)) {
+    if (required.has('context7_docs')) {
         const libCandidate = explicitDocsMatch?.[1]
             || (Array.isArray(llmRoute?.entities) ? llmRoute.entities.find(e => e?.name)?.name : '')
             || '';
-        const libLower = libCandidate.toLowerCase();
-        const handledByOfficialMcp = libLower
-            ? selectIntegrations(q, { webMode: 'auto' }, { limit: 4 }).some(entry =>
-                entry.id !== 'context7-docs'
-                && entry.categories?.includes('developer_docs')
-                && (
-                    entry.id.toLowerCase().includes(libLower)
-                    || (Array.isArray(entry.requiredTerms) && entry.requiredTerms.some(term => term.toLowerCase() === libLower || libLower.includes(term.toLowerCase())))
-                )
-            )
-            : false;
-        if (libCandidate && (required.has('context7_docs') || !handledByOfficialMcp)) {
+        if (libCandidate && required.has('context7_docs')) {
             requests.push({ name: 'context7_docs', args: { libraryName: libCandidate, query: q } });
         }
     }
@@ -1253,12 +1252,56 @@ export async function planAndRunMcpToolsForQuery({
         return { contextNote: '', sources: [], ragText: '', satisfiesQueryWithoutScrape: false, results: [] };
     }
 
-    const { requests, isPureTimeQuery } = extractFallbackToolRequests(query, llmRoute, timeZone);
-    const music = musicRequestFromQuery(message || query);
-    if (music) requests.push({ name: 'music_theory', args: music });
-    const shortlist = webMode === 'force' ? [] : selectIntegrations(message || query, { conversationHistory, geographicPreference, deviceRegion, userLocation, locationAuthorized, webMode }, { limit: 3, health: getIntegrationHealth });
-    for (const candidate of shortlist) {
-        if (candidate.id !== 'music-theory') requests.push({ name: 'integration_lookup', args: { query: message || query, provider: candidate.id }, geography: candidate.geography });
+    // Router authority: only router-selected tools execute. Keyword
+    // extractors below merely fill arguments for a selected tool.
+    // No router decision (or minimal fallback) = no specialized tools.
+    if (llmRoute?.source !== 'llm_router') {
+        return { contextNote: '', sources: [], ragText: '', satisfiesQueryWithoutScrape: false, results: [] };
+    }
+    const selected = new Set(Array.isArray(llmRoute.requiredTools) ? llmRoute.requiredTools : []);
+    for (const t of (Array.isArray(llmRoute.toolRequests) ? llmRoute.toolRequests : [])) selected.add(t.name);
+    const EXECUTABLE = new Set(['datetime_context', 'context7_docs', 'deepwiki_ask', 'dictionary_lookup', 'currency_fx', 'package_registry_lookup', 'science_literature_lookup', 'integration_lookup', 'music_theory']);
+    const { requests: extracted } = extractFallbackToolRequests(query, llmRoute, timeZone);
+    const requests = [];
+    const pushRequest = req => {
+        if (!EXECUTABLE.has(req.name) || !selected.has(req.name)) return;
+        const key = `${req.name}:${JSON.stringify(req.args || {})}`;
+        if (!requests.some(r => `${r.name}:${JSON.stringify(r.args || {})}` === key)) requests.push(req);
+    };
+    for (const t of (Array.isArray(llmRoute.toolRequests) ? llmRoute.toolRequests : [])) {
+        if (!EXECUTABLE.has(t.name)) continue;
+        const args = { ...(t.args || {}) };
+        // Fill missing args from extractors for this selected tool only.
+        const fill = extracted.filter(r => r.name === t.name);
+        if (!Object.keys(args).length && fill.length) {
+            for (const f of fill) pushRequest({ name: t.name, args: f.args, terminal: t.terminal === true });
+            continue;
+        }
+        if (t.name === 'music_theory' && !args.operation) Object.assign(args, musicRequestFromQuery(message || query) || {});
+        if (t.name === 'integration_lookup' && !args.query) args.query = message || query;
+        if (t.name === 'integration_lookup' && !args.provider && llmRoute.integration?.providerHint) args.provider = llmRoute.integration.providerHint;
+        pushRequest({ name: t.name, args, terminal: t.terminal === true });
+    }
+    // Selected via requiredTools without a toolRequest entry.
+    for (const name of selected) {
+        if (!EXECUTABLE.has(name) || requests.some(r => r.name === name)) continue;
+        if (name === 'music_theory') {
+            const music = musicRequestFromQuery(message || query);
+            if (music) pushRequest({ name, args: music, terminal: false });
+        } else if (name !== 'integration_lookup') {
+            for (const f of extracted.filter(r => r.name === name)) pushRequest({ ...f, terminal: false });
+        }
+    }
+    if (selected.has('integration_lookup') && webMode !== 'force'
+        && !requests.some(r => r.name === 'integration_lookup' && r.args?.provider)) {
+        const shortlist = selectIntegrations(message || query, {
+            conversationHistory, geographicPreference, deviceRegion, userLocation, locationAuthorized, webMode,
+            routerIntegration: llmRoute.integration, locationDependent: llmRoute.locationDependent
+        }, { limit: 3, health: getIntegrationHealth });
+        const terminal = (llmRoute.toolRequests || []).some(t => t.name === 'integration_lookup' && t.terminal);
+        for (const candidate of shortlist) {
+            if (candidate.id !== 'music-theory') pushRequest({ name: 'integration_lookup', args: { query: message || query, provider: candidate.id }, geography: candidate.geography, terminal });
+        }
     }
     if (!requests.length) {
         return { contextNote: '', sources: [], ragText: '', satisfiesQueryWithoutScrape: false, results: [] };
@@ -1281,8 +1324,8 @@ export async function planAndRunMcpToolsForQuery({
 
     const executed = await Promise.all(
         runnable.map(async (item) => {
-            const out = await executeMcpToolCall(item.name, item.args, { fetchFn, signal, webMode, geography: item.geography, allowRemoteGeo: !isWebOff });
-            return { name: item.name, args: item.args, ...out };
+            const out = await executeMcpToolCall(item.name, item.args, { fetchFn, signal, webMode, geography: item.geography || llmRoute.integration?.geography, routerIntegration: llmRoute.integration, locationDependent: llmRoute.locationDependent, userLocation, locationAuthorized, allowRemoteGeo: !isWebOff });
+            return { name: item.name, args: item.args, terminal: item.terminal === true, ...out };
         })
     );
 
@@ -1312,12 +1355,17 @@ export async function planAndRunMcpToolsForQuery({
         ? allSources.map((s, idx) => `[${idx + 1}] ${s.title}: ${s.snippet || ''} (${s.url})`).join('\n\n')
         : contextNote;
 
-    const nonClockHandled = successful.some(s => s.name !== 'datetime_context' && s.name !== 'integration_lookup');
+    // A tool result replaces scraping only when the router marked it
+    // terminal (and every runnable request succeeded terminally, with
+    // no other retrieval tool outstanding), or when the router said no
+    // retrieval is required at all.
+    const otherRetrieval = [...selected].some(name => ['web_search', 'web_fetch', 'verify', 'weather', 'markets', 'nearby_places'].includes(name));
+    const allTerminal = runnable.length > 0 && runnable.every(r => r.terminal === true)
+        && successful.length === runnable.length;
     const satisfiesQueryWithoutScrape = Boolean(
-        webMode !== 'force' && (
-            (isPureTimeQuery && successful.filter(s => s.name === 'datetime_context').length === requests.filter(s => s.name === 'datetime_context').length) ||
-            nonClockHandled
-        )
+        webMode !== 'force' && successful.length
+        && successful.length === runnable.length
+        && (llmRoute.retrievalRequired === false || (allTerminal && !otherRetrieval))
     );
 
     return {

@@ -90,6 +90,10 @@ export function extractIntegrationGeography(text = '') {
 }
 
 export function resolveIntegrationGeography(query, context = {}) {
+    const routerGeo = context.routerIntegration?.geography;
+    if (routerGeo && (routerGeo.countries?.length || routerGeo.regions?.length)) {
+        return { countries: [...routerGeo.countries], regions: [...routerGeo.regions], source: routerGeo.source || 'query' };
+    }
     const explicit = extractIntegrationGeography(query);
     if (explicit.countries.length || explicit.regions.length) return { ...explicit, source: 'query' };
     if (/\b(?:there|that country|these countries|same country|compare|what about|and what|its|their|that state)\b|அங்கே|அந்த நாடு/i.test(query)) {
@@ -105,7 +109,7 @@ export function resolveIntegrationGeography(query, context = {}) {
     const selected = extractIntegrationGeography(context.geographicPreference || '');
     if (selected.countries.length || selected.regions.length) return { ...selected, source: 'preference' };
     const usesRegion = isRegionalToolLookup(query);
-    if (context.locationAuthorized === true && (usesRegion || isLocationDependentQuery(query))) {
+    if (context.locationAuthorized === true && (typeof context.locationDependent === 'boolean' ? context.locationDependent : (usesRegion || isLocationDependentQuery(query)))) {
         const location = context.userLocation;
         const device = extractIntegrationGeography([location?.country, location?.state, location?.city].filter(Boolean).join(' '));
         if (device.countries.length || device.regions.length) return { ...device, source: 'authorized_device' };
@@ -230,10 +234,11 @@ export function selectIntegrations(query, context = {}, options = {}) {
     }
     if (/\b[A-Z]{4}0[A-Z0-9]{6}\b/.test(text)) expanded += ' ifsc';
 
-    const matchedCategories = Object.entries(categories)
-        .filter(([, regex]) => regex.test(expanded))
-        .map(([name]) => name);
-    if (!matchedCategories.length) return [];
+    const routerCategories = Array.isArray(context.routerIntegration?.categories) ? context.routerIntegration.categories : [];
+    const providerHint = String(context.routerIntegration?.providerHint || '').trim();
+    const matchedCategories = routerCategories.length ? routerCategories
+        : Object.entries(categories).filter(([, regex]) => regex.test(expanded)).map(([name]) => name);
+    if (!matchedCategories.length && !providerHint) return [];
 
     const queryTokens = tokenize(expanded);
     const scores = new Map(index.search(expanded, { topK: INTEGRATIONS.length }).map(hit => [hit.doc.id, hit.score]));
@@ -244,7 +249,8 @@ export function selectIntegrations(query, context = {}, options = {}) {
     for (const entry of INTEGRATIONS) {
         if (!entry.enabled) continue;
         const catOverlap = entry.categories.filter(c => matchedCategories.includes(c)).length;
-        if (!catOverlap) continue;
+        const hinted = providerHint && entry.id === providerHint;
+        if (!catOverlap && !hinted) continue;
         if (context.webMode === 'off' && entry.type !== 'local_compute') continue;
 
         // Declarative geographic & required-country filtering
@@ -257,7 +263,7 @@ export function selectIntegrations(query, context = {}, options = {}) {
         if (entry.id === 'world-bank' && !geo.countries.length) continue;
 
         // Declarative brand/keyword gate (prevents Azure queries hitting AWS MCP, etc.)
-        if (Array.isArray(entry.requiredTerms) && entry.requiredTerms.length) {
+        if (!hinted && !routerCategories.length && Array.isArray(entry.requiredTerms) && entry.requiredTerms.length) {
             const hasTerm = entry.requiredTerms.some(term => textLower.includes(term.toLowerCase()))
                 || (entry.id === 'razorpay-ifsc' && /\b[A-Z]{4}0[A-Z0-9]{6}\b/.test(text));
             if (!hasTerm) continue;
@@ -278,7 +284,7 @@ export function selectIntegrations(query, context = {}, options = {}) {
         const healthBonus = health?.lastSuccess ? weights.health : 0;
         const latencyPenalty = ((health?.latencyMs || entry.timeoutMs) / 1000) * weights.latency;
 
-        const totalScore = (bm25 * weights.semantic)
+        const totalScore = (hinted ? 10 : 0) + (bm25 * weights.semantic)
             + (fuzzy * weights.fuzzy)
             + (categoryBoost * weights.intent)
             + weights.authority

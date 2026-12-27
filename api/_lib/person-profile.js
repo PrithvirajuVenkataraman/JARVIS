@@ -6,8 +6,12 @@ function literalMarkdown(text) {
 }
 
 export async function personProfileReply(message, options = {}) {
+    // Shortcut only when the semantic router indicated a person profile.
+    if (options.routerPersonProfile !== true) return null;
     if (options.isWebForced || options.webMode === 'force' || options.images?.length || options.grounding?.kind || options.grounding?.selectedText || options.grounding?.sourceAnswer || !['chat', 'pop_culture_reference', 'fast_simple', ''].includes(String(options.intent || ''))) return null;
-    const subject = personPhotoSubject(message);
+    const routerPerson = (Array.isArray(options.routerEntities) ? options.routerEntities : [])
+        .find(e => e?.type === 'person' && e?.name);
+    const subject = routerPerson ? { query: routerPerson.roleOrContext && !routerPerson.name.toLowerCase().includes(routerPerson.roleOrContext.toLowerCase()) ? `${routerPerson.roleOrContext} ${routerPerson.name}` : routerPerson.name, role: routerPerson.roleOrContext || 'person' } : personPhotoSubject(message);
     if (!subject.query || !subject.role) return null;
     const profile = await resolvePersonProfile(subject.query, { signal: options.signal });
     const unavailable = { success: true, intent: 'person_profile_unavailable', response: 'I could not verify this profile from available sources. Please check the full name or try again shortly.', sourceBased: false, failureCode: 'profile_source_unavailable', provider: 'public_sources', sources: [] };

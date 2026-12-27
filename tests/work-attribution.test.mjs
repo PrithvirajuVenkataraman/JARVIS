@@ -7,6 +7,7 @@ import { classifyWorkAttribution, lyricistEvidence, parseWorkAttributionDraft, r
 import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
 import { resetIntegrationHealth } from '../api/_lib/integration-adapters.js';
 import { runResearch } from '../api/_lib/research-engine.js';
+import { clearLlmRouterState } from '../api/_lib/llm-router.js';
 
 const cases = [
     { question: 'Which play is this quote from, and who wrote it? “To be, or not to be, that is the question”',
@@ -45,6 +46,23 @@ const cases = [
         truncated: true, expectText: /can’t identify/, rejected: 'Unfinished Candidate' }
 ];
 
+
+function isRouterCall(body) {
+    return JSON.stringify(body || {}).includes('centralized semantic router');
+}
+function routerWorkResponse(host, overrides = {}) {
+    const decision = {
+        intent: 'work attribution', strategy: 'direct_chat', answerScope: 'narrow_fact',
+        requiredTools: [], retrievalRequired: false, escalationAllowed: true,
+        workAttribution: true, slots: { work: { kind: 'poem', facet: 'author' } },
+        evidence: { required: false, mode: 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' },
+        standaloneQuery: 'work attribution fixture', searchQueries: [], ...overrides
+    };
+    return host === 'generativelanguage.googleapis.com'
+        ? Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(decision) }] }, finishReason: 'STOP' }] })
+        : Response.json({ choices: [{ message: { content: JSON.stringify(decision) }, finish_reason: 'stop' }] });
+}
+
 let requestNumber = 0;
 function mockRequest(body) {
     const remoteAddress = `127.0.0.${++requestNumber}`;
@@ -68,6 +86,7 @@ function frames(response) {
 }
 
 function installTestKeys(t) {
+    clearLlmRouterState();
     const names = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'LIVE_RETRIEVAL_ENABLED', 'JARVIS_PUBLIC_FACT_SEARCH'];
     const original = Object.fromEntries(names.map(name => [name, process.env[name]]));
     process.env.GROQ_API_KEY = 'fixture-work-attribution-groq';
@@ -127,7 +146,7 @@ test('research publishes a source-backed lyricist and rejects the singer from th
 test('bare title on GPT-OSS 120B withholds speculative credits in both delivery formats', async t => {
     installTestKeys(t);
     for (const stream of [true, false]) for (const webMode of ['off', 'auto']) {
-        resetTokenBudgetState();
+        resetTokenBudgetState(); clearLlmRouterState();
         const title = 'vaa rail vida polam';
         const draft = 'This song has these credits:\n**Lyricist:** Wrong Person.';
         const requests = [];
@@ -136,6 +155,7 @@ test('bare title on GPT-OSS 120B withholds speculative credits in both delivery 
             const target = new URL(url);
             if (target.hostname === 'api.groq.com' || target.hostname === 'generativelanguage.googleapis.com') {
                 const body = JSON.parse(init.body);
+                if (isRouterCall(body)) return routerWorkResponse(target.hostname, { standaloneQuery: `${title} song credits and lyricist`, slots: { work: { kind: 'song', facet: 'credit' } } });
                 if (++modelCalls > 1) return Response.json({ choices: [{ message: { content: '{"facts":[],"gaps":[]}' }, finish_reason: 'stop' }] });
                 assert.equal(body.model, 'openai/gpt-oss-120b');
                 if (!body.stream) return Response.json({ choices: [{ message: { content: draft }, finish_reason: 'stop' }] });
@@ -147,7 +167,7 @@ test('bare title on GPT-OSS 120B withholds speculative credits in both delivery 
         });
         try {
             const response = mockResponse();
-            await chat(mockRequest({ message: title, stream, webMode, skipCache: true, useLlmRouter: false,
+            await chat(mockRequest({ message: title, stream, webMode, skipCache: true,
                 preferences: { webMode, selectedModel: 'openai/gpt-oss-120b' } }), response);
             const actual = stream ? frames(response).find(row => row.event === 'done') : response.body;
             assert.ok(actual?.response, JSON.stringify(actual));
@@ -180,6 +200,7 @@ test('normal attribution fallback applies the same checks after a provider failu
     t.mock.method(globalThis, 'fetch', async (url, init) => {
         const host = new URL(url).hostname;
         hosts.push(host);
+        if (isRouterCall(JSON.parse(init.body))) return routerWorkResponse(host, { standaloneQuery: sample.question });
         if (host === 'api.groq.com') return Response.json({ error: { message: 'Invalid API key', type: 'invalid_request_error' } }, { status: 401 });
         assert.equal(host, 'generativelanguage.googleapis.com');
         assert.match(init.body, /Keep recognition and authorship separate/);
@@ -201,13 +222,14 @@ test('Groq and Gemini normal HTTP paths publish only calibrated fragment answers
     for (const [host, selectedModel] of [['api.groq.com', 'openai/gpt-oss-120b'], ['generativelanguage.googleapis.com', 'gemini-2.5-flash']]) {
         for (const sample of cases) {
             for (const stream of [true, false]) {
-                resetTokenBudgetState();
+                resetTokenBudgetState(); clearLlmRouterState();
                 const outbound = [];
                 t.mock.method(globalThis, 'fetch', async (url, init) => {
                     const endpoint = new URL(url);
+                    const payload = JSON.parse(init.body);
+                    if (isRouterCall(payload)) return routerWorkResponse(endpoint.hostname, { escalationAllowed: false, standaloneQuery: sample.question });
                     outbound.push(endpoint.hostname);
                     assert.equal(endpoint.hostname, host, 'Offline mode must not fetch search, MCP or the other model provider');
-                    const payload = JSON.parse(init.body);
                     const prompt = JSON.stringify(payload);
                     assert.match(prompt, /Keep recognition and authorship separate/);
                     assert.ok(!Object.hasOwn(payload, 'tools'));
@@ -230,7 +252,7 @@ test('Groq and Gemini normal HTTP paths publish only calibrated fragment answers
                     assert.equal(actual.modelUsed, selectedModel);
                     assert.match(actual?.response || '', sample.expectText);
                     assert.doesNotMatch(actual.response, /\u2014/u);
-                    assert.deepEqual(outbound, [host]);
+                    assert.deepEqual(outbound, [host], 'exactly one answer call to the selected provider');
                     if (sample.rejected) assert.ok(!JSON.stringify(actual).includes(sample.rejected));
                     if (stream) {
                         assert.deepEqual(events.filter(event => event.event === 'delta').map(event => event.text), [actual.response]);
@@ -266,12 +288,13 @@ test('Gemini JSON mode, prose-wrapped drafts, combined quoted clues, and online 
         const passage = openLibraryDocs.length
             ? `${title} is a poem by ${author} with the line "${fragment}".`
             : 'The Tyger is a poem by William Blake that begins "Tyger Tyger, burning bright" in the forests of the night, published in Songs of Experience (1794).';
-        resetTokenBudgetState();
+        resetTokenBudgetState(); clearLlmRouterState();
         let sawJsonMime = false;
         t.mock.method(globalThis, 'fetch', async (url, init) => {
             const u = new URL(url);
             if (u.hostname === 'generativelanguage.googleapis.com' || u.hostname === 'api.groq.com') {
                 const body = JSON.parse(init?.body || '{}');
+                if (isRouterCall(body)) return routerWorkResponse(u.hostname, { standaloneQuery: message });
                 const promptText = JSON.stringify(body);
                 if (promptText.includes('fragment_match')) {
                     if (u.hostname === 'generativelanguage.googleapis.com' && body?.generationConfig?.responseMimeType === 'application/json') {
@@ -364,13 +387,14 @@ test('Gemini JSON mode, prose-wrapped drafts, combined quoted clues, and online 
 
 test('Tamil Kural quote on Groq GPT-OSS 120B sets reasoning_effort low and escalates cleanly when webMode is auto', async t => {
     installTestKeys(t);
-    resetTokenBudgetState();
+    resetTokenBudgetState(); clearLlmRouterState();
     resetIntegrationHealth();
     let sawLowReasoningEffort = false;
     t.mock.method(globalThis, 'fetch', async (url, init) => {
         const u = new URL(url);
         if (u.hostname === 'api.groq.com' || u.hostname === 'generativelanguage.googleapis.com') {
             const body = JSON.parse(init?.body || '{}');
+            if (isRouterCall(body)) return routerWorkResponse(u.hostname, { standaloneQuery: 'அகர முதல ஆதி பகவன் Thirukkural lines which work', slots: { work: { kind: 'poem', facet: 'identity' } } });
             const promptText = JSON.stringify(body);
             if (u.hostname === 'api.groq.com' && body?.model === 'openai/gpt-oss-120b' && body?.reasoning_effort === 'low') {
                 sawLowReasoningEffort = true;
@@ -450,13 +474,14 @@ test('streaming direct chat tries LLM first and auto-triggers web search when LL
         { query: 'Who is Jordan Mercer?', llmReply: 'I am not sure which Jordan Mercer you mean. Which Jordan Mercer are you referring to?', expectSearch: false, expectText: /which Jordan Mercer/i },
         { query: 'Explain the core mechanism of the fictional-sounding Deep Archive Protocol.', llmReply: 'I am not sure and do not have enough information to verify that protocol.', expectSearch: true, expectText: /Elena Vance/i }
     ]) {
-        resetTokenBudgetState();
+        resetTokenBudgetState(); clearLlmRouterState();
         resetIntegrationHealth();
         let searchCalls = 0;
         t.mock.method(globalThis, 'fetch', async (url, init) => {
             const u = new URL(url);
             if (u.hostname === 'generativelanguage.googleapis.com' || u.hostname === 'api.groq.com') {
                 const body = JSON.parse(init?.body || '{}');
+                if (isRouterCall(body)) return routerWorkResponse(u.hostname, { workAttribution: false, slots: {}, standaloneQuery: scenario.query, escalationAllowed: scenario.expectSearch });
                 const userText = u.hostname === 'generativelanguage.googleapis.com'
                     ? (body?.contents?.[body.contents.length - 1]?.parts?.[0]?.text || '')
                     : (body?.messages?.[body.messages.length - 1]?.content || '');
@@ -498,7 +523,6 @@ test('streaming direct chat tries LLM first and auto-triggers web search when LL
             await chat(mockRequest({
                 message: scenario.query,
                 stream: true,
-                useLlmRouter: false,
                 preferences: { webMode: 'auto', selectedModel: 'gemini-3.6-flash' }
             }), response);
             assert.equal(response.statusCode, 200);

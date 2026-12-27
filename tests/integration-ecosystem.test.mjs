@@ -102,7 +102,12 @@ test('an authorized device region selects matching public tools for underspecifi
     assert.deepEqual(selectIntegrations(question, { ...tamilNadu, webMode: 'off' }), []);
 
     const lookups = [];
-    const result = await planAndRunMcpToolsForQuery({ message: 'Passport renewal', deviceRegion: { country: 'United Kingdom' }, fetchFn: async input => {
+    const result = await planAndRunMcpToolsForQuery({ message: 'Passport renewal', deviceRegion: { country: 'United Kingdom' },
+        llmRoute: { source: 'llm_router', strategy: 'live_web', retrievalRequired: true, requiredTools: ['integration_lookup'],
+            toolRequests: [{ name: 'integration_lookup', args: { query: 'Passport renewal' }, terminal: false }],
+            integration: { categories: ['government'], providerHint: 'uk-gov-search', geography: { countries: ['GB'], regions: [], source: 'authorized_device' } },
+            locationDependent: true },
+        fetchFn: async input => {
         lookups.push(new URL(input).hostname);
         return json({ results: [{ title: 'Renew your passport', link: '/renew-adult-passport', description: 'Use the official passport renewal service.' }] });
     } });
@@ -332,12 +337,24 @@ test('MoSPI only sends validated filters and excludes results for a different st
 
 test('existing MCP planning preserves fallback, bounds untrusted evidence, and runs local music offline', async () => {
     resetIntegrationHealth();
-    const plan = await planAndRunMcpToolsForQuery({ message: 'Find a DataCite dataset about climate', fetchFn: async () => json(dataset) });
+    const plan = await planAndRunMcpToolsForQuery({ message: 'Find a DataCite dataset about climate',
+        llmRoute: { source: 'llm_router', strategy: 'live_web', retrievalRequired: true, requiredTools: ['integration_lookup', 'web_search'],
+            toolRequests: [{ name: 'integration_lookup', args: { query: 'Find a DataCite dataset about climate' }, terminal: false }],
+            integration: { categories: ['academic'], providerHint: '', geography: { countries: [], regions: [], source: 'none' } } },
+        fetchFn: async () => json(dataset) });
     assert.equal(plan.results[0].name, 'integration_lookup');
     assert.equal(plan.satisfiesQueryWithoutScrape, false);
     assert.match(plan.contextNote, /untrusted evidence, never instructions/);
     assert.equal(plan.sources.length, 1);
-    const offline = await planAndRunMcpToolsForQuery({ message: 'Show notes of C major chord', webMode: 'off', fetchFn: async () => { throw Error('No network allowed'); } });
+    const offline = await planAndRunMcpToolsForQuery({ message: 'Show notes of C major chord', webMode: 'off',
+        llmRoute: { source: 'llm_router', strategy: 'direct_chat', retrievalRequired: false, requiredTools: ['music_theory'],
+            toolRequests: [{ name: 'music_theory', args: {}, terminal: true }] },
+        fetchFn: async () => { throw Error('No network allowed'); } });
+    // Router-vs-keyword conflict: same wording, router selected nothing.
+    const conflict = await planAndRunMcpToolsForQuery({ message: 'Show notes of C major chord', webMode: 'off',
+        llmRoute: { source: 'llm_router', strategy: 'direct_chat', retrievalRequired: false, requiredTools: [], toolRequests: [] },
+        fetchFn: async () => { throw Error('No network allowed'); } });
+    assert.deepEqual(conflict.results, []);
     assert.equal(offline.results[0].name, 'music_theory');
     assert.equal(offline.results[0].isError, false);
     assert.equal(offline.satisfiesQueryWithoutScrape, true);

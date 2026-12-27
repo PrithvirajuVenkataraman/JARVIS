@@ -415,6 +415,13 @@ export async function planDynamicSearchQueries(rawQuery) {
     return deterministic;
 }
 
+function routerRoleIntent(route) {
+    if (route?.source !== 'llm_router') return undefined;
+    const office = route.slots?.office || {};
+    if (!office.role || hasNamedPersonRoute(route)) return null;
+    return { role: String(office.role).toLowerCase(), roleText: office.role, jurisdiction: office.jurisdiction || '', property: 'P39' };
+}
+
 function hasNamedPersonRoute(route) {
     if (!route || typeof route !== 'object') return false;
     if (route.answerScope === 'person_bio') return true;
@@ -506,8 +513,8 @@ export async function searchResearchSources(query, options = {}) {
         if (!options.disablePaidSearch && isTinyFishEnabled() && getTinyFishApiKey()) {
             generalProviders.push(['tinyfish_search', searchTinyFish]);
         }
-        generalProviders.push(['structured_verticals', searchStructuredVerticals]);
-        if (!hasNamedPersonRoute(options.precomputedRoute) && parseGovernmentRoleQuery(query)) {
+        generalProviders.push(['structured_verticals', (q, cfg) => searchStructuredVerticals(q, { ...cfg, precomputedRoute: options.precomputedRoute || null })]);
+        if (routerRoleIntent(options.precomputedRoute) ?? (!hasNamedPersonRoute(options.precomputedRoute) && parseGovernmentRoleQuery(query))) {
             generalProviders.push(['government_role', searchGovernmentRole]);
         }
         const entityList = Array.isArray(options.entities) && options.entities.length
@@ -536,7 +543,14 @@ export async function searchResearchSources(query, options = {}) {
             disasters: 'disasters',
             places: 'tourism_food_places'
         };
-        const verticalCategory = isTechnicalDocumentationQuery(options.originalQuery || query)
+        const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+        const verticalCategory = routerRoute
+            ? ((hint && hint !== 'general' && hintMap[hint]) ? hintMap[hint]
+                : routerRoute.requiredTools?.includes('weather') ? 'weather'
+                : routerRoute.requiredTools?.includes('markets') ? 'finance'
+                : routerRoute.requiredTools?.includes('context7_docs') ? 'technology'
+                : 'general_live_web')
+            : isTechnicalDocumentationQuery(options.originalQuery || query)
             ? 'general_live_web'
             : ((hint && hint !== 'general' && hintMap[hint]) ? hintMap[hint] : inferCategory(options.originalQuery || query));
         const slotOptions = options.precomputedRoute?.slots ? { slots: options.precomputedRoute.slots } : {};
@@ -555,18 +569,18 @@ export async function searchResearchSources(query, options = {}) {
         // No named-asset keyword list: a price query probes the crypto
         // catalog dynamically and only an exact asset match contributes.
         if (!['crypto', 'weather', 'sports', 'disasters'].includes(verticalCategory)
-            && /\bprice\b/i.test(options.originalQuery || query)) {
+            && (routerRoute ? routerRoute.requiredTools?.includes('markets') : /\bprice\b/i.test(options.originalQuery || query))) {
             generalProviders.push(['crypto_probe', async (q, cfg) => unwrapVertical(await searchCrypto(q, { ...cfg, ...slotOptions, requireExactAsset: true }))]);
         }
-        const docsQuery = isTechnicalDocumentationQuery(options.originalQuery || query);
-        const isCurrentOrExecutiveQuery = !docsQuery && /\b(?:ceo|cfo|cto|founder|cofounder|co-founder|president|prime\s+minister|chancellor|minister|director|chair(?:man|person)?|leader|incumbent|current|currently|today|latest|recent|recently|news|update|updates|breaking|happened|ipo|valuation|acquired|acquisition|launch|launched|released?|price|stock|market)\b/i.test(options.originalQuery || query);
+        const docsQuery = routerRoute ? routerRoute.requiredTools?.includes('context7_docs') : isTechnicalDocumentationQuery(options.originalQuery || query);
+        const isCurrentOrExecutiveQuery = !docsQuery && (routerRoute ? ['current', 'recent'].includes(routerRoute.freshness) : /\b(?:ceo|cfo|cto|founder|cofounder|co-founder|president|prime\s+minister|chancellor|minister|director|chair(?:man|person)?|leader|incumbent|current|currently|today|latest|recent|recently|news|update|updates|breaking|happened|ipo|valuation|acquired|acquisition|launch|launched|released?|price|stock|market)\b/i.test(options.originalQuery || query));
         if (isCurrentOrExecutiveQuery && !['weather', 'sports', 'disasters', 'history'].includes(verticalCategory)) {
             generalProviders.push(['google_news', searchGoogleNewsRss, { decodeUrls: true }]);
         }
         const isStructuredVertical = ['weather', 'crypto', 'finance', 'disasters'].includes(verticalCategory);
         await stage(generalProviders, query, generalStageBudgetMs(timeoutMs, isStructuredVertical), 'general_search');
         const direct = relevant().filter(item => !isGoogleNewsWrapper(item.url) && !/wikipedia\.org|wikidata\.org/i.test(item.url));
-        const docs = isTechnicalDocumentationQuery(options.originalQuery || query);
+        const docs = routerRoute ? routerRoute.requiredTools?.includes('context7_docs') : isTechnicalDocumentationQuery(options.originalQuery || query);
         const hasPrimary = direct.some(item => isDirectPrimarySource(options.originalQuery || query, item.domain || getDomainFromUrl(item.url), item.title));
         const remaining = timeoutMs - (Date.now() - startedAt);
         const hasStructuredPublicApi = relevant().some(item => item.qualitySignals?.includes('free_public_api') || ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event'].includes(item.sourceType));
@@ -648,9 +662,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
     // only the server-side semantic router below may produce one.
     let precomputedRoute = null;
     const contextTurns = sanitizeModelHistory(req.body?.context);
-    const officeholder = parseCurrentOfficeholderQuery(rawQuery);
-    const focusedPersonLookup = officeholder?.jurisdiction || (officeholder && !contextTurns.length) || resolveCareerFollowup(rawQuery, contextTurns);
-    if (!focusedPersonLookup && !precomputedRoute && isLlmRouterEnabled() && (hasGeminiKey() || Boolean(getGroqApiKey()) || customGeminiKey || customGroqKey)) {
+    if (!precomputedRoute && isLlmRouterEnabled() && (hasGeminiKey() || Boolean(getGroqApiKey()) || customGeminiKey || customGroqKey)) {
         const routed = await routeWithLlm(rawQuery, {
             context: contextTurns,
             webMode: 'force',
@@ -669,7 +681,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
         await runWebResearch(rawQuery, {
             limit, customGeminiKey, customGroqKey,
             context: contextTurns,
-            precomputedRoute: focusedPersonLookup ? null : precomputedRoute,
+            precomputedRoute,
             timeZone: req.body?.timeZone,
             userLocation: normalizeUserLocation(req.body?.userLocation || req.body?.location),
             skipCache: req.body?.skipCache === true,
@@ -1508,7 +1520,7 @@ export async function searchPublicSources(query, options = {}) {
     const normalizedQuery = normalizeSearchQuery(query);
     if (!normalizedQuery) return [];
     const limit = clampInt(options.limit, 8, 1, 20);
-    const roleIntent = hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery);
+    const roleIntent = routerRoleIntent(options.precomputedRoute) ?? (hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery));
     const isLeadership = Boolean(roleIntent && isLeadershipOrRoleTerm(roleIntent.role));
     const isPolitical = isPoliticalOrLeadershipQuery(normalizedQuery);
     const isTechDocs = isTechnicalDocumentationQuery(normalizedQuery);
@@ -2784,7 +2796,7 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
         return buildUnverifiedRagSummary(normalizedQuery, [], ['Empty query.']);
     }
 
-    const roleIntent = hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery);
+    const roleIntent = routerRoleIntent(options.precomputedRoute) ?? (hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery));
     const isFastFactual = Boolean(roleIntent || isCurrentTopicSearchQuery(normalizedQuery) || isDatedChangingFactSearchQuery(normalizedQuery));
     timing.intentMs = Number((performance.now() - intentStart).toFixed(1));
     timing.intentDetectionMs = timing.intentMs;

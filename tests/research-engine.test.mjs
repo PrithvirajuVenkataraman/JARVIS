@@ -2579,7 +2579,13 @@ test('current officeholders use one evidence requirement across role aliases, re
         for (const query of queries) {
             assert.equal(classifyLookupIntent(query), 'fresh', query);
             assert.deepEqual(deterministicResearchPlan(query).queries, expected.queries, query);
-            assert.equal(answerEvidencePolicy({ message: query, webMode: 'auto', precomputedRoute: { source: 'llm_router', strategy: 'direct_chat' } }).required, true);
+            // Router evidence decision drives the policy; wording alone
+            // against a direct router decision does not upgrade it.
+            assert.equal(answerEvidencePolicy({ message: query, webMode: 'auto', precomputedRoute: { source: 'llm_router', strategy: 'live_web', retrievalRequired: true,
+                evidence: { required: true, mode: 'retrieved_passages', claim: query, facets: ['current holder'], sourcePolicy: 'official' },
+                slots: { office: { role: 'holder', jurisdiction: 'fixture' } } } }).required, true);
+            assert.equal(answerEvidencePolicy({ message: query, webMode: 'auto', precomputedRoute: { source: 'llm_router', strategy: 'direct_chat', retrievalRequired: false,
+                evidence: { required: false, mode: 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' } } }).required, false);
             assert.equal(answerEvidencePolicy({ message: query, webMode: 'off' }).mode, 'evidence_unavailable');
             assert.equal(buildResearchRequirements(query).length, 1);
         }
@@ -2657,7 +2663,7 @@ test('explicit date questions keep a single event requirement even with a broad 
     const quote = 'The Example Mission sample landed on September 24, 2023.';
     assert.equal(deterministicResearchPlan(query).narrowDate, true);
     assert.equal(deterministicResearchPlan('When was she born?').narrowDate, undefined);
-    const result = await runResearch(query, { finalOnly: true, precomputedRoute: { source: 'llm_router', strategy: 'live_web', answerScope: 'overview', standaloneQuery: 'Example Mission latest updates and mission history' } }, {
+    const result = await runResearch(query, { finalOnly: true, precomputedRoute: { source: 'llm_router', strategy: 'live_web', answerScope: 'narrow_fact', retrievalRequired: true, standaloneQuery: query, searchQueries: [query], evidence: { required: true, mode: 'retrieved_passages', claim: query, facets: ['landing date'], sourcePolicy: 'primary' }, temporal: { anchorDate: '', anchorYear: null, rangeStart: '', rangeEnd: '', timeZone: '' } } }, {
         search: async () => [{ title: 'Example Mission sample landing', url: 'https://science.example.org/mission', fullArticleText: `${quote} The team recovered the capsule safely after the descent and moved it to a laboratory.`, pageFetched: true }],
         generate: async ({ requirements, sources }) => {
             assert.equal(requirements.length, 1);

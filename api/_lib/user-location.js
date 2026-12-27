@@ -111,10 +111,11 @@ export function formatSearchPlaceName(userLocation) {
  * Rewrites relative spatial placeholders ("near me", "my location", "around here")
  * into concrete place-anchored search queries for upstream web search providers.
  */
-export function applyLocationToSearchQuery(query = '', userLocation = null) {
+export function applyLocationToSearchQuery(query = '', userLocation = null, options = {}) {
     const raw = String(query || '').trim();
     const loc = normalizeUserLocation(userLocation);
-    if (!raw || !loc || !isLocationDependentQuery(raw)) {
+    const dependent = typeof options.locationDependent === 'boolean' ? options.locationDependent : isLocationDependentQuery(raw);
+    if (!raw || !loc || !dependent) {
         return { query: raw, grounded: false, place: '' };
     }
 

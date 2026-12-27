@@ -146,7 +146,11 @@ test('out-of-coverage or incomplete requests leave upstream health and quotas al
 });
 
 test('multilingual clock requests do not replace missing places with a different city or conclude partial comparisons', async () => {
-    const plan = await planAndRunMcpToolsForQuery({ message: 'What time is it in 東京 and London, Ontario?', fetchFn: async url => {
+    const plan = await planAndRunMcpToolsForQuery({ message: 'What time is it in 東京 and London, Ontario?',
+        llmRoute: { source: 'llm_router', strategy: 'direct_chat', retrievalRequired: false, requiredTools: ['datetime_context'],
+            toolRequests: [{ name: 'datetime_context', args: {}, terminal: true }],
+            entities: [{ name: '東京', type: 'place' }, { name: 'London, Ontario', type: 'place' }], slots: { location: '東京' } },
+        fetchFn: async url => {
         const target = new URL(url);
         if (!target.hostname.startsWith('geocoding')) return Response.json([]);
         const row = target.searchParams.get('name') === '東京'
