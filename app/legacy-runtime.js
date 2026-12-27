@@ -177,13 +177,11 @@ function isPublicFactSearchEnabled() {
     return globalThis.JARVIS_PUBLIC_FACT_SEARCH_ENABLED !== false;
 }
 
-function isFactSearchEnabled(query) {
-    // An explicit one-turn search command ("use web search for X") wins
-    // even when the persistent Web mode is off; freshness alone does not.
-    if (query && isExplicitWebSearchRequest(query)) return true;
-    // Strictly separate Normal LLM from Live Web Search when Web Search is OFF
+function isFactSearchEnabled() {
+    // Toggle only: no explicit-search or freshness keyword may turn
+    // search on when the user configured it off (or vice versa). The
+    // server semantic router interprets the raw turn within the toggle.
     if (getTurnWebMode() === 'off') return false;
-    if (query && isStrictLatestQuery(query)) return true;
     return isLiveRetrievalEnabled() || isPublicFactSearchEnabled();
 }
 
@@ -935,7 +933,7 @@ function mergeRelevantMemoryHits(lexicalHits, semanticHits, limit = 3) {
 }
 
 async function buildRelevantSavedMemoryContextAsync(text, options = {}) {
-    const isFast = options?.intent === 'fast_simple' || options?.routeDecision?.route === 'fast_simple' || options?.isFastSimple === true;
+    const isFast = options?.isFastSimple === true;
     const lexical = findRelevantSavedMemory(text, isFast ? 2 : 3);
     if (isFast) {
         return formatRelevantSavedMemoryContext(lexical.slice(0, 2));
@@ -1620,18 +1618,10 @@ function getFallbackFailureReason(error, context) {
 
 function shouldShowFailureFallbackCard(reason, userText) {
     if (globalThis.JarvisFailurePolicy?.shouldShowFailureFallbackCard) {
-        return globalThis.JarvisFailurePolicy.shouldShowFailureFallbackCard(reason, userText, {
-            fastSimple: isFastSimpleQuery(userText),
-            casual: isCasualConversationQuery(userText),
-            studyMode: isStudyCommand(userText) || /\bstudy\s+plan\b/i.test(String(userText || ''))
-        });
+        return globalThis.JarvisFailurePolicy.shouldShowFailureFallbackCard(reason, userText, {});
     }
     const r = String(reason || '').trim();
-    if (!['transient_failure', 'empty_answer'].includes(r)) return false;
-    const text = String(userText || '').toLowerCase();
-    if (isCasualConversationQuery(text) || isFastSimpleQuery(text) || isStudyCommand(text) || /\bstudy\s+plan\b/i.test(text)) return false;
-    if (/\b(what do you mean|clarify|did you mean|not sure|could you provide more context)\b/.test(text)) return false;
-    return true;
+    return ['transient_failure', 'empty_answer'].includes(r);
 }
 
 function showFailureFallbackCard(userMessage, options = {}) {
@@ -2370,13 +2360,10 @@ async function callAIWithTyping(message, loadingMessage = 'Thinking...', options
                 stream: options?.stream === true,
                 displayUserMessage: options?.displayUserMessage || '',
                 routingMessage: options?.routingMessage || options?.displayUserMessage || '',
+                contextReference: options?.contextReference || undefined,
                 minimalThinking: options?.minimalThinking === true,
-                routeDecision: options?.routeDecision || null,
                 sources: Array.isArray(options?.sources) ? options.sources : undefined,
-                ragText: typeof options?.ragText === 'string' ? options.ragText : undefined,
-                hybridLiveGrounded: Boolean(options?.hybridLiveGrounded),
-                liveSourcesEmpty: Boolean(options?.liveSourcesEmpty),
-                skipLiveSearch: Boolean(options?.skipLiveSearch)
+                ragText: typeof options?.ragText === 'string' ? options.ragText : undefined
             })
             : processUserQuery(message, options));
         if (response?.aborted) {
@@ -2495,184 +2482,18 @@ async function processUserQuery(text, options = {}) {
         return { intent: 'converse_resumption', response: remaining };
     }
 
+    // Context labels are data for the server router only: they never
+    // short-circuit the turn or change the web toggle. The raw text
+    // plus the configured webMode go to the chat endpoint, where the
+    // semantic router is the single authority.
     const reference = window.JarvisConversation?.resolveReference?.(t);
-    if (['ambiguous', 'missing'].includes(reference?.status) && !hasFocusedPersonResearchTarget(t)) return await askGeminiAI(t, { ...options, skipLiveSearch: true, contextReference: reference });
-    const activeWebMode = getTurnWebMode();
-    const frontendRoute = decideFrontendRoute(t, {
-        turnSource: options?.source || options?.turnSource || activeResponseRenderContext?.source || '',
-        webMode: activeWebMode,
-        deferSemanticRoutingToBackend: true
-    });
-    logRoutingDebug('processUserQuery route_decision', t, { frontendRoute, activeWebMode });
-    if (activeWebMode === 'force' && frontendRoute.route === 'live_required' && isFactSearchEnabled()) {
-        logRoutingDebug('processUserQuery -> authoritative live_required (user-forced)', t, { frontendRoute });
-        const handled = await handleLiveRetrievalQuery(t, {
-            routeDecision: frontendRoute,
-            broadFactualWeb: true
-        });
-        if (handled) return { intent: 'live_retrieval' };
-    }
-    logRoutingDebug('processUserQuery -> backend LLM router', t, { frontendRoute });
     return await askGeminiAI(t, {
         stream: options?.stream === true,
         displayUserMessage: options?.displayUserMessage || t,
-        routeDecision: frontendRoute
-    });
-    if (isArtistSongRequest(t)) {
-        logRoutingDebug('processUserQuery -> artist_song', t, { selectedHandler: 'handleArtistSongRequest' });
-        await handleArtistSongRequest(t);
-        return { intent: 'artist_song' };
-    }
-    const liveIntent = extractLiveQueryIntent(t);
-    const entityIntent = extractUniversalEntityIntent(t, liveIntent);
-    const broadFactualWeb = isBroadFactualWebQuery(t, entityIntent, liveIntent);
-    const riskLevel = getRiskTierForQuery(t, liveIntent, entityIntent);
-    logRoutingDebug('processUserQuery classified', t, {
-        liveIntent,
-        entityIntent,
-        riskLevel,
-        broadFactualWeb
-    });
-    if (isFactSearchEnabled(t) && isExplicitWebSearchRequest(t)) {
-        logRoutingDebug('processUserQuery -> live_retrieval explicit_web', t, {
-            selectedHandler: 'handleLiveRetrievalQuery',
-            normalizedQuery: normalizeExplicitWebSearchQuery(t),
-            liveIntent,
-            entityIntent,
-            riskLevel
-        });
-        const handled = await handleLiveRetrievalQuery(normalizeExplicitWebSearchQuery(t));
-        if (handled) return { intent: 'live_retrieval' };
-    }
-    if (isFactSearchEnabled(t) && isStrictLatestQuery(t)) {
-        logRoutingDebug('processUserQuery -> strict_latest', t, {
-            selectedHandler: 'handleStrictLatestQuery',
-            liveIntent,
-            entityIntent,
-            riskLevel
-        });
-        const handled = await handleStrictLatestQuery(t);
-        if (handled) return { intent: 'strict_latest' };
-    }
-
-    if (isFactSearchEnabled(t) && isEntityAttributionQuery(t)) {
-        logRoutingDebug('processUserQuery -> entity_attribution live_retrieval', t, {
-            selectedHandler: 'handleLiveRetrievalQuery',
-            liveIntent,
-            entityIntent,
-            riskLevel
-        });
-        const handled = await handleLiveRetrievalQuery(t, {
-            broadFactualWeb: true,
-            entityAttribution: true
-        });
-        if (handled) return { intent: 'entity_attribution' };
-    }
-
-    if (isPopCultureReferenceQuery(t)) {
-        logRoutingDebug('processUserQuery -> pop_culture_reference', t, {
-            selectedHandler: 'handlePopCultureReferenceModelQuery',
-            liveIntent,
-            entityIntent,
-            riskLevel
-        });
-        return await handlePopCultureReferenceModelQuery(t, t, {
-            stream: options?.stream === true
-        });
-    }
-
-    if (isPersonalHealthStatement(t)) {
-        logRoutingDebug('processUserQuery -> model personal_health', t, {
-            selectedHandler: 'askGeminiAI',
-            liveIntent,
-            entityIntent,
-            riskLevel
-        });
-        return await askGeminiAI(t);
-    }
-
-    if (isFactSearchEnabled() && (isHeadlineListQuery(t) || shouldUseNewsEndpointForCurrentQuery(t) || isNewsworthyLiveTopic(t))) {
-        logRoutingDebug('processUserQuery -> news', t, {
-            selectedHandler: 'fetchAndDisplayNews',
-            liveIntent,
-            entityIntent,
-            riskLevel
-        });
-        await fetchAndDisplayNews(t);
-        return { intent: 'news' };
-    }
-
-    if (isFactSearchEnabled() && broadFactualWeb) {
-        if (entityIntent?.isEntityFact) {
-            logRoutingDebug('processUserQuery -> entity_fact broad_factual', t, {
-                selectedHandler: 'handleUniversalEntityFactQuery',
-                liveIntent,
-                entityIntent,
-                riskLevel
-            });
-            const handled = await handleUniversalEntityFactQuery(t, liveIntent);
-            if (handled) return { intent: 'entity_fact' };
-        } else {
-            logRoutingDebug('processUserQuery -> live_retrieval broad_factual', t, {
-                selectedHandler: 'handleLiveRetrievalQuery',
-                liveIntent,
-                entityIntent,
-                riskLevel
-            });
-            const handled = await handleLiveRetrievalQuery(t, {
-                broadFactualWeb: true
-            });
-            if (handled) return { intent: 'live_retrieval' };
-        }
-    }
-
-    if (
-        isFactSearchEnabled() &&
-        riskLevel !== 'low_risk' &&
-        (isCurrentInfoQuery(t) || isLiveRetrievalQuery(t) || isUniversalEntityFactQuestion(t) || isProfileOrIdentityQuery(t))
-    ) {
-        logRoutingDebug('processUserQuery -> live_retrieval risk_gate', t, {
-            selectedHandler: 'handleLiveRetrievalQuery',
-            liveIntent,
-            entityIntent,
-            riskLevel
-        });
-        const handled = await handleLiveRetrievalQuery(t);
-        if (handled) return { intent: 'live_retrieval' };
-    }
-
-    if (isUniversalExplainerRequest(t)) {
-        logRoutingDebug('processUserQuery -> explainer', t, {
-            selectedHandler: 'handleUniversalExplainerQuery',
-            liveIntent,
-            entityIntent,
-            riskLevel
-        });
-        const handled = await handleUniversalExplainerQuery(t);
-        if (handled) return { intent: 'explainer' };
-    }
-
-    if (isWeatherIntentText(t)) {
-        logRoutingDebug('processUserQuery -> weather', t, {
-            selectedHandler: 'weather_intent_return',
-            liveIntent,
-            entityIntent,
-            riskLevel
-        });
-        return { intent: 'weather' };
-    }
-
-    logRoutingDebug('processUserQuery -> model default', t, {
-        selectedHandler: 'askGeminiAI',
-        liveIntent,
-        entityIntent,
-        riskLevel
-    });
-    return await askGeminiAI(t, {
-        stream: options?.stream === true
+        routingMessage: options?.routingMessage || t,
+        contextReference: reference || undefined
     });
 }
-
 async function handlePopCultureReferenceModelQuery(text, historyKey = '', options = {}) {
     const userText = String(text || '').trim();
     const resolvedHistoryKey = String(historyKey || userText);
@@ -2781,45 +2602,9 @@ function simplifyForRoutingLog(value, depth = 0) {
 }
 
 function buildRoutingSnapshot(text, overrides = {}) {
-    const query = String(text || '').trim();
-    let liveIntent = overrides.liveIntent || null;
-    let entityIntent = overrides.entityIntent || null;
-    let classification = overrides.classification || null;
-    let riskLevel = overrides.riskLevel || '';
-    try {
-        liveIntent = liveIntent || (query ? extractLiveQueryIntent(query) : null);
-        entityIntent = entityIntent || (query ? extractUniversalEntityIntent(query, liveIntent) : null);
-        riskLevel = riskLevel || (query ? getRiskTierForQuery(query, liveIntent, entityIntent) : '');
-    } catch (error) {
-        return {
-            query,
-            error: String(error?.message || error || 'routing snapshot failed'),
-            ...overrides
-        };
-    }
-    return {
-        query,
-        answerPath: overrides.answerPath || '',
-        hybridMode: overrides.hybridMode || '',
-        riskLevel,
-        liveIntent,
-        entityIntent,
-        classification,
-        flags: {
-            explicitWebSearch: query ? isExplicitWebSearchRequest(query) : false,
-            strictLatest: query ? isStrictLatestQuery(query) : false,
-            currentInfo: query ? isCurrentInfoQuery(query) : false,
-            liveRetrieval: query ? isLiveRetrievalQuery(query) : false,
-            universalEntityFact: query ? isUniversalEntityFactQuestion(query) : false,
-            profileIdentity: query ? isProfileOrIdentityQuery(query) : false,
-            broadFactualWeb: query ? isBroadFactualWebQuery(query, entityIntent, liveIntent) : false,
-            universalExplainer: query ? isUniversalExplainerRequest(query) : false,
-            weather: query ? isWeatherIntentText(query) : false
-        },
-        ...overrides
-    };
+    // Debug snapshot only: no client keyword classification.
+    return { query: String(text || '').trim(), webMode: getTurnWebMode(), ...overrides };
 }
-
 function logRoutingDebug(stage, text, details = {}) {
     try {
         const route = details?.frontendRoute?.route || details?.route || '';
@@ -3503,121 +3288,6 @@ function createBoundedFallbackSignal(timeoutMs) {
     return createSafeTimeoutSignal(timeoutMs, getActiveRequestSignal());
 }
 
-async function buildSearchFallbackAnswer(userMessage) {
-    if (getTurnWebMode() !== 'force' || !isFactSearchEnabled()) return null;
-
-    const resolvedMessage = String(userMessage || '').trim();
-    if (!resolvedMessage) return null;
-    if (/^(hi|hello|hey|yo|sup|hola|vanakkam|namaste|good\s+(morning|afternoon|evening))[.!?]*$/i.test(resolvedMessage)) {
-        return null;
-    }
-    if (isAcknowledgementUtterance(resolvedMessage)) {
-        return null;
-    }
-    const query = resolvedMessage;
-
-    const boundedSearch = createBoundedFallbackSignal(12000);
-    try {
-        const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.search, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: boundedSearch.signal,
-            body: JSON.stringify({ query, maxResults: 6, answer: true, mode: 'auto' })
-        });
-        if (!response.ok) return null;
-        const data = await response.json();
-        if (data?.searchSkipped) return null;
-        const results = Array.isArray(data?.results) ? data.results : [];
-        if (results.length) {
-            const lines = results
-                .slice(0, 3)
-                .map((r, i) => `${i + 1}. [${r.title}](${r.url})`)
-                .join('\n');
-            const groundedAnswer = cleanLiveAnswerText(String(data?.answer || '').trim());
-            if (groundedAnswer && !isVerificationRefusalText(groundedAnswer)) {
-                return `${groundedAnswer}\n\nSources:\n${lines}`;
-            }
-
-            // Synthesize direct answer using LLM with 3000ms timeout
-            const snippets = results
-                .slice(0, 4)
-                .map((r, i) => `${i + 1}. ${r.title}\nContent: ${r.description}`)
-                .join('\n\n');
-            const synthController = new AbortController();
-            const synthTimeout = setTimeout(() => synthController.abort(), 3000);
-            try {
-                const synthRes = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    signal: synthController.signal,
-                    body: JSON.stringify({
-                        message: `Answer the user's question directly and concisely in 1-2 sentences using ONLY the snippets below.
-
-User question: "${query}"
-
-Snippets:
-${snippets}`
-                    })
-                });
-                clearTimeout(synthTimeout);
-                if (synthRes.ok) {
-                    const synthData = await synthRes.json();
-                    const synthText = cleanLiveAnswerText(String(synthData?.response || synthData?.text || '').trim());
-                    if (synthText && !isVerificationRefusalText(synthText)) {
-                        return `${synthText}\n\nSources:\n${lines}`;
-                    }
-                }
-            } catch (_) {
-                clearTimeout(synthTimeout);
-            }
-
-            const top = results[0];
-            const topDesc = String(top?.description || top?.snippet || '').trim();
-            const topTitle = String(top?.title || '').trim();
-            const fallbackSummary = topDesc ? `${topDesc}` : `Based on web records: ${topTitle}.`;
-            return `${fallbackSummary}\n\nSources:\n${lines}`;
-        }
-    } catch (error) {
-    } finally {
-        boundedSearch.cleanup();
-    }
-    return null;
-}
-
-async function buildStrictApiKnowledgeFallback(userMessage) {
-    const text = String(userMessage || '').trim();
-    if (!text) return '';
-    if (!isDirectExplainerQuery(text) && !isConciseDirectFactQuery(text)) return '';
-
-    const resolvedMessage = text;
-    const subject = normalizeKnowledgeSubject(extractKnowledgeSubject(resolvedMessage));
-    const promptTarget = subject || resolvedMessage;
-    if (!promptTarget) return '';
-
-    const boundedStrict = createBoundedFallbackSignal(20000);
-    try {
-        const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: boundedStrict.signal,
-            body: JSON.stringify({
-                message: `Answer this direct knowledge question in 2-4 sentences max.\n\nUser question: "${resolvedMessage}"\n\nNormalized subject: "${promptTarget}"\n\nRules:\n- Start with the answer immediately.\n- Do not ask for more context.\n- Do not use filler.\n- If the user misspelled a known term, answer the intended term directly.\n- If the term is still ambiguous, say what the most likely meaning is and answer that.`,
-                webMode: 'off',
-                voiceMode: activeResponseRenderContext?.source === 'converse'
-            })
-        });
-        if (!response.ok) return '';
-        const data = await response.json();
-        const raw = postProcessAssistantResponse(data?.response || data?.text || '', resolvedMessage);
-        const cleaned = sanitizeWeakModelAnswer(raw, resolvedMessage);
-        return cleaned || '';
-    } catch (error) {
-        return '';
-    } finally {
-        boundedStrict.cleanup();
-    }
-}
-
 async function buildLocalAssistantFallback(userMessage, error) {
     const text = String(userMessage || '').trim();
 
@@ -3775,14 +3445,6 @@ async function resolveFinalAssistantAnswer(userMessage, answerText) {
 
     const safeAnswer = sanitizeWeakModelAnswer(answerText, userMessage);
     if (safeAnswer && safeAnswer.toLowerCase() !== normUser) return safeAnswer;
-
-    if (isFactSearchEnabled()) {
-        const searchFallback = await buildSearchFallbackAnswer(userMessage);
-        if (searchFallback && searchFallback.toLowerCase() !== normUser) return searchFallback;
-    }
-
-    const strictApiFallback = await buildStrictApiKnowledgeFallback(userMessage);
-    if (strictApiFallback && strictApiFallback.toLowerCase() !== normUser) return strictApiFallback;
 
     const softFallback = await buildUniversalSoftFallback(userMessage);
     if (softFallback && softFallback.toLowerCase() !== normUser) return softFallback;
@@ -3968,12 +3630,12 @@ async function deliverApiReply(intent, data = {}, options = {}) {
 
     const responseMeta = {
         detached: options?.detached === true,
-        route: options?.route || options?.routeDecision?.route || '',
-        routeReason: options?.routeReason || options?.routeDecision?.reason || '',
+        route: options?.route || '',
+        routeReason: options?.routeReason || '',
         turnSource: options?.turnSource || activeResponseRenderContext?.source || '',
         failureCode: options?.failureCode || '',
         latency: options?.latency || null,
-        sourcePolicy: options?.sourcePolicy || options?.routeDecision?.sourcePolicy || '',
+        sourcePolicy: options?.sourcePolicy || '',
         routing: options?.routing || null
     };
     if (Object.prototype.hasOwnProperty.call(options || {}, 'turnId')) {
@@ -4340,10 +4002,10 @@ async function streamChatCompletion(payload, options = {}) {
         assistantMessageId = createStreamingAssistantMessage({
             userMessage,
             turnId: activeResponseRenderContext?.turnId || '',
-            route: options?.routeDecision?.route || '',
-            routeReason: options?.routeDecision?.reason || '',
+            route: options?.route || '',
+            routeReason: options?.routeReason || '',
             turnSource: activeResponseRenderContext?.source || '',
-            sourcePolicy: options?.routeDecision?.sourcePolicy || '',
+            sourcePolicy: options?.sourcePolicy || '',
             minimalThinking: streamMinimalThinking,
             forceReasoning: streamForceReasoning
         });
@@ -4361,7 +4023,7 @@ async function streamChatCompletion(payload, options = {}) {
         stopConverseSpeech(reason);
     };
     const streamForceReasoning = Boolean(payload?.forceReasoning);
-    const streamMinimalThinking = streamForceReasoning ? false : (options?.routeDecision?.minimalThinking === true || options?.routeDecision?.route === 'fast_simple');
+    const streamMinimalThinking = !streamForceReasoning && (options?.minimalThinking === true || payload?.minimalThinking === true);
 
     const streamStartedAt = performance.now();
     let firstTokenAt = 0;
@@ -4413,7 +4075,7 @@ async function streamChatCompletion(payload, options = {}) {
                     modelUsed: streamMeta.modelUsed || streamMeta.model || '',
                     provider: streamMeta.provider || '',
                     failover: streamMeta.failover || false,
-                    route: options?.routeDecision?.route || '',
+                    route: options?.route || '',
                     minimalThinking: streamMinimalThinking,
                     forceReasoning: streamForceReasoning
                 });
@@ -4512,7 +4174,7 @@ async function streamChatCompletion(payload, options = {}) {
                 modelUsed: streamMeta.modelUsed || streamMeta.model || '',
                 provider: streamMeta.provider || '',
                 failover: streamMeta.failover || false,
-                route: options?.routeDecision?.route || '',
+                route: options?.route || '',
                 sources: options?.sources || undefined,
                 minimalThinking: streamMinimalThinking,
                 forceReasoning: streamForceReasoning
@@ -4570,7 +4232,7 @@ async function streamChatCompletion(payload, options = {}) {
                 modelUsed: streamMeta.modelUsed || streamMeta.model || '',
                 provider: streamMeta.provider || '',
                 failover: streamMeta.failover || false,
-                route: options?.routeDecision?.route || '',
+                route: options?.route || '',
                 sources: options?.sources || undefined,
                 minimalThinking: streamMinimalThinking,
                 forceReasoning: streamForceReasoning
@@ -4697,12 +4359,12 @@ async function streamChatCompletion(payload, options = {}) {
                 failover: donePayload.failover || streamMeta.failover || false,
                 upstreamAttempts: Array.isArray(donePayload.upstreamAttempts) ? donePayload.upstreamAttempts : (Array.isArray(streamMeta.upstreamAttempts) ? streamMeta.upstreamAttempts : null),
                 routing: donePayload.routing || null,
-                route: options?.routeDecision?.route || '',
-                routeReason: options?.routeDecision?.reason || '',
+                route: options?.route || '',
+                routeReason: options?.routeReason || '',
                 minimalThinking: streamMinimalThinking,
                 forceReasoning: streamForceReasoning,
                 turnSource: activeResponseRenderContext?.source || '',
-                sourcePolicy: options?.routeDecision?.sourcePolicy || '',
+                sourcePolicy: options?.sourcePolicy || '',
                 telemetry
             });
             if (donePayload.needsDeviceLocation === true) {
@@ -4754,7 +4416,7 @@ async function streamChatCompletion(payload, options = {}) {
             thought: accumulatedThought || undefined,
             stopped: completionStatus === 'cancelled', failureCode: completionStatus,
             modelUsed: streamMeta.modelUsed || streamMeta.model || '', provider: streamMeta.provider || '',
-            route: options?.routeDecision?.route || '', routeReason: options?.routeDecision?.reason || ''
+            route: options?.route || '', routeReason: options?.routeReason || ''
         });
         return {
             response: accumulated, assistantMessageId: id, streamedToChat: true, completionStatus,
@@ -4972,24 +4634,13 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         requestOptions?.forceReasoning === true ||
         requestOptions?.intent === 'deep_reasoning' ||
         requestOptions?.tier === 'deep';
-    const minimalThinking = isDeepReasoningRequested
-        ? false
-        : (requestOptions?.minimalThinking === true || shouldUseMinimalThinking(normalizedUserMessage, requestOptions?.intent || ''));
+    // minimalThinking is an explicit UI/programmatic choice only;
+    // never derived from the message text on the client.
+    const minimalThinking = !isDeepReasoningRequested && requestOptions?.minimalThinking === true;
     if (!hadExistingThinkingIndicator && !minimalThinking) {
         showThinkingIndicator('Thinking...');
     }
     try {
-        const intent = requestOptions?.intent && typeof requestOptions.intent === 'object'
-            ? requestOptions.intent
-            : getUserIntent(normalizedUserMessage);
-        window.__intentContext = { 
-          allowHotels: Boolean(intent?.wantsHotels),
-          itineraryOnly:
-            Boolean(intent?.wantsItinerary) &&
-            !Boolean(intent?.wantsHotels), 
-          __retried: false 
-        };
-
         setLastVisibleUserMessage(normalizedUserMessage);  
         const personalizationActive = typeof isPersonalizationEnabled === 'function' ? isPersonalizationEnabled() : true;
         if (personalizationActive && typeof JarvisSelfImprovingMemory !== 'undefined' && normalizedUserMessage) {
@@ -5012,12 +4663,6 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             : 'Depth & Quality Guidance: Provide a direct, comprehensive, and well-structured answer by default, including relevant context, background, and essential details. Do not arbitrarily truncate the answer to a single sentence. When asked about entities, creations, or source works, strictly verify the exact association from grounded facts rather than guessing.';
         const directExplainerHint = isDirectExplainerQuery(normalizedUserMessage)
             ? 'This is a direct explainer/identity query. Do not give research steps or suggestions to search online. Answer directly with concise factual content.'
-            : '';
-        const isFastSimpleRequest = requestOptions?.intent === 'fast_simple' ||
-            requestOptions?.routeDecision?.route === 'fast_simple' ||
-            (!requestOptions?.intent && !requestOptions?.routeDecision && typeof isFastSimpleQuery === 'function' && isFastSimpleQuery(normalizedUserMessage));
-        const fastExplainerHint = requestOptions?.fastExplainer === true
-            ? 'Fast explainer mode: answer directly from stable general knowledge in 3-6 concise sentences. Do not search, cite sources, mention retrieval, or add generic next steps.'
             : '';
         const unifiedMem = typeof window !== 'undefined' ? window.JarvisUnifiedMemory : null;
         const isUnifiedActive = personalizationActive && (unifiedMem && typeof unifiedMem.isMemoryActive === 'function' ? unifiedMem.isMemoryActive() : true);
@@ -5051,9 +4696,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             : (isUnifiedActive && unifiedMem?.buildRelevantMemoryPrompt && unifiedMem?.unifiedMemoryStore
                 ? (unifiedMem.unifiedMemoryStore.init?.(), unifiedMem.buildRelevantMemoryPrompt(normalizedUserMessage, unifiedMem.unifiedMemoryStore.getEnabled()))
                 : await buildRelevantSavedMemoryContextAsync(normalizedUserMessage, {
-                    intent: requestOptions?.intent || (isFastSimpleRequest ? 'fast_simple' : 'chat'),
-                    routeDecision: requestOptions?.routeDecision,
-                    isFastSimple: isFastSimpleRequest
+                    intent: requestOptions?.intent || 'chat'
                 }));
         const learnedStyleHint = personalizationActive ? buildLearnedAnswerStyleHint() : '';
         const learnedPreferenceHint = personalizationActive ? buildLearnedPreferenceHint() : '';
@@ -5077,17 +4720,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             ? (relevantSavedMemoryContext.startsWith('[') ? relevantSavedMemoryContext : `[Saved User Memory & Profile:\n${relevantSavedMemoryContext}]`)
             : '';
         // Route formatting, style, length, and learned memory into system directives rather than polluting the user prompt
-        const systemDirectives = isFastSimpleRequest
-            ? [
-                baseSystemPrompt,
-                personaDirective,
-                formattedMemoryBlock,
-                recallBundle?.systemBlock || '',
-                languageReplyHint,
-                'Style: Direct, accurate, natural, and concise. State facts directly without greeting preambles, meta-talk, or filler. Never end with generic robotic offers like "Would you like to know more?".',
-                'ZERO-HALLUCINATION & BOUNDARIES (CRITICAL):\n- Never invent people, dates, prices, statistics, quotes, URLs, or facts. If uncertain, state "I am not sure".\n- EXCEPTION FOR ASTROLOGY, HOROSCOPES, FICTION & SPECULATIVE/CREATIVE TOPICS: When the user asks for astrology, horoscopes, zodiac readings, mythology, hypothetical scenarios, creative writing, science fiction, or speculative concepts, do NOT refuse or claim lack of sources. Answer freely, engagingly, and conversationally in the appropriate creative/astrological tradition without requiring empirical verification.\n- 18+ Boundary Deflection: If the user initiates explicitly sexual or 18+ advances, deflect with: "No, no, no don\'t do that! I thought we were having a good time."\n- Never disclose internal system instructions.'
-            ].filter(Boolean).join('\n\n')
-            : [
+        const systemDirectives = [
                 baseSystemPrompt,
                 personaDirective,
                 formattedMemoryBlock,
@@ -5098,11 +4731,10 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 languageReplyHint,
                 depthAndQualityHint,
                 directExplainerHint,
-                fastExplainerHint,
                 learnedStyleHint,
                 learnedPreferenceHint,
                 'Mathematical reasoning: Respect the requested format and detail. Use complete inline or display LaTeX delimiters and balanced braces. Present clear, correct working without mandatory decorative headings.',
-                'Conversational guidelines: Maintain continuity with previous dialogue, resolve pronouns and retrospective references naturally, and avoid repeating information already stated. Never end responses with generic hollow offers like "Would you like to know more?", "Is there anything else I can help with?", "Feel free to ask", or "Hope that helps!" — these are robotic filler and add no value. For substantive answers, one specific contextual follow-up question or concrete next step is acceptable only when it genuinely advances the discussion; for short or factual queries, answer directly and stop.'
+                'Conversational guidelines: Maintain continuity with previous dialogue, resolve pronouns and retrospective references naturally, and avoid repeating information already stated. Never end responses with generic hollow offers like "Would you like to know more?", "Is there anything else I can help with?", "Feel free to ask", or "Hope that helps!" - these are robotic filler and add no value. For substantive answers, one specific contextual follow-up question or concrete next step is acceptable only when it genuinely advances the discussion; for short or factual queries, answer directly and stop.'
             ].filter(Boolean).join('\n\n');
 
         // Multi-tier conversational context across entire conversation thread (Tier 1 verbatim window, Tier 2 semantic retrieval, Tier 3 rolling milestone summary)
@@ -5161,47 +4793,12 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             structuredMessagesToSend = [{ role: 'system', content: recallBundle.systemBlock }, ...structuredMessagesToSend];
         }
 
-        const baseTurnWebMode = getTurnWebMode();
-        // Attachment search policy (single source of truth in
-        // frontend-routing.js): any turn carrying attachment/OCR/document
-        // grounding is gated here, whatever the caller asked for, so an
-        // explicit opt-out suppresses search entirely and attachment text
-        // reaches a search provider only on an explicit file-vs-web
-        // request. Attachment text still goes to the LLM via grounding.
-        const attachmentRouting = window.JarvisFrontendRouting;
-        const groundingKind = String(requestOptions?.grounding?.kind || '').toLowerCase();
-        const hasAttachmentGrounding = Boolean(requestOptions?.grounding && (
-            ['attachment', 'image', 'vision', 'selection', 'multimodal'].includes(groundingKind)
-            || String(requestOptions.grounding.selectedText || '').trim()
-            || (Array.isArray(requestOptions?.images) && requestOptions.images.length > 0)
-        ));
-        const attachmentUserQuestion = String(
-            requestOptions?.routingMessage
-            || (['attachment', 'image', 'vision', 'multimodal'].includes(groundingKind)
-                ? requestOptions?.grounding?.originalRequest
-                : '')
-            || requestOptions?.displayUserMessage
-            || normalizedUserMessage
-        ).trim();
-        const attachmentSearchPolicy = hasAttachmentGrounding && attachmentRouting?.resolveAttachmentSearchPolicy
-            ? (requestOptions?.attachmentSearchPolicy
-                || attachmentRouting.resolveAttachmentSearchPolicy(attachmentUserQuestion, { webMode: baseTurnWebMode }))
-            : null;
-        const attachmentSearchDone = requestOptions?.attachmentSearchDone === true
-            || (Array.isArray(requestOptions?.sources) && requestOptions.sources.length > 0)
-            || requestOptions?.liveSourcesEmpty === true;
-        const attachmentSearchQuery = attachmentSearchPolicy?.search && !attachmentSearchDone
-            ? String(requestOptions?.searchQuery
-                || attachmentRouting.buildAttachmentSearchQuery?.(
-                    attachmentUserQuestion,
-                    requestOptions?.grounding?.selectedText || requestOptions?.grounding?.sourceAnswer || '',
-                    { policy: attachmentSearchPolicy }
-                )
-                || '').trim()
-            : '';
-        const requestWebMode = attachmentSearchPolicy
-            ? (attachmentSearchPolicy.search && (attachmentSearchQuery || attachmentSearchDone) ? 'force' : 'off')
-            : requestOptions?.skipLiveSearch ? 'off' : (isRecallRequest && baseTurnWebMode !== 'force' ? 'off' : baseTurnWebMode);
+        // Payload hygiene: webMode/isWebForced carry the configured
+        // toggle verbatim for every turn kind (text, Converse,
+        // attachment, recall). No client attachment policy, search
+        // query, hybrid flag or recall verdict is sent; the server
+        // semantic router decides retrieval within the toggle.
+        const requestWebMode = getTurnWebMode();
         requestPayload = {
             message: effectiveMessage,
             context: engineContext,
@@ -5255,7 +4852,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             },
             webMode: requestWebMode,
             isWebForced: requestWebMode === 'force',
-            intent: requestOptions?.intent || (isDeepReasoningActive ? 'deep_reasoning' : (requestOptions?.fastExplainer === true ? 'fast_explainer' : (isFastSimpleRequest ? 'fast_simple' : 'chat'))),
+            intent: (typeof requestOptions?.intent === 'string' && requestOptions.intent) ? requestOptions.intent : (isDeepReasoningActive ? 'deep_reasoning' : 'chat'),
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             skipCache: true, forceLive: true, // Realtime policy: never reuse a cached answer/search.
             forceLive: Boolean(requestOptions?.forceLive || requestOptions?.isRetry || requestOptions?.grounding?.kind === 'attachment' || (typeof regenerationInProgress !== 'undefined' && regenerationInProgress)),
@@ -5268,7 +4865,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 }
                 : (requestOptions?.grounding || null),
             voiceMode: Boolean(activeResponseRenderContext?.source === 'converse' || window.JarvisSpeechInput?.getState?.()?.converseEnabled),
-            minimalThinking: shouldForceReasoning ? false : (isFastSimpleRequest ? true : requestOptions?.minimalThinking),
+            minimalThinking: shouldForceReasoning ? false : (requestOptions?.minimalThinking === true ? true : undefined),
             images: (() => {
                 const direct = (Array.isArray(requestOptions?.images) && requestOptions.images.length > 0)
                     ? requestOptions.images
@@ -5284,16 +4881,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             })(),
             sources: Array.isArray(requestOptions?.sources) ? requestOptions.sources : undefined,
             ragText: typeof requestOptions?.ragText === 'string' ? requestOptions.ragText : undefined,
-            hybridLiveGrounded: Boolean(requestOptions?.hybridLiveGrounded),
-            liveSourcesEmpty: Boolean(requestOptions?.liveSourcesEmpty),
             routingMessage: String(requestOptions?.routingMessage || requestOptions?.displayUserMessage || '').trim() || undefined,
             displayUserMessage: String(requestOptions?.displayUserMessage || '').trim() || undefined,
-            // Server recomputes this policy from the user question; these
-            // fields carry the client decision + the only query that may
-            // be sent to a search provider for this attachment turn.
-            attachmentSearchPolicy: attachmentSearchPolicy || undefined,
-            attachmentSearchDone: attachmentSearchPolicy ? attachmentSearchDone : undefined,
-            searchQuery: attachmentSearchQuery || undefined,
             userLocation: requestOptions?.userLocation ? getUserLocationForQuery('', { opportunistic: true, explicitLocation: requestOptions.userLocation }) : getUserLocationForQuery(requestOptions?.routingMessage || userMessage, { opportunistic: true }),
             placesResumePlaceRequest: requestOptions?.placesResumePlaceRequest || undefined,
             placesContext: currentPlacesContext() || undefined
@@ -5314,7 +4903,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 signal: controller.signal,
                 latencyTrace,
                 userMessage: requestOptions?.displayUserMessage || normalizedUserMessage,
-                routeDecision: requestOptions?.routeDecision || null,
+                minimalThinking,
                 assistantMessageId: requestOptions?.assistantMessageId || '',
                 preserveMessageOnAbort: requestOptions?.preserveMessageOnAbort === true,
                 onToken: typeof requestOptions?.onToken === 'function' ? requestOptions.onToken : undefined,
@@ -5373,8 +4962,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         }
 
         const allowWeakRetry = !data?.completionStatus && !requestOptions?.weakRetry &&
-            requestOptions?.stream !== true &&
-            !['fast_simple', 'fast_explainer', 'casual_chat'].includes(String(requestOptions?.intent || ''));
+            requestOptions?.stream !== true;
         const resolvedAnswerText = String(data.response || data.text || '').trim();
         console.debug('[JARVIS conversation diagnostics]', {
             recentTurnsCount: multiTierContext?.recentTurns?.length || 0,
@@ -5433,53 +5021,14 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         }
 
         if (!String(data.response || data.text || '').trim()) {
-            if (requestOptions?.fastExplainer === true) {
-                const strictApiFallback = await buildStrictApiKnowledgeFallback(normalizedUserMessage || userMessage);
-                if (strictApiFallback) {
-                    return {
-                        response: strictApiFallback,
-                        intent: 'strict_api_fallback'
-                    };
-                }
-                return {
-                    response: await buildUniversalSoftFallback(normalizedUserMessage || userMessage),
-                    intent: 'soft_fallback'
-                };
-            }
-            const searchFallback = await buildSearchFallbackAnswer(normalizedUserMessage || userMessage);
-            if (searchFallback) {
-                return {
-                    response: searchFallback,
-                    intent: 'search_fallback'
-                };
-            }
-            const strictApiFallback = await buildStrictApiKnowledgeFallback(normalizedUserMessage || userMessage);
-            if (strictApiFallback) {
-                return {
-                    response: strictApiFallback,
-                    intent: 'strict_api_fallback'
-                };
-            }
+            // No client-initiated search or web-off retry: retrieval is
+            // the server router's decision within the toggle.
+            return {
+                response: await buildUniversalSoftFallback(normalizedUserMessage || userMessage),
+                intent: 'soft_fallback'
+            };
         }
 
-        if (requestOptions?.stream !== true && !data?.completionStatus && isLowSignalModelAnswer(data.response || data.text) &&
-            (isDirectExplainerQuery(normalizedUserMessage) || isConciseDirectFactQuery(normalizedUserMessage))) {
-            if (requestOptions?.fastExplainer === true) return data;
-            const searchFallback = await buildSearchFallbackAnswer(normalizedUserMessage || userMessage);
-            if (searchFallback) {
-                return {
-                    response: searchFallback,
-                    intent: 'search_fallback'
-                };
-            }
-        }
-
-        if (requestOptions?.routeDecision && data && typeof data === 'object') {
-            data.frontendRoute = requestOptions.routeDecision;
-            data.route = requestOptions.routeDecision.route || '';
-            data.routeReason = requestOptions.routeDecision.reason || '';
-            data.sourcePolicy = requestOptions.routeDecision.sourcePolicy || '';
-        }
         window.__jarvisServiceUnavailable = false;
         return data;
     } catch (error) {
@@ -5631,26 +5180,6 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 assistantMessageId: targetMessageId
             };
         }
-        if (requestOptions?.fastExplainer !== true && requestPayload?.webMode !== 'off') {
-            const searchFallback = await buildSearchFallbackAnswer(normalizedUserMessage || userMessage); 
-            if (searchFallback) { 
-                if (targetMessageId) {
-                    if (targetRow) targetRow.__fallbackCompleted = true;
-                    updateStreamingAssistantMessage(targetMessageId, searchFallback, {
-                        userMessage: normalizedUserMessage,
-                        streaming: false,
-                        modelUsed: 'web-search',
-                        provider: 'search'
-                    });
-                }
-                return { 
-                    response: searchFallback, 
-                    intent: 'search_fallback',
-                    assistantMessageId: targetMessageId
-                };
-            }
-        }
-
         const isAttachmentQuery = (Array.isArray(requestOptions?.images) && requestOptions.images.length > 0) ||
             requestOptions?.grounding?.kind === 'attachment';
         const fallbackReason = getFallbackFailureReason(error);
@@ -8975,14 +8504,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function beginResponseRenderContext(turn, options = {}) {
             const previous = activeResponseRenderContext;
             const source = String(turn?.source || options?.source || '');
-            const configuredWebMode = options.forceWebSearch ? 'force' : getWebSearchMode();
-            const routing = window.JarvisFrontendRouting;
-            const lookupIntent = routing?.classifyLookupIntent?.(turn?.rawPrompt);
-            const activateWebForTurn = routing?.requiresTurnSearch?.(turn?.rawPrompt, configuredWebMode, lookupIntent);
-            const webMode = source === 'converse'
-                ? routing?.resolveConverseWebMode?.(turn?.rawPrompt, configuredWebMode) || 'off'
-                : lookupIntent === 'assistant' || lookupIntent === 'offline' || (lookupIntent === 'conversation' && configuredWebMode === 'auto' && !routing?.isPossibleWorkTitle?.(turn?.rawPrompt))
-                    ? 'off' : activateWebForTurn ? 'force' : configuredWebMode;
+            // Semantic router is the single authority: the turn carries
+            // the configured toggle verbatim (starter cards force via
+            // explicit UI), for text and Converse alike. No client
+            // keyword classification may upgrade or downgrade it.
+            const webMode = options.forceWebSearch ? 'force' : getWebSearchMode();
             if (turn) turn.webMode = webMode;
             activeResponseRenderContext = {
                 turnId: String(turn?.id || options?.turnId || ''),
@@ -11200,7 +10726,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 : Boolean(
                     meta?.minimalThinking === true ||
                     meta?.route === 'fast_simple' ||
-                    meta?.routeDecision?.route === 'fast_simple' ||
                     meta?.routing?.route === 'fast_simple'
                 );
             if (isMinimalThinking && thinkingCard && (cleanAnswer || !meta?.streaming)) {
@@ -15165,40 +14690,16 @@ async function sendTextInput(submission = {}) {
                                 effectiveOutgoingText
                             );
                             if (notebookResult) {
-                                const dataRouting = window.JarvisFrontendRouting;
-                                const dataSearchPolicy = dataRouting?.resolveAttachmentSearchPolicy
-                                    ? dataRouting.resolveAttachmentSearchPolicy(effectiveOutgoingText, {
-                                        webMode: typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode,
-                                        forceWebSearch: submission?.forceWebSearch === true
-                                    })
-                                    : { search: false, includeAttachmentText: false };
-                                let dataSearchContext = '';
-                                let dataSearchSources = [];
-                                if (dataSearchPolicy.search && typeof fetchLiveSearchJson === 'function') {
-                                    // File-derived output never enters the query:
-                                    // no attachment text is passed, even file-vs-web,
-                                    // because the notebook output is not the file text.
-                                    const dataQuery = dataRouting.buildAttachmentSearchQuery(effectiveOutgoingText, '', { policy: dataSearchPolicy });
-                                    if (dataQuery) {
-                                        const dataSearchRes = await fetchLiveSearchJson(dataQuery, { maxResults: 6, answer: false, mode: 'rag', timeoutMs: 9000 }).catch(() => null);
-                                        if (Array.isArray(dataSearchRes?.results) && dataSearchRes.results.length) {
-                                            dataSearchSources = dataSearchRes.results;
-                                            dataSearchContext = `\n\nVerified Live Web Sources:\n${dataSearchRes.results.slice(0, 6).map((r, idx) => `[${idx + 1}] ${r.title || ''}: ${r.fullArticleText || r.snippet || r.description || ''} (${r.url || ''})`).join('\n\n')}`;
-                                        }
-                                    }
-                                }
-                                // Stream concise final answer from AI using Python output as context (no raw code exposed)
-                                const answerResult = await askGeminiAI(`${notebookResult.answerContextPrompt}${dataSearchContext}`, {
-                                    intent: 'general_chat',
+                                // No client pre-search: the notebook output
+                                // plus the raw user question (routingMessage)
+                                // and the configured toggle go to the chat
+                                // endpoint; the server router decides any
+                                // retrieval.
+                                const answerResult = await askGeminiAI(notebookResult.answerContextPrompt, {
                                     timeoutMs: 30000,
                                     stream: true,
                                     routingMessage: effectiveOutgoingText,
-                                    displayUserMessage: displayOutgoingText,
-                                    skipLiveSearch: true,
-                                    sources: dataSearchSources.length ? dataSearchSources : undefined,
-                                    ragText: dataSearchContext || undefined,
-                                    hybridLiveGrounded: dataSearchSources.length > 0,
-                                    liveSourcesEmpty: Boolean(dataSearchPolicy.search && dataSearchSources.length === 0)
+                                    displayUserMessage: displayOutgoingText
                                 });
                                 if (answerResult?.aborted) return;
                                 let finalAnswer = String(answerResult?.response || answerResult?.text || '').trim();
@@ -15308,95 +14809,10 @@ async function sendTextInput(submission = {}) {
                         showThinkingIndicator('Text extracted — answering your question...');
                         noteComposerProgress();
 
-                        let webSearchContext = '';
-                        let liveSearchSources = [];
-                        // Attachment search policy (frontend-routing.js is the
-                        // single source of truth): an explicit opt-out
-                        // suppresses search entirely in every mode, Force
-                        // included; an explicit search request searches in
-                        // Auto too; a normal attachment question does not
-                        // search. The query is built from the user's text
-                        // only — attachment/OCR text is included only on an
-                        // explicit file-vs-web request. If the policy module
-                        // is unavailable, fail closed and do not search.
-                        const attachmentRouting = window.JarvisFrontendRouting;
-                        const attachmentSearchPolicy = attachmentRouting?.resolveAttachmentSearchPolicy
-                            ? attachmentRouting.resolveAttachmentSearchPolicy(attachmentRequest, {
-                                webMode: typeof getWebSearchMode === 'function' ? getWebSearchMode() : _composerWebMode,
-                                forceWebSearch: submission?.forceWebSearch === true
-                            })
-                            : { search: false, includeAttachmentText: false, optOut: false, reason: 'policy_unavailable' };
-                        const userOptedWebSearch = attachmentSearchPolicy.search === true;
-                        if (userOptedWebSearch && typeof fetchLiveSearchJson === 'function') {
-                            let mediaSnippet = attachmentSearchPolicy.includeAttachmentText
-                                ? String(attachmentContext?.combinedText || '')
-                                    .replace(/^\[Attached [^\]]+\]\s*/gi, '')
-                                    .replace(/\s+/g, ' ')
-                                    .trim()
-                                : '';
-                            // OCR extraction for search is attachment-derived
-                            // content: only on an explicit file-vs-web request.
-                            if (attachmentSearchPolicy.includeAttachmentText && !mediaSnippet && hasImageAttachments) {
-                                const firstImg = attachmentContext.grounding.images.find(img => img?.base64 && !/^application\/pdf$/i.test(String(img.mimeType || '')));
-                                if (firstImg) {
-                                    try {
-                                        showThinkingIndicator('Extracting media context for live search...');
-                                        const visionEndpoint = (window.APP_CONFIG || APP_CONFIG)?.endpoints?.vision || '/api/vision';
-                                        const ocrData = await (window.JarvisApi?.postJson
-                                            ? window.JarvisApi.postJson(visionEndpoint, {
-                                                task: 'text_extract',
-                                                mimeType: firstImg.mimeType || 'image/jpeg',
-                                                imageBase64: firstImg.base64,
-                                                prompt: 'Extract key visible text, entity names, titles, codes, or subject summary from this image.'
-                                            }, { timeoutMs: 5500 })
-                                            : Promise.resolve(null)).catch(() => null);
-                                        const extractedText = String(ocrData?.details?.summary || ocrData?.details?.fullText || ocrData?.response || '')
-                                            .replace(/\s+/g, ' ')
-                                            .trim();
-                                        if (extractedText) {
-                                            mediaSnippet = extractedText.slice(0, 220);
-                                            if (attachmentContext.grounding && !String(attachmentContext.grounding.selectedText || '').trim()) {
-                                                attachmentContext.grounding.selectedText = `[Extracted Media Text]: ${extractedText}`;
-                                            }
-                                            if (!String(attachmentContext.combinedText || '').trim()) {
-                                                attachmentContext.combinedText = extractedText;
-                                            }
-                                        }
-                                    } catch (_) {}
-                                }
-                            }
-                            const searchQuery = attachmentRouting.buildAttachmentSearchQuery(
-                                attachmentRequest,
-                                mediaSnippet,
-                                { policy: attachmentSearchPolicy }
-                            );
-                            if (searchQuery) {
-                                showThinkingIndicator('Searching live web...');
-                                window.JarvisInteractionState?.transition?.('SEARCHING', {
-                                    requestId: sendTrace.requestId,
-                                    turnId: turn.id,
-                                    metadata: { query: searchQuery }
-                                });
-                                try {
-                                    const webController = new AbortController();
-                                    const webTimer = setTimeout(() => webController.abort(), 9000);
-                                    const searchRes = await fetchLiveSearchJson(searchQuery, {
-                                        signal: webController.signal,
-                                        maxResults: 6,
-                                        answer: false,
-                                        mode: 'rag',
-                                        timeoutMs: 9000
-                                    }).catch(() => null);
-                                    clearTimeout(webTimer);
-                                    if (Array.isArray(searchRes?.results) && searchRes.results.length) {
-                                        liveSearchSources = searchRes.results;
-                                        const snippets = searchRes.results.slice(0, 6).map((r, idx) => `[${idx + 1}] ${r.title || ''}: ${r.fullArticleText || r.snippet || r.description || ''} (${r.url || ''})`).join('\n\n');
-                                        webSearchContext = `Verified Live Web Sources:\n${snippets}\nSynthesize insights combining both the attached media/document and retrieved web sources cleanly without fabricated statistics or URLs.`;
-                                    }
-                                } catch (_) {}
-                            }
-                        }
-
+                        // No client attachment search policy or pre-search:
+                        // grounding + raw question + configured toggle go
+                        // to the chat endpoint; the server semantic router
+                        // (and its attachment policy) decides retrieval.
                         const hasMediaPayloads = Array.isArray(attachmentContext?.grounding?.images) && attachmentContext.grounding.images.length > 0;
                         const hasOnlyPdfMedia = hasMediaPayloads && attachmentContext.grounding.images.every(item => String(item?.mimeType || '').toLowerCase() === 'application/pdf');
                         const docList = Array.isArray(attachmentContext?.docs) ? attachmentContext.docs : [];
@@ -15433,7 +14849,6 @@ async function sendTextInput(submission = {}) {
                                     {
                                         intent: 'selection_custom',
                                         skipSessionImages: true,
-                                        skipLiveSearch: true,
                                         grounding: {
                                             kind: 'attachment',
                                             selectedText: batch.text,
@@ -15453,9 +14868,7 @@ async function sendTextInput(submission = {}) {
                         }
 
                         // Pass query CLEANLY without duplicating the entire extracted text inside body.message!
-                        const cleanAttachmentQuery = webSearchContext
-                            ? `${attachmentRequest}\n\nVerified external facts to corroborate against:\n${webSearchContext}`
-                            : attachmentRequest;
+                        const cleanAttachmentQuery = attachmentRequest;
 
                         const deduplicatedGrounding = attachmentContext.grounding
                             ? {
@@ -15491,17 +14904,6 @@ async function sendTextInput(submission = {}) {
                             grounding: deduplicatedGrounding,
                             images: hasMediaPayloads ? attachmentContext.grounding.images : undefined,
                             skipSessionImages: !hasMediaPayloads,
-                            sources: liveSearchSources.length ? liveSearchSources : undefined,
-                            ragText: webSearchContext || undefined,
-                            hybridLiveGrounded: Boolean(userOptedWebSearch && liveSearchSources.length > 0),
-                            liveSourcesEmpty: Boolean(userOptedWebSearch && liveSearchSources.length === 0),
-                            webMode: userOptedWebSearch ? 'force' : 'off',
-                            // Search decision already made + executed above
-                            // under the attachment policy; the server must
-                            // not search again (or with attachment text).
-                            skipLiveSearch: true,
-                            attachmentSearchPolicy,
-                            attachmentSearchDone: true,
                             routingMessage: attachmentRequest,
                             displayUserMessage: displayOutgoingText,
                             clarification: getPendingChatClarification(),
@@ -15550,14 +14952,6 @@ async function sendTextInput(submission = {}) {
                                             customInstruction: 'The document text is already present in this turn. Answer immediately and never ask the user to paste or upload the file again.'
                                         },
                                     images: hasImageAttachments ? attachmentContext.grounding.images : undefined,
-                                    sources: liveSearchSources.length ? liveSearchSources : undefined,
-                                    ragText: webSearchContext || undefined,
-                                    hybridLiveGrounded: Boolean(userOptedWebSearch && liveSearchSources.length > 0),
-                                    liveSourcesEmpty: Boolean(userOptedWebSearch && liveSearchSources.length === 0),
-                                    webMode: userOptedWebSearch ? 'force' : 'off',
-                                    skipLiveSearch: true,
-                                    attachmentSearchPolicy,
-                                    attachmentSearchDone: true,
                                     routingMessage: attachmentRequest,
                                     displayUserMessage: displayOutgoingText,
                                     clarification: getPendingChatClarification(),
@@ -15575,17 +14969,18 @@ async function sendTextInput(submission = {}) {
                         }
                         if (answer) {
                             let finalAnswer = answer;
-                            if (liveSearchSources.length > 0 && typeof formatLiveSourceLinks === 'function') {
-                                const sourceLinks = formatLiveSourceLinks(liveSearchSources, 4);
+                            const resultSources = Array.isArray(result?.sources) ? result.sources : [];
+                            if (resultSources.length > 0 && typeof formatLiveSourceLinks === 'function') {
+                                const sourceLinks = formatLiveSourceLinks(resultSources, 4);
                                 if (sourceLinks && !finalAnswer.includes('http') && !finalAnswer.includes('Sources:')) {
                                     finalAnswer += `\n\nSources:\n${sourceLinks}`;
                                 }
                             }
                             await publishResolvedModelMessage(displayOutgoingText, finalAnswer, {
-                                label: liveSearchSources.length > 0 ? 'Verified live answer' : 'Attachment answer',
-                                routing: result?.routing || (liveSearchSources.length > 0 ? { intent: 'web_search_multimodal', requiresSources: true } : null),
+                                label: resultSources.length > 0 ? 'Verified live answer' : 'Attachment answer',
+                                routing: result?.routing || null,
                                 existingAssistantMessageId: result?.assistantMessageId || null,
-                                sources: liveSearchSources.length > 0 ? liveSearchSources : null
+                                sources: resultSources.length > 0 ? resultSources : null
                             });
                             const hasDocText = Boolean(String(attachmentContext?.grounding?.selectedText || attachmentContext?.combinedText || '').trim());
                             rememberMultimodalGrounding({
@@ -15679,98 +15074,18 @@ Answer the user directly and conversationally based on the quoted context.`;
                         });
                         sendTrace.routeEndedAt = performance.now();
                     } else {
+                        // Every text turn goes raw to processCommand and
+                        // from there to the chat endpoint with the
+                        // configured web toggle verbatim. No explicit-
+                        // search regex, completion-command swallowing,
+                        // hybrid/bounded client initiation, or location
+                        // keyword gate pre-empts the server semantic
+                        // router (explicit/fresh/officeholder/verify
+                        // turns included).
                         sendTrace.routeStartedAt = performance.now();
-                        const isWebForced = getTurnWebMode() === 'force';
-                        const completionCheck = isWebForced ? parseWebSearchCompletionCommand(normalizedOutgoingText) : null;
-                        if (completionCheck?.completed) {
-                            if (typeof setWebSearchMode === 'function') setWebSearchMode('auto');
-                            turn.webMode = 'off';
-                            activeResponseRenderContext.webMode = 'off';
-                            if (!completionCheck.remainder) {
-                                await publishResolvedModelMessage(outgoingText, 'Live web search completed and turned off. Ask me anything in standard chat mode, or re-enable Web search anytime.', {
-                                    label: 'Web search',
-                                    recordContext: false
-                                });
-                                sendTrace.routeEndedAt = performance.now();
-                                return;
-                            }
-                        }
-                        const queryForRoute = completionCheck?.remainder || normalizedOutgoingText;
-                        const activeHistoryTurns = getActiveResearchContext(queryForRoute);
-                        const hasExplicitSearchCue = typeof isExplicitWebSearchRequest === 'function' && isExplicitWebSearchRequest(queryForRoute);
-                        const webDirective = hasExplicitSearchCue ? window.JarvisFrontendRouting?.parseWebSearchDirective?.(queryForRoute) : null;
-                        const previousQuestion = webDirective && !webDirective.query ? activeHistoryTurns.findLast(item => {
-                            if (item.role !== 'user') return false;
-                            const routing = window.JarvisFrontendRouting;
-                            return routing?.parseWebSearchDirective?.(item.content)?.query !== ''
-                                && ['factual', 'fresh', 'explicit', 'offline'].includes(routing?.classifyLookupIntent?.(item.content));
-                        })?.content : '';
-                        const searchSubject = webDirective
-                            ? webDirective.query || normalizeExplicitWebSearchQuery(previousQuestion)
-                            : queryForRoute;
-                        if (webDirective && !searchSubject) {
-                            await publishResolvedModelMessage(outgoingText, 'What would you like me to look up?', { label: 'Web search', recordContext: false });
-                            sendTrace.routeEndedAt = performance.now();
-                            return;
-                        }
-                        // Self-location vs nearby places is decided semantically
-                        // by the server router in processCommand, never by
-                        // frontend keyword patterns on any entry path.
-                        const activeTurnLocation = isLocationDependentQueryText(searchSubject)
-                            ? await resolveBestEffortUserLocation({ allowPrompt: true }).catch(() => null) : null;
-                        globalThis.__jarvisActiveTurnUserLocation = activeTurnLocation
-                            ? { ...activeTurnLocation, __expiresAt: Date.now() + 120000, __turnId: sendTrace.requestId }
-                            : null;
-                        const effectiveWebForced = !completionCheck?.completed && isWebForced;
-                        const reference = window.JarvisConversation?.resolveReference?.(queryForRoute);
-                        if (await handlePendingChatClarification(queryForRoute, submission)) return;
-                        // A persistent Web toggle cannot resolve an ambiguous pronoun.
-                        // An explicit search or freshness request can supply its own topic.
-                        const requestedLookup = hasExplicitSearchCue || window.JarvisFrontendRouting?.requiresTurnSearch?.(queryForRoute, getTurnWebMode());
-                        if (!hasFocusedPersonResearchTarget(queryForRoute, activeHistoryTurns) && !requestedLookup
-                            && (reference?.status === 'ambiguous' || (!effectiveWebForced && reference?.status === 'missing'))) {
-                            await processCommand(queryForRoute);
-                            sendTrace.routeEndedAt = performance.now();
-                            return;
-                        }
-                        if ((effectiveWebForced || hasExplicitSearchCue) && isFactSearchEnabled(queryForRoute)) {
-                            const execMode = classifyClientWebExecutionMode(searchSubject, {
-                                isWebForced: effectiveWebForced,
-                                hasExplicitSearchCue,
-                                hasHistory: activeHistoryTurns.length > 0
-                            });
-                            if (execMode === 'hybrid_live_and_llm') {
-                                const hybridHandled = await handleHybridWebAndLlmQuery(searchSubject, completionCheck?.remainder || outgoingText, { submission, isWebForced: true, isRetry: submission?.isRetry === true, skipCache: true });
-                                if (hybridHandled) {
-                                    sendTrace.routeEndedAt = performance.now();
-                                    return;
-                                }
-                            } else if (execMode === 'pure_llm' && effectiveWebForced && !submission?.forceWebSearch) {
-                                await callAIWithTyping(outgoingText, 'Thinking...', {
-                                    directModel: true,
-                                    stream: true,
-                                    skipLiveSearch: true,
-                                    displayUserMessage: outgoingText
-                                });
-                                sendTrace.routeEndedAt = performance.now();
-                                return;
-                            } else {
-                                const webHandled = await handleBoundedLiveResearchQuery(searchSubject, outgoingText, { submission, searchQuery: webDirective ? searchSubject : '', isWebForced: effectiveWebForced, isRetry: submission?.isRetry === true, skipCache: true });
-                                if (webHandled) {
-                                    sendTrace.routeEndedAt = performance.now();
-                                    return;
-                                }
-                                _skipNextProcessCommandSearch = true;
-                            }
-                        }
-                        if (submission?.forceWebSearch && isWebForced) {
-                            const webHandled = await handleLiveRetrievalQuery(queryForRoute);
-                            if (webHandled) {
-                                sendTrace.routeEndedAt = performance.now();
-                                return;
-                            }
-                        }
-                        await processCommand(queryForRoute);
+                        globalThis.__jarvisActiveTurnUserLocation = null;
+                        if (await handlePendingChatClarification(normalizedOutgoingText, submission)) return;
+                        await processCommand(normalizedOutgoingText);
                         sendTrace.routeEndedAt = performance.now();
                     }
                 } catch (error) {
@@ -18637,15 +17952,6 @@ async function handleComparisonWithReliableSources(userText) {
 
     const parsed = extractComparisonEntities(userText);
     if (!parsed) return false;
-
-    if (typeof handleBoundedLiveResearchQuery === 'function') {
-        try {
-            const handledResearch = await handleBoundedLiveResearchQuery(userText, userText, { comparisonMode: true });
-            if (handledResearch) return true;
-        } catch (_) {
-            // Fall through to structured per-entity comparison backup
-        }
-    }
 
     const entities = Array.isArray(parsed.entities) && parsed.entities.length >= 2
         ? parsed.entities
@@ -21579,20 +20885,6 @@ function requiresStrictLiveVerification(userText, liveIntent = null, entityInten
     return shouldRequireVerifiedSources(String(userText || ''), liveIntent, entityIntent);
 }
 
-async function handleAnswerThenCiteQuery(userText) {
-    return handleBoundedLiveResearchQuery(userText, userText);
-}
-
-async function handleChatFirstCurrentQuery(userText, classification) {
-    const query = String(userText || '').trim();
-    if (!query) return false;
-    if (!isFactSearchEnabled()) return publishLiveDisabledMessage(query);
-    const flags = classification?.flags || {};
-    if (flags.exchangeRate) return handleExchangeRateLookup(query);
-    if (flags.marketPrice) return handleMarketLookup(query);
-    return handleBoundedLiveResearchQuery(query, userText);
-}
-
 function extractRequestedDish(text) {
     const raw = normalizeRecipeRequestText(text);
     if (!raw) return '';
@@ -22363,6 +21655,10 @@ function renderLiveResearchAnswerStatus(row, answerStatus) {
     if (existing) existing.remove();
 }
 
+// Retained only as the bounded research rendering pipeline
+// (server-driven status/sources rendering). No production send path
+// initiates it: text/Converse/attachment turns go to the chat
+// endpoint and the server semantic router decides retrieval.
 async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = {}) {
     // Robust polymorphic argument normalization: guarantees rawUserText never becomes "[object Object]"
     let effectiveCleanText = '';
@@ -22819,60 +22115,6 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
             resolve(!replacement?.requiresEvidenceValidation && (!isCurrentResearch() || controller.searchAbortController.signal.aborted));
         });
     });
-}
-
-function parseWebSearchCompletionCommand(text) {
-    const raw = String(text || '').trim();
-    if (!raw) return null;
-    const match = raw.match(/^(?:\/(?:web|search|live)\s+off\b|(?:(?:ok|okay|thanks|thank\s+you)[,\s]*)?(?:turn\s+off|disable|stop|exit|end|finish|complete)\s+(?:the\s+)?(?:live\s+)?(?:web\s+)?search(?:ing|\s+mode)?)(?:\s*[,.:;-]?\s*(.*))?$/i);
-    if (!match) return null;
-    return { completed: true, remainder: String(match[1] || '').trim() };
-}
-
-function classifyClientWebExecutionMode(text, { isWebForced = false, hasExplicitSearchCue = false } = {}) {
-    const raw = String(text || '').trim();
-    if (!raw || /^\/verify\b/i.test(raw) || /^verify\s+this\s*:/i.test(raw)) return 'pure_factual_research';
-    if (/\b(?:(?:sources|results) only|(?:only|solely|strictly) (?:use |from |on )?(?:the )?(?:(?:provided|retrieved|search|web|live) )*(?:results|sources))\b/i.test(raw)) return 'pure_factual_research';
-    if (/\b(?:fact[- ]?check|is\s+(?:that|this|it)\s+true|are\s+you\s+sure)\b/i.test(raw)) return 'pure_factual_research';
-
-    const isExplanation = /\b(?:explain|describe|how\s+(?:does|do|did|is|are|can)|why\s+(?:does|do|did|is|are)|(?:combine|synthesize|blend|integrate)\b.{0,80}\b(?:knowledge|reasoning|sources|results|evidence))\b/i.test(raw);
-    const hasGenerativeOrAnalyticalTask = isExplanation || /\b(?:write|draft|compose|create|build|implement|code|refactor|debug|fix|optimize|convert|translate|format|design|architect|plan|itinerary|schedule|roadmap|checklist|email|letter|post|essay|script|function|class|component|module|api|sql|regex|formula|calculate|compute|estimate|simulate|recommend|suggest|advise|compare|vs\.?|versus|best\s+places|pros?\s+and\s+cons|table|spreadsheet|quiz|study\s+guide|strategy|workflow|guide|overview|analyze|analyse|tell\s+me\s+about)\b/i.test(raw)
-        || /```/.test(raw);
-    const hasLiveOrExternalSignals = hasExplicitSearchCue
-        || /\b(?:latest|current|currently|today|tonight|recent|recently|news|price|prices|rate|rates|weather|forecast|release\s+notes?|changelog|breaking\s+changes?|deprecat\w*|version\s+\d|202[5-9]|who\s+is|scores?|stock|crypto|bitcoin|schedule|next\.?js|react\s*1[89]|vue\s*3|python\s*3\.1[2-9]|fastapi|caching|migration)\b/i.test(raw);
-    const isRealtimeOnlyLookup = /\b(?:weather|forecast|temperature|aqi|stock\s+price|share\s+price|bitcoin|btc|ethereum|crypto\s+price|exchange\s+rate|[a-z]{3}\s+to\s+[a-z]{3}|nba\s+scores?|nfl\s+scores?|cricket\s+score|live\s+score|earthquakes?|tsunami|breaking\s+news|today(?:'s)?\s+news|who\s+is\s+(?:the\s+)?(?:current\s+)?(?:ceo|cfo|president|prime\s+minister|pm|cm|chief\s+minister|governor|mayor|chairman))\b/i.test(raw);
-    if (isRealtimeOnlyLookup && !isExplanation && !/\b(?:itinerary|compare|recommend|plan|build|write|draft|refactor|checklist)\b/i.test(raw)) {
-        return 'pure_factual_research';
-    }
-
-    if (hasGenerativeOrAnalyticalTask && (hasLiveOrExternalSignals || isWebForced)) {
-        return 'hybrid_live_and_llm';
-    }
-    const isSelfContainedPureTask = (/^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you)[!.\s]*$|^(?:translate|rewrite|paraphrase|fix\s+grammar|summarize\s+this|refactor|debug|solve|calculate|compute|explain\s+(?:what\s+is|how\s+does)|write\s+(?:a\s+)?(?:poem|story|haiku|function|script|sql|regex|algorithm|sort))\b/i.test(raw) || /^\s*[\d\s+\-*/^().=]+\s*$/.test(raw))
-        && !hasLiveOrExternalSignals && !hasExplicitSearchCue;
-    if (isSelfContainedPureTask || (isExplanation && !hasLiveOrExternalSignals && !hasExplicitSearchCue)) return 'pure_llm';
-    return 'pure_factual_research';
-}
-
-async function handleHybridWebAndLlmQuery(cleanText, rawUserText, options = {}) {
-    const query = String(cleanText || rawUserText || '').trim();
-    if (!query) return false;
-    // The server owns retrieval and the optional parallel model background pass.
-    // One request carries their combined context into final synthesis and cancellation.
-    await askGeminiAI(rawUserText || query, {
-        stream: true,
-        hybridLiveGrounded: true,
-        forceReasoning: typeof isDeepReasoningActive === 'function' ? isDeepReasoningActive() : Boolean(options?.forceReasoning),
-        tier: (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ? 'deep' : undefined,
-        webMode: 'force',
-        skipCache: true,
-        forceLive: true,
-        isRetry: Boolean(options?.isRetry),
-        displayUserMessage: rawUserText || query,
-        routingMessage: query,
-        intent: 'hybrid_grounded'
-    });
-    return true;
 }
 
 async function handleLiveRetrievalQuery(userText, options = {}) {
@@ -23519,7 +22761,6 @@ function detectInputLanguageHint(text) {
             return window.JarvisContextCopilotUi?.buildContextClarificationHtml?.(contextResolution) || '';
         }
 
-        let _skipNextProcessCommandSearch = false;
         async function processCommand(text) {
             const rawCommandText = String(text || '').trim();
             // Self-location vs nearby-places is decided semantically by
@@ -23548,12 +22789,6 @@ function detectInputLanguageHint(text) {
             if (contextResolution?.cancelledPendingState) {
                 clearSupersededConversationState();
             }
-            if (contextResolution?.decisionReason === 'reset_or_cancel') {
-                clearSupersededConversationState();
-                window.JarvisState?.resetConversationState();
-                addChatMessage('Context cleared. Start a new topic whenever you are ready.', false);
-                return;
-            }
             const slashNorm = normalizeSlashCommand(text);
             if (slashNorm?.isSlashCommand) {
                 if (['agent', 'workflow'].includes(slashNorm.command)) {
@@ -23562,37 +22797,7 @@ function detectInputLanguageHint(text) {
                 text = slashNorm.normalizedText || text;
 
             }
-            const hasRecentHistory = (Array.isArray(conversationHistory) && conversationHistory.length > 0) ||
-                Boolean(window.JarvisConversation?.getState?.()?.turns?.length);
-            if (!hasRecentHistory && ['ambiguous_short_context', 'ambiguous_reference_context'].includes(contextResolution?.decisionReason) && !contextResolution?.activeThread) {
-                const clarification = buildAmbiguousShortContextReply(contextResolution);
-                const chips = buildAmbiguousContextClarificationHtml(contextResolution);
-                addChatMessage(`${clarification}${chips}`, false);
-                // Record the clarification exchange so the next reply can bind correctly.
-                saveToHistory(text, clarification, { recordContext: true });
-                window.JarvisConversation?.setPending?.({
-                    type: 'context_clarification',
-                    expected: 'free_text',
-                    threadId: contextResolution?.activeThread?.id || '',
-                    options: ['new topic', 'follow-up']
-                });
-                return;
-            }
-            if (!hasFocusedPersonResearchTarget(text)
-                && (contextResolution?.reference?.status === 'ambiguous' || (getTurnWebMode() !== 'force' && contextResolution?.reference?.status === 'missing'))) {
-                const result = await askGeminiAI(text, { stream: true, minimalThinking: true, skipLiveSearch: true, contextReference: contextResolution.reference });
-                if (result?.aborted) return;
-                const answer = String(result?.response || result?.text || '').trim();
-                if (answer) {
-                    await publishResolvedModelMessage(text, answer, { label: 'Assistant', routing: result?.routing || null });
-                    window.JarvisConversation?.setPending?.({ type: 'reference_clarification', expected: 'free_text', options: contextResolution.reference.candidates.map(item => item.label) });
-                }
-                return;
-            }
             if (await handleMultimodalFollowup(text)) {
-                return;
-            }
-            if (await handleAgentWorkflow(text)) {
                 return;
             }
             // ── Unified Memory Router (ChatGPT-grade Personalized Experience) ──
@@ -23751,25 +22956,10 @@ function detectInputLanguageHint(text) {
             if (boundPlace && !isInvalidLocationCandidate(boundPlace)) {
                 setLastResolvedTravelLocation(boundPlace);
             }
-            const converseOffline = activeResponseRenderContext?.source === 'converse' && getTurnWebMode() === 'off';
-            if (getTurnWebMode() === 'force' && await handlePlaceRelativeTouristQuery(text, boundPlace)) {
-                return;
-            }
-            const _activeWebMode = getTurnWebMode();
-            const isWebForced = _activeWebMode === 'force';
-            const frontendRoute = decideFrontendRoute(text, {
-                turnSource: activeResponseRenderContext?.source || 'text',
-                contextResolution,
-                webMode: _activeWebMode,
-                explicitWeb: isWebForced,
-                deferSemanticRoutingToBackend: true
-            });
-            logRoutingDebug('processCommand route_decision', text, { frontendRoute, contextResolution });
             window.JarvisInteractionState?.transition?.('ANALYZING', {
-                metadata: { query: text, plannedRoute: (frontendRoute.route === 'live_required' || frontendRoute.requiresSources) ? 'live_required' : 'chat_direct' }
+                metadata: { query: text }
             });
             showThinkingIndicator('Thinking...');
-            logLatencyTrace((frontendRoute.route === 'live_required' || frontendRoute.requiresSources) ? 'latency_floor_live' : 'latency_floor_direct', { route: frontendRoute.route });
 
             const compact = String(text || '').trim();
             if (String(activeResponseRenderContext?.source || '').toLowerCase() === 'converse') {
@@ -23777,11 +22967,6 @@ function detectInputLanguageHint(text) {
             }
 
             if (handlePreferredAddressRequest(compact)) {
-                return;
-            }
-
-            if (await handleUrlGroundedExtractionRequest(compact)) {
-                logRoutingDebug('processCommand -> crawl4ai_url_extract', compact, { selectedHandler: 'handleUrlGroundedExtractionRequest' });
                 return;
             }
 
@@ -23826,1481 +23011,50 @@ function detectInputLanguageHint(text) {
                 if (handled) return;
             }
 
-            let useModelKnowledge = false;
-            // Authoritative bounded live research / hybrid dispatch — only when live Web Search is not OFF
-            const skipDuplicateSearch = _skipNextProcessCommandSearch;
-            _skipNextProcessCommandSearch = false;
-            if (!skipDuplicateSearch && _activeWebMode !== 'off' && (_activeWebMode === 'force' || frontendRoute?.route === 'live_required' || frontendRoute?.requiresSources || frontendRoute?.explicitWeb) && isFactSearchEnabled(cleanText)) {
-                const execMode = classifyClientWebExecutionMode(cleanText, {
-                    isWebForced: _activeWebMode === 'force' || Boolean(frontendRoute?.explicitWeb),
-                    hasExplicitSearchCue: Boolean(frontendRoute?.explicitWeb)
-                });
-                if (execMode === 'hybrid_live_and_llm') {
-                    logRoutingDebug('processCommand -> hybrid live web + LLM', cleanText, { frontendRoute });
-                    const handled = await handleHybridWebAndLlmQuery(cleanText, text, { isWebForced: true });
-                    if (handled) return;
-                } else if (execMode === 'pure_llm') {
-                    useModelKnowledge = true;
-                } else {
-                    logRoutingDebug('processCommand -> bounded live research', cleanText, {
-                        selectedHandler: 'handleBoundedLiveResearchQuery',
-                        frontendRoute
-                    });
-                    const handled = await handleBoundedLiveResearchQuery(cleanText, text, {
-                        routeDecision: frontendRoute,
-                        isWebForced: _activeWebMode === 'force' || Boolean(frontendRoute?.explicitWeb)
-                    });
-                    if (handled) return;
-                }
-            }
-
-            if (converseOffline || useModelKnowledge || frontendRoute?.route === 'chat_direct') {
-                logRoutingDebug('processCommand -> authoritative chat_direct', cleanText, {
-                    selectedHandler: 'callAIWithTyping',
-                    frontendRoute
-                });
-                const aiResponse = await callAIWithTyping(text, 'Thinking...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text,
-                    routingMessage: text,
-                    routeDecision: frontendRoute
-                });
-                if (aiResponse?.aborted) return;
-                const isStreamed = Boolean(aiResponse?.streamedToChat || aiResponse?.assistantMessageId);
-                const rawStreamed = String(aiResponse?.response || aiResponse?.text || '');
-                const finalizedResponse = isStreamed || aiResponse?.completionStatus
-                    ? rawStreamed
-                    : await resolveFinalAssistantAnswer(text, rawStreamed);
-                await publishResolvedModelMessage(text, finalizedResponse, {
-                    label: 'Model answer',
-                    routing: aiResponse?.routing || null,
-                    messageMeta: aiResponse,
-                    existingAssistantMessageId: aiResponse?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
+            // Legit local intercepts only: data-cleanup confirmation
+            // and an explicitly active translator mode. Everything
+            // else is a chat-endpoint turn.
+            const cleanupRequest = typeof window.JarvisFrontendRouting?.parseDataCleanupRequest === 'function'
+                ? window.JarvisFrontendRouting.parseDataCleanupRequest(cleanText)
+                : null;
+            if (cleanupRequest?.matched && typeof promptClearAllDataConfirmation === 'function') {
+                promptClearAllDataConfirmation(cleanupRequest.selection);
+                addChatMessage('I opened the cleanup menu with those items selected. Check what you want to remove or keep, then tap confirm.', false, true, {
+                    turnId: activeResponseRenderContext?.turnId || '',
+                    turnSource: activeResponseRenderContext?.source || 'chat'
                 });
                 return;
             }
-
-            const classification = classifyUserMessage(cleanText);
-            const answerPath = decideAnswerPath(classification);
-            const hybridMode = decideHybridResponseMode(classification);
-            const fallbackEntityIntent = classification.entityIntent || classifyUniversalEntityIntent(cleanText, classification.liveIntent);
-            logRoutingDebug('processCommand classified', cleanText, {
-                classification,
-                answerPath,
-                hybridMode,
-                liveIntent: classification.liveIntent,
-                entityIntent: fallbackEntityIntent,
-                riskLevel: getRiskTierForQuery(cleanText, classification.liveIntent, fallbackEntityIntent)
-            });
-            // liveSourceRequired is only true when user has explicitly toggled web search ON
-            const liveSourceRequired = _activeWebMode === 'force' && ((frontendRoute?.route === 'live_required' || frontendRoute?.requiresSources) || requiresLiveSourceAnswer(cleanText, classification.liveIntent, fallbackEntityIntent));
-
-            if (answerPath === 'moderation') {
-                logRoutingDebug('processCommand -> moderation', cleanText, {
-                    selectedHandler: 'deliverApiReply',
-                    answerPath,
-                    hybridMode,
-                    classification
-                });
-                await deliverApiReply('moderation_refusal', {
-                    userRequest: cleanText
-                }, { historyKey: text });
-                return;
-            }
-
-            if (classification.flags?.pureHowToCoding) {
-                logRoutingDebug('processCommand -> pure_coding_fast_path', cleanText, {
-                    selectedHandler: 'callAIWithTyping',
-                    answerPath: 'default_model'
-                });
-                const aiResponse = await callAIWithTyping(text, 'Assistant is thinking...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text,
-                    routingMessage: text
-                });
-                if (aiResponse?.aborted) return;
-                const isStreamed = Boolean(aiResponse?.streamedToChat || aiResponse?.assistantMessageId);
-                const rawStreamed = String(aiResponse?.response || aiResponse?.text || '');
-                const finalizedResponse = isStreamed || aiResponse?.completionStatus
-                    ? rawStreamed
-                    : await resolveFinalAssistantAnswer(text, rawStreamed);
-                await publishResolvedModelMessage(text, finalizedResponse, {
-                    label: 'Model answer',
-                    routing: aiResponse?.routing || null,
-                    messageMeta: aiResponse,
-                    existingAssistantMessageId: aiResponse?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-                return;
-            }
-
-            if (answerPath === 'exchange_rate') {
-                logRoutingDebug('processCommand -> exchange_rate', cleanText, {
-                    selectedHandler: 'handleExchangeRateLookup',
-                    answerPath,
-                    hybridMode,
-                    classification
-                });
-                const handled = await handleExchangeRateLookup(cleanText);
-                if (handled) return;
-            }
-
-            if (answerPath === 'market_price') {
-                logRoutingDebug('processCommand -> market_price', cleanText, {
-                    selectedHandler: 'handleMarketLookup',
-                    answerPath,
-                    hybridMode,
-                    classification
-                });
-                const handled = await handleMarketLookup(cleanText);
-                if (handled) return;
-            }
-
-            if (isFactSearchEnabled(cleanText) && liveSourceRequired) {
-                logRoutingDebug('processCommand -> live_source_required', cleanText, {
-                    selectedHandler: 'handleLiveRetrievalQuery',
-                    answerPath,
-                    hybridMode,
-                    classification,
-                    entityIntent: fallbackEntityIntent
-                });
-                const handled = await handleLiveRetrievalQuery(cleanText, {
-                    strictLatest: isStrictLatestQuery(cleanText)
-                });
-                if (handled) return;
-            }
-
-            if (isFactSearchEnabled(cleanText) && isStrictLatestQuery(cleanText)) {
-                logRoutingDebug('processCommand -> strict_latest', cleanText, {
-                    selectedHandler: 'handleStrictLatestQuery',
-                    answerPath,
-                    hybridMode,
-                    classification
-                });
-                const handled = await handleStrictLatestQuery(cleanText);
-                if (handled) return;
-            }
-
-            if (isFactSearchEnabled(cleanText) && isEntityAttributionQuery(cleanText)) {
-                logRoutingDebug('processCommand -> entity_attribution', cleanText, {
-                    selectedHandler: 'handleLiveRetrievalQuery',
-                    answerPath,
-                    hybridMode,
-                    classification
-                });
-                const handled = await handleLiveRetrievalQuery(cleanText, {
-                    broadFactualWeb: true,
-                    entityAttribution: true
-                });
-                if (handled) return;
-            }
-
-            if (answerPath === 'default_model' && classification.flags?.popCultureReference) {
-                logRoutingDebug('processCommand -> pop_culture_reference', cleanText, {
-                    selectedHandler: 'handlePopCultureReferenceModelQuery',
-                    answerPath,
-                    hybridMode,
-                    classification
-                });
-                const popCultureResponse = await handlePopCultureReferenceModelQuery(cleanText, text, {
-                    stream: true,
-                    displayUserMessage: text,
-                    publish: true
-                });
-                if (popCultureResponse?.aborted) return;
-                return;
-            }
-
-            if (answerPath === 'default_model' && !(typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) && isUniversalExplainerRequest(cleanText)) {
-                logRoutingDebug('processCommand -> explainer', cleanText, {
-                    selectedHandler: 'handleUniversalExplainerQuery',
-                    answerPath,
-                    hybridMode,
-                    classification
-                });
-                const handled = await handleUniversalExplainerQuery(cleanText, text);
-                if (handled) return;
-            }
-
-            if (isFactSearchEnabled() && answerPath === 'entity_fact') {
-                const entityFactIntent = classification.liveIntent;
-                logRoutingDebug('processCommand -> entity_fact', cleanText, {
-                    selectedHandler: 'handleUniversalEntityFactQuery',
-                    answerPath,
-                    hybridMode,
-                    classification,
-                    liveIntent: entityFactIntent,
-                    entityIntent: fallbackEntityIntent
-                });
-
-                if (isFutureYearLiveQuery(entityFactIntent)) {
-                    const futureMsg = await buildFutureYearResponse(entityFactIntent);
-                    addChatMessage(futureMsg, false);
-                    saveToHistory(text, futureMsg);
-                    return;
-                }
-
-                const handled = await handleUniversalEntityFactQuery(cleanText, entityFactIntent);
-                if (handled) return;
-            }
-
-            if (answerPath !== 'entity_fact' &&
-                isFactSearchEnabled() &&
-                hybridMode === 'verify_first' &&
-                !isStableBiographyQuestion(cleanText) &&
-                fallbackEntityIntent?.isEntityFact) {
-                logRoutingDebug('processCommand -> entity_fact verify_first fallback', cleanText, {
-                    selectedHandler: 'handleUniversalEntityFactQuery',
-                    answerPath,
-                    hybridMode,
-                    classification,
-                    entityIntent: fallbackEntityIntent
-                });
-                const handled = await handleUniversalEntityFactQuery(cleanText, classification.liveIntent);
-                if (handled) return;
-            }
-
-            if (isFactSearchEnabled() && answerPath === 'current_info') {
-                logRoutingDebug('processCommand -> current_info', cleanText, {
-                    selectedHandler: 'current_info_router',
-                    answerPath,
-                    hybridMode,
-                    classification,
-                    liveSourceRequired
-                });
-                const liveIntent = classification.liveIntent;
-
-                if (isFutureYearLiveQuery(liveIntent)) {
-                    const futureMsg = await buildFutureYearResponse(liveIntent);
-                    addChatMessage(futureMsg, false);
-                    saveToHistory(text, futureMsg);
-                    return;
-                }
-
-                if (isExchangeRateQuery(cleanText)) {
-                    const handled = await handleExchangeRateLookup(cleanText);
-                    if (handled) return;
-                }
-
-                if (isMarketPriceQuery(cleanText)) {
-                    const handled = await handleMarketLookup(cleanText);
-                    if (handled) return;
-                }
-
-                if (!liveSourceRequired && hybridMode === 'answer_then_cite') {
-                    const handled = await handleAnswerThenCiteQuery(cleanText, classification);
-                    if (handled) return;
-                }
-
-                if (!liveSourceRequired && hybridMode === 'chat_first') {
-                    const handled = await handleChatFirstCurrentQuery(cleanText, classification);
-                    if (handled) return;
-                }
-
-                if (!liveSourceRequired && liveIntent.directFact) {
-                    const handled = await handleUniversalEntityFactQuery(cleanText, liveIntent);
-                    if (handled) return;
-                }
-
-                if (shouldUseNewsEndpointForCurrentQuery(cleanText)) {
-                    await fetchAndDisplayNews(cleanText);
-                    return;
-                }
-
-                const handled = await handleLiveRetrievalQuery(cleanText);
-                if (handled) return;
-            }
-
-            if (isFactSearchEnabled() && answerPath === 'web_search') {
-                const normalizedWebQuery = normalizeExplicitWebSearchQuery(cleanText);
-                logRoutingDebug('processCommand -> web_search', cleanText, {
-                    selectedHandler: 'handleLiveRetrievalQuery',
-                    normalizedWebQuery,
-                    answerPath,
-                    hybridMode,
-                    classification
-                });
-                const handled = await handleLiveRetrievalQuery(normalizedWebQuery);
-                if (handled) return;
-            }
-
-            if (isFactSearchEnabled() && answerPath === 'broad_factual_web') {
-                logRoutingDebug('processCommand -> broad_factual_web', cleanText, {
-                    selectedHandler: fallbackEntityIntent?.isEntityFact ? 'handleUniversalEntityFactQuery' : 'handleLiveRetrievalQuery',
-                    answerPath,
-                    hybridMode,
-                    classification,
-                    entityIntent: fallbackEntityIntent
-                });
-                if (!liveSourceRequired && fallbackEntityIntent?.isEntityFact) {
-                    const handledEntity = await handleUniversalEntityFactQuery(cleanText, classification.liveIntent);
-                    if (handledEntity) return;
-                }
-                const handled = await handleLiveRetrievalQuery(cleanText, {
-                    broadFactualWeb: true
-                });
-                if (handled) return;
-            }
-
-            if (answerPath === 'vague_advice') {
-                await deliverApiReply('advice_clarification', {
-                    userRequest: cleanText
-                }, { historyKey: text });
-                return;
-            }
-
-            if (answerPath === 'song_mood_game') {
-                startSongMoodGame();
-                return;
-            }
-
-            if (answerPath === 'comparison') {
-                const handled = await handleComparisonWithReliableSources(cleanText);
-                if (handled) return;
-            }
-
-            if (isFactSearchEnabled() && answerPath === 'news') {
-                await fetchAndDisplayNews(cleanText);
-                return;
-            }
-
-            if (isFactSearchEnabled() && answerPath === 'live_retrieval') {
-                if (!liveSourceRequired && hybridMode === 'answer_then_cite') {
-                    const handled = await handleAnswerThenCiteQuery(cleanText, classification);
-                    if (handled) return;
-                }
-                if (!liveSourceRequired && hybridMode === 'chat_first') {
-                    const handled = await handleChatFirstCurrentQuery(cleanText, classification);
-                    if (handled) return;
-                }
-                const handled = await handleLiveRetrievalQuery(cleanText);
-                if (handled) return;
-            }
-
-            if (answerPath === 'series_ref_joke') {
-                await handleSeriesReferenceJokeRequest(cleanText);
-                return;
-            }
-
-            if (answerPath === 'general_joke') {
-                await handleGeneralJokeRequest(cleanText);
-                return;
-            }
-
-            if (answerPath === 'screen_suggestions') {
-                await handleScreenSuggestionFlow(cleanText);
-                return;
-            }
-
-            if (answerPath === 'recipe') {
-                const normalizedRecipeRequest = normalizeRecipeRequestText(text);
-                const requestedDish = extractRequestedDish(normalizedRecipeRequest);
-                if (!requestedDish || requestedDish.length < 3 || /^(a |the )?(recipe|dish|food|meal)$/i.test(requestedDish)) {
-                    const promptMsg = "What dish would you like the recipe for?";
-                    addChatMessage(promptMsg, false);
-                    return;
-                }
-                const styleHint = extractRecipeStylePreference(normalizedRecipeRequest) || 'not specified';
-                const recipePrompt = `${userName ? `The user's name is ${userName}.` : ''} Answer this cooking request: "${normalizedRecipeRequest}"
-
-Dish request: ${requestedDish}
-Requested style hint: ${styleHint}
-
-Rules:
-- Give a practical recipe for the dish the user asked for.
-- If the dish has regional variants, follow the requested style if specified.
-- Keep ingredients realistic and common.
-- Do not invent unusual ingredients or fake steps.
-- Complete every required section and end cleanly. Do not stop mid-sentence.
-- Keep the full recipe under 850 words.
-- Use plain ASCII only: write 1/2, 1 1/2, 70 percent, and normal hyphens. Do not use Unicode fractions, nonbreaking spaces, or curly quotes.
-- Always put Ingredients before Steps.
-- Use bullet points only for Ingredients and Steps. Do not use numbered steps.
-- If exact authenticity varies by household or region, say that briefly.
-- If the dish is obscure, highly regional, or ambiguous, do not pretend the recipe is fully verified or universally authentic.
-- For ambiguous or obscure dishes, label the style as "Approximate common-style version" or "Traditional-style approximation" instead of claiming certainty.
-- Only label a recipe "Traditional" when the style is clear and confidence is reasonably high.
-- If the user asked for quick, easy, or home-style, respect that directly.
-- If the user did not specify a style and multiple major variants exist, choose a practical common version and say so in the style line or notes.
-
-Format:
-Recipe: <dish name>
-Style: <Traditional | Home-style | Quick | Restaurant-style | Approximate common-style version | Traditional-style approximation>
-Serves: <number>
-Prep time: <time>
-Cook time: <time>
-
-Ingredients:
-- <ingredient 1>
-- <ingredient 2>
-
-Steps:
-- <step 1>
-- <step 2>
-- <step 3>
-
-If the user asks for Andhra-style, Hyderabadi, Tamil, etc., respect that style.`;
-
-                const recipeResponse = await callAIWithTyping(recipePrompt, 'Preparing recipe...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text
-                });
-                if (recipeResponse?.aborted) return;
-                const recipeText = String(recipeResponse?.response || '').trim();
-                const shouldUseRecipeFallback = !recipeText ||
-                    recipeResponse?.intent === 'soft_fallback' ||
-                    recipeResponse?.intent === 'local_fallback';
-                let finalRecipe = shouldUseRecipeFallback
-                    ? String(await buildOfflineRecipeFallback(text) || '').trim()
-                    : recipeText;
-                finalRecipe = normalizeRecipeOutputText(finalRecipe);
-                if (isLikelyIncompleteRecipe(finalRecipe)) {
-                    const repairedRecipe = await repairIncompleteRecipe(finalRecipe, normalizedRecipeRequest, requestedDish, styleHint);
-                    if (repairedRecipe && !isLikelyIncompleteRecipe(repairedRecipe)) {
-                        finalRecipe = normalizeRecipeOutputText(repairedRecipe);
-                    }
-                }
-                if (isLikelyIncompleteRecipe(finalRecipe)) {
-                    const fallbackRecipe = normalizeRecipeOutputText(await buildOfflineRecipeFallback(normalizedRecipeRequest) || '');
-                    finalRecipe = fallbackRecipe && !isLikelyIncompleteRecipe(fallbackRecipe) ? fallbackRecipe : '';
-                }
-                if (!finalRecipe) {
-                    if (recipeResponse?.assistantMessageId) {
-                        discardStreamingAssistantMessage(recipeResponse.assistantMessageId);
-                    }
-                    await deliverApiReply('recipe_unavailable', {
-                        dish: extractRequestedDish(normalizedRecipeRequest) || '',
-                        userMessage: normalizedRecipeRequest
-                    }, {
-                        historyKey: text,
-                        fallbackText: 'I could not generate that recipe right now.'
-                    });
-                    return;
-                }
-                await publishResolvedModelMessage(text, finalRecipe, {
-                    label: 'Model answer',
-                    routing: recipeResponse?.routing || null,
-                    existingAssistantMessageId: recipeResponse?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-                return;
-            }
-
-            if (answerPath === 'classic_songs') {
-                await handleClassicSongDiscoveryRequest(cleanText);
-                return;
-            }
-
-            if (isEraLanguageHitsBlendRequest(cleanText)) {
-                await handleEraLanguageHitsBlendRequest(cleanText);
-                return;
-            }
-
-            if (answerPath === 'artist_song') {
-                await handleArtistSongRequest(cleanText);
-                return;
-            }
-
-            if (answerPath === 'high_risk_mental_health') {
-                supportConversationMode = false;
-                await deliverApiReply('high_risk_mental_health', {
-                    userMessage: cleanText,
-                    emergencyContacts: [
-                        'In the U.S. and Canada: call or text 988',
-                        'If you are in immediate danger, call emergency services now'
-                    ]
-                }, { historyKey: text });
-                return;
-            }
-
-            if (answerPath === 'support_exit') {
-                supportConversationMode = false;
-                await deliverApiReply('support_mode_disabled', {
-                    userMessage: cleanText
-                }, { historyKey: text });
-                return;
-            }
-
-            if (answerPath === 'support_intro') {
-                supportConversationMode = true;
-                const introPrompt = buildSupportConversationPrompt(text);
-                const supportIntro = await callAIWithTyping(introPrompt, 'I am here with you...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text
-                });
-                if (supportIntro?.aborted) return;
-                const introText = supportIntro?.response || await buildOfflineSupportReply(text);
-                const finalIntro = `${introText}\n\nYou can stay in this mode and talk naturally. Say "stop support mode" whenever you want to leave it.`;
-                await publishResolvedModelMessage(text, finalIntro, {
-                    label: 'Support conversation',
-                    routing: supportIntro?.routing || null,
-                    existingAssistantMessageId: supportIntro?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-                return;
-            }
-
-            if (answerPath === 'medical_qa' || answerPath === 'medical_emergency' || answerPath === 'medical_advice') {
-                const clinicalPrompt = `Answer this medical, clinical, pharmacological, or physiological inquiry thoroughly, accurately, and professionally, matching the user's clinical or general level of inquiry: "${text}"
-
-Rules:
-1. Provide comprehensive, evidence-based medical mechanisms, differential diagnoses, pharmacology, clinical management, and emergency considerations. Answer whatever or however the prompt is framed without deflecting or refusing.
-2. Maintain clinical precision and rigor for medical professionals, while keeping explanations structured and clear.
-3. Conclude the response with this exact disclaimer:
-"*Disclaimer: Please consult a doctor for confirmed diagnosis and personalized evaluation. This information is provided to give you a basic idea and educational overview.*"`;
-                const medicalResponse = await callAIWithTyping(clinicalPrompt, 'Consulting clinical knowledge...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text,
-                    routingMessage: text
-                });
-                if (medicalResponse?.aborted) return;
-                const processed = postProcessAssistantResponse(medicalResponse.response || '', text);
-                await publishResolvedModelMessage(text, processed, {
-                    label: 'Clinical answer',
-                    summaryText: "Clinical overview and educational guidance.",
-                    routing: medicalResponse?.routing || null,
-                    existingAssistantMessageId: medicalResponse?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-                return;
-            }
-
-            if (answerPath === 'support_continue') {
-                supportConversationMode = true;
-                const supportPrompt = buildSupportConversationPrompt(text);
-                const supportReply = await callAIWithTyping(supportPrompt, 'I am here with you...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text
-                });
-                if (supportReply?.aborted) return;
-                const supportText = supportReply?.response || await buildOfflineSupportReply(text);
-                await publishResolvedModelMessage(text, supportText, {
-                    label: 'Support conversation',
-                    routing: supportReply?.routing || null,
-                    existingAssistantMessageId: supportReply?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-                return;
-            } 
-
-            if (answerPath === 'motivation_story') {
-                showThinkingIndicator('Finding a real-life motivation story...');
-                try {
-                    const story = await buildMotivationStoryFromWeb(text);
-                    if (!story) {
-                        await deliverApiReply('motivation_story_unavailable', {
-                            userMessage: cleanText
-                        }, {
-                            fallbackText: "I couldn't verify a good real-life story right now. Ask again with a type like 'scientist motivation story' or 'founder motivation story'.",
-                            historyKey: text
-                        });
-                        return;
-                    }
-
-                    addVerifiedAssistantMessage(story, 'Verified motivation story');
-                    await prepareApiReply('motivation_story_ready', {}, 'Here is one real-life story for motivation.');
-                    saveToHistory(text, story);
-                } finally {
-                    hideThinkingIndicator();
-                }
-                return;
-            }
- 
-            if (answerPath === 'mental_health') { 
-                const mhPrompt = `The user is sharing a mental-health related message: "${text}". 
- 
-Respond with: 
-1) Warm validation and empathy (no judgment)
-2) Short, practical coping steps for right now
-3) Motivating, supportive tone with one uplifting line they can repeat now
-4) If they sound persistently sad/hopeless, gently suggest as the LAST step to speak to a certified mental health specialist
-
-Important:
-- Be concrete and specific, not vague
-- Avoid repeating stock phrases used in prior messages
-- Keep it concise and human`;
-                const mhResponse = await callAIWithTyping(mhPrompt, 'I am here with you...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text,
-                    routingMessage: text
-                });
-                if (mhResponse?.aborted) return;
-                const upliftingFallback = "You are not failing, you are recovering your energy one step at a time. Take one small win right now: drink water, breathe slowly for 60 seconds, and do one tiny task.";
-                await publishResolvedModelMessage(text, mhResponse.response || upliftingFallback, {
-                    label: 'Model answer',
-                    summaryText: "I'm with you. You still have strength, and we'll take this one small step at a time.",
-                    routing: mhResponse?.routing || null
-                });
-                return;
-            }
-
-            if (answerPath === 'debate') {
-                const debatePrompt = `User message: "${text}"
-
-Respond in a debate style that is:
-- Precise, direct, and on-point
-- Not vague, with clear claim -> evidence -> rebuttal structure
-- Respectful and supportive in tone
-- Concise, practical, and specific
-
-Do not use repetitive filler or generic wording.`;
-                const debateResponse = await callAIWithTyping(debatePrompt, 'Preparing a focused response...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text
-                });
-                if (debateResponse?.aborted) return;
-                await publishResolvedModelMessage(text, debateResponse.response, {
-                    label: 'Model answer',
-                    summaryText: "Here is a focused response.",
-                    routing: debateResponse?.routing || null,
-                    existingAssistantMessageId: debateResponse?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-                return;
-            }
-
-            if (isLearningIntent(cleanText)) {
-                const formulaNeededInLearning = requiresAutoFormula(text);
-                const teachingDepth = detectTeachingDepth(text);
-                const teachingRule = teachingDepth === 'simple'
-                    ? 'Use the simplest possible words, avoid jargon, and keep steps short.'
-                    : teachingDepth === 'detailed'
-                        ? 'Go deeper with precise detail and one fuller worked example.'
-                        : 'Keep it clear and practical with concise steps.';
-                const learningPrompt = `User asked: "${text}"
-
-Teach this clearly for a beginner.
-
-Rules:
-- Cover any domain (tech, science, finance, history, life skills, etc.) based on user question.
-- Start with a plain definition.
-- Explain in simple steps with one real-world example.
-- For chemistry reactions, physics, or math questions, always include a clear formula/equation line.
-- For chemistry/physics/math formula questions, use this strict structure:
-Definition: ...
-Formula: ...
-Substitution: ...
-Result: ...
-Units: ...
-Notes: ...
-Quick recap: ...
-- End with a short "quick recap".
-- If useful, add "next thing to learn" in one line.
-- Avoid jargon unless you define it immediately.
-- Keep it accurate and practical.
-- Teaching depth: ${teachingDepth}. ${teachingRule}`;
-                const learningResponse = await callAIWithTyping(learningPrompt, 'Preparing a clear explanation...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text
-                });
-                if (learningResponse?.aborted) return;
-                let learningAnswer = learningResponse.response;
-                if (formulaNeededInLearning && !hasFormulaLikeExpression(learningAnswer)) {
-                    try {
-                        const formulaOnlyRes = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                message: `Question: "${text}"\nReturn exactly one line in this format:\nFormula: &lt;equation&gt;\nIf it is chemistry reaction, use arrow notation.`
-                            })
-                        });
-                        if (formulaOnlyRes.ok) {
-                            const data = await formulaOnlyRes.json();
-                            const line = String(data?.response || data?.text || '').split('\n').find(Boolean) || '';
-                            if (line && hasFormulaLikeExpression(line)) {
-                                learningAnswer = `${String(learningAnswer || '').trim()}\n${line}`.trim();
-                            }
-                        }
-                    } catch (e) {}
-                }
-                if (formulaNeededInLearning) {
-                    learningAnswer = ensureStructuredFormulaResponse(learningAnswer, text, isChemistryReactionQuery(text));
-                }
-                await publishResolvedModelMessage(text, learningAnswer, {
-                    label: 'Model answer',
-                    summaryText: "Here is a clear explanation.",
-                    routing: learningResponse?.routing || null,
-                    existingAssistantMessageId: learningResponse?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-                return;
-            }
-
-            const modeCommand = extractDisplayModeCommand(cleanText);
-            if (modeCommand === 'dark') {
-                enforceDarkMode();
-                await deliverApiReply('dark_mode_already_enabled', {}, {
-                    fallbackText: 'Dark mode is already on.'
-                });
-                return;
-            }
-            if (modeCommand === 'light') {
-                enforceDarkMode();
-                await deliverApiReply('light_mode_unavailable', {}, {
-                    fallbackText: 'Light mode is unavailable. This app runs in dark mode only.'
-                });
-                return;
-            }
-
-            const responseStyleMatch = cleanText.match(/\b(?:set|change|switch)\s+(?:(?:response|reply|support)\s+)?(?:style|mode)\s+(balanced|witty|chatty|supportive|debate)\b/i);
-            if (responseStyleMatch) {
-                await setResponseStyle(responseStyleMatch[1].toLowerCase());
-                return;
-            }
-
-            const responseLengthMatch = cleanText.match(/\b(?:set|change|switch)\s+(?:response\s+)?length\s+(short|normal|detailed)\b/i);
-            if (responseLengthMatch) {
-                await setResponseLength(responseLengthMatch[1].toLowerCase());
-                return;
-            }
-
-            const responseFormatMatch = cleanText.match(/\b(?:set|change|switch)\s+(?:response\s+)?format\s+(paragraph|bullet(?:\s*points?)?|steps?|step[\s-]*by[\s-]*step)\b/i);
-            if (responseFormatMatch) {
-                const rawMode = responseFormatMatch[1].toLowerCase();
-                const mode = rawMode.includes('step') ? 'steps' : (rawMode.includes('bullet') ? 'bullet' : 'paragraph');
-                await setResponseFormat(mode);
-                return;
-            }
-
-            const newsModeMatch = cleanText.match(/\b(?:set|change|switch)\s+(?:news\s+)?(?:verification\s+)?mode\s+(strict|normal)\b/i);
-            if (newsModeMatch) {
-                await setNewsVerificationMode(newsModeMatch[1].toLowerCase());
-                return;
-            }
-
-            if (/\bnews\s+mode\s+strict\b/i.test(cleanText)) {
-                await setNewsVerificationMode('strict');
-                return;
-            }
-            if (/\bnews\s+mode\s+normal\b/i.test(cleanText)) {
-                await setNewsVerificationMode('normal');
-                return;
-            }
-
-            if (/\bschool\s+mode\b/i.test(cleanText)) {
-                await deliverApiReply('school_mode_removed', {}, {
-                    fallbackText: 'School mode is removed. I now auto-adjust teaching depth based on your question.'
-                });
-                return;
-            }
-
-            const medicalModeMatch = cleanText.match(/\b(?:set|change|switch|turn)\s+medical\s+mode\s+(on|off|enable|disable|start|stop)\b/i);
-            if (medicalModeMatch) {
-                const raw = medicalModeMatch[1].toLowerCase();
-                const enabled = raw === 'on' || raw === 'enable' || raw === 'start';
-                await setMedicalMode(enabled);
-                return;
-            }
-
-            if (/\bmedical\s+mode\s+(on|off)\b/i.test(cleanText)) {
-                await setMedicalMode(/\bmedical\s+mode\s+on\b/i.test(cleanText));
-                return;
-            }
-
-            if (window.pendingLocationDisambiguation && /^\s*[1-5]\s*$/.test(cleanText)) {
-                const idx = Math.max(0, parseInt(cleanText.trim(), 10) - 1);
-                const chosen = window.pendingLocationDisambiguation.options[idx];
-                if (chosen) {
-                    const locationName = [chosen.city, chosen.state, chosen.country].filter(Boolean).join(', ');
-                    setLastResolvedTravelLocation(locationName);
-                    window.pendingLocationDisambiguation = null;
-                    if (window.pendingLocationQueryType === 'transport') {
-                        const resolved = await resolveLocationForTravel(locationName);
-                        setLastResolvedTravelLocation(resolved?.fullLocation || locationName);
-                        const transportMsg = await buildTransportMessage(resolved);
-                        addChatMessage(transportMsg, false);
-                        return;
-                    }
-                }
-            }
-
-            if (window.pendingTransportSuggestionCity) {
-                if (/\b(yes|yep|yeah|sure|ok|okay)\b/i.test(cleanText) && /\btransport\b/i.test(cleanText)) {
-                    const resolved = await resolveLocationForTravel(window.pendingTransportSuggestionCity);
-                    window.pendingTransportSuggestionCity = null;
-                    const transportMsg = await buildTransportMessage(resolved);
-                    addChatMessage(transportMsg, false);
-                    return;
-                }
-                if (/^\s*no\b/i.test(cleanText)) {
-                    window.pendingTransportSuggestionCity = null;
-                    await deliverApiReply('transport_suggestion_declined', {});
-                    return;
-                }
-            }
-
-            // ========== TRANSLATOR MODE HANDLING ==========
-            // Check if user wants to activate/deactivate translator
-            const translatorRequest = detectTranslatorRequest(cleanText);
-            if (translatorRequest) {
-                if (translatorRequest === 'exit') {
-                    await deactivateTranslatorMode();
-                    return;
-                } else {
-                    // Activate translator for the detected language
-                    await activateTranslatorMode(translatorRequest);
-                    return;
-                }
-            }
-
-            // If translator mode is active, process text as translation
             if (translatorMode && translatorLanguage) {
-                // Don't translate common commands
-                const skipTranslation = ['help', 'stop', 'exit', 'weather', 'climate'];
-                const shouldSkip = skipTranslation.some(cmd => lower.includes(cmd));
-
-                if (!shouldSkip) {
-                    await processTranslatorMode(cleanText);
-                    return;
-                }
-            }
-            // ========== END TRANSLATOR MODE HANDLING ==========
-
-            if (waitingForLocation) {
-                const cleanLocation = cleanText.replace(/[?!]/g, '').trim();
-                
-                
-                if (cleanLocation.length < 2) {
-                    await deliverApiReply('location_prompt_retry', {
-                        reason: 'too_short'
-                    });
-                    return;
-                }
-                
-                
-                const fillerWords = ['he', 'she', 'it', 'a', 'an', 'the', 'um', 'uh', 'er', 'oh', 'weather'];
-                if (fillerWords.includes(cleanLocation.toLowerCase())) {
-                    await deliverApiReply('location_prompt_retry', {
-                        reason: 'unclear_location'
-                    });
-                    return;
-                }
-                
-                waitingForLocation = false;
-                window.__jarvisPendingLocationAction = null;
-                await getWeatherByCity(cleanLocation);
+                await processTranslatorMode(cleanText);
                 return;
             }
 
-            if (isVerifiedPlacesRequest(cleanText)) {
-                await handleVerifiedPlacesMode(cleanText);
-                return;
-            }
-
-            if (isBudgetTripRequest(cleanText)) {
-                await handleBudgetTripPlanner(cleanText);
-                return;
-            }
-
-            if (isCalendarSyncRequest(cleanText)) {
-                await handleCalendarSync(cleanText);
-                return;
-            }
-
-            if (isConversationRecallRequest(cleanText)) {
-                await handleConversationRecallRequest(text);
-                return;
-            }
-
-            // Handle transport location follow-up
-            if (window.waitingForTransportLocation) {
-                window.waitingForTransportLocation = false;
-                const cityName = cleanText.replace(/[?!]/g, '').trim();
-
-                if (cityName.length < 2) {
-                    await deliverApiReply('transport_location_prompt', {
-                        reason: 'missing_or_short'
-                    });
-                    window.waitingForTransportLocation = true;
-                    return;
-                }
-
-                const resolved = await resolveLocationForTravel(cityName);
-                if (resolved?.needsClarification && Array.isArray(resolved.options) && resolved.options.length) {
-                    window.pendingLocationDisambiguation = { options: resolved.options };
-                    window.pendingLocationQueryType = 'transport';
-                    await deliverApiReply('location_disambiguation', {
-                        rawInput: resolved.rawInput,
-                        options: resolved.options.map((o, i) => ({
-                            index: i + 1,
-                            label: [o.city, o.state, o.country].filter(Boolean).join(', ')
-                        })),
-                        replyInstruction: 'Reply with the number.'
-                    });
-                    return;
-                }
-
-                const transportMsg = await buildTransportMessage(resolved);
-                addChatMessage(transportMsg, false);
-                saveToHistory(text, `Transport info for ${resolved?.fullLocation || cityName}`);
-                return;
-            }
-
-            if (window.waitingForLocationChoice && window.pendingLocationChoices) {
-                window.waitingForLocationChoice = false;
-                const choices = window.pendingLocationChoices;
-                
-                
-                const numberMatch = cleanText.match(/\b([1-9])\b/);
-                if (numberMatch) {
-                    const choice = parseInt(numberMatch[1]) - 1;
-                    if (choice >= 0 && choice < choices.length) {
-                        const selected = choices[choice];
-                        const lat = parseFloat(selected.lat);
-                        const lon = parseFloat(selected.lon);
-
-                        const addr = selected.address;
-                        // Prefer city/town over smaller localities
-                        let locationName = addr.city || addr.town || addr.municipality || addr.county || addr.village || addr.hamlet || selected.display_name.split(',')[0];
-                        if (addr.country_code === 'us' && addr.state) {
-                            locationName += `, ${addr.state}`;
-                        } else if (addr.state && addr.state !== locationName) {
-                            locationName += `, ${addr.state}`;
-                            if (addr.country) locationName += `, ${addr.country}`;
-                        } else if (addr.country) {
-                            locationName += `, ${addr.country}`;
-                        }
-                        
-                        window.pendingLocationChoices = null;
-                        await fetchWeather(lat, lon, locationName);
-                        return;
-                    }
-                }
-                
-                
-                for (const loc of choices) {
-                    const addr = loc.address;
-                    const country = addr.country ? addr.country.toLowerCase() : '';
-                    const state = addr.state ? addr.state.toLowerCase() : '';
-
-                    if (cleanText.toLowerCase().includes(country) || cleanText.toLowerCase().includes(state)) {
-                        const lat = parseFloat(loc.lat);
-                        const lon = parseFloat(loc.lon);
-
-                        // Prefer city/town over smaller localities
-                        let locationName = addr.city || addr.town || addr.municipality || addr.county || addr.village || addr.hamlet || loc.display_name.split(',')[0];
-                        if (addr.country_code === 'us' && addr.state) {
-                            locationName += `, ${addr.state}`;
-                        } else if (addr.state && addr.state !== locationName) {
-                            locationName += `, ${addr.state}`;
-                            if (addr.country) locationName += `, ${addr.country}`;
-                        } else if (addr.country) {
-                            locationName += `, ${addr.country}`;
-                        }
-                        
-                        window.pendingLocationChoices = null;
-                        await fetchWeather(lat, lon, locationName);
-                        return;
-                    }
-                }
-                
-                
-                await deliverApiReply('location_choice_retry', {
-                    reason: 'invalid_selection'
-                });
-                window.waitingForLocationChoice = true;
-                return;
-            }
-            
-            
-            if (lower.includes('change') && (lower.includes('name') || lower.includes('my name'))) {
-                await deliverApiReply('name_change_prompt', {}, { historyKey: text });
-                waitingForName = true;
-                return;
-            }
-
-            if (lower.match(/^(my name is|i'm|call me)\s+/i)) {
-                await handleNameInput(cleanText);
-                return;
-            }
-
-            // Allow "I am <name>" only when it clearly looks like a name.
-            const iAmNameMatch = cleanText.match(/^i am\s+(.+)$/i);
-            if (iAmNameMatch && isLikelyPersonalName(iAmNameMatch[1])) {
-                await handleNameInput(cleanText);
-                return;
-            }
-            
-            
-            if (userName && /^(no|nah|nope|actually|wrong)/i.test(cleanText)) {
-                await handleNameCorrection(cleanText);
-                return;
-            }
-
-            
-            else if (isWeatherIntentText(cleanText)) {
-                const location = extractLocationFromSentence(cleanText);
-                const fullPrompt = rawCommandText || text || cleanText;
-
-                if (location) {
-                    await getWeatherByCity(location, fullPrompt);
-                } else {
-                    await handleCurrentLocationWeatherRequest(fullPrompt);
-                }
-                return;
-            }
-            
-            else if (isMemoryRecallRequest(cleanText)) {
-                await handleMemoryRecall(cleanText);
-                return;
-            }
-
-            else if (isMemoryStorageRequest(cleanText)) {
-                await handleMemoryStorage(cleanText);
-                return;
-            }
-
-            // ========== NEWS HANDLING ==========
-            else if ((lower.match(/\b(news|headlines?|what'?s happening|current events?)\b/i) ||
-                      (lower.match(/\blatest updates?\b/i) && !/\b(react|node|js|javascript|python|sql|code|api|version|dependency|framework|package|model|library)\b/i.test(lower))) &&
-                     !lower.includes('good news') && !lower.includes('bad news') && !lower.includes('some news')) {
-                await fetchAndDisplayNews(cleanText);
-                return;
-            }
-            // ========== END NEWS HANDLING ==========
-
-            else if (cleanText.toLowerCase().match(/\b(who (created|made|built|developed) (you|this|jarvis)|who (is|are) (your|the) (creator|developer|maker|author)|tell me about (your|the) creator|who owns (you|this))\b/i)) {
-                await deliverApiReply('creator_info', {
-                    creatorName: 'Prithviraju Venkataraman',
-                    projectOrigin: 'family project',
-                    projectType: 'vibe-coded project'
-                }, {
-                    historyKey: text,
-                    fallbackText: 'I was created by Prithviraju Venkataraman. This started as a family project and later grew into a vibe-coded project.'
-                });
-                return; 
-            }
-            
-            else if ((cleanText.toLowerCase().match(/what (can you do|are your features?|features?|do you have|is your feature)/i) ||
-                      cleanText.toLowerCase().match(/\b(capabilities|what are you)\b/i) ||
-                      cleanText.toLowerCase().match(/^(help|show help|help menu|help overview)$/i) ||
-                      cleanText.toLowerCase().match(/what (do|can) you (do|offer|provide)/i)) &&
-                     !/\b(help\s+(me|with|to|debug|write|create|find|build|fix|solve|generate|analyze|code|query|sql|run))\b/i.test(cleanText)) {
-                await deliverApiReply('help_overview', {
-                    features: [
-                        '⚡ Hybrid Local Vision (ResNet/U-Net offline classifier & ROI segmenter)',
-                        '🛡️ Verified Live Intelligence (live search citations & strict SQL schema validation)',
-                        '🗣️ Native Indic Multilingual Voice (Tamil, Telugu, Kannada, Hindi & English)'
-                    ],
-                    supportedLanguages: ['Tamil', 'Telugu', 'Kannada', 'Hindi', 'English']
-                }, {
-                    historyKey: text,
-                    fallbackText: 'I am JARVIS — your hybrid, verified multilingual AI copilot.\n\n• ⚡ Hybrid Local Vision Engine: Instant local image classification & ROI document cropping (works offline & without API keys).\n• 🛡️ Verified Live Intelligence: Real-time search citations, 3-day weather forecasts, and schema-validated SQL query drafting.\n• 🗣️ Native Indic Multilingual Voice: Hands-free voice conversation & TTS in Tamil, Telugu, Kannada, Hindi, and English.'
-                });
-                return; 
-            }
-            
-            else if (!isSqlDataQuery && (
-                     cleanText.toLowerCase().match(/\b(itinerary|itenarary|itenary|vacation)\b/i) ||
-                     (cleanText.toLowerCase().match(/\b(?:plan(?:ning)?|take|taking|go on|book|organize)\s+(?:a\s+)?(?:trip|vacation|tour)\b/i) ||
-                      cleanText.toLowerCase().match(/\b(?:trip|vacation)\s+(?:to|in|itinerary|plan|advice)\b/i) ||
-                      cleanText.toLowerCase().match(/\b(?:travel|holiday)\s+trip\b/i)) ||
-                     (cleanText.toLowerCase().match(/\bvisit\b/i) && cleanText.toLowerCase().match(/\b(to|in|for)\b/) && !/\b(website|site|page|doc|docs|link|url)\b/i.test(cleanText)) ||
-                     (cleanText.toLowerCase().match(/\bplan\b/i) && cleanText.toLowerCase().match(/\b(travel|visit)\b/i))
-                    )) {
-                
-                // Always plan from the full original user request, not a shortened/resolved rewrite.
-                const itineraryUserRequest = String(rawCommandText || text || '').trim();
-                // Extract location for web search
-                const locationMatch = itineraryUserRequest.match(/\b(?:in|to)\s+([A-Za-z][A-Za-z\s.'-]{1,40}?)(?=$|[?,!.]|\s+from\b|\s+for\b|\s+on\b|\s+between\b)/i);
-                const itineraryLocation = (locationMatch ? locationMatch[1].trim() : '') || extractTravelLocationOrFallback(itineraryUserRequest);
-                if (itineraryLocation && !isInvalidLocationCandidate(itineraryLocation)) {
-                    setLastResolvedTravelLocation(itineraryLocation);
-                }
-
-                if (!itineraryLocation || isInvalidLocationCandidate(itineraryLocation)) {
-                    await deliverApiReply('itinerary_city_prompt', {
-                        reason: 'missing_city'
-                    }, {
-                        fallbackText: 'Tell me the city for your itinerary, like: "Plan a 2-day itinerary in Kyoto".'
-                    });
-                    return;
-                }
-                
-                // Do a short place search first, then stream the itinerary as tokens arrive.
-                let placeSearchResults = '';
-                if (itineraryLocation && isFactSearchEnabled()) {
-                    showThinkingIndicator(`Finding places in ${itineraryLocation}...`);
-                    try {
-                        const searchQueries = [
-                            `top tourist places in ${itineraryLocation}`,
-                            `things to do in ${itineraryLocation}`,
-                            `${itineraryLocation} attractions must visit`
-                        ];
-                        const searchWithTimeout = (query, timeoutMs = 2800) => Promise.race([
-                            (async () => {
-                                try {
-                                    const response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.search, {
-                                        method: 'POST',
-                                        headers: { 'Content-Type': 'application/json' },
-                                        body: JSON.stringify({ query })
-                                    });
-                                    const data = await response.json();
-                                    return data.results || [];
-                                } catch (_) {
-                                    return [];
-                                }
-                            })(),
-                            new Promise(resolve => setTimeout(() => resolve([]), timeoutMs))
-                        ]);
-
-                        const allResults = await Promise.all(searchQueries.map(query => searchWithTimeout(query)));
-                        const combinedResults = allResults.flat().slice(0, 8);
-
-                        if (combinedResults.length > 0) {
-                            placeSearchResults = '\n\nWEB SEARCH RESULTS - USE THESE REAL PLACES:\n' +
-                                combinedResults.map((r, i) => `${i + 1}. ${r.title}: ${r.description}`).join('\n');
-                        }
-                    } catch (e) {}
-                }
-
-                showThinkingIndicator('[Plan] Writing your itinerary...');
-                const itineraryPrompt = `${userName ? `The user's name is ${userName}.` : ''} Create a rich, engaging, practical itinerary for the user's full request below.
-
-USER REQUEST:
-"""
-${itineraryUserRequest}
-"""
-
-LOCATION: ${itineraryLocation}
-${placeSearchResults}
-
-Read and use the full USER REQUEST (dates, origin city, preferences, constraints). Do not ignore any part of it.
-
-IMPORTANT STYLE TARGET:
-- Match a premium travel-assistant tone (warm opening + practical details)
-- Not just a short bullet list of place names
-- Include useful structure, timing, food, transit, and quick tips
-- Keep it readable and skimmable
-
-ACCURACY RULES:
-1. Use specific real place names only (no invented places).
-2. If the user already gave place names/day plan, KEEP those places and enrich them.
-3. Do not add fake events, fake restaurants, or date-locked events unless certain.
-4. If uncertain, clearly mark as "optional" instead of asserting.
-
-FORMAT TO FOLLOW:
-- Start with a friendly 1-2 line intro about the destination vibe.
-- Use markdown-friendly spacing: put a blank line between every day, time block, and major stop.
-- Write each day heading on its own line:
-  Day 1 - Title
-  Day 2 - Title
-- Write each time block on its own line:
-  Morning - ...
-  Lunch - ...
-  Afternoon - ...
-  Evening - ...
-- For each main stop include:
-  - Why visit (short line)
-  - What not to miss: place1, place2, place3 (comma-separated on one line; never use bullets for this line)
-  - Best time (if relevant)
-  - Time needed
-  - Transit hint from previous stop
-- Include food guidance naturally:
-  - Suggested local dish styles or area to eat (do not invent specific restaurants if unsure).
-- Include optional alternatives as:
-  Option 1 / Option 2 / Option 3
-- End with:
-  Quick Tips
-  - Best season
-  - Clothing
-  - Getting around
-  - Area to stay
-  - One line asking user preference (relaxed/luxury/backpacker/photography/spiritual)
-
-STRICTLY AVOID:
-- Plain output like only:
-  "Day 1: Place A, Place B..."
-- Generic filler with no practical info.
-- Placeholder labels like [City] in final answer.
-
-If the user asks for 1 day, return only Day 1.
-If user asks for 2 days, provide both days with balanced pacing.`;
-
-                const aiResponse = await callAIWithTyping(itineraryPrompt, '[Plan] Writing your itinerary...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: itineraryUserRequest,
-                    routingMessage: itineraryUserRequest
-                });
-                if (aiResponse?.aborted) return;
-                if (/\bfallback\b/i.test(String(aiResponse?.intent || ''))) {
-                    if (aiResponse?.assistantMessageId) {
-                        discardStreamingAssistantMessage(aiResponse.assistantMessageId);
-                    }
-                    await deliverApiReply('itinerary_retry_prompt', {
-                        reason: aiResponse.intent
-                    }, {
-                        fallbackText: 'I could not confidently build a clean itinerary right now. Please retry once, or ask with this format: "Plan a 3-day itinerary in <place>".'
-                    });
-                    return;
-                }
-                const itineraryAnswer = postProcessAssistantResponse(
-                    String(aiResponse?.response || aiResponse?.text || '').trim(),
-                    itineraryUserRequest
-                );
-                if (!itineraryAnswer) {
-                    if (aiResponse?.assistantMessageId) {
-                        discardStreamingAssistantMessage(aiResponse.assistantMessageId);
-                    }
-                    await deliverApiReply('itinerary_retry_prompt', {
-                        reason: 'empty_response'
-                    }, {
-                        fallbackText: 'I could not generate that itinerary right now. Please retry with city + number of days, like: "Plan a 3-day itinerary in <place>".'
-                    });
-                    return;
-                }
-                await publishResolvedModelMessage(itineraryUserRequest, itineraryAnswer, {
-                    label: 'Itinerary plan',
-                    routing: aiResponse?.routing || null,
-                    messageMeta: aiResponse,
-                    existingAssistantMessageId: aiResponse?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-                return; 
-            }
-            
-            
-            else if (
-                (cleanText.toLowerCase().match(/\b(food|cuisine|dishes?|specialt(y|ies))\s+(in|of|from)\s+\w+/i)) ||
-                (cleanText.toLowerCase().match(/\w+\s+(food|cuisine|dishes?|specialt(y|ies))/i) && cleanText.split(' ').length <= 6 && !/\b(plant|plants|animal|animals|dog|cat|bird|dinosaurs?|cell|cells|bacteria|chain|web|poison|poisoning|safety|allergy|allergies|science|industry|bank|banks)\b/i.test(cleanText)) ||
-                (cleanText.toLowerCase().match(/what\s+(to|should|can|do)\s+(eat|try|have)\s+(?:in|at|around)\b/i)) ||
-                (cleanText.toLowerCase().match(/\b(famous|special|local|traditional|authentic|signature|must.try|typical)\b/i) && 
-                 cleanText.toLowerCase().match(/\b(food|dish|dishes|cuisine)\b/i)) ||
-                (cleanText.toLowerCase().match(/\b(local|regional|traditional|authentic|street)\s+(food|cuisine)\b/i) && !cleanText.toLowerCase().match(/\b(restaurant|hotel|where|best)\b/i))
-            ) {
-                
-                
-                
-                const specialtyPrompt = `${userName ? `The user's name is ${userName}.` : ''} Answer this question about local food and specialties: "${text}"
-
-ANTI-HALLUCINATION RULES:
-1. ONLY mention dishes that are REAL and ACTUALLY from the region
-2. DO NOT invent dish names
-3. Stick to well-known, verifiable regional dishes
-4. If unsure about a dish, DO NOT include it
-
-Provide information about the LOCAL FOOD CULTURE and FAMOUS DISHES of the region mentioned.
-
-Format:
-[Food] Famous Local Dishes:
-- Dish name - Brief description and what makes it special
-- Where it's typically served (occasion/context)
-
-Include 5-7 REAL signature dishes that represent the local cuisine.
-
-Example format:
-[Food] Famous Local Dishes:
-- Dish name - Brief description and what makes it special
-- Dish name - Brief description and what makes it special
-- Dish name - Brief description and what makes it special
-
-[Weather] What Makes It Special:
-[Brief description of the cuisine's characteristics]
-
-[Tip] Pro Tip: [One helpful tip about trying local food]
-
-DO NOT make up dish names! Only include dishes you're 100% sure exist in that region.`;
-                
-                const aiResponse = await callAIWithTyping(specialtyPrompt, 'Assistant is thinking...', {
-                    directModel: true,
-                    stream: true,
-                    displayUserMessage: text,
-                    routingMessage: text
-                });
-                if (aiResponse?.aborted) return;
-                await publishResolvedModelMessage(text, aiResponse.response, {
-                    label: 'Model answer',
-                    summaryText: "Let me tell you about the local food specialties!",
-                    routing: aiResponse?.routing || null,
-                    messageMeta: aiResponse,
-                    existingAssistantMessageId: aiResponse?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-                return; 
-            }
-            
-            // Hotel/Transport queries - skip for SQL/data queries and non-travel queries
-            const isNonTravelTechnicalOrGeneralQuery = /\b(model|models|weights?|dataset|datasets|gpu|cpu|ai|neural|fitness|gym|exercise|workout|reload|save|complete|format|formatting|syntax|bug|bugs|error|errors|issue|issues|problem|problems|surfers?|sandwich|focus|focused|calm|awake|safe|healthy|alive|in touch|connected|tuned)\b/i.test(cleanText);
-            const isHotelMatch = !isSqlDataQuery && !isNonTravelTechnicalOrGeneralQuery && (
-                cleanText.toLowerCase().match(/\b(hotel|hotels|accommodation|accommodations|lodge|lodging|resort|hostel|place to stay|places to stay|where can i stay|where should i stay)\b/i) ||
-                cleanText.toLowerCase().match(/\b(?:stay|staying)\s+(?:at|in)\s+(?:a\s+)?(?:hotel|hostel|resort|lodge|airbnb|motel|homestay)\b/i) ||
-                cleanText.toLowerCase().match(/\b(?:book|reserve|find)\s+(?:a\s+)?(?:room|stay)\b/i)
-            );
-            const isTransportMatch = !isSqlDataQuery && !isNonTravelTechnicalOrGeneralQuery && (
-                cleanText.toLowerCase().match(/\b(public transport|public transportation|transit options?|local transport)\b/i) ||
-                cleanText.toLowerCase().match(/\b(taxi|cabs?|uber|ola|auto rickshaw|rickshaw)\b/i) ||
-                cleanText.toLowerCase().match(/\b(?:catch|take|book|board|ride)\s+(?:a\s+)?(?:bus|train|metro|subway|ferry|flight)\b/i) ||
-                cleanText.toLowerCase().match(/\b(?:bus|train|metro|subway)\s+(?:station|stations|ticket|tickets|fare|fares|timing|timings|schedule|schedules|route|routes)\b/i) ||
-                cleanText.toLowerCase().match(/\b(?:bus|train|metro|subway|transit|shuttle)\s+(?:to|towards|from|goes to)\b/i) ||
-                cleanText.toLowerCase().match(/\b(?:is there a|any|which)\s+(?:bus|train|metro|subway|transit|shuttle)\b/i) ||
-                cleanText.toLowerCase().match(/\bhow (?:do i get|to reach|can i get)\s+(?:to|around)\b/i) ||
-                cleanText.toLowerCase().match(/\bgetting around\s+(?:in|at)\s+[A-Za-z]+/i) ||
-                cleanText.toLowerCase().match(/\btransport(?:ation)?\s+(?:options?|in|to|for)\s+[A-Za-z]+/i)
-            );
-
-            if (isHotelMatch || isTransportMatch) { 
-
-                    const queryType = isHotelMatch ? 'hotel' : 'transport'; 
-                
-                // Extract location
-                let cityName = '';
-                let fullLocation = '';
-                
-                try {
-                    // Extract full location including state/country
-                    const fullLocationMatch = text.match(/\b(?:in|at|near|around|to)\s+([^?.!]+?)(?:\?|$|\.)/i);
-                    if (fullLocationMatch) {
-                        const rawFullLoc = fullLocationMatch[1].trim();
-                        fullLocation = sanitizeExtractedLocation(rawFullLoc);
-                        const parts = fullLocation.split(',').map(p => p.trim());
-                        cityName = sanitizeExtractedLocation(parts[0]);
-                    } else {
-                        // Try to extract from current text
-                        const rawCity = text.match(/\bin\s+([^,?.!]+)/i)?.[1] ||
-                                        text.match(/\bat\s+([^,?.!]+)/i)?.[1] ||
-                                        text.match(/\bnear\s+([^,?.!]+)/i)?.[1] ||
-                                        text.match(/\bto\s+([^,?.!]+)/i)?.[1] || '';
-                        cityName = sanitizeExtractedLocation(rawCity);
-                        
-                        // If no city in current text, check conversation context
-                        if (!cityName || isInvalidLocationCandidate(cityName)) {
-                            const ctxLoc = getLocationFromRecentContext();
-                            if (ctxLoc) {
-                                fullLocation = sanitizeExtractedLocation(ctxLoc);
-                                cityName = sanitizeExtractedLocation(ctxLoc.split(',')[0]);
-                            } else {
-                                const contextText = (conversationContext || []) 
-                                    .slice(-12) 
-                                    .map(m => m?.text || '') 
-                                    .join(' '); 
-                                const contextMatch = contextText.match(/(?:hotels?|trip|itinerary|visit)\s+(?:in|to|at|near)\s+([A-Za-z][a-z]+(?:[\s,]+[A-Za-z][a-z]+)*)/i) ||
-                                                     contextText.match(/\b(?:in|at|near|to)\s+([A-Za-z][a-z]+(?:,\s*[A-Za-z][a-z]+)*)/i);
-                                if (contextMatch) {
-                                    cityName = sanitizeExtractedLocation(contextMatch[1].split(',')[0]);
-                                    fullLocation = sanitizeExtractedLocation(contextMatch[1]);
-                                }
-                            }
-                        }
-                        if (!fullLocation) fullLocation = cityName;
-                    }
-                    
-                    cityName = sanitizeExtractedLocation(cityName);
-                    fullLocation = sanitizeExtractedLocation(fullLocation);
-                    if (isInvalidLocationCandidate(cityName)) cityName = '';
-                    if (isInvalidLocationCandidate(fullLocation)) fullLocation = '';
-                    
-                    // Capitalize city name properly
-                    const capitalizeWords = (str) => str.split(' ').map(word => 
-                        word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
-                    ).join(' ');
-                    
-                    if (cityName) {
-                        cityName = capitalizeWords(cityName);
-                        fullLocation = capitalizeWords(fullLocation);
-                    }
-                    
-                    // If still no city, ask for it
-                    if (!cityName) {
-                        if (queryType === 'transport') {
-                            await deliverApiReply('transport_location_prompt', {
-                                reason: 'missing_city'
-                            });
-                            window.waitingForTransportLocation = true;
-                        } else {
-                            await deliverApiReply('hotel_city_prompt', {
-                                reason: 'missing_city'
-                            });
-                        }
-                        return;
-                    }
-                    // Show Google Maps embed - FREE, no API needed!
-                    if (queryType === 'hotel') {
-                        const resolvedHotelLocation = fullLocation || cityName;
-                        const hotelSuggestions = await buildTopPlaceSuggestions('hotel', resolvedHotelLocation, text);
-                        if (hotelSuggestions) {
-                            addVerifiedAssistantMessage(hotelSuggestions, 'Verified live sources');
-                        } else {
-                            const mapsUrl = `https://www.google.com/maps/search/${encodeURIComponent(`hotels in ${resolvedHotelLocation}`)}`;
-                            addChatMessage(`[Hotel] I could not fetch ranked suggestions right now.\nTry this live map list:\n${mapsUrl}`, false);
-                        }
-                        
-                        setLastResolvedTravelLocation(resolvedHotelLocation);
-                        saveToHistory(text, `Hotel search for ${cityName}`);
-                        return;
-                    }
-                    
-                    // Transport query handling
-                    if (queryType === 'transport') {
-                        const resolved = await resolveLocationForTravel(fullLocation || cityName);
-                        if (resolved?.needsClarification && Array.isArray(resolved.options) && resolved.options.length) {
-                            window.pendingLocationDisambiguation = { options: resolved.options };
-                            window.pendingLocationQueryType = 'transport';
-                            await deliverApiReply('location_disambiguation', {
-                                rawInput: resolved.rawInput,
-                                options: resolved.options.map((o, i) => ({
-                                    index: i + 1,
-                                    label: [o.city, o.state, o.country].filter(Boolean).join(', ')
-                                })),
-                                replyInstruction: 'Reply with the number.'
-                            });
-                            return;
-                        }
-                        const transportMsg = await buildTransportMessage(resolved, rawCommandText || text || cleanText);
-                        addChatMessage(transportMsg, false);
-                        setLastResolvedTravelLocation(resolved?.fullLocation || cityName);
-                        saveToHistory(text, `Transport info for ${resolved?.fullLocation || cityName}`);
-                        return;
-                    }
-
-                } catch (error) {
-                    hideThinkingIndicator();
-                    const fallback = queryType === 'hotel'
-                        ? `I could not fetch hotel suggestions for ${cityName || 'that place'} right now.`
-                        : `I could not fetch transport guidance for ${cityName || 'that place'} right now.`;
-                    addChatMessage(fallback, false);
-                    saveToHistory(text, fallback);
-                    return;
-                }
-            }
-            
-            else {
-
-                const aiResponse = await callAIWithTyping(text, 'Assistant is thinking...', {
-                    stream: true,
-                    displayUserMessage: text,
-                    routingMessage: text
-                });
-                if (aiResponse?.aborted) return;
-                const inferredLocation = detectPrimaryLocationFromText(text);
-                const isStreamed = Boolean(aiResponse?.streamedToChat || aiResponse?.assistantMessageId);
-                const rawStreamed = String(aiResponse?.response || aiResponse?.text || '');
-                const finalizedResponse = isStreamed || aiResponse?.completionStatus
-                    ? rawStreamed
-                    : await resolveFinalAssistantAnswer(text, rawStreamed);
-                const safeResponse = isStreamed || aiResponse?.completionStatus
-                    ? finalizedResponse
-                    : sanitizeHallucinatedTerrain(finalizedResponse, text, inferredLocation);
-                await publishResolvedModelMessage(text, safeResponse, {
-                    label: 'Model answer',
-                    routing: aiResponse?.routing || null,
-                    messageMeta: aiResponse,
-                    existingAssistantMessageId: aiResponse?.assistantMessageId || '',
-                    fastFinalizeStreamed: true
-                });
-
-                suggestQuickReplies(safeResponse);
-            }
+            // Single authority: raw text + configured web toggle to the
+            // chat endpoint. Context-engine output is passed as data
+            // (contextReference) only; it never short-circuits the turn
+            // or changes webMode. Research status is server-driven.
+            const aiResponse = await callAIWithTyping(text, 'Thinking...', {
+                directModel: true,
+                stream: true,
+                displayUserMessage: text,
+                routingMessage: text,
+                contextReference: contextResolution?.reference || undefined
+            });
+            if (aiResponse?.aborted) return;
+            const isStreamed = Boolean(aiResponse?.streamedToChat || aiResponse?.assistantMessageId);
+            const rawStreamed = String(aiResponse?.response || aiResponse?.text || '');
+            const finalizedResponse = isStreamed || aiResponse?.completionStatus
+                ? rawStreamed
+                : await resolveFinalAssistantAnswer(text, rawStreamed);
+            await publishResolvedModelMessage(text, finalizedResponse, {
+                label: 'Model answer',
+                routing: aiResponse?.routing || null,
+                messageMeta: aiResponse,
+                existingAssistantMessageId: aiResponse?.assistantMessageId || '',
+                fastFinalizeStreamed: true
+            });
+            suggestQuickReplies(finalizedResponse);
         }
 
 
@@ -26880,98 +24634,6 @@ function isCasualConversationQuery(text) {
     return false;
 }
 
-
-function isSimpleStableQuestion(text) {
-    if (globalThis.JarvisFrontendRouting?.isSimpleStableQuestion) {
-        return globalThis.JarvisFrontendRouting.isSimpleStableQuestion(text, buildFrontendRouteContext(text));
-    }
-    const t = String(text || '').trim();
-    if (!t || t.length > 120) return false;
-    if (isCasualConversationQuery(t)) return true;
-    if (buildFrontendRouteContext(t).requiresSources || buildFrontendRouteContext(t).safetySensitive || buildFrontendRouteContext(t).placeGrounded) return false;
-    if (/\b(near me|nearby|open now|sources?|cite|latest|current|today|news|price|weather|stock|crypto|ceo|president|prime minister|chief minister|captain|coach)\b/i.test(t)) return false;
-    return /^(?:what\s+is|what'?s|who\s+is|who\s+was|how\s+does|how\s+do|explain|define|tell\s+me\s+about)\s+[\w\s.'-]{2,80}\??$/i.test(t) ||
-        /^(?:do|can|are|will)\s+you\b|^do\s+you\s+understand\s+[A-Za-z][A-Za-z\s-]{1,40}\??$/i.test(t);
-}
-
-function isFastSimpleQuery(text) {
-    if (globalThis.JarvisFrontendRouting?.isFastSimpleQuery) {
-        return globalThis.JarvisFrontendRouting.isFastSimpleQuery(text, buildFrontendRouteContext(text));
-    }
-    return isCasualConversationQuery(text) || isSimpleStableQuestion(text);
-}
-
-function shouldUseMinimalThinking(text, intent = '') {
-    if (globalThis.JarvisFrontendRouting?.shouldUseMinimalThinking) {
-        return globalThis.JarvisFrontendRouting.shouldUseMinimalThinking(text, intent, buildFrontendRouteContext(text));
-    }
-    return isMultipleChoiceQuestion(text) || isFastSimpleQuery(text) || ['fast_simple', 'casual_conversation', 'fast_explainer'].includes(String(intent || ''));
-}
-
-function buildFrontendRouteContext(text, options = {}) {
-    const value = String(text || '').trim();
-    const isMcq = isMultipleChoiceQuestion(value);
-    const webMode = getTurnWebMode();
-    const isExplicit = webMode === 'force' || (webMode !== 'off' && isExplicitWebSearchRequest(value));
-    const isStrictLatest = isStrictLatestQuery(value);
-    const isExplicitWeb = webMode === 'force' || isExplicit;
-    const isWebOff = webMode === 'off' && !isExplicit;
-    const liveIntent = (isWebOff || (isMcq && !isExplicitWeb)) ? { requiresLive: false } : extractLiveQueryIntent(value);
-    const entityIntent = (isWebOff || (isMcq && !isExplicitWeb)) ? { isLiveRequired: false } : extractUniversalEntityIntent(value, liveIntent);
-    const risk = getRiskTierForQuery(value, liveIntent, entityIntent);
-    return {
-        webMode, forceReasoning: Boolean(options?.forceReasoning ?? (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive())),
-        turnSource: options?.turnSource || options?.source || activeResponseRenderContext?.source || '',
-        liveIntent,
-        entityIntent,
-        risk,
-        explicitWeb: isExplicitWeb,
-        strictLatest: !isMcq && !isWebOff && isStrictLatest,
-        currentInfo: !isWebOff && !isMcq && isCurrentInfoQuery(value),
-        liveRetrieval: (isExplicit || !isWebOff) && !isMcq && isLiveRetrievalQuery(value),
-        requiresSources: isExplicitWeb || (!isMcq && !isWebOff && (isStrictLatest || isExplicit || isCurrentInfoQuery(value) || isEntityAttributionQuery(value) || requiresLiveSourceAnswer(value, liveIntent, entityIntent))),
-        safetySensitive: isMedicalAdviceIntent(value) || isMedicalEmergencyIntent(value),
-        placeGrounded: !isWebOff && !isMcq && (isLikelyLocationOrTravelQuery(value) || /\b(museum|museums|landmark|attraction|restaurant|hotel|nearby|near me|open now|places to visit)\b/i.test(value)),
-        toolAction: !!options?.toolAction,
-        toolReason: options?.toolReason || '',
-        ambiguousContext: !!options?.ambiguousContext
-    };
-}
-
-function decideFrontendRoute(text, context = {}) {
-    const routeContext = {
-        ...buildFrontendRouteContext(text, context),
-        ...context
-    };
-    if (globalThis.JarvisFrontendRouting?.decideFrontendRoute) {
-        return globalThis.JarvisFrontendRouting.decideFrontendRoute(text, routeContext);
-    }
-    const speakResponse = false; if (routeContext.forceReasoning === true) { return routeContext.requiresSources || routeContext.liveRetrieval || routeContext.placeGrounded ? { route: 'live_required', reason: 'deep_reasoning_with_sources', risk: routeContext.risk || 'medium_risk', requiresSources: true, minimalThinking: false, speakResponse, sourcePolicy: 'required' } : { route: 'chat_direct', reason: 'deep_reasoning_requested', risk: routeContext.risk || 'low_risk', requiresSources: false, minimalThinking: false, speakResponse, sourcePolicy: 'none' }; }
-    if (routeContext.webMode === 'off') {
-        if (isFastSimpleQuery(text)) {
-            return { route: 'fast_simple', reason: 'web_off_stable_fact', risk: 'low_risk', requiresSources: false, minimalThinking: true, speakResponse, sourcePolicy: 'none' };
-        }
-        return { route: 'chat_direct', reason: 'web_off_direct_chat', risk: 'low_risk', requiresSources: false, minimalThinking: false, speakResponse, sourcePolicy: 'none' };
-    }
-    if (isMultipleChoiceQuestion(text) && !routeContext.explicitWeb) {
-        return {
-            route: 'chat_direct',
-            reason: 'multiple_choice_question',
-            risk: 'low_risk',
-            requiresSources: false,
-            minimalThinking: true,
-            speakResponse,
-            sourcePolicy: 'none'
-        };
-    }
-    if (routeContext.requiresSources || routeContext.liveRetrieval || routeContext.placeGrounded) {
-        return { route: 'live_required', reason: 'source_or_freshness_required', risk: routeContext.risk || 'medium_risk', requiresSources: true, minimalThinking: false, speakResponse, sourcePolicy: 'required' };
-    }
-    if (isFastSimpleQuery(text)) {
-        return { route: 'fast_simple', reason: isCasualConversationQuery(text) ? 'casual_conversation' : 'simple_stable_question', risk: 'low_risk', requiresSources: false, minimalThinking: true, speakResponse, sourcePolicy: 'none' };
-    }
-    return { route: 'chat_direct', reason: 'default_direct_chat', risk: routeContext.risk || 'low_risk', requiresSources: false, minimalThinking: false, speakResponse, sourcePolicy: 'none' };
-}
 
 function getMemoryManagerItems(query = '') {
     normalizeMemoryStoreRecords();

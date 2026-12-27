@@ -102,28 +102,18 @@ test('legacy: bounded research callbacks stamp progress', () => {
 });
 
 test('legacy: fallback fetches are bounded and combined with the active request signal', () => {
-    const helper = sliceBetween(legacy, 'function createBoundedFallbackSignal(', 'async function buildSearchFallbackAnswer');
+    const helper = sliceBetween(legacy, 'function createBoundedFallbackSignal(', 'async function buildLocalAssistantFallback');
     assert.match(helper, /noteComposerProgress\(timeoutMs \+ 6000\)/);
     assert.match(helper, /createSafeTimeoutSignal\(timeoutMs, getActiveRequestSignal\(\)\)/);
-
-    const searchFallback = sliceBetween(legacy, 'async function buildSearchFallbackAnswer', 'async function buildStrictApiKnowledgeFallback');
-    assert.match(searchFallback, /createBoundedFallbackSignal\(12000\)/);
-    assert.match(searchFallback, /signal: boundedSearch\.signal/);
-    assert.match(searchFallback, /boundedSearch\.cleanup\(\)/);
-    // Inner synthesis fetch keeps its existing 3s controller.
-    assert.match(searchFallback, /setTimeout\(\(\) => synthController\.abort\(\), 3000\)/);
-
-    const strictFallback = sliceBetween(legacy, 'async function buildStrictApiKnowledgeFallback', 'async function buildLocalAssistantFallback');
-    assert.match(strictFallback, /createBoundedFallbackSignal\(20000\)/);
-    assert.match(strictFallback, /signal: boundedStrict\.signal/);
-    assert.match(strictFallback, /boundedStrict\.cleanup\(\)/);
+    // Batch 3: client search/strict fallbacks are removed entirely.
+    assert.ok(!legacy.includes('async function buildSearchFallbackAnswer'));
+    assert.ok(!legacy.includes('async function buildStrictApiKnowledgeFallback'));
 
     const compose = sliceBetween(legacy, 'async function composeApiReply', 'async function deliverApiReply');
     assert.match(compose, /createBoundedFallbackSignal\(/);
     assert.match(compose, /signal: boundedCompose\.signal/);
     assert.match(compose, /boundedCompose\.cleanup\(\)/);
 });
-
 test('legacy: pre-header stream deadline starts before fetch', () => {
     const streamFn = sliceBetween(legacy, 'async function streamChatCompletion', 'const contentType =');
     const boundedAt = streamFn.indexOf('createSafeTimeoutSignal(overallDeadlineMs, signal)');

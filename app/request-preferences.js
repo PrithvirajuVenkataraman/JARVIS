@@ -37,10 +37,12 @@ export function installRequestPreferences() {
                         else if (evidence?.organizationPreferences) body.qualityRouting = { organizationPreferences: evidence.organizationPreferences };
                     }
                     delete body.preferences.deviceRegion;
-                    const query = body.routingMessage || body.message || body.query || body.q;
+                    // No keyword/regex gate: an already-detected coarse
+                    // region is passed as data on every eligible turn;
+                    // the server semantic router decides whether it is
+                    // relevant. This never prompts for location.
                     if (url.pathname !== '/api/vision' && body.intent !== 'chat_title' && !body.action
                         && (body.preferences.webMode || body.webMode) !== 'off' && !body.preferences.geographicPreference
-                        && window.JarvisFrontendRouting?.isRegionalToolLookup?.(query)
                         && window.JarvisPermissions?.getPermissionChoices?.()?.geolocation !== false) {
                         const detected = await window.JarvisLocation?.waitForRoutingRegion?.(1500);
                         if (detected && window.JarvisPermissions?.getPermissionChoices?.()?.geolocation !== false) {

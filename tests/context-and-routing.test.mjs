@@ -3505,11 +3505,12 @@ assert.ok(chatGroqSource.includes('Clinical & Medical Inquiries (Doctor & Health
 assert.ok(chatGroqSource.includes('*Disclaimer: Please consult a doctor for confirmed diagnosis and personalized evaluation. This information is provided to give you a basic idea and educational overview.*'), 'chat-groq.js must include required clinical disclaimer');
 console.log('  [PASS] 5.1 Backend chat-groq system prompt includes Doctor QA & Medical Disclaimer directive');
 
-// 5.2 index.html routes medical prompts to medical_qa without canned refusal
-assert.ok(indexHtmlSource.includes("if (flags.medicalEmergency || flags.medicalAdvice) return 'medical_qa';"), 'index.html must route medical prompts to medical_qa');
-assert.ok(indexHtmlSource.includes("answerPath === 'medical_qa'"), 'index.html must handle medical_qa answer path');
+// 5.2 Medical prompts are not keyword-routed on the client: they pass
+// raw to the chat endpoint (server semantic router + medical guidance
+// above), with no canned refusal or client answer-path handling.
+assert.ok(!indexHtmlSource.includes("answerPath === 'medical_qa'"), 'client must not handle a medical_qa answer path');
 assert.ok(!indexHtmlSource.includes("deliverApiReply('medical_emergency'"), 'index.html must not deflect medical queries with canned deliverApiReply');
-console.log('  [PASS] 5.2 index.html routes medical & emergency prompts to clinical reasoning without deflecting');
+console.log('  [PASS] 5.2 medical prompts pass through to the server router without canned deflection');
 
 // 5.3 index.html postProcessAssistantResponse guarantees medical disclaimer
 assert.ok(indexHtmlSource.includes('Please consult a doctor for confirmed diagnosis and personalized evaluation'), 'index.html must append the medical disclaimer');

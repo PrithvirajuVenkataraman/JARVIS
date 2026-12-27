@@ -3057,8 +3057,8 @@ assert.ok(
     'buildRelevantSavedMemoryContextAsync must accept options parameter'
 );
 assert.ok(
-    indexSource.includes("const isFast = options?.intent === 'fast_simple' || options?.routeDecision?.route === 'fast_simple' || options?.isFastSimple === true;"),
-    'buildRelevantSavedMemoryContextAsync must check for fast_simple via options'
+    indexSource.includes('const isFast = options?.isFastSimple === true;'),
+    'buildRelevantSavedMemoryContextAsync fast path is explicit programmatic only, never keyword-derived'
 );
 assert.ok(
     indexSource.includes('if (isFast) {\n        return formatRelevantSavedMemoryContext(lexical.slice(0, 2));\n    }'),
@@ -3071,27 +3071,23 @@ assert.ok(
     'askGeminiAI must pass options into buildRelevantSavedMemoryContextAsync'
 );
 assert.ok(
-    indexSource.includes('isFastSimple: isFastSimpleRequest'),
-    'askGeminiAI must pass isFastSimple to buildRelevantSavedMemoryContextAsync'
+    !indexSource.includes('isFastSimpleRequest'),
+    'askGeminiAI must not derive a fast-simple verdict from the message text'
 );
 
 // 4.3 Verify no other callers trigger /api/rank-texts for simple queries
 const rankTextsMatches = [...indexSource.matchAll(/\/api\/rank-texts/g)];
 assert.equal(rankTextsMatches.length, 1, 'Only the config endpoint definition in index.html should reference /api/rank-texts directly');
 
-// 4.4 Verify streamlined systemDirectives in index.html for isFastSimpleRequest
+// 4.4 One systemDirectives path for every turn (no client fast verdict)
 assert.ok(
-    indexSource.includes('const systemDirectives = isFastSimpleRequest'),
-    'askGeminiAI must use compact systemDirectives when isFastSimpleRequest is true'
-);
-assert.ok(
-    indexSource.includes("I thought we were having a good time."),
-    'askGeminiAI compact directives must preserve 18+ boundary deflection'
+    indexSource.includes('const systemDirectives = ['),
+    'askGeminiAI uses a single systemDirectives construction'
 );
 
-console.log('  [PASS] 4.1 Frontend memory lookup skips /api/rank-texts on fast_simple requests');
+console.log('  [PASS] 4.1 Frontend memory lookup fast path is explicit only');
 console.log('  [PASS] 4.2 Local lexical memory findRelevantSavedMemory(text, 2) is used synchronously');
-console.log('  [PASS] 4.3 Compact systemDirectives active for fast_simple in askGeminiAI');
+console.log('  [PASS] 4.3 Single systemDirectives path in askGeminiAI');
 
 // ---------------------------------------------------------
 // Test Section 5: Semantic Capability Routing Preservation

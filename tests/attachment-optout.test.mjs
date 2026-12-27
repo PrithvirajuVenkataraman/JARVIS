@@ -147,14 +147,16 @@ test('server media query builder fails closed without file-vs-web policy', async
     assert.ok(allowed.includes('SECRET_ATTACHMENT_TEXT'), allowed);
 });
 
-test('legacy send pipeline and server path are wired to the shared policy', async () => {
+test('legacy send pipeline passes attachment turns through; server owns the shared policy', async () => {
     const legacy = await readFile(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
-    assert.match(legacy, /resolveAttachmentSearchPolicy\(attachmentRequest/);
-    assert.match(legacy, /buildAttachmentSearchQuery\(\s*attachmentRequest/);
-    // OCR extraction for search only under includeAttachmentText.
-    assert.match(legacy, /attachmentSearchPolicy\.includeAttachmentText && !mediaSnippet/);
-    // Client-completed attachment search is not repeated server-side.
-    assert.match(legacy, /attachmentSearchDone: true/);
+    // No client attachment policy, pre-search, or verdict fields: the
+    // grounding + raw question + configured toggle go to the chat
+    // endpoint and the server recomputes the policy (below).
+    assert.ok(!legacy.includes('resolveAttachmentSearchPolicy(attachmentRequest'));
+    assert.ok(!legacy.includes('attachmentSearchDone: true'));
+    assert.ok(!legacy.includes('attachmentSearchPolicy,'));
+    assert.match(legacy, /const cleanAttachmentQuery = attachmentRequest;/);
+    assert.match(legacy, /routingMessage: attachmentRequest/);
 
     const server = await readFile(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
     assert.match(server, /resolveAttachmentSearchPolicy\(attachmentUserQuestion/);

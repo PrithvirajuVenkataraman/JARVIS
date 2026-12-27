@@ -2945,14 +2945,16 @@ assert.ok(
     'Failed verification must never fall back to unsourced model knowledge'
 );
 
-// Invariant 4.3: processUserQuery checks handler return booleans rather than unconditionally returning intent
+// Invariant 4.3 (Batch 3): processUserQuery passes the raw turn to the
+// chat endpoint; no client live-retrieval/entity handler pre-empts the
+// server semantic router for explicit or broad factual queries.
 assert.ok(
-    normalizedIndexHtml.includes('const handled = await handleLiveRetrievalQuery(normalizeExplicitWebSearchQuery(t));\n        if (handled) return { intent: \'live_retrieval\' };'),
-    'processUserQuery must check return value of handleLiveRetrievalQuery for explicit web search'
+    !normalizedIndexHtml.includes('handleLiveRetrievalQuery(normalizeExplicitWebSearchQuery(t))'),
+    'processUserQuery must not initiate client live retrieval for explicit web search'
 );
 assert.ok(
-    normalizedIndexHtml.includes('const handled = await handleUniversalEntityFactQuery(t, liveIntent);\n            if (handled) return { intent: \'entity_fact\' };'),
-    'processUserQuery must check return value of handleUniversalEntityFactQuery for broad factual queries'
+    normalizedIndexHtml.includes('contextReference: reference || undefined'),
+    'processUserQuery passes context data only to the chat endpoint'
 );
 
 // Invariant 4.4: enforceLiveAnswerStyle in api/chat-groq.js unconditionally guards stable facts
@@ -3242,12 +3244,13 @@ assert.ok(indexHtml.includes('timeoutMs: 4000'), 'Eligible transient error retry
 assert.ok(!indexHtml.includes('timeoutMs: 20000\n                    }'), 'askGeminiAI unstreamed retry must not use 20000ms timeout');
 console.log('  [PASS] 4.2 Eligible transient retries have a 4s timeout');
 
-// Resilient Search Fallback with 3000ms synthesis timeout
-assert.ok(indexHtml.includes('const synthTimeout = setTimeout(() => synthController.abort(), 3000);'),
-    'buildSearchFallbackAnswer must enforce a 3000ms timeout on internal LLM synthesis');
-assert.ok(indexHtml.includes('fallbackSummary'),
-    'buildSearchFallbackAnswer must format raw search snippets if synthesis times out');
-console.log('  [PASS] 4.3 buildSearchFallbackAnswer enforces 3000ms synthesis timeout with raw snippet fallback');
+// Batch 3: no client search fallback after a chat failure; retrieval
+// is the server router's decision within the configured toggle.
+assert.ok(!indexHtml.includes('async function buildSearchFallbackAnswer'),
+    'client search fallback must stay removed');
+assert.ok(!indexHtml.includes('async function buildStrictApiKnowledgeFallback'),
+    'client web-off strict fallback must stay removed');
+console.log('  [PASS] 4.3 no client search/strict fallback initiation');
 
 // Late stream lock guard
 assert.ok(indexHtml.includes('targetRow.__fallbackActive === true || targetRow.__fallbackCompleted === true'),
@@ -3481,13 +3484,13 @@ assert.ok(indexHtml.includes('function isMultipleChoiceQuestion('), 'index.html 
 // Verify that isBroadFactualWebQuery checks isMultipleChoiceQuestion
 assert.ok(indexHtml.includes('if (isMultipleChoiceQuestion(raw)) return false;'), 'isBroadFactualWebQuery must exclude MCQs');
 
-// Verify that decideFrontendRoute routes MCQs to chat_direct
-assert.ok(indexHtml.includes("reason: 'multiple_choice_question'"), 'decideFrontendRoute must route MCQs with multiple_choice_question reason');
+// Batch 3: no client route/minimal-thinking classifier for MCQs or any
+// other turn; the server semantic router decides.
+assert.ok(!indexHtml.includes('function decideFrontendRoute'), 'client decideFrontendRoute must stay removed');
+assert.ok(!indexHtml.includes('function buildFrontendRouteContext'), 'client keyword route context must stay removed');
+assert.ok(!indexHtml.includes('function shouldUseMinimalThinking'), 'client minimal-thinking classifier must stay removed');
 
-// Verify that shouldUseMinimalThinking enables minimal thinking for MCQs
-assert.ok(indexHtml.includes('isMultipleChoiceQuestion(text) || isFastSimpleQuery(text)'), 'shouldUseMinimalThinking must return true for MCQs');
-
-console.log('  [PASS] 6.1 index.html contains correct MCQ detection and fast-path routing');
+console.log('  [PASS] 6.1 no client MCQ/fast-path routing classifier');
 
 console.log('\n=== All Fast-Path & Latency Optimization Tests PASSED (100% Green) ===\n');
 

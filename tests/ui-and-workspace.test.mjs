@@ -125,23 +125,23 @@ assert.ok(!indexHtml.includes('class="starter-cards-grid"'), 'Starter cards grid
 assert.ok(!indexHtml.includes('class="starter-prompt-card"'), 'Starter prompt card buttons must be removed');
 assert.ok(indexHtml.includes("action === 'live_search'"), 'useStarterPrompt handles live_search action');
 assert.ok(indexHtml.includes('forceWebSearch: true'), 'live_search action sets forceWebSearch flag');
-// Item 2 intentionally replaced needsLiveVerification with the attachment
-// search policy (opt-out suppresses search; attachment text only on an
-// explicit file-vs-web request). Equivalent behavioural coverage lives in
-// tests/attachment-optout.test.mjs; pin the new wiring here.
+// Batch 3: attachment turns pass through with grounding + toggle; the
+// server semantic router owns the attachment search policy. Behavioural
+// coverage lives in tests/attachment-optout.test.mjs and
+// tests/frontend-passthrough.test.mjs; pin the passthrough wiring here.
 assert.ok(!indexHtml.includes('needsLiveVerification'), 'stale needsLiveVerification path must stay removed');
-assert.ok(indexHtml.includes('resolveAttachmentSearchPolicy(attachmentRequest'), 'sendTextInput supports multimodal attachment live verification via search policy');
-assert.ok(indexHtml.includes('const userOptedWebSearch = attachmentSearchPolicy.search === true;'), 'attachment live search gated by policy');
+assert.ok(!indexHtml.includes('resolveAttachmentSearchPolicy(attachmentRequest'), 'client must not compute an attachment search policy');
+assert.ok(indexHtml.includes('const cleanAttachmentQuery = attachmentRequest;'), 'attachment question passes raw to the chat endpoint');
 assert.ok(indexHtml.includes('const inputSource = String(submission?.source'), 'sendTextInput declares inputSource to prevent ReferenceError on send');
-assert.ok(indexHtml.includes('pure_coding_fast_path'), 'processCommand fast-paths coding prompts directly to streaming model');
+assert.ok(!indexHtml.includes('pure_coding_fast_path'), 'processCommand has no client coding fast-path classifier');
 assert.ok(indexHtml.includes('return handleBoundedLiveResearchQuery(userText, userText, options);'), 'Legacy search uses the bounded server evidence deadline');
 console.log('  [PASS] 8. Starter shortcuts removed for zero-latency, multimodal synergy and streaming latency invariants verified');
 
 // 5. Verify Robust Live Web Search & Multi-Domain Consensus Verification
-assert.ok(indexHtml.includes('if (submission?.forceWebSearch && isWebForced) {'), 'sendTextInput dispatches one-shot live retrieval when search is allowed for the turn');
+assert.ok(indexHtml.includes('await processCommand(normalizedOutgoingText);'), 'sendTextInput passes every text turn raw to processCommand/chat endpoint');
 assert.ok(!indexHtml.includes('hasConfidentSingleSource'), 'A long snippet must not be treated as proof of the answer');
 assert.ok(!indexHtml.includes('buildHybridAnswerWithSources'), 'Related links must not be attached to an unchecked model answer');
-assert.ok(indexHtml.includes('return handleBoundedLiveResearchQuery(userText, userText);'), 'Answer-then-cite now retrieves evidence before answering');
+assert.ok(!indexHtml.includes('handleAnswerThenCiteQuery'), 'answer-then-cite client initiation removed; server router decides retrieval');
 assert.ok(indexHtml.includes("classifyLookupIntent?.(text) === 'explicit'"), 'isExplicitWebSearchRequest uses the shared lookup intent classifier');
 console.log('  [PASS] 9. Multi-domain consensus verification, query optimization, and refusal-with-sources verified');
  

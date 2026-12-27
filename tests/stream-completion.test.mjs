@@ -4,7 +4,6 @@ import { consumeResearchSse } from '../api/_lib/research-model.js';
 import { streamResearchRequest } from '../app/search/research-stream.mjs';
 import { BoundedLiveResearchController } from '../app/bounded-live-research.js';
 import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
 
 async function within(work, ms = 1000) {
     let timer;
@@ -17,23 +16,12 @@ function openStream(wire, onCancel) {
         cancel() { onCancel?.(); return new Promise(() => {}); } });
 }
 
-test('explanations select model knowledge or hybrid synthesis while current facts stay source-based', () => {
+test('client web-execution classification is removed; server router decides', () => {
     const source = readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
-    const start = source.indexOf('function classifyClientWebExecutionMode(');
-    const end = source.indexOf('\nasync function handleHybridWebAndLlmQuery(', start);
-    const classify = vm.runInNewContext(`(${source.slice(start, end).trim()})`);
-    for (const question of ['How does the COVID-19 vaccine works?', 'How does an electric motor work?', 'Explain orbital telescope calibration']) {
-        assert.equal(classify(question), 'pure_llm', question);
-        assert.equal(classify(question, { isWebForced: true }), 'hybrid_live_and_llm', question);
-    }
-    for (const question of ['Latest telescope research findings', 'Who is the current CEO of Harbor Robotics?', 'Explain calibration using sources only']) {
-        assert.equal(classify(question, { isWebForced: true }), 'pure_factual_research', question);
-    }
-    assert.equal(classify('Latest weather forecast and explain how it affects travel', { isWebForced: true }), 'hybrid_live_and_llm');
-    assert.equal(classify('Combine web results with your own knowledge', { isWebForced: true }), 'hybrid_live_and_llm');
-    assert.equal(classify('Explain the latest research using only the retrieved web sources', { isWebForced: true }), 'pure_factual_research');
+    assert.ok(!source.includes('function classifyClientWebExecutionMode'));
+    assert.ok(!source.includes('function handleHybridWebAndLlmQuery'));
+    assert.ok(!source.includes('hybridLiveGrounded'));
 });
-
 test('research provider completion ignores late text and never awaits stalled stream cleanup', async () => {
     const events = [];
     let cancelled = false;
