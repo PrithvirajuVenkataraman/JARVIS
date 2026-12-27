@@ -1382,10 +1382,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const initialDone = generations === 0 && options.answer !== false ? await generate(false) : false;
             const shallowOverview = !focusedLookup && !wantsBrevity && isProductionRetrieval
                 && round === 0
-                && validation?.answerStatus !== 'complete'
+                && (validation?.answerStatus !== 'complete' || (validation?.facts?.length || 0) < 5 || String(validation?.content || '').length < 600)
                 && ((validation?.facts?.length || 0) < 8 || String(validation?.content || '').length < 900)
-                && retrievalLeft() > 7000
-                && timeLeft() > 24000
+                && retrievalLeft() > 6000
+                && timeLeft() > 22000
                 && sources.size > 0;
             if (initialDone && !shallowOverview) break;
             if (validation.answerStatus === 'complete' && !shallowOverview) break;

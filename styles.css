@@ -7679,6 +7679,7 @@ body:not(.dark) .research-source-card-index {
     -webkit-box-orient: vertical;
     overflow: hidden;
     text-overflow: ellipsis;
+    overflow-wrap: anywhere;
 }
 
 body:not(.dark) .research-source-card-title {

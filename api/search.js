@@ -653,13 +653,26 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
     const close = () => { if (!res.writableEnded) abort(); };
     req.on?.('aborted', abort);
     res.on?.('close', close);
+    const compactStreamSources = list => Array.isArray(list) ? list.map(item => {
+        if (!item || typeof item !== 'object') return item;
+        const { fullArticleText: _fat, extract: _ext, fullArticleContent: _fac, ...rest } = item;
+        return rest;
+    }) : list;
     const send = (event, data) => {
         if (controller.signal.aborted || res.writableEnded) return;
         // Backpressure: drop coalescible progress events when the
         // client is >1 MiB behind; terminal events never drop.
         if ((Number(res.writableLength) || 0) > 1024 * 1024
             && ['token', 'delta', 'status', 'ping', 'thinking'].includes(event)) return;
-        res.write('event: ' + event + '\ndata: ' + JSON.stringify(normalizeReplyPayload(data)) + '\n\n');
+        let payload = data;
+        if (data && typeof data === 'object' && (event === 'sources' || event === 'done')) {
+            payload = {
+                ...data,
+                ...(Array.isArray(data.sources) ? { sources: compactStreamSources(data.sources) } : {}),
+                ...(Array.isArray(data.results) ? { results: compactStreamSources(data.results) } : {})
+            };
+        }
+        res.write('event: ' + event + '\ndata: ' + JSON.stringify(normalizeReplyPayload(payload)) + '\n\n');
     };
     const heartbeat = setInterval(() => {
         if (!controller.signal.aborted && !res.writableEnded && (Number(res.writableLength) || 0) <= 1024 * 1024) res.write(': heartbeat\n\n');
