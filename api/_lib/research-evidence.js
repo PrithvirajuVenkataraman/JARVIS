@@ -718,14 +718,13 @@ function explicitFactRequirements(query, options = {}) {
     }
     // Distinct actions in one date question need separate slots even when
     // the router classifies the turn as one narrow date lookup.
-    if (/\bwhen\b|\bdates?\b/i.test(text) && /\band\b/i.test(original)) {
-        const clauses = original.split(/\band\b/i);
-        if (clauses.length === 2) {
-            const actions = clauses.map(clause => DATE_ACTIONS.find(([, pattern]) => new RegExp('\\b(?:' + pattern + ')\\b', 'i').test(clause)));
-            if (actions.every(Boolean) && actions[0][0] !== actions[1][0]) return actions.map(([action, pattern], index) => ({
-                ...make('date', action[0].toUpperCase() + action.slice(1) + ' date', 'Establish the exact calendar date of the ' + action + ' of the requested subject. Quote a passage connecting that action to its date.', { eventAction: action, eventPattern: pattern }), id: 'r' + (index + 1)
-            }));
-        }
+    for (const sentence of original.split(/(?<=[?!;])\s+|[\n]+/u)) {
+        if (!/\bwhen\b|\bdates?\b/i.test(sentence) || !/\band\b/i.test(sentence)) continue;
+        const clauses = sentence.split(/\band\b/i);
+        const actions = clauses.map(clause => DATE_ACTIONS.find(([, pattern]) => new RegExp('\\b(?:' + pattern + ')\\b', 'i').test(clause))).filter(Boolean);
+        if (actions.length === 2 && actions[0][0] !== actions[1][0]) return actions.map(([action, pattern], index) => ({
+            ...make('date', action[0].toUpperCase() + action.slice(1) + ' date', 'Establish the exact calendar date of the ' + action + ' of the requested subject. Quote a passage connecting that action to its date.', { eventAction: action, eventPattern: pattern }), id: 'r' + (index + 1)
+        }));
     }
     return [];
 }

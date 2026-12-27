@@ -19,7 +19,7 @@ import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderInt
 import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime } from './live-search-answer.js';
 import { sourceDateLabel } from './hybrid-reranker.js';
 import { validateClaimBindings } from './claim-validator.js';
-import { requestedResearchSource, matchesRequestedResearchSource } from './research-source-target.js';
+import { requestedResearchSource, matchesRequestedResearchSource, requestedSourceDiscoveryQuery } from './research-source-target.js';
 import { isStrictSourceOnlyRequest } from './source-policy.js';
 export { isStrictSourceOnlyRequest };
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
@@ -1302,7 +1302,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         const exactSourcesRead = sourceTarget?.kind === 'url' && sourceTarget.urls.every(url =>
             [...sources.values()].some(source => source.pageFetched && researchUrlDedupKey(source.url) === researchUrlDedupKey(url)));
-        let pending = exactSourcesRead ? [] : unsearchedQueries(sourceTarget?.kind === 'url' ? sourceTarget.urls : seedQueries).slice(0, initialRoundLimit);
+        const sourceDiscoveryQuery = requestedSourceDiscoveryQuery(sourceTarget, query, plan.entities);
+        let pending = exactSourcesRead ? [] : unsearchedQueries(sourceTarget?.kind === 'url' ? sourceTarget.urls : [sourceDiscoveryQuery, ...seedQueries]).slice(0, initialRoundLimit);
         for (let round = 0; round < RESEARCH_LIMITS.MAX_ROUNDS && pending.length && retrievalLeft() > 200 && !scope.signal.aborted; round++) {
             rounds = round + 1;
             status(round ? 'researching' : 'searching', round ? 'Searching for the missing names, values or details…' : 'Finding relevant sources…', {
@@ -1374,6 +1375,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !plan.historicalAttribution
             && !plan.officeholder
             && !plan.narrowDate
+            && !requirements.some(requirement => requirement.requiredExplicit)
             // Broad overviews may enrich sparse facts; any other shape
             // still gets rescued when extraction produced no answer at
             // all despite retrieved sources. Focused/strict lookups above

@@ -188,3 +188,25 @@ test('fallback starts with the answer, groups citations, and does not repeat or 
     assert.equal((sparse.match(/^- /gm) || []).length, 1);
     assert.match(formatVerifiedFactsMarkdown({ facts }, 'List in bullet points'), /^- /);
 });
+
+
+test('the live Artemis-style prompt with a trailing source instruction retains both exact date requirements', async () => {
+    const { buildResearchRequirements } = await import('../api/_lib/research-evidence.js');
+    const originalQuery = 'When did the Horizon II mission launch and splash down? Search the web and cite the official NSPA mission page for both dates.';
+    const reqs = buildResearchRequirements('Horizon II mission launch and landing dates', [], { originalQuery, narrowDate: true });
+    assert.deepEqual(reqs.map(req => req.eventAction), ['launch', 'splashdown']);
+});
+
+test('official named page discovery gets a reserved query, preserving the named publisher and page type', async () => {
+    const { requestedResearchSource, requestedSourceDiscoveryQuery } = await import('../api/_lib/research-source-target.js');
+    const originalQuery = 'When did the Horizon II mission launch and splash down? Search the web and cite the official NSPA mission page for both dates.';
+    const entities = [{ name: 'Horizon II', type: 'event' }, { name: 'NSPA', type: 'organization' }];
+    const target = requestedResearchSource(originalQuery, entities);
+    assert.equal(target.pageHint, 'mission page');
+    assert.equal(requestedSourceDiscoveryQuery(target, originalQuery, entities), 'NSPA Horizon II mission page');
+    const { runResearch } = await import('../api/_lib/research-engine.js');
+    const calls = [];
+    const result = await runResearch(originalQuery, { answer: false, timeoutMs: 1500, precomputedRoute: { source: 'llm_router', standaloneQuery: 'Horizon II mission launch and landing dates', searchQueries: ['Horizon II dates'], entities } }, { search: async q => { calls.push(q); return [{ url: 'https://nspa.example/mission/horizon-ii', title: 'Horizon II mission', snippet: 'Horizon II launch and splashdown dates from NSPA.' }]; }, extract: async () => null });
+    assert.match(calls[0], /NSPA Horizon II mission page/i);
+    assert.ok(result.sources.some(source => source.url === 'https://nspa.example/mission/horizon-ii'));
+});

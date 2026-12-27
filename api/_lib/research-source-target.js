@@ -37,7 +37,8 @@ export function requestedResearchSource(question = '', entities = []) {
     const words = named.split(/\s+/).filter(Boolean);
     const labels = [compact(named)];
     if (words.length > 1) labels.push(compact(words.map(word => word[0]).join('')));
-    return { kind: 'named', name: named, labels: [...new Set(labels.filter(label => label.length >= 2))] };
+    const pageHint = text.match(new RegExp('(?:official|primary)\\s+' + escape(named) + '\\s+([^?!.;]{1,60}?\\b(?:page|documentation|release notes|report|statement))\\b', 'i'))?.[1] || '';
+    return { kind: 'named', name: named, pageHint, labels: [...new Set(labels.filter(label => label.length >= 2))] };
 }
 
 export function matchesRequestedResearchSource(target, source = {}) {
@@ -49,4 +50,15 @@ export function matchesRequestedResearchSource(target, source = {}) {
     const registrable = extractRegistrableDomain(host);
     const domainLabel = compact(registrable.split('.')[0]);
     return target.labels.includes(domainLabel);
+}
+
+
+// Reserve one existing discovery slot for the named publication or exact site.
+// A domain is never invented from an organisation name.
+export function requestedSourceDiscoveryQuery(target, question, entities = []) {
+    if (!target || target.kind === 'url') return '';
+    const subject = String(question || '').split(/[?;!]/u)[0].replace(/\b(?:search the web|cite|use|according to)\b.*$/i, '').trim();
+    if (target.kind === 'site') return subject + ' ' + target.sites.map(site => 'site:' + site).join(' OR ');
+    const namedSubjects = (Array.isArray(entities) ? entities : []).map(entity => entity?.name).filter(name => name && compact(name) !== compact(target.name));
+    return [target.name, namedSubjects.length ? namedSubjects.join(' ') : subject, target.pageHint || 'official source'].filter(Boolean).join(' ');
 }
