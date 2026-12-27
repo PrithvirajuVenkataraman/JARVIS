@@ -6228,7 +6228,7 @@ body:not(.dark) .agent-dag-pill.is-completed {
 .synthesizing-blinker-wrapper {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 0;
     padding: 0;
     background: transparent !important;
     border: none !important;
@@ -6239,7 +6239,7 @@ body:not(.dark) .agent-dag-pill.is-completed {
 }
 
 .synthesizing-blinker-text {
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 500;
     letter-spacing: 0;
     text-transform: none;
@@ -6262,14 +6262,7 @@ body:not(.dark) .agent-dag-pill.is-completed {
 }
 
 .synthesizing-blinker-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 9999px;
-    flex-shrink: 0;
-    display: inline-block;
-    background: #38bdf8;
-    box-shadow: 0 0 8px rgba(56, 189, 248, 0.7);
-    animation: synthesizingBlinkerPulse 1.25s ease-in-out infinite;
+    display: none !important;
 }
 
 body:not(.dark) .synthesizing-blinker-wrapper {
@@ -6294,8 +6287,7 @@ body:not(.dark) .synthesizing-blinker-text {
 }
 
 body:not(.dark) .synthesizing-blinker-dot {
-    background: #0284c7;
-    box-shadow: 0 0 8px rgba(2, 132, 199, 0.55);
+    display: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -7517,7 +7509,7 @@ body:not(.dark) .thinking-trace-pill.is-reading {
     display: flex;
     align-items: center;
     gap: 0.45rem;
-    font-size: 0.8125rem;
+    font-size: 0.9375rem;
     font-weight: 500;
     color: #a1a1aa;
     text-transform: none;
@@ -7529,12 +7521,7 @@ body:not(.dark) .research-status-header {
 }
 
 .research-status-pulse {
-    width: 7px;
-    height: 7px;
-    border-radius: 9999px;
-    background: #a1a1aa;
-    box-shadow: none;
-    animation: researchPulse 1.2s infinite ease-in-out;
+    display: none !important;
 }
 
 @keyframes researchPulse {
@@ -7749,7 +7736,12 @@ body:not(.dark) .research-shimmer-line {
 @media (prefers-reduced-motion: reduce) {
     .research-dossier-bar,
     .research-status-pulse,
-    .research-source-logo-orb.is-read {
+    .research-source-logos-strip.is-animating .research-source-logo-orb {
+        animation: none !important;
+    }
+}
+
+.research-source-logo-orb.is-read {
     opacity: 0;
     transform: scale(0.5);
     width: 0;
@@ -7757,11 +7749,6 @@ body:not(.dark) .research-shimmer-line {
     border-width: 0;
     pointer-events: none;
     transition: opacity 0.2s ease, transform 0.2s ease, width 0.2s ease, margin 0.2s ease;
-}
-
-.research-source-logos-strip.is-animating .research-source-logo-orb {
-        animation: none !important;
-    }
 }
 
 /* Perplexity-style continuous animated circular source logos before expansion */

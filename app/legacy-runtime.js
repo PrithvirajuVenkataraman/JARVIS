@@ -8285,7 +8285,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const safeLabel = (typeof escapeHtml === 'function') ? escapeHtml(label) : label;
             blinker.innerHTML = `
                 <div class="synthesizing-blinker-wrapper">
-                    <span class="synthesizing-blinker-dot" aria-hidden="true"></span>
                     <span class="synthesizing-blinker-text">${safeLabel}</span>
                 </div>
             `;
@@ -13610,7 +13609,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 ? renderOptions.phase : (renderOptions?.phase?.phase || '');
             if (phaseName) bar.dataset.researchPhase = phaseName;
             const phaseHeaderHtml = activeLabel => {
-                return `<div class="research-status-header" aria-live="polite"><span class="research-status-pulse"></span><span class="research-phase-active">${escapeHtml(activeLabel)}</span></div>`;
+                return `<div class="research-status-header" aria-live="polite"><span class="research-phase-active">${escapeHtml(activeLabel)}</span></div>`;
             };
             const phaseLabel = phaseName === 'reading'
                 ? 'Reading live sources…'
@@ -13628,13 +13627,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const labelEl = header?.querySelector('.research-phase-active');
                 if (!header || !labelEl || !bar.querySelector('.research-source-logos-strip')) return false;
                 if (labelEl.textContent !== headerLabel) labelEl.textContent = headerLabel;
-                const pulse = header.querySelector('.research-status-pulse');
-                if (consulted) pulse?.remove();
-                else if (!pulse) {
-                    const pulseEl = document.createElement('span');
-                    pulseEl.className = 'research-status-pulse';
-                    header.insertBefore(pulseEl, labelEl);
-                }
+                header.querySelector('.research-status-pulse')?.remove();
                 bar.classList.add('is-logos-only');
                 bar.dataset.renderSignature = signature;
                 return true;
