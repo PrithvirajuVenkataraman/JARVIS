@@ -1632,6 +1632,7 @@ export function isTechnicalDocumentationQuery(query) {
 }
 
 export async function searchPublicSources(query, options = {}) {
+    if (options.signal?.aborted) return [];
     const normalizedQuery = normalizeSearchQuery(query);
     if (!normalizedQuery) return [];
     const limit = clampInt(options.limit, 8, 1, 20);
@@ -1711,7 +1712,7 @@ export async function searchPublicSources(query, options = {}) {
     if (tracker) tracker.startProvider('google_news_rss');
     const taskNews = isTechDocs
         ? Promise.resolve().then(() => { if (tracker) tracker.finishProvider('google_news_rss', { resultCount: 0, status: 204 }); })
-        : Promise.allSettled(newsQueries.map(candidate => searchGoogleNewsRss(candidate, { limit: Math.min(limit, 4), timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal })))
+        : Promise.allSettled(newsQueries.map(candidate => searchGoogleNewsRss(candidate, { limit: Math.min(limit, 4), timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal, timeZone: options.timeZone })))
             .then(s => {
                 liveNews = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
                 liveNews.forEach(item => { item.__provider = 'google_news_rss'; });
@@ -2775,6 +2776,14 @@ export async function searchExa(query, options = {}) {
 }
 
 export async function runVerifiedWebSearch(query, options = {}) {
+    if (options.signal?.aborted) {
+        return buildSearchSummary([], {
+            query: normalizeSearchQuery(query),
+            provider: 'public_sources',
+            publicSourceCount: 0,
+            warnings: ['Search cancelled.']
+        });
+    }
     const cacheKey = buildSearchCacheKey(query, { ...options, mode: options.retrievalOnly === true ? 'verified-retrieval' : 'verified' });
     const cached = getSearchResponseCache(cacheKey, query, options);
     if (cached) {
@@ -2843,6 +2852,9 @@ export async function runVerifiedWebSearch(query, options = {}) {
         precomputedRoute: routerRoute,
         seedResults: initialGroundedResults,
         retrievalOnly: options.retrievalOnly === true,
+        signal: options.signal,
+        timeZone: options.timeZone,
+        skipCache: options.skipCache === true || options.forceLive === true,
         skipAutoDeepCrawl: options.skipAutoDeepCrawl === true,
         allowDeepCrawl: options.skipAutoDeepCrawl !== true
     }).catch(() => []);

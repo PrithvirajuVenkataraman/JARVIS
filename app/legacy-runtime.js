@@ -15698,7 +15698,7 @@ async function buildVerifiedSearchSummary(query, options = {}) {
             : '';
         const snippets = answerResults
             .slice(0, 6)
-            .map((r, i) => `${i + 1}. ${r.title}\nSource: ${r.sourceLabel || r.domain || r.url}\nDate: ${r.date || 'Recent 2026'}\nContent: ${r.fullArticleContent || r.fullArticleText || r.description}\nURL: ${r.url}`)
+            .map((r, i) => `${i + 1}. ${r.title}\nSource: ${r.sourceLabel || r.domain || r.url}\nDate: ${((r.dateOrigin === 'inferred' || r.dateOrigin === 'event' || r.dateOrigin === 'modified') ? '' : (r.publishedDate || r.date)) || 'Publication date unknown'}\nContent: ${r.fullArticleContent || r.fullArticleText || r.description}\nURL: ${r.url}`)
             .join('\n\n');
 
         if (!summaryText) try {

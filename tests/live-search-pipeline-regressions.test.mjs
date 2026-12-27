@@ -11,6 +11,7 @@ import handler, {
     isLiveSearchEnabled,
     searchResearchSources,
     searchPublicSources,
+    runVerifiedWebSearch,
     crawlArticleBody
 } from '../api/search.js';
 import {
@@ -482,4 +483,42 @@ test('A8 source-only / strict requests stay fail-closed with no model fallback',
         assert.ok(!result.content.startsWith(MODEL_KNOWLEDGE_FALLBACK_LABEL));
         assert.equal(result.research.modelKnowledgeFallback, false);
     }
+});
+
+test('runVerifiedWebSearch forwards timeZone and abort signal to public retrieval', async () => {
+    const requestedUrls = [];
+    await withMockedProviders(async url => {
+        requestedUrls.push(String(url));
+        if (String(url).includes('news.google.com/rss')) return emptyRss();
+        if (String(url).includes('bing.com/news/search')) return emptyRss();
+        return emptyJson();
+    }, {}, async () => {
+        await runVerifiedWebSearch('regional science briefing', {
+            retrievalOnly: true,
+            skipAutoDeepCrawl: true,
+            skipCache: true,
+            timeZone: 'Asia/Kolkata'
+        });
+        assert.ok(requestedUrls.some(href => href.includes('news.google.com/rss') && href.includes('gl=IN')), `Expected India RSS region for Asia/Kolkata, got: ${requestedUrls.filter(u => u.includes('news.google.com')).join(', ')}`);
+
+        const controller = new AbortController();
+        controller.abort();
+        let callsAfterAbort = 0;
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = async (...args) => { callsAfterAbort++; return origFetch(...args); };
+        const aborted = await runVerifiedWebSearch('aborted briefing query', {
+            retrievalOnly: true,
+            skipAutoDeepCrawl: true,
+            skipCache: true,
+            signal: controller.signal
+        });
+        assert.equal(aborted.results.length, 0);
+        assert.equal(callsAfterAbort, 0, 'aborted signal must prevent outbound fetches');
+    });
+});
+
+test('buildVerifiedSearchSummary never fabricates a "Recent 2026" date for undated or inferred results', () => {
+    const src = fs.readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    assert.ok(!src.includes("Recent 2026"), 'legacy-runtime.js must not fabricate "Recent 2026" dates');
+    assert.match(src, /Publication date unknown/);
 });

@@ -5601,6 +5601,7 @@ async function handler(req, res) {
                 // evidence the user just rejected.
                 skipCache: req?.body?.skipCache === true || req?.body?.forceLive === true,
                 forceLive: req?.body?.forceLive === true,
+                timeZone: req?.body?.timeZone,
                 signal: currentRequestSignal()
             }).catch(() => null)
         );
