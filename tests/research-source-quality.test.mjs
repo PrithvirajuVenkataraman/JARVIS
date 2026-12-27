@@ -173,3 +173,18 @@ test('explicit URL scope does not remove independent sources when comparison is 
     const { requestedResearchSource } = await import('../api/_lib/research-source-target.js');
     assert.equal(requestedResearchSource('Read https://nodejs.org/en/blog/release/v24.24.0 and compare with other sources.'), null);
 });
+
+
+test('fallback starts with the answer, groups citations, and does not repeat or drop facts', async () => {
+    const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const facts = Array.from({ length: 12 }, (_, i) => ({ sourceId: (i % 6) + 1, value: `Telescope measurement detail ${i+1}.` }));
+    const rendered = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'Explain the telescope measurements');
+    assert.ok(rendered.startsWith(facts[0].value));
+    assert.equal((rendered.match(/^- /gm) || []).length, 6);
+    for (const fact of facts) assert.equal(rendered.split(`${fact.value} [${fact.sourceId}]`).length - 1, 1);
+    const sparse = formatVerifiedFactsMarkdown({ facts: facts.slice(0, 2).map(f => ({ ...f, sourceId: 1 })) }, 'Explain the measurements');
+    assert.ok(sparse.startsWith(facts[0].value));
+    assert.match(sparse, /Coverage was limited/);
+    assert.equal((sparse.match(/^- /gm) || []).length, 1);
+    assert.match(formatVerifiedFactsMarkdown({ facts }, 'List in bullet points'), /^- /);
+});

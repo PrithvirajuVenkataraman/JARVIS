@@ -17,6 +17,7 @@ import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrat
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
 import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime } from './live-search-answer.js';
+import { sourceDateLabel } from './hybrid-reranker.js';
 import { validateClaimBindings } from './claim-validator.js';
 import { requestedResearchSource, matchesRequestedResearchSource } from './research-source-target.js';
 import { isStrictSourceOnlyRequest } from './source-policy.js';
@@ -607,15 +608,28 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         seen.add(key);
         return true;
     });
-    const rows = uniqueFacts.map(fact => {
+    const bySource = new Map();
+    for (const fact of uniqueFacts) {
         const label = fact.label ? `**${fact.label}:** ` : '';
-        return `${label}${String(fact.value).trim()} [${fact.sourceId}]`;
+        const row = `${label}${String(fact.value).trim()} [${fact.sourceId}]`;
+        const group = bySource.get(fact.sourceId) || [];
+        group.push(row);
+        bySource.set(fact.sourceId, group);
+    }
+    const sourceById = new Map(_sources.map(source => [Number(source.id), source]));
+    const groups = [...bySource].sort(([a], [b]) => (searchPublicationTime(sourceById.get(Number(b))) || 0) - (searchPublicationTime(sourceById.get(Number(a))) || 0));
+    const bulletsOnly = detectExplicitFormatRequest(_question) === 'bullets';
+    const lead = !bulletsOnly && groups.length ? groups[0][1].shift() : '';
+    const items = groups.filter(([, values]) => values.length).map(([id, values]) => {
+        const source = sourceById.get(Number(id));
+        const date = source ? sourceDateLabel(source) : '';
+        return `- ${values.join(' ')}${date ? ` (${date})` : ''}`;
     });
     const details = formatPublicResearchGaps(gaps);
-    const answer = rows.length === 1 ? rows[0] : rows.map(row => '- ' + row).join('\n');
+    const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && uniqueFacts.every(fact => fact.label);
     return normalizeReplyText([
-        answer,
-        validation.answerStatus !== 'complete' && new Set(uniqueFacts.map(f => f.sourceId)).size < 3 ? 'Coverage was limited to the qualifying results.' : '',
+        lead, items.join('\n'),
+        !fullyAnsweredSpecificFacts && groups.length < 3 ? 'Coverage was limited to the qualifying results.' : '',
         details ? `*Note: Live sources did not confirm ${details}.*` : ''
     ].filter(Boolean).join('\n\n'));
 }
