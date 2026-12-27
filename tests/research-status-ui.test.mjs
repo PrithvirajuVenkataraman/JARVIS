@@ -269,3 +269,11 @@ test('research status is the single label: no Thinking above Synthesizing', () =
     assert.match(runtime, /\['thinking', 'searching', 'reading', 'synthesizing', 'generating', 'verifying'\]\.includes\(phaseInfo\.key\)/);
     assert.match(runtime, /onActiveChange: active => \{[\s\S]{0,700}chat-thinking-indicator/);
 });
+
+
+test('the research progress bar cannot expose an inline Thinking placeholder or active thinking card', () => {
+    assert.doesNotMatch(runtime, /<span class="streaming-placeholder">Thinking<\/span>/);
+    assert.match(runtime, /bubble\.querySelectorAll\('\.streaming-placeholder'\)\.forEach\(node => node\.remove\(\)\)/);
+    assert.match(runtime, /bubble\.querySelector\('\.thinking-process-card\.is-active'\)\?\.remove\(\)/);
+    assert.match(runtime, /if \(!researchOwnsProgress && \(isThinkingStream \|\| thinkingCard\)\)/);
+});

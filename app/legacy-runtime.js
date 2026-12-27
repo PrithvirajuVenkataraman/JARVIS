@@ -10391,9 +10391,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
                     formattedText = formattedText.replace(/\n(?![^<]*>)/g, '<br>');
                 } else {
-                    const isLiveSearchTurn = meta?.isLiveSearch === true || meta?.sourceType === 'verified' || meta?.liveResearch === true;
+                    // Progress belongs to the status UI, not the empty answer.
                     formattedText = allowEmptyAssistant
-                        ? (isLiveSearchTurn ? '' : '<span class="streaming-placeholder">Thinking</span>')
+                        ? ''
                         : renderAssistantMarkdown(readableText, linkClass, { sources: sourcePresentation.sources || meta?.sources || [], meta });
                 }
                 formattedText = sanitizeAssistantMarkup(formattedText);
@@ -10796,6 +10796,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             
             const bubble = row.querySelector('.chat-bubble-assistant');
             let thinkingCard = row.querySelector('.thinking-process-card');
+            // Research owns the active progress label. Keep thought metadata
+            // for the completed turn without a competing live thinking card.
+            const researchOwnsProgress = meta?.streaming === true && Boolean(window.__jarvisResearchStatusActive);
+            if (researchOwnsProgress && thinkingCard) {
+                if (row.__thinkingTimerInterval) {
+                    clearInterval(row.__thinkingTimerInterval);
+                    row.__thinkingTimerInterval = null;
+                }
+                thinkingCard.remove();
+                thinkingCard = null;
+            }
             const priorUserPrompt = String(meta?.userMessage || getAssistantMessageMeta(messageId)?.priorUserPrompt || '').trim();
             
             const textStr = String(text || '').trimStart();
@@ -10826,7 +10837,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const rawUpstreamAttempts = meta?.upstreamAttempts || meta?.routing?.upstreamAttempts || null;
             const modelInfo = typeof formatModelDisplayName === 'function' ? formatModelDisplayName(rawModel, rawProvider, rawFailover, rawUpstreamAttempts) : null;
 
-            if (isThinkingStream || thinkingCard) {
+            if (!researchOwnsProgress && (isThinkingStream || thinkingCard)) {
                 const isStopped = meta?.stopped === true;
                 const isFinished = isStopped || !meta?.streaming;
                 const elapsed = meta?.latency 
@@ -13538,6 +13549,16 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             // exactly what must make it visible — otherwise Searching
             // → Reading → Synthesizing happens invisibly and places
             // show a blank wait. Actions stay gated until answer text.
+            // Retire any old inline placeholder and active thinking card
+            // before exposing the research status inside the answer row.
+            bubble.querySelectorAll('.streaming-placeholder').forEach(node => node.remove());
+            if (isSearching || ['searching', 'reading', 'synthesizing'].includes(earlyPhaseName)) {
+                bubble.querySelector('.thinking-process-card.is-active')?.remove();
+                if (row.__thinkingTimerInterval) {
+                    clearInterval(row.__thinkingTimerInterval);
+                    row.__thinkingTimerInterval = null;
+                }
+            }
             row.style.display = '';
             if (!bar) {
                 bar = document.createElement('div');

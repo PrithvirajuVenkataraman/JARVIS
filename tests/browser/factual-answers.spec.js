@@ -69,6 +69,8 @@ test('live research remains active beyond the generic interaction watchdog', asy
         await expect.poll(() => page.evaluate(() => window.__researchRequests)).toBe(1);
         await page.clock.fastForward(36000);
         expect(await page.evaluate(() => window.JarvisInteractionState.getSnapshot().state)).toBe('SEARCHING');
+        await expect(page.locator('.research-dossier-bar .research-phase-active')).toBeVisible();
+        await expect(page.locator('.streaming-placeholder:visible, .thinking-process-card.is-active:visible, #chat-thinking-indicator:visible, #chat-synthesizing-blinker:visible')).toHaveCount(0);
         expect(await page.evaluate(() => window.__researchRequests)).toBe(1);
     } finally { await page.evaluate(() => window.dispatchEvent(new Event('test:release-research'))); }
     await expect(page.locator('.assistant-message-text').last()).toContainText('could not establish the exact date');
