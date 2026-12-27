@@ -402,14 +402,15 @@ test('Downstream pipeline (search, research-engine, query-rewriter, factual-answ
 
 test('batch5: router timeout is a total cap across providers, not per-provider stacking', async () => {
     clearLlmRouterState();
-    const hangUntilAbort = ({ signal }) => new Promise((_, reject) => {
+    const attemptTimeouts = [];
+    const hangUntilAbort = ({ signal, timeoutMs }) => new Promise((_, reject) => {
+        attemptTimeouts.push(timeoutMs);
         signal.addEventListener('abort', () => {
             const err = new Error('timeout');
             err.name = 'AbortError';
             reject(err);
         }, { once: true });
     });
-    const started = Date.now();
     const result = await routeWithLlm('Current weather in Tokyo', {
         bypassCache: true,
         timeoutMs: 300,
@@ -419,9 +420,11 @@ test('batch5: router timeout is a total cap across providers, not per-provider s
         ],
         adapter: hangUntilAbort
     });
-    const elapsed = Date.now() - started;
     assert.equal(result.apiCalls, 2, 'both providers still get a share of the budget');
-    assert.ok(elapsed < 550, `total router latency ${elapsed}ms must stay near the 300ms cap, not stack to 600ms+`);
+    assert.ok(attemptTimeouts[0] > 150 && attemptTimeouts[0] <= 180,
+        `first provider gets 60% of the total 300ms budget (got ${attemptTimeouts[0]}ms)`);
+    assert.ok(attemptTimeouts[1] > 0 && attemptTimeouts[1] <= 120,
+        `second provider gets only the remaining share, not a fresh 300ms (got ${attemptTimeouts[1]}ms)`);
     assert.equal(result.source, 'minimal_fallback');
 });
 

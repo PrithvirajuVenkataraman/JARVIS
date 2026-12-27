@@ -18,3 +18,10 @@ test('speculative search wired parallel to router, discarded paths preserved', (
   assert.match(src, /timing\.routeMs/);
   assert.match(src, /trimPromptSection\(ragBlock/);
 });
+test('check runner covers every suite and summarizes failures for CI annotations', async () => {
+  const { CHECK_SUITES, failureSummary } = await import('../tools/run-check.mjs');
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.scripts.check, 'node tools/run-check.mjs');
+  assert.ok(CHECK_SUITES.every(suite => pkg.scripts[suite]), 'every check suite is a real npm script');
+  assert.match(failureSummary('ok\n✖ named failure\nAssertionError: boom'), /named failure/);
+});
