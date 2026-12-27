@@ -2348,7 +2348,8 @@ test('Domain diversity cap prevents single-site monopoly, fluent prose handles l
     assert.equal(verifyFluentProseAgainstFacts(structuredProse, facts, 'Orion Alpha'), true, 'Ordered lists and word-number equivalents like six decades->60 must verify cleanly');
 
     const grouped = formatVerifiedFactsMarkdown({ facts, gaps: [] });
-    assert.match(grouped, /^Orion Alpha spent six decades leading Nova Labs\. \[1\]\n\n- Orion Alpha spent six decades leading Nova Labs\. \[1\]\n- Orion Alpha pledged 50 percent to public research\. \[2\]\n- Orion Alpha stepped down in 2025\. \[3\]/);
+    assert.match(grouped, /^Orion Alpha spent six decades leading Nova Labs\. \[1\]\n\n- Orion Alpha pledged 50 percent to public research\. \[2\]\n- Orion Alpha stepped down in 2025\. \[3\]\n- Orion Alpha focused on open science\. \[4\]/);
+    for (const fact of facts) assert.equal(grouped.split(`${fact.value} [${fact.sourceId}]`).length - 1, 1);
 
     clearResearchModelHealth(); resetTokenBudgetState();
     const origFetch = globalThis.fetch;

@@ -619,7 +619,12 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
     const sourceById = new Map(_sources.map(source => [Number(source.id), source]));
     const groups = [...bySource].sort(([a], [b]) => (searchPublicationTime(sourceById.get(Number(b))) || 0) - (searchPublicationTime(sourceById.get(Number(a))) || 0));
     const bulletsOnly = detectExplicitFormatRequest(_question) === 'bullets';
-    const lead = !bulletsOnly && groups.length ? groups[0][1].shift() : '';
+    let lead = !bulletsOnly && groups.length ? groups[0][1].shift() : '';
+    if (lead && groups[0][1].length === 0) {
+        const source = sourceById.get(Number(groups[0][0]));
+        const date = source ? sourceDateLabel(source) : '';
+        if (date) lead += ` (${date})`;
+    }
     const items = groups.filter(([, values]) => values.length).map(([id, values]) => {
         const source = sourceById.get(Number(id));
         const date = source ? sourceDateLabel(source) : '';

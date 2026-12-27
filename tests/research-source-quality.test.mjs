@@ -210,3 +210,12 @@ test('official named page discovery gets a reserved query, preserving the named 
     assert.match(calls[0], /NSPA Horizon II mission page/i);
     assert.ok(result.sources.some(source => source.url === 'https://nspa.example/mission/horizon-ii'));
 });
+
+
+test('lead-only source keeps its date origin after removing the duplicate lead fact', async () => {
+    const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const source = { id: 1, title: 'Toolkit update', url: 'https://example.test/toolkit', date: '2026-12-10', dateOrigin: 'inferred' };
+    const text = formatVerifiedFactsMarkdown({ facts: [{ sourceId: 1, value: 'Toolkit update details.' }] }, 'Toolkit update', [source]);
+    assert.match(text, /date inferred/);
+    assert.equal(text.split('Toolkit update details.').length - 1, 1);
+});
