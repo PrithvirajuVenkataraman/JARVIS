@@ -1115,7 +1115,8 @@ test('UI/UX batch 5: swipe, long-press, destructive focus, delete confirm, top-l
     assert.doesNotMatch(legacy, /else if \(action === 'delete'\) \{\s*closeChatSessionMenu\(\);\s*deleteChatSession\(session\);/);
     assert.match(legacy, /if \(sessionMenuOpen\) closeChatSessionMenu\(\);\s*else if \(composerMenuOpen\)/);
     assert.match(dialog, /stopImmediatePropagation\(\); close\.click/);
-    assert.match(core, /chat-session-delete-btn[^\n]*width:44px; height:44px/);
+    assert.match(core, /chat-session-more \{ width:44px; height:44px/, 'single 44px row action; rename/delete live in its menu');
+    assert.doesNotMatch(legacy, /class="chat-session-(rename|delete)-btn"/, 'invisible inline actions must not cover the row centre');
 });
 
 test('UI/UX batch 6: location off sends no manual region, backdrop save integrity, settings focus return', () => {

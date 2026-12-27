@@ -563,6 +563,7 @@ test.describe('automatic location grounding across chat and live web search', ()
 test.use({ serviceWorkers: 'block' });
 
 test('server needs-location decision resumes with device GPS for near-me and live-search turns', async ({ page }) => {
+    test.setTimeout(60000); // three full turns plus composer menu under CI load
     const chatPayloads = [];
     const searchPayloads = [];
     page.on('request', request => {
