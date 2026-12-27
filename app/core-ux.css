@@ -34,6 +34,7 @@ body .jarvis-toast-pill::before { display:none; }
 body .permissions-modal-backdrop { animation:none; opacity:1; }
 body .permissions-modal-panel { position:relative; display:block; max-width:440px; width:calc(100vw - 32px); max-height:calc(100dvh - 32px); overflow:auto; padding:28px; border:1px solid var(--core-border); border-radius:16px; background:var(--core-surface); color:var(--core-text); box-shadow:0 12px 64px #0008; }
 .permissions-modal-panel button:focus-visible { outline:2px solid #d4d4d8; outline-offset:2px; }
+.permissions-modal-panel h2:focus { outline:none; }
 .permissions-modal-panel h2 { font-size:21px; line-height:1.3; margin:0 52px 12px 0; }
 .permissions-modal-panel p { font-size:14px; line-height:1.5; color:var(--core-muted); }
 .permission-close { position:absolute; top:8px; right:8px; width:44px; height:44px; border:0; border-radius:50%; color:#d4d4d8; background:transparent; font-size:24px; cursor:pointer; }
@@ -69,7 +70,8 @@ body:not(.dark) .permission-switch-track::after { background:#ffffff; }
 @media(max-width:640px) { .permissions-modal-panel { padding:24px 20px; } .permission-row { gap:8px; } }
 @media(max-width:400px) {
     body .permissions-modal-panel { padding:20px; }
-    .permissions-modal-panel h2 { font-size:19px; }
+    .permissions-modal-panel h2:focus { outline:none; }
+.permissions-modal-panel h2 { font-size:19px; }
     .permissions-modal-panel p { font-size:13px; line-height:1.45; }
     .permission-rows { margin:12px 0; }
     .permission-row { padding:8px 0; }
@@ -664,10 +666,7 @@ body:not(.dark) .composer-disclaimer-btn { text-decoration-color:rgba(15,23,42,0
         }
     }
 }
-body .has-web-search .composer-web-outline {
-    display:none;
-}
-body #input-bar-inner.has-web-search { border-color:var(--core-border, #555); }
+body #input-bar-inner.has-web-search { border-color:rgba(56,189,248,0.55); }
 
 /* Crisp dark modal styling for Save-to-Memory & Edit-Message dialogs (beats preflight reset) */
 body .text-input-dialog-backdrop {
@@ -979,3 +978,24 @@ body #help-modal .settings-location-suggestion-detail { font-size:12px; line-hei
     border-radius: .6rem;
 }
 
+
+/* UI/UX batch 2: one column edge, no dead composer space, readable status. */
+body #input-bar-container.floating-input-bar { padding-inline:max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
+body .composer-wrap { padding-inline:0; }
+@media(min-width:640px) {
+    body #input-bar-container.floating-input-bar { padding-inline:max(24px, env(safe-area-inset-left)) max(24px, env(safe-area-inset-right)); }
+}
+body .speech-input-meta:has(#speech-input-status:empty) { display:none; }
+body .composer-disclaimer { opacity:0.9; }
+body .composer-disclaimer-btn { padding:6px 4px; margin:-6px -4px; }
+body .research-status-header { white-space:normal; overflow:visible; text-overflow:clip; line-height:1.45; }
+body .research-phase-complete { opacity:0.82; }
+body .assistant-model-badge { margin-inline-start:0; }
+body .scroll-to-bottom-pill { width:44px; height:44px; right:max(16px, calc((100vw - 48rem) / 2 + 24px)); }
+@media(max-width:640px) {
+    body #input-bar-inner.composer-shell.has-web-search { display:flex; padding:5px 6px; border-radius:26px; }
+    body #input-bar-inner.composer-shell.has-web-search .composer-entry { min-height:44px; }
+    body #input-bar-inner.composer-shell.has-web-search #text-input { padding:8px 4px; }
+    body .composer-web-search-active { width:44px; padding:0; }
+    body .composer-web-search-active span { display:none; }
+}

@@ -86,3 +86,32 @@ test('permission setup switches mean include-in-setup, not already allowed', () 
     assert.ok(!coreUx.includes('.permission-switch input:checked + .permission-switch-track { background:#22c55e;'));
     assert.match(permissions, /#permission-title'\)\.focus/);
 });
+
+test('composer aligns with chat column and empty speech meta takes no space', () => {
+    assert.match(coreUx, /#input-bar-container\.floating-input-bar \{ padding-inline:max\(16px/);
+    assert.match(coreUx, /@media\(min-width:640px\) \{[\s\S]*?padding-inline:max\(24px/);
+    assert.match(coreUx, /\.composer-wrap \{ padding-inline:0; \}/);
+    assert.match(coreUx, /\.speech-input-meta:has\(#speech-input-status:empty\) \{ display:none; \}/);
+    assert.match(coreUx, /\.composer-disclaimer-btn \{ padding:6px 4px; margin:-6px -4px; \}/);
+});
+
+test('research status stays readable and web search does not reflow mobile composer', () => {
+    assert.match(coreUx, /\.research-status-header \{ white-space:normal; overflow:visible;/);
+    assert.match(coreUx, /\.research-phase-complete \{ opacity:0\.82; \}/);
+    assert.ok(!styles.includes('rgba(148, 163, 184, 0.35)'));
+    assert.match(coreUx, /composer-shell\.has-web-search \{ display:flex;/);
+    assert.match(coreUx, /\.composer-web-search-active span \{ display:none; \}/);
+    assert.ok(!coreUx.includes('body .has-web-search .composer-web-outline {\n    display:none;'));
+});
+
+test('model footer aligns with answer and jump control is a 44px target', () => {
+    assert.match(coreUx, /\.assistant-model-badge \{ margin-inline-start:0; \}/);
+    assert.match(coreUx, /\.scroll-to-bottom-pill \{ width:44px; height:44px;/);
+});
+
+test('dialogs can open on their heading instead of the close button', () => {
+    const dialog = read('app/dialog-controller.js');
+    const permissions = read('app/permission-controller.js');
+    assert.match(dialog, /data-dialog-initial-focus/);
+    assert.match(permissions, /id="permission-title" tabindex="-1" data-dialog-initial-focus/);
+});

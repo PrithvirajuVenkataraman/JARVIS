@@ -154,7 +154,7 @@ export async function show() {
     modal.id = 'startup-permissions-modal'; modal.className = 'permissions-modal-backdrop';
     modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true'); modal.setAttribute('aria-labelledby', 'permission-title');
     modal.innerHTML = `<section class="permissions-modal-panel"><button type="button" class="permission-close" data-dialog-close aria-label="Close">×</button>
-        <h2 id="permission-title" tabindex="-1">Choose what JARVIS can use</h2><p>Turn on only what you want to set up. Your browser will ask for approval next; nothing is allowed yet.</p>
+        <h2 id="permission-title" tabindex="-1" data-dialog-initial-focus>Choose what JARVIS can use</h2><p>Turn on only what you want to set up. Your browser will ask for approval next; nothing is allowed yet.</p>
         <div class="permission-rows">${names.map(name => {
             const desc = ({ geolocation: 'Device location & local weather', microphone: 'Voice typing & converse mode', camera: 'Camera capture for visual questions' })[name];
             const isChecked = choices[name] !== false && states[name] !== 'denied';

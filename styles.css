@@ -1731,7 +1731,7 @@ body:not(.dark) #send-message-btn.composer-send-stop svg * {
     margin-top: 0.55rem;
     padding: 0.28rem 0.55rem;
     border-radius: 999px;
-    border: 1px solid rgba(148, 163, 184, 0.35);
+    border: 1px solid rgba(148, 163, 184, 0.68);
     background: rgba(15, 23, 42, 0.72);
     color: #cbd5e1;
     font-size: 11px;
@@ -6247,11 +6247,11 @@ body:not(.dark) .agent-dag-pill.is-completed {
     white-space: nowrap;
     background: linear-gradient(
         90deg,
-        rgba(148, 163, 184, 0.35) 0%,
+        rgba(148, 163, 184, 0.68) 0%,
         rgba(248, 250, 252, 0.95) 25%,
         rgba(56, 189, 248, 1) 50%,
         rgba(248, 250, 252, 0.95) 75%,
-        rgba(148, 163, 184, 0.35) 100%
+        rgba(148, 163, 184, 0.68) 100%
     );
     background-size: 200% 100%;
     -webkit-background-clip: text;
@@ -6336,11 +6336,11 @@ body:not(.dark) .synthesizing-blinker-dot {
     text-transform: none !important;
     background: linear-gradient(
         90deg,
-        rgba(148, 163, 184, 0.35) 0%,
+        rgba(148, 163, 184, 0.68) 0%,
         rgba(248, 250, 252, 0.95) 25%,
         rgba(56, 189, 248, 1) 50%,
         rgba(248, 250, 252, 0.95) 75%,
-        rgba(148, 163, 184, 0.35) 100%
+        rgba(148, 163, 184, 0.68) 100%
     ) !important;
     background-size: 200% 100% !important;
     -webkit-background-clip: text !important;
@@ -8004,7 +8004,7 @@ body:not(.dark) .assistant-action-btn {
 .assistant-action-btn:hover {
     color: #f1f5f9;
     background: rgba(51, 65, 85, 0.75);
-    border-color: rgba(148, 163, 184, 0.35);
+    border-color: rgba(148, 163, 184, 0.68);
     transform: translateY(-1px);
 }
 
