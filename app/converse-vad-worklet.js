@@ -282,11 +282,14 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
     rejectCandidate(reason) {
         const stats = this.levelStats();
         const wasNotified = this.tentativeNotified || this.candidateNotified;
-        if (this.nearFieldMode !== 'off' && (reason === 'far_voice' || reason === 'candidate_deadline')) {
-            // Far-voice suppression: same-level TV cannot re-duck/retry for
-            // ~15s; the near user (louder) still clears p90 + 6dB.
-            this.suppressionGateRms = Math.max(this.suppressionGateRms, stats.voicedRmsP90 * 1.9);
-            this.suppressionFramesRemaining = Math.max(this.suppressionFramesRemaining, Math.round(15000 / FRAME_MS));
+        if (this.nearFieldMode !== 'off' && reason === 'far_voice') {
+            // Far-voice suppression: same-level TV cannot re-duck/retry
+            // for a few seconds; the near user (louder) still clears it.
+            // A candidate_deadline reject is NOT suppressed: it is often
+            // the user's own voice awaiting a partial verdict, and
+            // suppressing that level blocked every retry.
+            this.suppressionGateRms = Math.max(this.suppressionGateRms, stats.voicedRmsP90 * 1.5);
+            this.suppressionFramesRemaining = Math.max(this.suppressionFramesRemaining, Math.round(6000 / FRAME_MS));
         }
         this.resetUtteranceState(false);
         this.port.postMessage({ type: 'speech-candidate-rejected', reason, ...stats });
@@ -470,19 +473,31 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
         let onsetThreshold;
         let continueThreshold;
         let echoOffset = 0;
+        let nearExistingThreshold;
         if (this.interruptible && this.ttsRefActive) {
             const baseOnset = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025);
             const baseContinue = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015);
-            echoOffset = Math.min(0.14, this.ttsRefRms * 0.45);
+            // The reference is the output signal level, not the mic echo
+            // level (speaker-to-mic attenuation is large); 0.45x made
+            // the onset unreachable for normal-volume interruptions.
+            echoOffset = Math.min(0.08, this.ttsRefRms * 0.25);
             onsetThreshold = Math.max(baseOnset * 1.25, baseOnset + echoOffset);
             continueThreshold = Math.max(baseContinue * 1.25, baseContinue + echoOffset * 0.75);
+            // nearGateFor adds echoOffset itself; passing the already
+            // echo-raised onset double-counted it and near frames
+            // became nearly impossible while TTS was loud.
+            nearExistingThreshold = baseOnset;
         } else {
             const thresholdScale = this.interruptible ? 2.1 : (this.bargeIn ? 1.65 : 1);
             onsetThreshold = Math.max(this.onsetThresholdMin, this.noiseFloorRms * this.noiseMultiplierOnset + 0.0025) * thresholdScale;
             continueThreshold = Math.max(this.continueThresholdMin, this.noiseFloorRms * this.noiseMultiplierContinue + 0.0015) * thresholdScale;
+            nearExistingThreshold = onsetThreshold;
         }
         const state = this.stateName();
-        const nearGate = this.nearGateFor(state, onsetThreshold, echoOffset);
+        // Near frames use half the echo offset: mic RMS is the
+        // combined user+echo level, so requiring user level plus
+        // the full echo offset on top was unreachable.
+        const nearGate = this.nearGateFor(state, nearExistingThreshold, echoOffset * 0.5);
         if (this.nearFieldMode !== 'off') {
             // Continue hysteresis at nearGate x 0.65: brief level dips in
             // near speech do not drop the utterance, far level cannot
@@ -578,7 +593,7 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 // browser speech has no reference signal and the neural
                 // reference dips at semicolon/colon pauses, so loud
                 // speaker echo alone must never promote itself.
-                confirmed = (this.tentativeLoudFrames >= 10 || this.tentativeNearFrames >= 18)
+                confirmed = (this.tentativeLoudFrames >= 8 || this.tentativeNearFrames >= 14)
                     && this.tentativeVoicedFrames >= this.ttsInterruptSpeechFrames;
             }
 
@@ -598,9 +613,13 @@ class ConverseVadProcessor extends AudioWorkletProcessor {
                 && this.tentativeTotalFrames >= 20 && this.tentativeNearFrames < 3) {
                 this.rejectCandidate('far_voice');
             } else if (this.nearFieldMode !== 'off' && candState !== 'listening'
-                && this.tentativeTotalFrames >= 75) {
+                && this.tentativeTotalFrames >= 125) {
+                // 2.5s: long enough for the controller's partial-STT
+                // verdict to confirm a genuine interruption.
                 this.rejectCandidate('candidate_deadline');
-            } else if (this.tentativeGapFrames >= 6 && this.tentativeVoicedFrames >= 2) {
+            } else if (this.tentativeGapFrames >= 15 && this.tentativeVoicedFrames >= 2) {
+                // 300ms inter-word pause tolerance: 120ms rejected
+                // natural "wait... stop that" phrasing mid-candidate.
                 // Burst ended unconfirmed (click/cough/short far phrase):
                 // restore duck, generation was never cancelled.
                 if (candState !== 'listening') this.rejectCandidate('candidate_ended');

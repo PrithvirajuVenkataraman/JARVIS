@@ -998,11 +998,12 @@ test('markup and styles: dictation bar contract, arc reactor, no upper Converse 
         'legacy live-transcript entry point never renders');
     assert.ok(!styles.includes('is-converse-muted'), 'mute no longer stops the blink');
 
-    assert.match(bootstrap, /speech-input\.js\?v=2\.5\.0/);
+    assert.match(bootstrap, /speech-input\.js\?v=2\.5\.1/);
     assert.match(bootstrap, /onSendRequested\(\) \{\s*return globalThis\.sendTextInput\?\.\(\);/);
-    for (const mod of ['dictation-session', 'dictation-waveform', 'voice-recording-bar', 'converse-controller', 'converse-tts-player']) {
+    for (const mod of ['dictation-session', 'dictation-waveform', 'voice-recording-bar', 'converse-tts-player']) {
         assert.ok(speech.includes(`${mod}.js?v=2.5.0`), `${mod} cache-busted`);
     }
+    assert.ok(speech.includes('converse-controller.js?v=2.5.1'), 'converse-controller cache-busted');
 });
 
 test('converse composer controls: reactor tap send/stop, long-press exit, no transcribing label', () => {

@@ -644,7 +644,8 @@ test('Worklet emits 40ms telemetry, speech-tentative at ~60ms during interruptib
     feedFrames(processor, 60, 0.14);
     assert.equal(processor.sent.filter(m => m.type === 'speech-tentative').length, 1);
     assert.equal(processor.sent.filter(m => m.type === 'speech-start').length, 0);
-    feedFrames(processor, 240, 0.001);
+    // 300ms gap tolerance (natural inter-word pause) before reject.
+    feedFrames(processor, 400, 0.001);
     assert.equal(processor.sent.filter(m => m.type === 'speech-tentative-cancelled').length, 1);
     assert.equal(processor.sent.filter(m => m.type === 'speech-start').length, 0);
 });

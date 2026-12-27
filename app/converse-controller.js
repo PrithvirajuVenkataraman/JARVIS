@@ -3,8 +3,8 @@ import {
     blobToBase64, encodePcm16ToWav, CONVERSE_VAD_DEFAULTS,
     normalizeNearFieldMode, nearFieldGateForState, updateLearnedUserLevel,
     decideBargeInCandidate, echoTokenOverlap
-} from './converse-audio-pipeline.js?v=2.4.7';
-import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.7';
+} from './converse-audio-pipeline.js?v=2.4.8';
+import { createConverseAudioSession } from './converse-audio-session.js?v=2.4.8';
 
 const DEFAULT_STT_TIMEOUT_MS = 18000;
 // Queue, don't drop: a user who keeps speaking in bursts while STT runs
@@ -162,6 +162,7 @@ export function createConverseController(options = {}) {
         if (!candidate) return;
         if (candidate.partialTimer) clearTimeout(candidate.partialTimer);
         if (candidate.deadlineTimer) clearTimeout(candidate.deadlineTimer);
+        if (candidate.confirmTimer) clearTimeout(candidate.confirmTimer);
         if (candidate.abort) { try { candidate.abort.abort('candidate_cleared'); } catch { /* ignored */ } }
         candidate = null;
     }
@@ -184,11 +185,15 @@ export function createConverseController(options = {}) {
             nearFrames: stats.nearFrames ?? held?.stats?.nearFrames ?? 0,
             userLevelRms: learnedUserLevelRms, nearFieldMode
         });
-        // Discard the candidate audio + suppress same-level far voices;
-        // generation/TTS were only ducked, never cancelled.
+        // Discard the candidate audio. Suppress only proven far/echo
+        // levels, briefly: a deadline/backchannel reject is often the
+        // user's own voice, and suppressing that level for 15s made
+        // every retry inaudible — interruptions simply stopped working.
+        const suppressible = ['far_level', 'far_transcript', 'echo_similar'].includes(reason);
         audioSession.discardCandidate?.({
-            suppressGateRms: (stats.voicedRmsP90 || held?.stats?.voicedRmsP90 || 0) * 1.9,
-            suppressMs: 15000
+            suppressGateRms: suppressible
+                ? (stats.voicedRmsP90 || held?.stats?.voicedRmsP90 || 0) * 1.35 : 0,
+            suppressMs: suppressible ? 6000 : 0
         });
         restoreDuck({ reason });
     }
@@ -208,7 +213,20 @@ export function createConverseController(options = {}) {
         });
         // Worklet/fallback promotes the held utterance; its speech-start
         // performs the actual interruption cancel, as before.
-        return Boolean(audioSession.confirmCandidate?.());
+        const confirmed = Boolean(audioSession.confirmCandidate?.());
+        if (!confirmed) {
+            rejectCandidateHold('confirm_unavailable', stats);
+            return false;
+        }
+        // If promotion never lands (candidate already ended in the
+        // worklet), do not sit ducked with a stuck candidate forever.
+        const held = candidate;
+        held.confirmTimer = setTimeout(() => {
+            if (candidate === held && held.confirmedPending && !capturingInterruption) {
+                rejectCandidateHold('confirm_timeout', stats);
+            }
+        }, 900);
+        return true;
     }
 
     function beginCandidateHold(info = {}) {
@@ -221,6 +239,8 @@ export function createConverseController(options = {}) {
             confirmedPending: false,
             partialTimer: null,
             deadlineTimer: null,
+            confirmTimer: null,
+            partialPending: false,
             abort: null,
             snapshotSeq: 0
         };
@@ -242,6 +262,7 @@ export function createConverseController(options = {}) {
             const requested = isPreviewBlocked()
                 ? false
                 : audioSession.requestUtteranceSnapshot?.(candidate.snapshotSeq);
+            if (requested) candidate.partialPending = true;
             if (!requested) {
                 // MediaRecorder fallback has no snapshot: level/deadline only.
                 const verdict = decideBargeInCandidate({
@@ -252,10 +273,26 @@ export function createConverseController(options = {}) {
                 if (verdict.decision === 'confirm') confirmCandidateHold(verdict.reason);
                 else if (verdict.decision === 'reject') rejectCandidateHold(verdict.reason);
             }
-        }, Math.max(10, Number(options.candidatePartialMs ?? 700)));
-        candidate.deadlineTimer = setTimeout(() => {
-            if (candidate && !candidate.confirmedPending) rejectCandidateHold('deadline');
-        }, Math.max(50, Number(options.candidateDeadlineMs ?? 1600)));
+        }, Math.max(10, Number(options.candidatePartialMs ?? 450)));
+        // The deadline must outlive a real partial-STT round trip:
+        // snapshot at ~450ms + network transcription routinely took
+        // longer than the old 1600ms cap, so genuine interruptions
+        // were rejected (and then suppressed) before the verdict
+        // arrived. While a partial is in flight, extend in steps up
+        // to a hard cap so generation is never held hostage forever.
+        const deadlineMs = Math.max(50, Number(options.candidateDeadlineMs ?? 3200));
+        const scheduleDeadline = delay => {
+            candidate.deadlineTimer = setTimeout(() => {
+                if (!candidate || candidate.confirmedPending) return;
+                if (candidate.partialPending
+                    && performance.now() - candidate.startedAt < deadlineMs + 3000) {
+                    scheduleDeadline(700);
+                    return;
+                }
+                rejectCandidateHold('deadline');
+            }, delay);
+        };
+        scheduleDeadline(deadlineMs);
     }
 
     async function handleCandidateSnapshot(snapshot) {
@@ -270,9 +307,9 @@ export function createConverseController(options = {}) {
         });
         if (levelVerdict.decision === 'confirm') { confirmCandidateHold(levelVerdict.reason, stats); return; }
         if (levelVerdict.decision === 'reject') { rejectCandidateHold(levelVerdict.reason, stats); return; }
-        if (!snapshot?.pcm16) return; // hold to deadline
-        if (isPreviewBlocked()) return; // hold to deadline, no partial spend
-        if (partialInFlight) return; // another candidate partial owns the gate
+        if (!snapshot?.pcm16) { held.partialPending = false; return; } // hold to deadline
+        if (isPreviewBlocked()) { held.partialPending = false; return; } // hold to deadline, no partial spend
+        if (partialInFlight) { held.partialPending = false; return; } // another candidate partial owns the gate
         const reqController = new AbortController();
         held.abort = reqController;
         const gateEntry = { kind: 'candidate', controller: reqController, promise: null };
@@ -318,6 +355,7 @@ export function createConverseController(options = {}) {
             // Partial failure holds to the deadline fail-safe.
         } finally {
             clearTimeout(timer);
+            held.partialPending = false;
             if (held.abort === reqController) held.abort = null;
             if (partialInFlight === gateEntry) partialInFlight = null;
         }
@@ -1189,7 +1227,12 @@ export function createConverseController(options = {}) {
     function noteSpeechPlaybackStarted() {
         if (!converseEnabled || muted || recovering) return false;
         ttsActive = true;
-        monitorForInterruption({ interruptible: true, refreshEcho: true });
+        // No blind window at sentence start: a 420ms suppression here
+        // swallowed short interruptions ("wait", "stop") whole. The
+        // TTS reference level + sustained-voice floor + ducking are
+        // the echo guard during playback; suppression is for the
+        // echo tail after playback ends.
+        monitorForInterruption({ interruptible: true, refreshEcho: true, echoSuppressionMs: 0 });
         emitState();
         return true;
     }
@@ -1197,9 +1240,9 @@ export function createConverseController(options = {}) {
     function noteSpeechPlaybackEnded() {
         if (!converseEnabled || muted || recovering) return false;
         lastSpeechEndedAt = performance.now();
-        // Cover the echo tail / inter-segment gap; resumeListening applies
-        // the same window again when the whole reply finishes.
-        monitorForInterruption({ interruptible: true, refreshEcho: true });
+        // Cover only the short echo tail; the 1s full-stop gap is
+        // prime interruption time and must stay audible.
+        monitorForInterruption({ interruptible: true, refreshEcho: true, echoSuppressionMs: 120 });
         emitState();
         return true;
     }
@@ -1214,9 +1257,7 @@ export function createConverseController(options = {}) {
         audioSession.setGate(true, {
             interruptible: nextInterruptible,
             bargeIn: nextInterruptible ? false : 'thinking',
-            echoSuppressionMs: echoSuppressionMs !== null
-                ? echoSuppressionMs
-                : (nextInterruptible ? postTtsEchoSuppressionMs : 120)
+            echoSuppressionMs: echoSuppressionMs !== null ? echoSuppressionMs : 0
         });
     }
 

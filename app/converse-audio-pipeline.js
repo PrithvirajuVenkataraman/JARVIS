@@ -548,7 +548,7 @@ export function createAdaptiveVadEngine(options = {}) {
             // TTS: sustained-voice floor always applies. Browser speech
             // has no reference signal and the neural reference dips at
             // punctuation pauses, so loud echo alone must not promote.
-            else confirmed = (tentativeLoud >= 10 || tentativeNear >= 18)
+            else confirmed = (tentativeLoud >= 8 || tentativeNear >= 14)
                 && tentativeVoiced >= Math.ceil((cfg.ttsInterruptSpeechMs || 450) / cfg.frameDurationMs);
             const tentativeAt = state === 'tts' ? 3 : (state === 'thinking' ? 6 : Infinity);
             if (!confirmed && state !== 'listening' && !candidateNotified && tentativeVoiced >= tentativeAt) {
@@ -557,17 +557,17 @@ export function createAdaptiveVadEngine(options = {}) {
             }
             if (!confirmed && mode !== 'off' && state !== 'listening' && tentativeTotal >= 20 && tentativeNear < 3) {
                 const stats = { voicedRmsP70: hist.percentile(0.7), voicedRmsP90: hist.percentile(0.9), nearFrames: tentativeNear, candidateState: state };
-                suppressionGateRms = Math.max(suppressionGateRms, stats.voicedRmsP90 * 1.9);
-                suppressionFrames = Math.round(15000 / cfg.frameDurationMs);
+                suppressionGateRms = Math.max(suppressionGateRms, stats.voicedRmsP90 * 1.5);
+                suppressionFrames = Math.round(6000 / cfg.frameDurationMs);
                 resetState(false);
                 return { type: 'speech-candidate-rejected', reason: 'far_voice', ...stats, rms, noiseFloor: noiseFloorRms, speaking: false };
             }
-            if (!confirmed && mode !== 'off' && state !== 'listening' && tentativeTotal >= 75) {
+            if (!confirmed && mode !== 'off' && state !== 'listening' && tentativeTotal >= 125) {
                 const stats = { voicedRmsP70: hist.percentile(0.7), voicedRmsP90: hist.percentile(0.9), nearFrames: tentativeNear, candidateState: state };
                 resetState(false);
                 return { type: 'speech-candidate-rejected', reason: 'candidate_deadline', ...stats, rms, noiseFloor: noiseFloorRms, speaking: false };
             }
-            if (!confirmed && tentativeGap >= 6 && tentativeVoiced >= 2) {
+            if (!confirmed && tentativeGap >= 15 && tentativeVoiced >= 2) {
                 const stats = { voicedRmsP70: hist.percentile(0.7), voicedRmsP90: hist.percentile(0.9), nearFrames: tentativeNear, candidateState: state };
                 for (const fr of tentativeFrames) pushPre(fr);
                 resetState(false);
@@ -845,9 +845,11 @@ export function createMediaRecorderFallback(options = {}) {
         const stats = levelStats();
         const wasNotified = candidateNotified;
         if (normalizeNearFieldMode(readCfg().nearFieldMode) !== 'off'
-            && (reason === 'far_voice' || reason === 'candidate_deadline')) {
-            suppressionGateRms = Math.max(suppressionGateRms, stats.voicedRmsP90 * 1.9);
-            suppressionUntil = Math.max(suppressionUntil, Date.now() + 15000);
+            && reason === 'far_voice') {
+            // Deadline rejects are not suppressed (often the user's
+            // own voice); far TV suppression is brief.
+            suppressionGateRms = Math.max(suppressionGateRms, stats.voicedRmsP90 * 1.5);
+            suppressionUntil = Math.max(suppressionUntil, Date.now() + 6000);
         }
         resetCandidate();
         discardCandidateAudio();
@@ -892,8 +894,8 @@ export function createMediaRecorderFallback(options = {}) {
         const thresholdScale = interruptible ? 2.1 : (bargeIn ? 1.65 : 1);
         const onsetThresh = Math.max(liveCfg.onsetThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierOnset + 0.0025) * thresholdScale;
         let contThresh = Math.max(liveCfg.continueThresholdMin, noiseFloorRms * liveCfg.noiseMultiplierContinue + 0.0015) * thresholdScale;
-        const echoOffset = (interruptible && ttsRefActive) ? Math.min(0.14, ttsRefRms * 0.45) : 0;
-        const nearGate = nearFieldGateForState(state, { ...liveCfg, existingThreshold: onsetThresh, echoOffset });
+        const echoOffset = (interruptible && ttsRefActive) ? Math.min(0.08, ttsRefRms * 0.25) : 0;
+        const nearGate = nearFieldGateForState(state, { ...liveCfg, existingThreshold: onsetThresh, echoOffset: echoOffset * 0.5 });
         const mode = normalizeNearFieldMode(liveCfg.nearFieldMode);
         if (mode !== 'off') contThresh = Math.max(contThresh, Math.min(onsetThresh, nearGate * 0.65));
         const entryThresh = mode === 'off' ? onsetThresh
@@ -933,7 +935,7 @@ export function createMediaRecorderFallback(options = {}) {
                     // Sustained-voice floor always in TTS state: browser
                     // speech has no reference and the neural reference
                     // dips at punctuation pauses.
-                    confirmed = (loudMs >= 200 || nearMs >= 360)
+                    confirmed = (loudMs >= 160 || nearMs >= 280)
                         && onsetVoicedMs >= Math.max(liveCfg.interruptSpeechMs, liveCfg.ttsInterruptSpeechMs || 450);
                 }
 
@@ -948,9 +950,9 @@ export function createMediaRecorderFallback(options = {}) {
                     confirmCandidate();
                 } else if (mode !== 'off' && candidateState !== 'listening' && candidateMs >= 400 && nearMs < 60) {
                     rejectCandidate('far_voice');
-                } else if (mode !== 'off' && candidateState !== 'listening' && candidateMs >= 1500) {
+                } else if (mode !== 'off' && candidateState !== 'listening' && candidateMs >= 2500) {
                     rejectCandidate('candidate_deadline');
-                } else if (gapMs >= 120 && onsetVoicedMs >= 40) {
+                } else if (gapMs >= 300 && onsetVoicedMs >= 40) {
                     if (candidateState !== 'listening') rejectCandidate('candidate_ended');
                     else resetCandidate();
                 } else if (candidateState === 'listening' && candidateMs >= 500) {

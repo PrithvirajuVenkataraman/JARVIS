@@ -427,6 +427,72 @@ test('MediaRecorder fallback parity: far candidate rejected, near confirms, stat
     } finally { fallback.dispose(); }
 });
 
+
+test('worklet normal-volume interruption is heard while TTS reference is loud, echo alone is not', () => {
+    // Regression: echo offset was 0.45x output level and double-counted
+    // in the near gate, so a normal voice never even opened a candidate
+    // while JARVIS spoke loudly.
+    const echoOnly = workletHarness({ interruptible: true, userLevelRms: 0.08 });
+    echoOnly.port.onmessage({ data: { type: 'tts-reference', active: true, rms: 0.15 } });
+    feedRms(echoOnly, 900, 0.03);
+    assert.equal(types(echoOnly).filter(t => t === 'speech-start').length, 0,
+        'speaker echo alone does not self-interrupt');
+
+    const user = workletHarness({ interruptible: true, userLevelRms: 0.08 });
+    user.port.onmessage({ data: { type: 'tts-reference', active: true, rms: 0.15 } });
+    feedRms(user, 700, 0.05);
+    assert.equal(types(user).filter(t => t === 'speech-start').length, 1,
+        'normal-volume sustained voice barges in over loud TTS');
+});
+
+test('worklet candidate survives a natural inter-word pause', () => {
+    const thinking = workletHarness({ bargeIn: true, userLevelRms: 0.08 });
+    feedRms(thinking, 200, 0.05);
+    feedRms(thinking, 200, 0);
+    feedRms(thinking, 500, 0.05);
+    assert.equal(types(thinking).filter(t => t === 'speech-start').length, 1,
+        '"wait... stop that" phrasing confirms instead of candidate_ended reject');
+});
+
+test('controller candidate deadline waits for a slow partial verdict, deadline reject does not suppress user level', async () => {
+    const slow = controllerHarness({
+        candidatePartialMs: 30, candidateDeadlineMs: 200,
+        fetchPlan: [async () => { await wait(500); return Response.json({ success: true, text: 'wait stop that please' }); }]
+    });
+    try {
+        await slow.controller.start();
+        slow.machine.transition('GENERATING');
+        slow.controller.setProcessing(true);
+        slow.node().port.onmessage({ data: { type: 'speech-candidate', candidateState: 'thinking', voicedRmsP70: 0.018, voicedRmsP90: 0.02, nearFrames: 4 } });
+        await wait(80);
+        const snapReq = slow.node().messages.find(m => m.type === 'snapshot');
+        assert.ok(snapReq, 'partial snapshot requested');
+        slow.node().port.onmessage({ data: {
+            type: 'utterance-snapshot', requestId: snapReq.requestId,
+            pcm16: new Int16Array(8000).fill(1000), sampleRate: 16000,
+            durationMs: 500, voicedMs: 400, voicedRmsP70: 0.018, voicedRmsP90: 0.02, nearFrames: 6
+        } });
+        await wait(800);
+        assert.ok(slow.node().messages.some(m => m.type === 'confirm-candidate'),
+            'slow partial verdict still confirms instead of deadline reject');
+        assert.ok(!slow.node().messages.some(m => m.type === 'discard-utterance'),
+            'genuine interruption audio is not discarded');
+    } finally { slow.controller.stop({ disableConverse: true }); slow.machine.endSession(); }
+
+    const deadline = controllerHarness({ candidatePartialMs: 5000, candidateDeadlineMs: 150 });
+    try {
+        await deadline.controller.start();
+        deadline.machine.transition('GENERATING');
+        deadline.controller.setProcessing(true);
+        deadline.node().port.onmessage({ data: { type: 'speech-candidate', candidateState: 'thinking', voicedRmsP90: 0.05, nearFrames: 4 } });
+        await wait(300);
+        const discard = deadline.node().messages.find(m => m.type === 'discard-utterance');
+        assert.ok(discard, 'deadline reject discards candidate');
+        assert.equal(discard.suppressGateRms, 0,
+            'deadline reject must not suppress the user voice level on retry');
+    } finally { deadline.controller.stop({ disableConverse: true }); deadline.machine.endSession(); }
+});
+
 test('settings wiring, cache version, no upper Converse interrupt control', () => {
     const settings = fs.readFileSync('app/features/settings-runtime.js', 'utf8');
     assert.match(settings, /Background Voices/);
@@ -441,10 +507,10 @@ test('settings wiring, cache version, no upper Converse interrupt control', () =
     assert.match(legacy, /replyBusy\) \{ stopActiveGeneration\('manual'\); return; \}/);
     assert.match(legacy, /JarvisSpeechInput\?\.endpointNow\?\.\(\);/);
     for (const file of ['app/bootstrap.js', 'app/speech-input.js']) {
-        assert.match(fs.readFileSync(file, 'utf8'), /2\.5\.0/, file);
+        assert.match(fs.readFileSync(file, 'utf8'), /2\.5\.1/, file);
     }
     for (const file of ['app/converse-controller.js', 'app/converse-audio-session.js']) {
-        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.7/, file);
+        assert.match(fs.readFileSync(file, 'utf8'), /2\.4\.8/, file);
     }
     assert.match(fs.readFileSync('app/converse-audio-session.js', 'utf8'), /getSettings/);
 });

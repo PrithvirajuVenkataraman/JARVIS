@@ -442,11 +442,11 @@ test('controller anchors echo suppression to playback start/end, not enqueue', a
         assert.equal(gateCalls.at(-1)?.echoSuppressionMs, 0,
             'suppression not burned during synthesis wait');
         controller.noteSpeechPlaybackStarted();
-        assert.equal(gateCalls.at(-1)?.echoSuppressionMs, 420,
-            'suppression starts at actual audio start');
+        assert.equal(gateCalls.at(-1)?.echoSuppressionMs, 0,
+            'no blind window at sentence start: short interruptions must be heard');
         controller.noteSpeechPlaybackEnded();
-        assert.equal(gateCalls.at(-1)?.echoSuppressionMs, 420,
-            'suppression covers echo tail after segment end');
+        assert.equal(gateCalls.at(-1)?.echoSuppressionMs, 120,
+            'suppression covers only the short echo tail after segment end');
     } finally {
         controller.stop({ disableConverse: true, cancelled: true });
         machine.endSession();

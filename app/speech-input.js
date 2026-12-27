@@ -2,7 +2,7 @@ import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js
 import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.5.0';
 import { createDictationWaveform } from './dictation-waveform.js?v=2.5.0';
 import { createVoiceRecordingBar } from './voice-recording-bar.js?v=2.5.0';
-import { createConverseController } from './converse-controller.js?v=2.5.0';
+import { createConverseController } from './converse-controller.js?v=2.5.1';
 import { createConverseTtsPlayer } from './converse-tts-player.js?v=2.5.0';
 
 /**
