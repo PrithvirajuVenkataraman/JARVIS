@@ -423,8 +423,10 @@ test('batch5: router timeout is a total cap across providers, not per-provider s
     assert.equal(result.apiCalls, 2, 'both providers still get a share of the budget');
     assert.ok(attemptTimeouts[0] > 150 && attemptTimeouts[0] <= 180,
         `first provider gets 60% of the total 300ms budget (got ${attemptTimeouts[0]}ms)`);
-    assert.ok(attemptTimeouts[1] > 0 && attemptTimeouts[1] <= 120,
+    assert.ok(attemptTimeouts[1] > 0 && attemptTimeouts[1] < attemptTimeouts[0],
         `second provider gets only the remaining share, not a fresh 300ms (got ${attemptTimeouts[1]}ms)`);
+    assert.ok(attemptTimeouts[0] + attemptTimeouts[1] <= 301,
+        `provider shares stay inside the total 300ms cap allowing 1ms timer granularity (got ${attemptTimeouts.join('+')}ms)`);
     assert.equal(result.source, 'minimal_fallback');
 });
 

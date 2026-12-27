@@ -1140,7 +1140,7 @@ export function renderOrUpdateSourcesCarousel(rowElement, sources = []) {
             <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="source-card-pill" data-source-id="${safeId}" title="${safeTitle}">
                 <img class="source-card-favicon" src="${safeFavicon}" alt="" loading="lazy" ${bindUiEvent("error", function(event) { this.style.display='none' })} />
                 <div class="source-card-info">
-                    <span class="source-card-domain">${escapeHtmlText(dateLabel ? `${domain} • ${dateLabel}` : domain)}</span>
+                    <span class="source-card-domain">${dateLabel ? `${safeDomain} • ${escapeHtmlText(dateLabel)}` : safeDomain}</span>
                     <span class="source-card-title">${safeTitle}</span>
                 </div>
             </a>
