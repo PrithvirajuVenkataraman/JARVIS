@@ -84,7 +84,12 @@ export function timingSafeTokenEqual(presented, expected) {
 /** True for MCP protocol requests multiplexed onto /api/search. */
 export function isMcpRequestBody(body) {
     if (!body || typeof body !== 'object') return false;
-    return body.method === 'tools/list' || body.method === 'tools/call' ||
+    const method = String(body.method || '');
+    return method === 'initialize' || method === 'ping' ||
+        method === 'tools/list' || method === 'tools/call' ||
+        method === 'prompts/list' || method === 'resources/list' ||
+        method === 'resources/templates/list' ||
+        method.startsWith('notifications/') ||
         body.action === 'mcp_list_tools' || body.action === 'mcp_call_tool' ||
         body.type === 'tools/list' || body.type === 'tools/call';
 }

@@ -45,6 +45,7 @@ import { verifyWikidataTypeAlignment } from './_lib/media-verifier.js';
 import { getModelKnowledgeCutoff } from '../app/model-capabilities.js';
 import { resolvePersonPhoto } from './_lib/person-photos.js';
 import { MCP_TOOL_DEFINITIONS, executeMcpToolCall, retrieveIntegrationEvidence } from './_lib/mcp-tools.js';
+import { handleMcpMessage, isMcpProtocolMethod } from './_lib/mcp-server.js';
 import { mcpInputError } from '../app/integrations/tool-definitions.js';
 import { isConceptualSoftwareQuery, buildOfficialDocumentationQuery, isGoogleNewsWrapper, preserveDiscoveryMetadata, buildPublisherRecoveryQuery, isMatchingPublisherArticle, isUnrelatedSoftwareIncident, buildComparisonSearchQueries, matchesComparisonAttribute } from './_lib/research-retrieval.js';
 export { MCP_TOOL_DEFINITIONS, classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt, crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, resolveEntityVisuals };
@@ -831,7 +832,9 @@ async function handler(req, res) {
     if (guard.handled) return;
 
     const isToolsList = req.body?.method === 'tools/list' || req.body?.action === 'mcp_list_tools' || req.body?.type === 'tools/list';
-    if (!isToolsList && !isLiveSearchEnabled()) {
+    const isMcpProtocolOnly = isMcpProtocolMethod(req.body?.method)
+        && req.body?.method !== 'tools/list' && req.body?.method !== 'tools/call';
+    if (!isToolsList && !isMcpProtocolOnly && !isLiveSearchEnabled()) {
         if (req.body?.stream === true) {
             res.writeHead(200, {
                 'Content-Type': 'text/event-stream; charset=utf-8',
@@ -887,6 +890,21 @@ async function handler(req, res) {
         isJsonRpc ? { jsonrpc: '2.0', id: req.body.id, result: payload } : payload
     );
 
+    // MCP protocol handshake/liveness/discovery (initialize, ping,
+    // notifications/*, prompts/list, resources/list) and JSON-RPC
+    // method-not-found for unknown MCP methods. The dedicated
+    // /api/mcp endpoint is the fast path; this keeps the legacy
+    // multiplex spec-compliant too.
+    if (isMcpProtocolOnly || (req.body?.jsonrpc === '2.0' && typeof req.body?.method === 'string' && req.body.method.includes('/')
+        && req.body.method !== 'tools/list' && req.body.method !== 'tools/call')) {
+        const { status, payload } = await handleMcpMessage(req.body, {
+            tools: MCP_TOOL_DEFINITIONS,
+            callTool: async () => ({ isError: true, content: [{ type: 'text', text: 'Use tools/call.' }] })
+        });
+        if (payload === null) return res.status(status).end();
+        return res.status(status).json(payload);
+    }
+
     // MCP: tools/list discovery endpoint
     if (req.body?.method === 'tools/list' || req.body?.action === 'mcp_list_tools' || req.body?.type === 'tools/list') {
         return mcpReply({ tools: MCP_TOOL_DEFINITIONS });
@@ -923,7 +941,10 @@ async function handler(req, res) {
             if (dlpCheck.blocked) return;
             const lim = clampInt(args.limit, 8, 1, 20);
             try {
-                const search = await runVerifiedWebSearch(dlpCheck.text, { limit: lim, customGeminiKey: customGemini, customGroqKey: customGroq, signal: currentRequestSignal() });
+                // Retrieval-only: MCP web_search returns result rows,
+                // so skip Gemini planning/grounding/enhancement and
+                // deep-crawling every result page (the ~8s stack).
+                const search = await runVerifiedWebSearch(dlpCheck.text, { limit: lim, retrievalOnly: true, skipAutoDeepCrawl: true, signal: currentRequestSignal() });
                 const safeResults = filterSearchResultsSafety(search?.results || []);
                 return mcpReply({
                     content: [{ type: 'text', text: JSON.stringify(safeResults, null, 2) }],
