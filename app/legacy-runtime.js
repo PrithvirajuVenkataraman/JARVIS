@@ -8239,8 +8239,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function showSynthesizingBlinker() {
             const customLabel = arguments[0];
-            if (window.__jarvisResearchStatusActive
-                && /search|sources|retriev/i.test(String(customLabel || ''))) {
+            // Live research owns the one status label
+            // (Searching → Reading live sources → Synthesizing).
+            // A generic Thinking/Synthesizing blinker must never render
+            // alongside it, whatever label the caller passed.
+            if (window.__jarvisResearchStatusActive) {
                 hideSynthesizingBlinker(true);
                 return;
             }
@@ -8291,6 +8294,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
         function updateSynthesizingBlinker(newLabel) {
             if (!newLabel) return;
+            if (window.__jarvisResearchStatusActive) {
+                hideSynthesizingBlinker(true);
+                return;
+            }
             const label = normalizeStatusLabel(newLabel);
             const blinker = document.getElementById('chat-synthesizing-blinker');
             if (!blinker) {
@@ -13406,7 +13413,14 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 minPhaseMs: 350,
                 onActiveChange: active => {
                     window.__jarvisResearchStatusActive = active;
-                    if (active) window.hideSynthesizingBlinker?.(true);
+                    if (active) {
+                        window.hideSynthesizingBlinker?.(true);
+                        // Retire any generic Thinking card created before
+                        // research started, so it cannot sit above the
+                        // Searching/Reading/Synthesizing label.
+                        const staleRow = document.getElementById('chat-thinking-indicator');
+                        if (staleRow?.parentNode) staleRow.parentNode.removeChild(staleRow);
+                    }
                 }
             });
             return researchPhaseTracker;
@@ -29684,8 +29698,13 @@ function showThinkingIndicator(message = 'Thinking') {
         hideThinkingIndicator(true);
         return;
     }
-    if (window.__jarvisResearchStatusActive && ['searching', 'reading'].includes(phaseInfo.key)) {
+    if (window.__jarvisResearchStatusActive
+        && ['thinking', 'searching', 'reading', 'synthesizing', 'generating', 'verifying'].includes(phaseInfo.key)) {
+        // Research status bar is the single label; a generic Thinking
+        // card above Synthesizing is exactly the duplicate Prithvi saw.
         if (typeof hideSynthesizingBlinker === 'function') hideSynthesizingBlinker(true);
+        const staleRow = document.getElementById('chat-thinking-indicator');
+        if (staleRow?.parentNode) staleRow.parentNode.removeChild(staleRow);
         return;
     }
     if (typeof showSynthesizingBlinker === 'function') {

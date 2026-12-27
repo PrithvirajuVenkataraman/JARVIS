@@ -1718,3 +1718,51 @@ test('Edge 64: extractVerifiedPassagesFallback falls back to complete non-boiler
     assert.ok(!rescued.some(f => f.sourceId === 4), 'Must skip bare title-echo snippets');
     assert.ok(rescued.every(f => f.snippetFallback === true), 'Rescued snippets must carry honest snippetFallback provenance');
 });
+
+test('Edge 65: eight truncated snippets still answer; no unavailable double excuse', async () => {
+    const engine = await import('../api/_lib/research-engine.js');
+    // Real search snippets: complete sentence(s) then an ellipsis tail.
+    // Rejecting the whole snippet used to yield 8 sources, 0 facts and
+    // "could not verify… service temporarily unavailable" with no answer.
+    const topics = [
+        'announced a new research centre in Bengaluru during 2026 and said hiring would begin this year',
+        'reported revenue growth in 2026 as warehouse automation orders increased across Asia',
+        'opened a robotics testing facility in Pune and expanded its engineering team there',
+        'partnered with local universities on autonomous systems research and student internships',
+        'launched a fleet management platform for logistics companies operating large warehouses',
+        'raised additional funding in 2026 to expand manufacturing capacity for its robots',
+        'appointed a new chief technology officer to lead its autonomy and perception teams',
+        'began pilot deployments with retail customers and published early safety results'
+    ];
+    const sources = topics.map((topic, i) => ({
+        id: i + 1,
+        url: `https://example${i}.org/acme`,
+        title: `Acme Robotics update ${i + 1}`,
+        snippet: `Acme Robotics ${topic}. The company also described further plans for autonomous warehouse systems and partnerships...`,
+        pageFetched: false
+    }));
+    const reqs = [{ id: 'r1', type: 'explanation', query: 'Tell me about Acme Robotics' }];
+    const rescued = engine.extractVerifiedPassagesFallback('Tell me about Acme Robotics', sources, reqs);
+    assert.ok(rescued.length >= 4, `complete sentences before ellipsis must rescue, got ${rescued.length}`);
+    assert.ok(rescued.every(f => !/(\.\.\.|…)$/.test(f.value)), 'truncated tail not presented when complete sentences exist');
+
+    const res = await engine.runResearch(
+        'Tell me about Acme Robotics',
+        { productionMode: true, finalOnly: true, timeoutMs: 8000 },
+        { search: async () => sources, extract: async () => null, generate: async () => null }
+    );
+    assert.equal(res.sources.length, 8);
+    assert.ok(res.facts.length >= 1, 'answer generated from retrieved sources');
+    assert.notEqual(res.answerStatus, 'unavailable');
+    assert.doesNotMatch(res.content, /temporarily unavailable/);
+    assert.doesNotMatch(res.content, /could not verify the background details/);
+    assert.match(res.content, /Acme Robotics/);
+
+    // Fragment-only snippets: last resort, ellipsis stays visible.
+    const fragment = engine.extractVerifiedPassagesFallback('Tell me about Acme Robotics', [{
+        id: 1, url: 'https://example.org/frag', title: 'Acme',
+        snippet: 'Acme Robotics announced a new research centre in Bengaluru during 2026 and said hiring would begin...'
+    }], reqs);
+    assert.equal(fragment.length, 1);
+    assert.match(fragment[0].value, /(\.\.\.|…)$/, 'fragment truncation stays visible');
+});

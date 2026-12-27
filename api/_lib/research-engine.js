@@ -786,16 +786,22 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
     const req = Array.isArray(requirements) && requirements.length ? requirements[0] : { id: 'r1', type: 'explanation', query };
     const queryTerms = researchTerms(query);
     const seenSets = (Array.isArray(existingFacts) ? existingFacts : []).map(f => sentenceTokenSet(f?.value || ''));
-    const buildBuckets = (useSnippets = false) => {
+    const buildBuckets = (useSnippets = false, allowTruncatedFragment = false) => {
         const buckets = [];
         for (const source of Array.isArray(sources) ? sources : []) {
             const rawText = useSnippets
                 ? String(source?.snippet || source?.description || '').trim()
                 : String(source?.fullArticleText || source?.extract || '').trim();
             if (!source?.id || !rawText) continue;
-            if (!useSnippets && rawText.length < 250) continue;
+            if (!useSnippets && rawText.length < 120) continue;
             if (useSnippets) {
-                if (rawText.length < 90 || /(\.\.\.|…)\s*$/.test(rawText)) continue;
+                // Search snippets commonly end in an ellipsis after one or
+                // more complete sentences. Rejecting the whole snippet for
+                // that trailing truncation discarded usable cited evidence
+                // and produced "unavailable" answers despite many sources.
+                // Complete sentences are extracted below; the truncated
+                // tail is only used in the explicit fragment pass.
+                if (rawText.length < 50) continue;
                 const normTitle = String(source?.title || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
                 const normText = rawText.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
                 if (normTitle && normText === normTitle) continue;
@@ -806,9 +812,21 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 : /\.gov(?:\.|$)|\.edu(?:\.|$)/i.test(url) ? 0.65
                 : 0.35;
 
-            const rawSentences = rawText.split(/(?<=[.!?])\s+(?=[A-Z"'(\[])|\n+/)
+            const completeSentences = rawText.split(/(?<=[.!?])\s+(?=[A-Z"'(\[])|\n+/)
                 .map(s => s.replace(/\s+/g, ' ').trim())
-                .filter(s => s.length >= 50 && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
+                .filter(s => s.length >= 40 && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
+            // Last-resort fragment pass: only reached when no complete
+            // passage exists anywhere. The ellipsis stays visible so a
+            // truncated snippet is never presented as a complete claim.
+            const fragment = allowTruncatedFragment && useSnippets && !completeSentences.length
+                ? rawText.replace(/\s+/g, ' ').trim()
+                : '';
+            const rawSentences = fragment
+                && fragment.length >= 70 && fragment.length <= 380
+                && /(\.\.\.|…)$/.test(fragment)
+                && !EXTRACTIVE_BOILERPLATE_RE.test(fragment)
+                && !/\?\s*(\.\.\.|…)?$/.test(fragment)
+                ? [fragment] : completeSentences;
 
             const scored = [];
             const localSeen = new Set();
@@ -818,8 +836,13 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 localSeen.add(norm);
                 const sTokens = sentenceTokenSet(sentence);
                 if (sTokens.size < 5) return;
-                const overlap = queryTerms.length ? queryTerms.filter(t => sTokens.has(t)).length / queryTerms.length : 0;
-                if (useSnippets && queryTerms.length && overlap < 0.2) return;
+                const matchedTerms = queryTerms.filter(t => sTokens.has(t)).length;
+                const overlap = queryTerms.length ? matchedTerms / queryTerms.length : 0;
+                if (useSnippets && queryTerms.length) {
+                    const minOverlap = allowTruncatedFragment ? 0.25 : 0.15;
+                    if (overlap < minOverlap && matchedTerms < 2) return;
+                    if (allowTruncatedFragment && sTokens.size < 8) return;
+                }
                 const leadBonus = idx < 5 ? 0.45 : (idx < 12 ? 0.2 : 0);
                 const numBonus = /\b(?:1[89]\d{2}|20\d{2})\b/.test(sentence) ? 0.25 : (/\d/.test(sentence) ? 0.12 : 0);
                 const score = overlap * 1.6 + leadBonus + refBonus + numBonus;
@@ -863,7 +886,9 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
 
     const articlePicked = collect(buildBuckets(false), false);
     if (articlePicked.length > 0) return articlePicked;
-    return collect(buildBuckets(true), true);
+    const snippetPicked = collect(buildBuckets(true), true);
+    if (snippetPicked.length > 0) return snippetPicked;
+    return collect(buildBuckets(true, true), true);
 }
 
 export async function runResearch(query, options = {}, dependencies = {}) {
@@ -1298,8 +1323,12 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !plan.historicalAttribution
             && !plan.officeholder
             && !plan.narrowDate
-            && isBroadExplanation;
-        if (allowExtractiveRescue && validation.facts.length < 4 && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 250 || String(s?.snippet || s?.description || '').length >= 90)) {
+            // Broad overviews may enrich sparse facts; any other shape
+            // still gets rescued when extraction produced no answer at
+            // all despite retrieved sources. Focused/strict lookups above
+            // remain excluded because a loose passage is not an answer.
+            && (isBroadExplanation || validation.facts.length === 0);
+        if (allowExtractiveRescue && validation.facts.length < 4 && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 120 || String(s?.snippet || s?.description || '').length >= 50)) {
             const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, 12);
             if (rescued.length > 0) {
                 const mergedFacts = [...validation.facts, ...rescued];
@@ -1460,7 +1489,15 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const visualData = completedVisuals;
         enrichment.abort();
         if (answerStatus === 'unavailable' && ledger.attempts.some(attempt => ['rate_limited', 'timeout', 'no_available_credentials'].includes(attempt.outcome))) {
-            content += '\n\nThe answer service is temporarily unavailable; the retrieved source links remain available.';
+            // One honest terminal message, not two stacked excuses
+            // ("could not verify…" plus "service unavailable…").
+            if (!validation.facts.length && /^(?:I could not verify|No qualifying search results)/.test(content)) {
+                content = finalSources.length
+                    ? `I found ${finalSources.length} source${finalSources.length === 1 ? '' : 's'}, but the answer service is temporarily unavailable, so I could not turn them into a verified answer. The source links are below — please retry in a moment.`
+                    : 'The answer service is temporarily unavailable and no qualifying sources were retrieved. Please retry in a moment.';
+            } else if (!content.includes('temporarily unavailable')) {
+                content += '\n\nThe answer service is temporarily unavailable; the retrieved source links remain available.';
+            }
         }
         const coverage = validation.coverage || { sufficient: false, gaps };
         if (scope.signal.aborted && !options.signal?.aborted) warnings.add('research_deadline');

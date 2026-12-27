@@ -259,3 +259,13 @@ test('remote research: token alias, error and NO_SOURCES terminal order', async 
         'stream error terminates cleanly instead of leaving the pulse');
     assert.equal(result.answerStatus, 'unavailable');
 });
+
+test('research status is the single label: no Thinking above Synthesizing', () => {
+    // Generic blinker suppressed for every label while research is
+    // active, not only search/source labels.
+    assert.match(runtime, /function showSynthesizingBlinker\(\) \{[\s\S]{0,600}if \(window\.__jarvisResearchStatusActive\) \{\s*\n\s*hideSynthesizingBlinker\(true\);/);
+    assert.match(runtime, /function updateSynthesizingBlinker\(newLabel\) \{[\s\S]{0,300}if \(window\.__jarvisResearchStatusActive\)/);
+    // Generic Thinking card suppressed/retired during research phases.
+    assert.match(runtime, /\['thinking', 'searching', 'reading', 'synthesizing', 'generating', 'verifying'\]\.includes\(phaseInfo\.key\)/);
+    assert.match(runtime, /onActiveChange: active => \{[\s\S]{0,700}chat-thinking-indicator/);
+});
