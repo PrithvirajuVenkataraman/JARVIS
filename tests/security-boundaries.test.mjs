@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPublicLookup, fetchPublicPage, isPublicAddress, isPublicWebUrl } from '../api/_lib/public-web-url.js';
+import { createPublicLookup, fetchPublicPage, isPublicAddress, isPublicWebUrl, resolvePublicFetch } from '../api/_lib/public-web-url.js';
 import { applyApiSecurity } from '../api/_lib/security.js';
 import { bindServerConversation, contextReferenceDirective } from '../api/_lib/answer-preferences.js';
 import { extractWithCrawl4Ai } from '../api/_lib/crawl4ai-client.js';
-import { MockAgent } from 'undici';
+import { MockAgent, fetch as undiciFetch } from 'undici';
 import { resolveEntityVisuals, extractCandidateEntityAndDomain } from '../api/_lib/visual-answer-engine.js';
 
 test('vague follow-ups never become unrelated entity cards or encyclopedia lookups', async () => {
@@ -18,11 +18,19 @@ test('vague follow-ups never become unrelated entity cards or encyclopedia looku
     } finally { globalThis.fetch = original; }
 });
 
-test('the locked dispatcher supports the declared Node built-in fetch contract', async () => {
+test('the locked dispatcher is paired with undici fetch, never Node built-in fetch', async () => {
+    // Node 26's built-in fetch cannot dispatch through the locked undici 6
+    // Agent/MockAgent (the request promise never settles), so production
+    // resolvePublicFetch must pair the dispatcher with undici's own fetch.
+    const resolved = resolvePublicFetch(globalThis.fetch, 1000);
+    try {
+        assert.ok(resolved.dispatcher, 'DNS-pinning dispatcher is present');
+        assert.notEqual(resolved.fetchFn, globalThis.fetch, 'dispatcher is not paired with built-in fetch');
+    } finally { await resolved.dispatcher?.destroy(); }
     const dispatcher = new MockAgent();
     dispatcher.disableNetConnect();
     dispatcher.get('https://public.example').intercept({ path: '/' }).reply(200, 'compatible');
-    try { assert.equal(await (await fetch('https://public.example/', { dispatcher })).text(), 'compatible'); }
+    try { assert.equal(await (await undiciFetch('https://public.example/', { dispatcher })).text(), 'compatible'); }
     finally { await dispatcher.close(); }
 });
 
