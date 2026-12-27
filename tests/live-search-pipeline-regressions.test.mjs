@@ -698,3 +698,29 @@ test('Bluesky client no-ops without credentials and returns normalized social_di
     });
     clearBlueskySessionCache();
 });
+
+test('readPages removes each read logo via readUrl/readingUrls updates as pages finish reading', async () => {
+    const readingEvents = [];
+    const results = await runResearch('Compare orbital telescope designs', {
+        timeoutMs: 12000,
+        answer: false,
+        deepResearch: true,
+        onEvent: (ev, data) => {
+            if (ev === 'status' && data?.status === 'reading' && Array.isArray(data.readingUrls)) {
+                readingEvents.push({ readUrl: data.readUrl || null, count: data.readingUrls.length });
+            }
+        }
+    }, {
+        plan: async () => ({ query: 'Compare orbital telescope designs', queries: ['Compare orbital telescope designs'], facets: [], ambiguous: false }),
+        search: async () => [
+            { title: 'Alpha telescope', url: 'https://alpha.example.org/telescope', snippet: 'Alpha orbital telescope mirrors and optics overview.' },
+            { title: 'Beta telescope', url: 'https://beta.example.org/telescope', snippet: 'Beta orbital telescope thermal shield overview.' }
+        ],
+        extract: async url => ({ url, title: 'Telescope', bodyText: 'Detailed telescope optics and mirror calibration design covering orbital thermal shielding and focal alignment.' })
+    });
+    assert.ok(results.sources.length >= 2);
+    assert.ok(readingEvents.length >= 2, `Expected incremental reading updates, got ${JSON.stringify(readingEvents)}`);
+    assert.equal(readingEvents[0].readUrl, null);
+    assert.ok(readingEvents.some(e => e.readUrl && e.count < readingEvents[0].count), `Expected remaining readingUrls count to shrink after readUrl: ${JSON.stringify(readingEvents)}`);
+    assert.equal(readingEvents[readingEvents.length - 1].count, 0, 'All read logos should clear once reading finishes');
+});

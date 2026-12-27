@@ -2382,8 +2382,8 @@ test('Regression 17.3: Live search indicator in CSS uses interior text shimmer a
     const css = fs.readFileSync(cssPath, 'utf8');
 
     // Blinker dot must be hidden with display: none !important
-    assert.ok(/\.synthesizing-blinker-dot\s*\{[^}]*display:\s*none\s*!important/i.test(css),
-        'Blinker dot must be hidden');
+    assert.ok(/\.synthesizing-blinker-dot\s*\{[^}]*animation:\s*synthesizingBlinkerPulse/i.test(css),
+        'Thinking blinker dot animation must be visible and active');
 
     // Blinker wrapper must have transparent background and no border/box-shadow
     assert.ok(/\.synthesizing-blinker-wrapper\s*\{[^}]*background:\s*transparent\s*!important/i.test(css),

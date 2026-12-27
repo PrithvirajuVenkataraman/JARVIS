@@ -163,9 +163,9 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         const fallbackReserve = hasRemainingAlternative ? Math.min(5000, Math.max(1, Math.floor(available * 0.38))) : 0;
         const isHeavyPrimaryGemini = provider.name === 'gemini' && provider.model === 'gemini-3.8-flash';
         const primaryCap = isHeavyPrimaryGemini && hasRemainingAlternative
-            ? 7500
-            : ((stage === 'initial_answer' || stage === 'final_answer') && available > 12000 ? 11000 : 8500);
-        const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? primaryCap : 14000, available - fallbackReserve));
+            ? 9500
+            : ((stage === 'initial_answer' || stage === 'final_answer') && available > 12000 ? 13500 : 9500);
+        const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? primaryCap : 16500, available - fallbackReserve));
         const scope = researchTimeoutSignal(attemptMs, signal);
         const attempt = { stage, provider: provider.name, model: provider.model, outcome: 'network_error', durationMs: 0 };
         const started = Date.now();
@@ -178,9 +178,10 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                 const endpoint = provider.name === 'groq'
                     ? 'https://api.groq.com/openai/v1/chat/completions'
                     : `https://generativelanguage.googleapis.com/v1beta/models/${provider.model}:${streaming ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
-                const tokens = maxOutputTokens || 16384;
+                const tokens = maxOutputTokens || 24576;
+                const groqReasoningEffort = stage === 'final_answer' && !options.narrowExtraction ? 'medium' : 'low';
                 const body = provider.name === 'groq'
-                    ? { model: provider.model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: tokens, stream: streaming, ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}), ...(json ? { response_format: { type: 'json_object' } } : {}) }
+                    ? { model: provider.model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: tokens, stream: streaming, ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: groqReasoningEffort } : {}), ...(json ? { response_format: { type: 'json_object' } } : {}) }
                     : { system_instruction: { parts: [{ text: system }] }, contents: [{ parts: [{ text: prompt }] }], generationConfig: normalizeGeminiGenerationConfig(provider.model, { temperature: 0.1, maxOutputTokens: tokens, thinkingConfig: { thinkingBudget: 0 }, ...(json ? { responseMimeType: 'application/json' } : {}) }) };
                 const purpose = options.narrowExtraction ? 'extraction' : stage.includes('answer') ? 'answer' : 'planner';
                 const requestedTarget = Number(options.responseRequirements?.targetOutputTokens) || 0;

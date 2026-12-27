@@ -4128,21 +4128,26 @@ async function streamChatCompletion(payload, options = {}) {
                 if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(id);
                 if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(id);
                 const mergeLogosFn = typeof mergeReadingLogoSources === 'function' ? mergeReadingLogoSources : window.mergeReadingLogoSources;
-                if (Array.isArray(event.data?.readingUrls) && event.data.readingUrls.length > 0 && typeof mergeLogosFn === 'function') {
+                const hasReadProgress = Boolean(event.data?.readUrl) && Array.isArray(event.data?.readingUrls);
+                if (hasReadProgress && typeof mergeLogosFn === 'function') {
+                    options.readingSources = mergeLogosFn(event.data.readingUrls, []);
+                } else if (Array.isArray(event.data?.readingUrls) && event.data.readingUrls.length > 0 && typeof mergeLogosFn === 'function') {
                     options.readingSources = mergeLogosFn(event.data.readingUrls, options.readingSources);
                 }
-                const activeLogoSources = (Array.isArray(options?.sources) && options.sources.length > 0)
-                    ? options.sources
-                    : (Array.isArray(options?.readingSources) ? options.readingSources : []);
+                const activeLogoSources = hasReadProgress
+                    ? (Array.isArray(options?.readingSources) ? options.readingSources : [])
+                    : ((Array.isArray(options?.sources) && options.sources.length > 0)
+                        ? options.sources
+                        : (Array.isArray(options?.readingSources) ? options.readingSources : []));
                 const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
                 if (typeof advanceFn === 'function' && typeof renderResearchSourcesBar === 'function') {
                     advanceFn(id, {
                         stage: event.data?.stage || 'searching',
                         state: nextState,
                         message: event.data?.label || ''
-                    }, phase => renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true, phase }));
+                    }, phase => renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true, phase, readingProgress: hasReadProgress }));
                 } else if (typeof renderResearchSourcesBar === 'function') {
-                    renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true });
+                    renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true, readingProgress: hasReadProgress });
                 }
                 hideThinkingIndicator(true);
             } else {
@@ -8280,6 +8285,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const safeLabel = (typeof escapeHtml === 'function') ? escapeHtml(label) : label;
             blinker.innerHTML = `
                 <div class="synthesizing-blinker-wrapper">
+                    <span class="synthesizing-blinker-dot" aria-hidden="true"></span>
                     <span class="synthesizing-blinker-text">${safeLabel}</span>
                 </div>
             `;
@@ -13635,6 +13641,15 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             };
 
             if (logosOnly && !hasSources) {
+                if (renderOptions?.readingProgress) {
+                    const signature = 'reading-done:' + phaseName;
+                    bar.classList.add('is-logos-only');
+                    if (bar.dataset.renderSignature === signature) return;
+                    bar.dataset.renderSignature = signature;
+                    delete bar.dataset.logoSignature;
+                    bar.innerHTML = phaseHeaderHtml(phaseLabel);
+                    return;
+                }
                 const signature = 'logos-placeholder:' + phaseName;
                 bar.classList.add('is-logos-only');
                 if (bar.dataset.renderSignature === signature) return;
@@ -22072,12 +22087,17 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         if (typeof cancelResearchSourcesExpand === 'function') cancelResearchSourcesExpand(assistantMessageId);
                         if (typeof expandedResearchSourceIds !== 'undefined') expandedResearchSourceIds.delete(assistantMessageId);
                         const mergeLogosFn = typeof window.mergeReadingLogoSources === 'function' ? window.mergeReadingLogoSources : (typeof mergeReadingLogoSources === 'function' ? mergeReadingLogoSources : null);
-                        if (Array.isArray(meta?.readingUrls) && meta.readingUrls.length > 0 && typeof mergeLogosFn === 'function') {
+                        const hasReadProgress = Boolean(meta?.readUrl) && Array.isArray(meta?.readingUrls);
+                        if (hasReadProgress && typeof mergeLogosFn === 'function') {
+                            controller.readingSources = mergeLogosFn(meta.readingUrls, []);
+                        } else if (Array.isArray(meta?.readingUrls) && meta.readingUrls.length > 0 && typeof mergeLogosFn === 'function') {
                             controller.readingSources = mergeLogosFn(meta.readingUrls, controller.readingSources);
                         }
-                        const activeLogoSources = (Array.isArray(controller.sources) && controller.sources.length > 0)
-                            ? controller.sources
-                            : (Array.isArray(controller.readingSources) ? controller.readingSources : []);
+                        const activeLogoSources = hasReadProgress
+                            ? (Array.isArray(controller.readingSources) ? controller.readingSources : [])
+                            : ((Array.isArray(controller.sources) && controller.sources.length > 0)
+                                ? controller.sources
+                                : (Array.isArray(controller.readingSources) ? controller.readingSources : []));
                         if (typeof renderResearchSourcesBar === 'function') {
                             const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
                             if (typeof advanceFn === 'function') {
@@ -22085,9 +22105,9 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                                     state,
                                     stage: meta?.status || meta?.stage || '',
                                     message: meta?.message || ''
-                                }, phase => renderResearchSourcesBar(assistantMessageId, activeLogoSources, true, { logosOnly: true, phase }));
+                                }, phase => renderResearchSourcesBar(assistantMessageId, activeLogoSources, true, { logosOnly: true, phase, readingProgress: hasReadProgress }));
                             } else {
-                                renderResearchSourcesBar(assistantMessageId, activeLogoSources, true, { logosOnly: true });
+                                renderResearchSourcesBar(assistantMessageId, activeLogoSources, true, { logosOnly: true, readingProgress: hasReadProgress });
                             }
                         }
                         hideThinkingIndicator(true);

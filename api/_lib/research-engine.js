@@ -688,8 +688,8 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 stage: 'fluent_answer',
                 complexity: preferFastRewrite ? 'instant' : 'standard',
                 preferSpeed: preferFastRewrite,
-                timeoutMs: Math.min(10000, Math.max(1500, (options.timeLeftMs ?? 10000) - 200)),
-                maxOutputTokens: wantsBrevity ? 1500 : 4096,
+                timeoutMs: Math.min(12000, Math.max(1500, (options.timeLeftMs ?? 12000) - 200)),
+                maxOutputTokens: wantsBrevity ? 2048 : 8192,
                 maxAttempts: 2,
                 customGroqKey: options.customGroqKey,
                 customGeminiKey: options.customGeminiKey,
@@ -1104,6 +1104,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             .sort((a, b) => Number(isPreferredRequestedSource(sourceTarget, b, plan.entities)) - Number(isPreferredRequestedSource(sourceTarget, a, plan.entities)));
         const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(depthLimits.pagesPerRead, RESEARCH_LIMITS.MAX_PAGES + (depthLimits.deep ? 4 : 0) - fetched.size));
         if (!finalCandidates.length) return;
+        const remainingReading = new Map(finalCandidates.map(c => [researchUrlDedupKey(c.url) || c.url, c]));
         status('reading', 'Reading relevant source pages…', {
             round: rounds,
             sourceCount: sources.size,
@@ -1113,21 +1114,33 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             if (scope.signal.aborted || retrievalLeft() < 150) return;
             const sourceKey = researchUrlDedupKey(source.url) || source.url;
             fetched.add(sourceKey);
-            const pageBudgetMs = (process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED === 'true' && String(process.env.CRAWL4AI_URL || process.env.CRAWL4AI_ENDPOINT || '').trim()) ? Math.min(8000, retrievalLeft()) : Math.min(RESEARCH_LIMITS.PAGE_MS, retrievalLeft());
-            const article = await bounded(signal => dependencies.extract(source.url, { query: plan.query, source, skipCache: options.skipCache === true, signal, timeoutMs: pageBudgetMs, onDiagnostic: diagnostic }), Math.min(pageBudgetMs + 100, retrievalLeft()), scope.signal).catch(() => null);
-            if (!article?.bodyText) { if (sources.has(sourceKey)) sources.set(sourceKey, { ...sources.get(sourceKey), extractionStatus: 'unavailable', accessible: false }); warnings.add('page_unavailable'); return; }
-            if (scope.signal.aborted) return;
-            const url = canonicalResearchUrl(article.url) || source.url;
-            const urlKey = researchUrlDedupKey(url) || url;
-            sourceIds.set(urlKey, sourceIds.get(sourceKey));
-            const enriched = normalizeEvidence({ ...source, url, originalUrl: source.originalUrl || source.url, publisher: article.publisher || source.publisher, fullArticleText: article.bodyText, extract: article.bodyText, pageFetched: true, deepCrawled: true, isScraped: true, extractionStatus: article.extractor || 'extracted', fetchedAt: article.fetchedAt || new Date().toISOString(), ...articleDateFields(article, source) }, plan.query, { topicQuery: plan.originalQuery, entities: plan.entities });
-            if (enriched) { sources.delete(sourceKey); retain(enriched); }
-            for (const link of (article.links || []).slice(0, 20)) {
-                if (sources.size >= 24 || rounds > 1) break;
-                const linked = canonicalResearchUrl(link.url);
-                const linkedKey = researchUrlDedupKey(linked) || linked;
-                if (!linked || sources.has(linkedKey) || new URL(linked).origin !== new URL(url).origin) continue;
-                retain({ title: link.title, url: linked, snippet: link.title, sourceType: 'linked_reference' });
+            try {
+                const pageBudgetMs = (process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED === 'true' && String(process.env.CRAWL4AI_URL || process.env.CRAWL4AI_ENDPOINT || '').trim()) ? Math.min(8000, retrievalLeft()) : Math.min(RESEARCH_LIMITS.PAGE_MS, retrievalLeft());
+                const article = await bounded(signal => dependencies.extract(source.url, { query: plan.query, source, skipCache: options.skipCache === true, signal, timeoutMs: pageBudgetMs, onDiagnostic: diagnostic }), Math.min(pageBudgetMs + 100, retrievalLeft()), scope.signal).catch(() => null);
+                if (!article?.bodyText) { if (sources.has(sourceKey)) sources.set(sourceKey, { ...sources.get(sourceKey), extractionStatus: 'unavailable', accessible: false }); warnings.add('page_unavailable'); return; }
+                if (scope.signal.aborted) return;
+                const url = canonicalResearchUrl(article.url) || source.url;
+                const urlKey = researchUrlDedupKey(url) || url;
+                sourceIds.set(urlKey, sourceIds.get(sourceKey));
+                const enriched = normalizeEvidence({ ...source, url, originalUrl: source.originalUrl || source.url, publisher: article.publisher || source.publisher, fullArticleText: article.bodyText, extract: article.bodyText, pageFetched: true, deepCrawled: true, isScraped: true, extractionStatus: article.extractor || 'extracted', fetchedAt: article.fetchedAt || new Date().toISOString(), ...articleDateFields(article, source) }, plan.query, { topicQuery: plan.originalQuery, entities: plan.entities });
+                if (enriched) { sources.delete(sourceKey); retain(enriched); }
+                for (const link of (article.links || []).slice(0, 20)) {
+                    if (sources.size >= 24 || rounds > 1) break;
+                    const linked = canonicalResearchUrl(link.url);
+                    const linkedKey = researchUrlDedupKey(linked) || linked;
+                    if (!linked || sources.has(linkedKey) || new URL(linked).origin !== new URL(url).origin) continue;
+                    retain({ title: link.title, url: linked, snippet: link.title, sourceType: 'linked_reference' });
+                }
+            } finally {
+                remainingReading.delete(sourceKey);
+                if (!scope.signal.aborted) {
+                    status('reading', 'Reading relevant source pages…', {
+                        round: rounds,
+                        sourceCount: sources.size,
+                        readUrl: source.url,
+                        readingUrls: [...remainingReading.values()].map(c => ({ title: c.title, domain: c.domain || '', url: c.url }))
+                    });
+                }
             }
         });
     };
@@ -1180,7 +1193,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             + (plan.officeholder ? '\nIdentify the current occupant of the exact specified office and organization. Prefer an official current roster or recent passages explicitly naming the officeholder. A title written directly beside a person’s name and the organization is evidence. Check institutional scope carefully; a subsidiary or division executive is a separate role. Prefer explicit current corroborating passages over ambiguous database claims. Give only the name as the value and quote the exact title/name passage. Leave a gap if the excerpts describe only a former or prospective holder.' : '')
             + (plan.personCareer ? '\nAnswer the requested earlier work or positions of the named person. Use the conversation only to resolve the person or time boundary. Quote evidence about earlier work, skipping current status and unrelated biography.' : '')
             + (plan.historicalAttribution ? '\nAnswer the historical attribution only. For each attribution requirement, copy one complete verbatim passage and use that entire passage as both quote and value. The first passage should identify the named person in a published account. The second should discuss the historical evidence for the role, including any dispute or absence of direct evidence documented by the source. Preserve all attribution and uncertainty wording. Leave a gap if either passage is missing. Skip biographies, current status and unrelated news.' : '');
-        const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)), budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: 4, maxOutputTokens: focusedLookup ? 2048 : 16384, narrowExtraction: focusedLookup, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
+        const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)), budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: 4, maxOutputTokens: focusedLookup ? 4096 : 24576, narrowExtraction: focusedLookup, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
         const payload = await bounded(signal => (dependencies.generate || dependencies.synthesize || callResearchModel)({ ...modelOptions, signal }), modelOptions.timeoutMs, scope.signal).catch(() => null);
         if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
             const checked = mergeResearchValidation(validation, payload, requirements, selected);
@@ -1491,7 +1504,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     stage: 'model_knowledge_fallback',
                     complexity: 'standard',
                     timeoutMs: fallbackTimeoutMs,
-                    maxOutputTokens: wantsBrevityFinal ? 1200 : 3072,
+                    maxOutputTokens: wantsBrevityFinal ? 2048 : 8192,
                     maxAttempts: 2,
                     customGroqKey: options.customGroqKey,
                     customGeminiKey: options.customGeminiKey,
