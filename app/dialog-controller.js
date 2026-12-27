@@ -44,7 +44,8 @@ export function installDialogController() {
         if (next && (changed || !next.contains(document.activeElement))) {
             const remembered = dialogFocus.get(next);
             const initial = next.querySelector('[data-dialog-initial-focus]');
-            const target = remembered?.isConnected && next.contains(remembered) && visible(remembered) ? remembered : initial && visible(initial) ? initial : focusables(next)[0] || next;
+            const safe = next.querySelector('.chat-delete-dialog-btn.secondary, .custom-confirm-cancel-btn');
+            const target = remembered?.isConnected && next.contains(remembered) && visible(remembered) ? remembered : initial && visible(initial) ? initial : safe && visible(safe) ? safe : focusables(next)[0] || next;
             if (target === next) next.tabIndex = -1;
             target.focus({ preventScroll: true });
         } else if (!next && changed) {
@@ -88,11 +89,11 @@ export function installDialogController() {
             else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
         } else if (event.key === 'Escape') {
             const close = current.querySelector('[data-dialog-close], [aria-label="Close"], .help-modal-close');
-            if (close) { event.preventDefault(); close.click(); }
+            if (close) { event.preventDefault(); event.stopImmediatePropagation(); close.click(); }
             else {
                 const closers = { 'chat-delete-dialog': 'closeChatDeleteDialog', 'confirm-action-dialog': 'closeConfirmActionDialog', 'image-lightbox-overlay': 'closeImageLightbox' };
                 const method = closers[current.id];
-                if (method && typeof window[method] === 'function') { event.preventDefault(); window[method](false); }
+                if (method && typeof window[method] === 'function') { event.preventDefault(); event.stopImmediatePropagation(); window[method](false); }
             }
         }
     }, true);

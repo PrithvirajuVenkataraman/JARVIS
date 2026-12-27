@@ -1612,10 +1612,12 @@ export function installSpeechInputUI(options = {}) {
     // thinking/speaking. Long-press exits Converse entirely.
     {
         let longPressTimer = null;
-        const cancelLongPress = () => { if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; } };
+        let longPressStart = null;
+        const cancelLongPress = () => { if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; } longPressStart = null; };
         sendBtn?.addEventListener?.('pointerdown', event => {
             if (!controller?.getState?.()?.converseEnabled || event.button > 0) return;
             cancelLongPress();
+            longPressStart = { x: Number(event.clientX || 0), y: Number(event.clientY || 0) };
             longPressTimer = setTimeout(() => {
                 longPressTimer = null;
                 if (!controller?.getState?.()?.converseEnabled) return;
@@ -1625,6 +1627,7 @@ export function installSpeechInputUI(options = {}) {
             }, 650);
             longPressTimer?.unref?.();
         });
+        sendBtn?.addEventListener?.('pointermove', event => { if (longPressTimer && longPressStart && Math.hypot(Number(event.clientX || 0) - longPressStart.x, Number(event.clientY || 0) - longPressStart.y) > 12) cancelLongPress(); });
         for (const type of ['pointerup', 'pointercancel', 'pointerleave']) {
             sendBtn?.addEventListener?.(type, cancelLongPress);
         }

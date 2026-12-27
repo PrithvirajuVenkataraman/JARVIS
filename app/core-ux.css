@@ -1006,3 +1006,5 @@ body .scroll-to-bottom-pill { width:44px; height:44px; right:max(16px, calc((100
 .response-terminal-error p{margin:0}
 .response-terminal-retry{min-height:44px;padding:0 18px;border:1px solid var(--border,#3a3f4a);border-radius:999px;background:transparent;color:inherit;font:inherit;cursor:pointer}
 .response-terminal-retry:focus-visible{outline:2px solid var(--accent,#7ab8ff);outline-offset:2px}
+
+body .chat-session-more, body .chat-session-delete-btn, body .chat-session-rename-btn { width:44px; height:44px; min-width:44px; min-height:44px; }

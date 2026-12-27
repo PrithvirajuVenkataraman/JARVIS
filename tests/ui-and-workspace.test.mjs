@@ -1099,3 +1099,21 @@ console.log('================================================================');
 
 });
 
+
+test('UI/UX batch 5: swipe, long-press, destructive focus, delete confirm, top-layer Escape', () => {
+    const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
+    const dialog = fs.readFileSync('app/dialog-controller.js', 'utf8');
+    const speech = fs.readFileSync('app/speech-input.js', 'utf8');
+    const core = fs.readFileSync('app/core-ux.css', 'utf8');
+    assert.match(legacy, /function openChatSidebar\(\)/);
+    assert.match(legacy, /dragMode === 'open'[\s\S]{0,220}openChatSidebar\(\)/, 'swipe-open must not toggle itself closed');
+    assert.match(legacy, /function moveChatSessionLongPress[\s\S]{0,260}> 10\) cancelChatSessionLongPress/);
+    assert.match(speech, /pointermove[\s\S]{0,260}> 12\) cancelLongPress/, 'reactor long-press cancels on movement');
+    assert.match(legacy, /\(noButton \|\| yesButton\)\?\.focus/, 'confirm dialog focuses safe No');
+    assert.match(dialog, /chat-delete-dialog-btn\.secondary, \.custom-confirm-cancel-btn/);
+    assert.match(legacy, /function deleteChatSessionById[\s\S]{0,520}pendingChatDeleteSessionId = session\.id[\s\S]{0,520}classList\.remove\('hidden'\)/, 'chat delete asks first');
+    assert.doesNotMatch(legacy, /else if \(action === 'delete'\) \{\s*closeChatSessionMenu\(\);\s*deleteChatSession\(session\);/);
+    assert.match(legacy, /if \(sessionMenuOpen\) closeChatSessionMenu\(\);\s*else if \(composerMenuOpen\)/);
+    assert.match(dialog, /stopImmediatePropagation\(\); close\.click/);
+    assert.match(core, /chat-session-delete-btn[^\n]*width:44px; height:44px/);
+});

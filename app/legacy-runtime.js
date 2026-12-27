@@ -8086,13 +8086,16 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                         && !document.getElementById('composer-actions-menu').classList.contains('hidden'))
                     || document.querySelector('.assistant-action-menu:not(.hidden)')
                 );
-                closeChatSessionMenu();
-                closeChatSidebar();
-                closeMemoryManager();
-                closeAssistantActionMenus();
-                closeComposerActionsMenu();
+                const sessionMenuOpen = document.getElementById('chat-session-menu') && !document.getElementById('chat-session-menu').classList.contains('hidden');
+                const composerMenuOpen = document.getElementById('composer-actions-menu') && !document.getElementById('composer-actions-menu').classList.contains('hidden');
+                const assistantMenuOpen = Boolean(document.querySelector('.assistant-action-menu:not(.hidden)'));
                 const helpModal = document.getElementById('help-modal');
-                if (helpModal) closeHelpModal();
+                if (sessionMenuOpen) closeChatSessionMenu();
+                else if (composerMenuOpen) closeComposerActionsMenu();
+                else if (assistantMenuOpen) closeAssistantActionMenus();
+                else if (document.getElementById('memory-manager-modal')) closeMemoryManager();
+                else if (helpModal) closeHelpModal();
+                else if (sidebarPanel?.classList.contains('is-open') || document.body.classList.contains('sidebar-docked')) closeChatSidebar();
                 if (chromeWasOpen) event.__jarvisEscapeConsumedByChrome = true;
             });
         }
@@ -25688,7 +25691,7 @@ function openConfirmActionDialog(options = {}) {
     backdrop.classList.remove('hidden');
     return new Promise(resolve => {
         confirmActionDialogResolver = resolve;
-        setTimeout(() => yesButton?.focus?.(), 0);
+        setTimeout(() => (noButton || yesButton)?.focus?.(), 0);
     });
 }
 
@@ -25882,6 +25885,7 @@ let activeChatSessionMenuId = '';
 let pendingChatDeleteSessionId = '';
 let chatSessionLongPressTimer = null;
 let chatSessionLongPressTriggered = null;
+let chatSessionLongPressStart = null;
 let isRestoringChatSession = false;
 let pendingChatRestoreSearchQuery = '';
 let chatTitleGenerationSequence = 0;
@@ -27693,6 +27697,7 @@ function renderChatSidebarList(onlySessionId = '', enhancedHits = null) {
              ${window.JarvisTrustedUI.bindUiEvent("keydown", function(event) { if (event.target === this && ['Enter', ' '].includes(event.key)) { event.preventDefault(); restoreChatSessionFromSidebar(String(session.id), String(bestMsgId)); } })}
              ${window.JarvisTrustedUI.bindUiEvent("contextmenu", function(event) { openChatSessionMenu(event, String(session.id)) })}
              ${window.JarvisTrustedUI.bindUiEvent("pointerdown", function(event) { beginChatSessionLongPress(event, String(session.id)) })}
+             ${window.JarvisTrustedUI.bindUiEvent("pointermove", function(event) { moveChatSessionLongPress(event) })}
              ${window.JarvisTrustedUI.bindUiEvent("pointerup", function(event) { cancelChatSessionLongPress() })}
              ${window.JarvisTrustedUI.bindUiEvent("pointerout", function(event) { if (!this.contains(event.relatedTarget)) cancelChatSessionLongPress() })}
              ${window.JarvisTrustedUI.bindUiEvent("pointercancel", function(event) { cancelChatSessionLongPress() })}>
@@ -27769,16 +27774,10 @@ function restoreChatSessionFromSidebar(sessionId, targetMessageId = '') {
     restoreChatSession(sessionId);
 }
 
-function toggleChatSidebar() {
+function openChatSidebar() {
     const panel = document.getElementById('chat-sidebar-panel');
     const backdrop = document.getElementById('chat-sidebar-backdrop');
     const toggle = document.getElementById('chat-sidebar-toggle');
-    const isDocked = document.body.classList.contains('sidebar-docked');
-    const isOpen = panel?.classList.contains('is-open') || isDocked;
-    if (isOpen) {
-        closeChatSidebar();
-        return;
-    }
     renderChatSidebarList();
     initModelSelector();
     panel?.classList.add('is-open');
@@ -27791,6 +27790,13 @@ function toggleChatSidebar() {
         backdrop?.classList.remove('hidden');
     }
     panel?.querySelector('button')?.focus({ preventScroll: true });
+}
+
+function toggleChatSidebar() {
+    const panel = document.getElementById('chat-sidebar-panel');
+    const isOpen = panel?.classList.contains('is-open') || document.body.classList.contains('sidebar-docked');
+    if (isOpen) closeChatSidebar();
+    else openChatSidebar();
 }
 
 function closeChatSidebar() {
@@ -27863,7 +27869,7 @@ function initSidebarOutsideClickClose() {
 
     // Keyboard ESC to close sidebar
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && !e.target?.closest?.('[role="dialog"], [role="alertdialog"]')) {
+        if (e.key === 'Escape' && !document.querySelector('[role="dialog"], [role="alertdialog"]') && !document.getElementById('help-modal') && !document.getElementById('memory-manager-modal') && document.getElementById('chat-session-menu')?.classList.contains('hidden') !== false) {
             const panel = document.getElementById('chat-sidebar-panel');
             const isDocked = document.body.classList.contains('sidebar-docked');
             if (panel && (panel.classList.contains('is-open') || isDocked)) {
@@ -28016,7 +28022,7 @@ function initSidebarDragging() {
             }
         } else if (dragMode === 'open') {
             if (deltaX > width * 0.28 || velocityX > 0.32) {
-                toggleChatSidebar();
+                openChatSidebar();
             } else {
                 closeChatSidebar();
             }
@@ -28142,6 +28148,7 @@ function beginChatSessionLongPress(event, sessionId) {
     if (event?.pointerType === 'mouse' || event?.target?.closest?.('button, input')) return;
     cancelChatSessionLongPress();
     chatSessionLongPressTriggered = null;
+    chatSessionLongPressStart = { x: Number(event.clientX || 0), y: Number(event.clientY || 0) };
     chatSessionLongPressTimer = setTimeout(() => {
         chatSessionLongPressTriggered = { id: String(sessionId), until: Date.now() + 1200 };
         openChatSessionMenu(event, sessionId);
@@ -28151,6 +28158,12 @@ function beginChatSessionLongPress(event, sessionId) {
 function cancelChatSessionLongPress() {
     if (chatSessionLongPressTimer) clearTimeout(chatSessionLongPressTimer);
     chatSessionLongPressTimer = null;
+    chatSessionLongPressStart = null;
+}
+
+function moveChatSessionLongPress(event) {
+    if (!chatSessionLongPressTimer || !chatSessionLongPressStart) return;
+    if (Math.hypot(Number(event.clientX || 0) - chatSessionLongPressStart.x, Number(event.clientY || 0) - chatSessionLongPressStart.y) > 10) cancelChatSessionLongPress();
 }
 
 function openChatSessionMenu(event, sessionId) {
@@ -28237,10 +28250,14 @@ function closeChatSessionMenu() {
 }
 
 function deleteChatSessionById(sessionId) {
-    clarificationFiles.delete(sessionId);
     const session = chatSessions.find(item => item.id === sessionId && !item.deleted);
     if (!session) return;
-    deleteChatSession(session);
+    pendingChatDeleteSessionId = session.id;
+    const backdrop = document.getElementById('chat-delete-dialog-backdrop');
+    const text = document.getElementById('chat-delete-dialog-text');
+    if (text) text.textContent = `Delete '${session.title || 'New chat'}'? This cannot be undone.`;
+    backdrop?.classList.remove('hidden');
+    setTimeout(() => backdrop?.querySelector('.chat-delete-dialog-btn.secondary')?.focus?.(), 0);
 }
 
 function closeChatDeleteDialog(clearPending = true) {
@@ -28254,6 +28271,7 @@ function confirmChatDeleteDialog() {
         closeChatDeleteDialog();
         return;
     }
+    clarificationFiles.delete(session.id);
     deleteChatSession(session);
     closeChatDeleteDialog();
 }
@@ -28338,7 +28356,7 @@ function handleChatSessionMenuAction(action) {
         return;
     } else if (action === 'delete') {
         closeChatSessionMenu();
-        deleteChatSession(session);
+        deleteChatSessionById(session.id);
         return;
     }
     saveChatSessions();
