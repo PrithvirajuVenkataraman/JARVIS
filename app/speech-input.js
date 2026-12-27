@@ -1439,7 +1439,11 @@ export function installSpeechInputUI(options = {}) {
         sendBtn.title = label;
     }
 
+    let lastConverseAnnouncement = '';
     function syncConverseComposer(state = {}) {
+        const announcement = !state.converseEnabled ? '' : state.recovering ? 'Voice mode paused. Tap microphone to resume.'
+            : state.muted ? 'Microphone muted.' : state.processing ? 'JARVIS is thinking.' : state.speaking ? 'JARVIS is speaking.' : 'Listening.';
+        if (status && announcement !== lastConverseAnnouncement) { lastConverseAnnouncement = announcement; status.textContent = announcement; }
         const active = Boolean(state.converseEnabled);
         const muted = Boolean(active && state.muted);
         composerShell?.classList?.toggle('is-converse-mode', active);

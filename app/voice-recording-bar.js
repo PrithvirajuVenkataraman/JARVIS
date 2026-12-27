@@ -158,6 +158,7 @@ export function createVoiceRecordingBar(options = {}) {
             stateLabel.textContent = view.stateLabel ?? PHASE_LABELS[phase] ?? '';
             stateLabel.hidden = !stateLabel.textContent;
         }
+        const transcriptWasNearBottom = !transcript || transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 48;
         if (transcript) transcript.hidden = false;
         const settledText = String(view.settled || '');
         const interimText = String(view.interim || '');
@@ -172,7 +173,7 @@ export function createVoiceRecordingBar(options = {}) {
                 ? String(view.placeholder || '') : '';
             placeholder.hidden = !placeholder.textContent;
         }
-        if (transcript && typeof transcript.scrollHeight === 'number') {
+        if (transcriptWasNearBottom && transcript && typeof transcript.scrollHeight === 'number') {
             transcript.scrollTop = transcript.scrollHeight;
         }
         renderTimer();

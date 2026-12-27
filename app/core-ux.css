@@ -1008,3 +1008,11 @@ body .scroll-to-bottom-pill { width:44px; height:44px; right:max(16px, calc((100
 .response-terminal-retry:focus-visible{outline:2px solid var(--accent,#7ab8ff);outline-offset:2px}
 
 body .chat-session-more, body .chat-session-delete-btn, body .chat-session-rename-btn { width:44px; height:44px; min-width:44px; min-height:44px; }
+
+body :is(.chat-session-menu,.assistant-action-menu,.settings-export-menu) button { min-height:44px; }
+body .chat-delete-dialog { max-height:calc(100dvh - 36px); overflow-y:auto; }
+body .chat-delete-dialog-btn { min-height:44px; }
+@media (max-width:640px) {
+  body #help-modal :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size:16px; }
+  body .chat-sidebar-search-field input { font-size:16px; }
+}

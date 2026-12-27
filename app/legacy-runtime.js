@@ -8774,7 +8774,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     <button type="button" class="assistant-action-icon" data-assistant-action="tts_speak" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'tts_speak') })} title="Read aloud" aria-label="Read aloud">${getActionIconSvg('speaker')}</button>
                     <button type="button" class="assistant-action-icon" data-assistant-action="share" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'share') })} title="Share" aria-label="Share">${getActionIconSvg('share')}</button>
                     <div class="assistant-action-menu-wrap">
-                        <button type="button" class="assistant-action-icon assistant-action-dots" data-assistant-action="menu" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'menu') })} title="More" aria-label="More actions" aria-expanded="false">${getActionIconSvg('dots')}</button>
+                        <button type="button" class="assistant-action-icon assistant-action-dots" data-assistant-action="menu" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'menu') })} title="More" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${getActionIconSvg('dots')}</button>
                         <div id="assistant-action-menu-${safeId}" class="assistant-action-menu hidden" role="menu" data-message-id="${safeId}">
                             <button type="button" data-assistant-action="save_memory" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'save_memory') })} role="menuitem">${getActionIconSvg('memory')}<span>Save to memory</span></button>
                             <button type="button" data-assistant-action="regenerate" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'regenerate') })} role="menuitem" ${regenAttr}>${getActionIconSvg('retry')}<span>Regenerate</span></button>
@@ -27726,7 +27726,7 @@ function renderChatSidebarList(onlySessionId = '', enhancedHits = null) {
                         <line x1="14" y1="11" x2="14" y2="17"></line>
                     </svg>
                 </button>
-                <button type="button" class="chat-session-more" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { event.stopPropagation(); openChatSessionMenu(event, (String(session.id))) })} aria-label="Chat actions" title="More options">
+                <button type="button" class="chat-session-more" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-session-menu" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { event.stopPropagation(); openChatSessionMenu(event, (String(session.id))) })} aria-label="Chat actions" title="More options">
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                         <circle cx="12" cy="5" r="1"></circle>
                         <circle cx="12" cy="12" r="1"></circle>

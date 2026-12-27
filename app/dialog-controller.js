@@ -79,6 +79,18 @@ export function installDialogController() {
     const observer = new MutationObserver(scheduleSync);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
     document.addEventListener('animationend', scheduleSync, true);
+    document.addEventListener('change', event => {
+        if (event.target?.matches?.('input[type="checkbox"][role="switch"]')) event.target.setAttribute('aria-checked', String(event.target.checked));
+    });
+    document.addEventListener('keydown', event => {
+        const menu = event.target?.closest?.('[role="menu"]');
+        if (!menu || menu.id === 'composer-actions-menu' || !['ArrowDown','ArrowUp','Home','End'].includes(event.key)) return;
+        const items = [...menu.querySelectorAll('[role^="menuitem"]')].filter(el => !el.disabled && !el.hidden && el.getClientRects().length);
+        if (!items.length) return;
+        event.preventDefault(); event.stopPropagation();
+        const index = items.indexOf(document.activeElement);
+        items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+    });
     document.addEventListener('keydown', event => {
         if (!current) return;
         if (event.key === 'Tab') {

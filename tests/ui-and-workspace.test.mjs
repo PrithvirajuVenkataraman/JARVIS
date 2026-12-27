@@ -1129,3 +1129,16 @@ test('UI/UX batch 6: location off sends no manual region, backdrop save integrit
     assert.match(legacy, /settingsReturnFocusId/);
     assert.match(legacy, /getElementById\(settingsReturnFocusId\)/);
 });
+
+test('UI/UX batch 7: menu arrows, switch sync, Converse announcements, iOS zoom, targets', () => {
+    const dialog = fs.readFileSync('app/dialog-controller.js', 'utf8');
+    const speech = fs.readFileSync('app/speech-input.js', 'utf8');
+    const bar = fs.readFileSync('app/voice-recording-bar.js', 'utf8');
+    const core = fs.readFileSync('app/core-ux.css', 'utf8');
+    assert.match(dialog, /closest\?\.\('\[role="menu"\]'\)[\s\S]{0,300}ArrowDown/);
+    assert.match(dialog, /role="switch"[\s\S]{0,180}aria-checked/);
+    assert.match(speech, /lastConverseAnnouncement/);
+    assert.match(bar, /transcriptWasNearBottom/);
+    assert.match(core, /max-width:640px[\s\S]{0,260}font-size:16px/);
+    assert.match(core, /chat-session-menu,\.assistant-action-menu,\.settings-export-menu\) button \{ min-height:44px/);
+});
