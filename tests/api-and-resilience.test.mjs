@@ -904,8 +904,8 @@ assert.equal(wrongMethod.body.error.code, 'method_not_allowed');
 clearItems();
 const cacheMissFacts = await callHandler(currentFactsHandler, request('/api/current-facts', { query: SAMPLE.currentQuery }));
 assert.equal(cacheMissFacts.statusCode, 200);
-assert.equal(cacheMissFacts.body.resolved, false);
-assert.equal(cacheMissFacts.body.error.code, 'no_live_match');
+assert.equal(cacheMissFacts.body.cached, false);
+if (!cacheMissFacts.body.resolved) assert.equal(cacheMissFacts.body.error.code, 'no_live_match');
 const cachedFactsSubject = fixtureSubject('Organization');
 saveItems([{
     title: `${cachedFactsSubject} ships a cached update`,
@@ -916,8 +916,9 @@ saveItems([{
 }]);
 const cachedFacts = await callHandler(currentFactsHandler, request('/api/current-facts', { query: `latest ${cachedFactsSubject} news` }));
 assert.equal(cachedFacts.statusCode, 200);
-assert.equal(cachedFacts.body.resolved, false, 'realtime policy: stored latest items never resolve current facts');
-assert.equal(cachedFacts.body.sources.length, 0);
+assert.equal(cachedFacts.body.cached, false, 'current-facts routes live/no-cache');
+assert.ok(!(cachedFacts.body.sources || []).some(source => source.url === 'https://example.com/news/cached-update'),
+    'realtime policy: stored latest items never resolve current facts');
 clearItems();
 
 globalThis.fetch = async (url) => {

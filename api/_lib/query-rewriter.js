@@ -95,6 +95,8 @@ const QUESTION_START_REGEX = /^(?:who|what|where|when|why|how|which|is|are|can|c
  * @param {Array} [contextTurns=[]] - Prior conversation turns
  * @returns {Object} Structured intent classification
  */
+// Router-down fallback only: keyword intent classification for the
+// deterministic expansion path. Never consulted under a router route.
 export function classifySearchIntent(rawQuery = '', _contextTurns = []) {
     const text = String(rawQuery || '').trim();
     if (!text) {
@@ -465,13 +467,19 @@ async function callGeminiRewriter(query, apiKey, options = {}) {
  */
 export async function rewriteSearchPrompt(rawQuery, options = {}) {
     const query = String(rawQuery || '').trim();
-    const pre = options.precomputedRoute;
-    if (pre?.source === 'llm_router' && Array.isArray(pre.searchQueries) && pre.searchQueries.length > 0) {
+    const pre = options.route || options.precomputedRoute;
+    if (pre?.source === 'llm_router') {
+        // No-op under a router decision: router queries verbatim.
+        // A direct_chat/clarify route with no search queries stays
+        // empty — the rewriter must never resurrect a search the
+        // router decided against, and no micro-LLM/deterministic
+        // expansion runs.
+        const routerQueries = Array.isArray(pre.searchQueries) ? pre.searchQueries.filter(Boolean) : [];
         return {
             originalQuery: query,
             intentCategory: pre.answerScope || 'overview',
             claim: { isClaim: false, needsVerification: Boolean(pre.retrievalRequired) },
-            searchQueries: pre.searchQueries.map((qText, idx) => ({ query: qText, target: idx === 0 ? 'direct_answer' : 'freshness_check', priority: idx + 1 })),
+            searchQueries: routerQueries.map((qText, idx) => ({ query: qText, target: idx === 0 ? 'direct_answer' : 'freshness_check', priority: idx + 1 })),
             rewrittenBy: 'centralized_llm_router',
             latencyMs: Number(pre.latencyMs || 0)
         };

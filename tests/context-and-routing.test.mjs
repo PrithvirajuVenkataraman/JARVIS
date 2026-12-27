@@ -86,7 +86,6 @@ import {
     extractQueryDateIntent
 } from '../api/_lib/hybrid-reranker.js';
 import { parseSourceDate, normalizeResearchSources } from '../app/bounded-live-research.js';
-import { resolveInstantFact } from '../api/_lib/instant-fact-layer.js';
 import { __test } from '../api/chat-groq.js';
 
 test('Context Engine Core & Multi-Tier Memory', async () => {
@@ -3424,15 +3423,10 @@ const searchRes = classifyQueryIntent('Search the web for recent James Webb tele
 assert.equal(searchRes.type, 'explicit_search');
 assert.equal(searchRes.requiresLiveGrounding, true);
 
-// 6. Instant Fact Layer Resolution
-console.log('--- Testing Instant Fact Layer Resolution ---');
-const resolvedFact = await resolveInstantFact('Who is the cm of karnataka', cmRes);
-assert.ok(resolvedFact.grounded === true || resolvedFact.grounded === false);
-if (resolvedFact.grounded) {
-    assert.ok(resolvedFact.facts.length > 0);
-    assert.ok(resolvedFact.ragText.length > 0);
-    assert.ok(resolvedFact.directAnswerDirective.length > 0);
-}
+// 6. Instant fact layer: dead resolveInstantFact removed (Batch 4+5);
+// live facts go through the semantic router + research engine.
+const instantLayer = await import('../api/_lib/instant-fact-layer.js');
+assert.equal(instantLayer.resolveInstantFact, undefined);
 
 console.log('intent-separator-tests-ok');
 

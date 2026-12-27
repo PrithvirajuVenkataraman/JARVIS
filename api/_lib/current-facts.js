@@ -1,7 +1,7 @@
 export const config = { maxDuration: 60 };
 
 import { applyApiSecurity } from './security.js';
-import { searchItems } from './latest/latest-cache.js';
+import { runFreeLiveSearch } from './free-live/providers.js';
 
 export const LIVE_DISABLED_RESPONSE = Object.freeze({
     success: false,
@@ -27,6 +27,10 @@ export const CACHE_EMPTY_RESPONSE = Object.freeze({
     })
 });
 
+// Deprecated cached endpoint, now live/no-cache: calling this
+// endpoint is itself the explicit live decision, so it runs the
+// general free-live race directly (provider selection only, no
+// keyword category classification) and never reads stored items.
 export default async function handler(req, res) {
     const guard = applyApiSecurity(req, res, {
         methods: ['POST'],
@@ -47,11 +51,15 @@ export default async function handler(req, res) {
             });
         }
 
-        const sources = rankCurrentFactItems(query, searchItems(query, { limit: 8 }));
+        const search = await runFreeLiveSearch(query, { category: 'general_live_web' }, { limit: 8, timeoutMs: 2500 })
+            .catch(() => ({ results: [] }));
+        const sources = (Array.isArray(search?.results) ? search.results : [])
+            .map(normalizeSource).filter(source => source.url && source.title).slice(0, 8);
         if (!sources.length) {
             return res.status(200).json({
                 ...CACHE_EMPTY_RESPONSE,
-                query
+                query,
+                cached: false
             });
         }
 
@@ -60,7 +68,8 @@ export default async function handler(req, res) {
             disabled: false,
             resolved: true,
             query,
-            answer: buildCachedAnswer(query, sources),
+            cached: false,
+            answer: buildLiveAnswer(query, sources),
             sources
         });
     } catch (err) {
@@ -73,52 +82,19 @@ export default async function handler(req, res) {
     }
 }
 
-export function rankCurrentFactItems(query, items = []) {
-    const terms = tokenize(query);
-    return [...(Array.isArray(items) ? items : [])]
-        .map(item => ({ item: normalizeSource(item), score: scoreCurrentFactItem(item, terms) }))
-        .filter(entry => entry.item.url)
-        .sort((a, b) => b.score - a.score)
-        .map(entry => entry.item);
-}
-
-function buildCachedAnswer(query, sources) {
+function buildLiveAnswer(query, sources) {
     const top = sources[0];
     return `I found live freshness articles for "${query}". Most relevant: ${top.title}${top.source ? ` (${top.source})` : ''}.`;
-}
-
-function scoreCurrentFactItem(item, terms) {
-    const title = String(item?.title || '').toLowerCase();
-    const summary = String(item?.summary || '').toLowerCase();
-    let score = Math.max(0, 30 - ageDays(item?.publishedAt));
-    for (const term of terms) {
-        if (title.includes(term)) score += 10;
-        if (summary.includes(term)) score += 2;
-    }
-    return score;
 }
 
 function normalizeSource(item) {
     return {
         title: String(item?.title || '').trim(),
         url: String(item?.url || '').trim(),
-        source: String(item?.source || '').trim(),
-        summary: String(item?.summary || '').trim(),
-        publishedAt: String(item?.publishedAt || '').trim()
+        source: String(item?.source || item?.publisher || item?.domain || '').trim(),
+        summary: String(item?.summary || item?.description || item?.snippet || '').trim(),
+        publishedAt: String(item?.publishedAt || item?.publishedDate || item?.date || '').trim()
     };
-}
-
-function tokenize(text) {
-    return Array.from(new Set(String(text || '').toLowerCase().match(/[a-z0-9][a-z0-9.+-]{1,}/g) || []))
-        .filter(term => !STOP_WORDS.has(term));
-}
-
-const STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'latest', 'recent', 'news', 'update', 'updates', 'current']);
-
-function ageDays(value) {
-    const time = Date.parse(value);
-    if (!Number.isFinite(time)) return 30;
-    return Math.max(0, (Date.now() - time) / 86_400_000);
 }
 
 function normalizeQuery(value) {
@@ -128,6 +104,5 @@ function normalizeQuery(value) {
 export const __test = {
     liveDisabledResponse: LIVE_DISABLED_RESPONSE,
     cacheEmptyResponse: CACHE_EMPTY_RESPONSE,
-    rankCurrentFactItems,
-    scoreCurrentFactItem
+    normalizeSource
 };

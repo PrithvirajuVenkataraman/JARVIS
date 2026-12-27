@@ -128,6 +128,10 @@ export function isResearchableClaim(query) {
 // Uncertainty about a factual premise is a retrieval task, not missing user input.
 // Keep this guard at both the planner and execution boundary: models can over-clarify.
 export function resolveResearchAmbiguity(plan, query, context = []) {
+    // Ambiguity/clarify is the router's call alone: a routed plan is
+    // returned verbatim, never un-clarified (or clarified) by the
+    // deterministic fallback.
+    if (plan?.llmRouted === true || plan?.planSource === 'llm_router') return plan;
     const fallback = deterministicResearchPlan(query, context);
     if (!fallback.ambiguous && plan.ambiguous && isResearchableClaim(fallback.query)) {
         return { ...fallback, queries: unique([fallback.query, `${fallback.query} verify claim identify specific subjects`]), researchIntent: 'verify_claim', ambiguityResolved: 'researchable_claim', ambiguous: false, clarification: '', interpretations: [] };
@@ -153,31 +157,35 @@ export function stripRhetoricalInterjections(query = '') {
 
 export function routerResearchPlan(query, route) {
     if (route?.source !== 'llm_router') return null;
+    // Plan = route verbatim: standalone query, search queries and
+    // evidence facets exactly as the router emitted them. Office /
+    // career metadata is read from route slots/entities/freshness
+    // only; no query is invented downstream.
     const standalone = clean(route.standaloneQuery || query);
     const office = route.slots?.office || {};
-    const queries = unique([...(Array.isArray(route.searchQueries) ? route.searchQueries.map(clean) : []), standalone].filter(Boolean)).slice(0, 6);
-    const facets = unique([...(Array.isArray(route.evidence?.facets) ? route.evidence.facets.map(clean) : []), standalone].filter(Boolean)).slice(0, 4);
+    const queries = unique((Array.isArray(route.searchQueries) ? route.searchQueries.map(clean) : []).filter(Boolean)).slice(0, 6);
+    const facets = unique((Array.isArray(route.evidence?.facets) ? route.evidence.facets.map(clean) : []).filter(Boolean)).slice(0, 4);
     const base = { query: standalone, originalQuery: clean(query), queries, facets, answerScope: route.answerScope || 'overview',
         entities: Array.isArray(route.entities) ? route.entities : [], historicalAttribution: route.historicalAttribution === true,
         researchIntent: route.requiredTools?.includes('verify') ? 'verify_claim' : 'answer_question', ambiguous: route.strategy === 'clarify',
-        clarification: route.clarification || '', interpretations: route.clarificationOptions || [], llmRouted: true,
+        clarification: route.clarification || '', interpretations: route.clarificationOptions || [], llmRouted: true, planSource: 'llm_router',
+        freshness: route.temporal?.freshness || route.freshness || 'none', temporal: route.temporal || null,
+        verticalHint: route.verticalHint || 'general', structuredVerticals: route.structuredVerticals || [],
         workAttribution: route.workAttribution === true, personProfile: route.personProfile === true, slots: route.slots || {} };
-    if (office.role && route.freshness === 'current') {
-        if (!office.jurisdiction) return { ...base, officeholder: { role: office.role, jurisdiction: '' }, answerScope: 'narrow_fact', queries: [], facets: [], ambiguous: true,
-            clarification: `Which organization or jurisdiction do you mean for ${office.role}?` };
-        const question = `Who is the current ${office.role} of ${office.jurisdiction}?`;
-        return { ...base, query: question, officeholder: { role: office.role, jurisdiction: office.jurisdiction }, answerScope: 'narrow_fact',
-            queries: unique([...queries, `current ${office.role} of ${office.jurisdiction}`, `${office.jurisdiction} ${office.role} official office holder`]).slice(0, 6), facets: [question], ambiguous: false };
+    if (office.role && base.freshness === 'current') {
+        if (!office.jurisdiction) return { ...base, officeholder: { role: office.role, jurisdiction: '' }, answerScope: 'narrow_fact', ambiguous: true,
+            clarification: base.clarification || `Which organization or jurisdiction do you mean for ${office.role}?` };
+        return { ...base, officeholder: { role: office.role, jurisdiction: office.jurisdiction }, answerScope: 'narrow_fact', ambiguous: route.strategy === 'clarify' };
     }
     const person = (route.entities || []).find(e => e?.type === 'person' && e?.name);
-    if (office.role && person && route.freshness === 'historical') {
+    if (office.role && person && base.freshness === 'historical') {
         return { ...base, personCareer: { name: person.name, question: standalone, office: { role: office.role, jurisdiction: office.jurisdiction || '' } },
-            answerScope: 'narrow_fact', ambiguous: false };
+            answerScope: 'narrow_fact', ambiguous: route.strategy === 'clarify' };
     }
     return base;
 }
 
-export function deterministicResearchPlan(query, context = [], officeLocation = null) {
+function deterministicResearchPlanFallback(query, context = [], officeLocation = null) {
     const rawClean = clean(query);
     const strippedQ = stripRhetoricalInterjections(rawClean);
     const q = normalizeQueryCompoundSplits(strippedQ) || strippedQ;
@@ -399,7 +407,16 @@ export function deterministicResearchPlan(query, context = [], officeLocation = 
     return { query: resolved, originalQuery: q, queries, facets: facets.length ? facets : [resolved], researchIntent: isResearchableClaim(resolved) ? 'verify_claim' : 'answer_question', ambiguous: unresolved, clarification: unresolved ? 'Which event or subject are you referring to?' : '', interpretations: [] };
 }
 
-export async function planResearch(query, context, options) {
+// Router-down fallback only: keyword/context deterministic planning,
+// labelled as such on every plan it produces. Never consulted when a
+// semantic-router decision exists.
+export function deterministicResearchPlan(query, context = [], officeLocation = null) {
+    return { ...deterministicResearchPlanFallback(query, context, officeLocation), planSource: 'router_down_fallback' };
+}
+
+export async function planResearch(query, context, options = {}) {
+    const routedPlan = routerResearchPlan(query, options.route || options.precomputedRoute);
+    if (routedPlan) return routedPlan;
     const fallback = deterministicResearchPlan(query, context);
     if (fallback.officeholder || fallback.personCareer || fallback.narrowDate) return fallback;
     const data = await callResearchModel({ ...options, stage: 'plan', complexity: 'instant', json: true, timeoutMs: RESEARCH_LIMITS.PLAN_MS,
@@ -427,7 +444,7 @@ export async function planResearch(query, context, options) {
     const historicalAttribution = data.historicalAttribution === true;
     const queries = historicalAttribution ? [fallback.query] : unique([resolved, ...(Array.isArray(data.queries) ? data.queries : [])]).slice(0, 4);
     const facets = historicalAttribution ? fallback.facets : unique(Array.isArray(data.facets) ? data.facets : fallback.facets).slice(0, 4);
-    return resolveResearchAmbiguity({ ...fallback, llmRouted: true, answerScope, historicalAttribution, entities: historicalAttribution ? [] : entities, query: historicalAttribution ? fallback.query : resolved || fallback.query, queries, facets, ambiguous: data.ambiguous === true || fallback.ambiguous, clarification: clean(data.clarification) || fallback.clarification, interpretations: unique(Array.isArray(data.interpretations) ? data.interpretations : []).slice(0, 3) }, query, context);
+    return resolveResearchAmbiguity({ ...fallback, llmRouted: false, planSource: 'router_down_fallback', answerScope, historicalAttribution, entities: historicalAttribution ? [] : entities, query: historicalAttribution ? fallback.query : resolved || fallback.query, queries, facets, ambiguous: data.ambiguous === true || fallback.ambiguous, clarification: clean(data.clarification) || fallback.clarification, interpretations: unique(Array.isArray(data.interpretations) ? data.interpretations : []).slice(0, 3) }, query, context);
 }
 
 async function bounded(task, timeoutMs, signal) {
@@ -1112,30 +1129,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const enrichmentSignal = AbortSignal.any([scope.signal, enrichment.signal]);
         let earlyVisualQuery = '';
         let earlyVisualPromise = null;
-        if (!focusedLookup && dependencies.plan) {
+        if (!focusedLookup && dependencies.plan && !routerRoute) {
             plan = await bounded(signal => dependencies.plan(query, context, { signal }), Math.min(500, timeLeft()), scope.signal).catch(() => plan);
-        } else if (!focusedLookup && pre?.source === 'llm_router') {
-            const rawPreQuery = groundQuery(clean(normalizeQueryCompoundSplits(redactModelText(pre.standaloneQuery) || plan.query))) || plan.query;
-            const preParts = splitResearchQuestions(rawPreQuery);
-            const resolvedPreQuery = (splitResearchQuestions(query).length < 2 && preParts.length >= 2) ? preParts[0] : rawPreQuery;
-            plan = {
-                ...plan,
-                query: resolvedPreQuery,
-                llmRouted: true,
-                historicalAttribution: pre.historicalAttribution === true,
-                answerScope: pre.answerScope || plan.answerScope,
-                entities: Array.isArray(pre.entities) ? pre.entities.slice(0, 10).map(entity => ({
-                    name: redactModelText(entity?.name), type: clean(entity?.type), roleOrContext: redactModelText(entity?.roleOrContext || '')
-                })).filter(entity => entity.name) : [],
-                verticalHint: pre.verticalHint || 'general',
-                slots: pre.slots || {},
-                temporalWindow: pre.temporalWindow || 'none',
-                queries: unique([...(Array.isArray(pre.searchQueries) ? pre.searchQueries.slice(0, 6).map(redactModelText) : []), resolvedPreQuery, ...(plan.queries || [])]).slice(0, 6),
-                facets: unique([...(Array.isArray(pre.entities) ? pre.entities.slice(0, 10).map(entity => redactModelText(entity?.name)) : []), ...(plan.facets || [])]).slice(0, 4),
-                ambiguous: pre.strategy === 'clarify' && !context.length,
-                clarification: pre.clarification || plan.clarification,
-                interpretations: Array.isArray(pre.clarificationOptions) ? pre.clarificationOptions : []
-            };
         } else if (!focusedLookup && allowRealPlanner && ((context.length > 0 && timeLeft() > 2200) || (query.length >= 3 && timeLeft() > 6000))) {
             if (!plan.ambiguous && !hasResearchReference(query) && !isFollowUpQuery(query)) {
                 earlyVisualQuery = plan.query || query;
@@ -1159,16 +1154,13 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         // Search variants may help with transliteration, but they must not
         // replace the user's target or remove a request for a specific role.
-        const requestedLyricist = (routerRoute ? routerRoute.slots?.work?.facet === 'lyricist' : asksForLyricist(query)) && splitResearchQuestions(query).length === 1;
-        if (requestedLyricist) plan.query = query;
+        const requestedLyricist = (routerRoute ? routerRoute.slots?.work?.facet === 'lyricist' : asksForLyricist(query)) && splitResearchQuestions(plan.query).length === 1;
         focusedLookup = Boolean(plan.officeholder || plan.personCareer || plan.narrowDate || requestedLyricist);
         if (userLocation) {
             plan = { ...plan, query: groundQuery(plan.query), queries: unique((plan.queries || []).map(groundQuery)) };
         }
-        if (!focusedLookup) {
-            plan = pre?.source === 'llm_router' && pre.strategy !== 'clarify'
-                ? { ...plan, ambiguous: false }
-                : resolveResearchAmbiguity(plan, query, context);
+        if (!focusedLookup && !routerRoute) {
+            plan = resolveResearchAmbiguity(plan, query, context);
         }
         let completedVisuals = null;
         const finalVisualTarget = plan.query || query;
@@ -1212,9 +1204,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 : /\b(?:weather|temperature|forecast|aqi|air\s+quality|bitcoin|btc|eth|crypto\s+price|stock\s+price|exchange\s+rate|live\s+score)\b/i.test(plan.query));
         const needsCurrentYearBias = !focusedLookup && !plan.historicalAttribution
             && !isFastVertical
-            && !/\b(19\d{2}|20\d{2})\b/.test(plan.query)
-            && (routerRoute ? ['current', 'recent'].includes(routerRoute.freshness) && !routerRoute.temporal?.anchorYear
-                : /\b(?:ceo|founder|president|prime\s+minister|leader|version|pricing|cost|release|changelog|documentation|status|valuation|ipo|market|funding|funds?\s+raised|raised|investors?|controvers(?:y|ies)|scandals?)\b/i.test(plan.query));
+            && (routerRoute
+                ? ['current', 'recent'].includes(routerRoute.temporal?.freshness || routerRoute.freshness)
+                    && !routerRoute.temporal?.anchorYear && !routerRoute.temporal?.rangeStart
+                : !/\b(19\d{2}|20\d{2})\b/.test(plan.query)
+                    && /\b(?:ceo|founder|president|prime\s+minister|leader|version|pricing|cost|release|changelog|documentation|status|valuation|ipo|market|funding|funds?\s+raised|raised|investors?|controvers(?:y|ies)|scandals?)\b/i.test(plan.query));
         const yearBiasQuery = needsCurrentYearBias ? clean(`${researchTerms(plan.query).slice(0, 5).join(' ')} ${new Date().getUTCFullYear()}`) : '';
         const seedQueries = plan.historicalAttribution
             ? unique([plan.query, ...(plan.queries || []).slice(0, 2), ...reqQueries])
@@ -1224,7 +1218,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 ? unique([plan.query])
                 : hasNamedEntityPlan && reqQueries.length
                     ? unique([...(plan.queries?.length ? plan.queries : [plan.query]).slice(0, 2), ...reqQueries, ...(plan.queries || []), yearBiasQuery])
-                    : unique([...(plan.queries || [plan.query]), yearBiasQuery]);
+                    : unique([...(plan.queries?.length ? plan.queries : [plan.query]), yearBiasQuery]);
         const initialRoundLimit = isFastVertical
             ? 1
             : (plan.historicalAttribution || subQuestions.length >= 2

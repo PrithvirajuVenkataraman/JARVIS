@@ -2069,7 +2069,8 @@ test('Multi-question prompts and named-person live searches preserve all questio
             customGroqKey: 'test-groq',
             customGeminiKey: 'test-gemini'
         });
-        assert.equal(llmPlan.llmRouted, true);
+        assert.equal(llmPlan.llmRouted, false);
+        assert.equal(llmPlan.planSource, 'router_down_fallback');
         assert.equal(llmPlan.answerScope, 'person_bio');
         assert.ok(llmPlan.entities.some(e => e.name === 'Jordan Mercer' && e.type === 'person'));
         const result = await runResearch('What part does Jordan Mercer play at Fixture Labs?', {
@@ -3364,8 +3365,8 @@ test('end-to-end production bugfixes: work pronoun resolution, government_role g
         assert.equal(pm.length, 1);
         assert.equal(pm[0].url, 'https://pubmed.ncbi.nlm.nih.gov/99999/');
 
-        const music = await searchMusicCatalog('latest album sample', {
-            limit: 1,
+        const music = await searchMusicCatalog('sample', {
+            limit: 1, workKind: 'album', entityQuery: 'sample',
             fetchFn: async (url) => {
                 if (String(url).includes('musicbrainz.org')) {
                     return Response.json({ 'release-groups': [{ id: 'mb-1', title: 'Midnight Echo', 'first-release-date': '2026-01-10', 'primary-type': 'Album', 'artist-credit': [{ name: 'Test Band' }] }] });
@@ -3379,7 +3380,8 @@ test('end-to-end production bugfixes: work pronoun resolution, government_role g
         delete process.env.TMDB_API_KEY;
         assert.deepEqual(await searchTmdb('most recent movie starring Test Actor'), []);
         process.env.TMDB_API_KEY = 'tmdb_test_key';
-        const tmdb = await searchTmdb('most recent movie starring Test Actor', {
+        const tmdb = await searchTmdb('Test Actor', {
+            entityQuery: 'Test Actor', entityType: 'person', freshness: 'recent',
             fetchFn: async (url) => {
                 const s = String(url);
                 if (s.includes('/search/movie')) return Response.json({ results: [] });
@@ -3393,6 +3395,7 @@ test('end-to-end production bugfixes: work pronoun resolution, government_role g
 
         const dispatched = await searchStructuredVerticals("What is today's top Hacker News story?", {
             limit: 1,
+            route: { source: 'llm_router', structuredVerticals: ['hacker_news'], standaloneQuery: "What is today's top Hacker News story?", entities: [], slots: { work: { kind: '', facet: '' } } },
             fetchFn: async (url) => {
                 if (String(url).endsWith('/topstories.json')) return Response.json([555]);
                 return Response.json({ id: 555, title: 'Dispatched Story', url: 'https://example.org/d', score: 100, descendants: 20, by: 'bob', time: 1797760000 });

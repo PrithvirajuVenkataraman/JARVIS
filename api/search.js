@@ -8,7 +8,7 @@ import { classifyFreeLiveIntent, routeMessage } from './_lib/latest/router.js';
 import { routeWithLlm, isLlmRouterEnabled } from './_lib/llm-router.js';
 import { searchItems } from './_lib/latest/latest-cache.js';
 import { ingestLatestSources } from './_lib/latest/latest-ingest.js';
-import { runFreeLiveSearch, inferCategory, searchDuckDuckGoHtml, searchSearXNGRacer, searchYahooFinanceQuotes, searchExchangeRate, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
+import { runFreeLiveSearch, searchDuckDuckGoHtml, searchSearXNGRacer, searchYahooFinanceQuotes, searchExchangeRate, fetchWikipediaInfobox, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, searchTechSources, searchVehicleSources, searchGeopoliticsAndAffairs, searchHistoryAndReference, searchTransportAndItineraries, searchWeather, searchCrypto, searchDisasters, searchSports, searchTourismFoodPlaces } from './_lib/free-live/providers.js';
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
 import { extractWithJinaReader, getJinaApiKey, isJinaReaderEnabled, searchJina } from './_lib/jina-reader.js';
 import { extractWithTinyFish, getTinyFishApiKey, isTinyFishEnabled, searchTinyFish } from './_lib/tinyfish-client.js';
@@ -21,7 +21,7 @@ import { hybridRerank, parseDocumentDate, parseDocumentDateWithOrigin, published
 import { buildParentChildChunks } from './_lib/parent-child-chunker.js';
 import { computeRagTriadEvaluation } from './_lib/rag-triad-evaluator.js';
 import { cleanSnippetText, decodeHtmlEntities } from './_lib/snippet-sanitizer.js';
-import { planTemporalSearchQueries, classifyTemporalScope, resolveRegionFromTimeZone } from './_lib/temporal-query-planner.js';
+import { planTemporalSearchQueries, classifyTemporalScope, resolveRegionFromTimeZone, temporalPlanFromRoute } from './_lib/temporal-query-planner.js';
 import { classifyDomainTrustTier, normaliseDomain } from './_lib/domain-trust-registry.js';
 import { annotateCorroboration, shouldCorroborate, corroborationScoreDelta } from './_lib/multi-source-corroboration.js';
 import { validateAndSanitizeTemporalClaims, stripInlineCitationMarkers } from './_lib/entity-verifier.js';
@@ -35,8 +35,7 @@ import { normalizeUserLocation, applyLocationToSearchQuery } from './_lib/user-l
 import { normalizeReplyPayload } from '../app/reply-style.js';
 import { classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt } from './_lib/query-rewriter.js';
 import { crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure } from './_lib/article-extractor.js';
-import { runResearch, cachedResearchSearch, resolveCareerFollowup, RESEARCH_PROVIDER_MS, RESEARCH_GENERAL_STAGE_SHARE } from './_lib/research-engine.js';
-import { parseCurrentOfficeholderQuery } from '../app/frontend-routing.js';
+import { runResearch, cachedResearchSearch, RESEARCH_PROVIDER_MS, RESEARCH_GENERAL_STAGE_SHARE } from './_lib/research-engine.js';
 import { sanitizeModelHistory } from './_lib/model-context.js';
 import { matchesProtectedEntities, assessSourceRelevance } from './_lib/research-evidence.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../app/search/research-contract.mjs';
@@ -388,7 +387,16 @@ export function getGroqApiKey() {
     return firstGroqApiKey();
 }
 
-export async function planDynamicSearchQueries(rawQuery) {
+export async function planDynamicSearchQueries(rawQuery, options = {}) {
+    const route = options.route || options.precomputedRoute;
+    if (route?.source === 'llm_router') {
+        // Router queries verbatim: no temporal/deterministic/Gemini
+        // replanning under a router decision.
+        const verbatim = (Array.isArray(route.searchQueries) ? route.searchQueries : [])
+            .map(q => normalizeSearchQuery(q)).filter(Boolean);
+        return verbatim.length ? verbatim.slice(0, 4)
+            : [normalizeSearchQuery(route.standaloneQuery || rawQuery)].filter(Boolean);
+    }
     const cleanQ = normalizeSearchQuery(rawQuery);
     if (!cleanQ) return [];
 
@@ -462,7 +470,9 @@ export async function searchResearchSources(query, options = {}) {
                 let specificReason = '';
                 try {
                     const items = await search(candidateQuery, {
-                        limit, timeoutMs: budgetMs, signal: stageScope.signal, ...(options.timeZone ? { timeZone: options.timeZone } : {}),
+                        limit, timeoutMs: budgetMs, signal: stageScope.signal,
+                        precomputedRoute: options.precomputedRoute || null,
+                        ...(options.timeZone ? { timeZone: options.timeZone } : {}),
                         onDiagnostic: diagnostic => {
                             specificReason = String(diagnostic.reason || 'provider_error');
                             if (!stageScope.signal.aborted) options.onDiagnostic?.({ stage: stageName, provider, reason: specificReason, durationMs: Date.now() - began });
@@ -513,8 +523,9 @@ export async function searchResearchSources(query, options = {}) {
         if (!options.disablePaidSearch && isTinyFishEnabled() && getTinyFishApiKey()) {
             generalProviders.push(['tinyfish_search', searchTinyFish]);
         }
-        generalProviders.push(['structured_verticals', (q, cfg) => searchStructuredVerticals(q, { ...cfg, precomputedRoute: options.precomputedRoute || null })]);
-        if (routerRoleIntent(options.precomputedRoute) ?? (!hasNamedPersonRoute(options.precomputedRoute) && parseGovernmentRoleQuery(query))) {
+        generalProviders.push(['structured_verticals', (q, cfg) => searchStructuredVerticals(q, { ...cfg, route: options.precomputedRoute || null })]);
+        // Officeholder provider from route office slots only.
+        if (routerRoleIntent(options.precomputedRoute)) {
             generalProviders.push(['government_role', searchGovernmentRole]);
         }
         const entityList = Array.isArray(options.entities) && options.entities.length
@@ -544,15 +555,20 @@ export async function searchResearchSources(query, options = {}) {
             places: 'tourism_food_places'
         };
         const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+        // Vertical category is route-only provider selection: hint,
+        // structured verticals, required tools and slots from the
+        // router decision. No inferCategory/keyword fallback — a
+        // router-down search simply runs the general providers.
         const verticalCategory = routerRoute
             ? ((hint && hint !== 'general' && hintMap[hint]) ? hintMap[hint]
-                : routerRoute.requiredTools?.includes('weather') ? 'weather'
-                : routerRoute.requiredTools?.includes('markets') ? 'finance'
+                : (routerRoute.structuredVerticals || []).includes('weather') || routerRoute.requiredTools?.includes('weather') ? 'weather'
+                : (routerRoute.structuredVerticals || []).includes('finance') || routerRoute.requiredTools?.includes('markets') ? 'finance'
+                : (routerRoute.structuredVerticals || []).includes('sports') ? 'sports'
+                : (routerRoute.structuredVerticals || []).includes('disasters') ? 'disasters'
+                : (routerRoute.structuredVerticals || []).includes('places') ? 'tourism_food_places'
                 : routerRoute.requiredTools?.includes('context7_docs') ? 'technology'
                 : 'general_live_web')
-            : isTechnicalDocumentationQuery(options.originalQuery || query)
-            ? 'general_live_web'
-            : ((hint && hint !== 'general' && hintMap[hint]) ? hintMap[hint] : inferCategory(options.originalQuery || query));
+            : 'general_live_web';
         const slotOptions = options.precomputedRoute?.slots ? { slots: options.precomputedRoute.slots } : {};
         const unwrapVertical = r => Array.isArray(r) ? r : (Array.isArray(r?.results) ? r.results : []); if (verticalCategory === 'technology') generalProviders.push(['tech_vertical', async (q, cfg) => unwrapVertical(await searchTechSources(q, cfg))]);
         else if (verticalCategory === 'vehicles') generalProviders.push(['vehicles_vertical', async (q, cfg) => unwrapVertical(await searchVehicleSources(q, { ...cfg, ...slotOptions }))]);
@@ -569,18 +585,21 @@ export async function searchResearchSources(query, options = {}) {
         // No named-asset keyword list: a price query probes the crypto
         // catalog dynamically and only an exact asset match contributes.
         if (!['crypto', 'weather', 'sports', 'disasters'].includes(verticalCategory)
-            && (routerRoute ? routerRoute.requiredTools?.includes('markets') : /\bprice\b/i.test(options.originalQuery || query))) {
+            && routerRoute
+            && (routerRoute.requiredTools?.includes('markets') || routerRoute.slots?.assetOrTicker)) {
             generalProviders.push(['crypto_probe', async (q, cfg) => unwrapVertical(await searchCrypto(q, { ...cfg, ...slotOptions, requireExactAsset: true }))]);
         }
-        const docsQuery = routerRoute ? routerRoute.requiredTools?.includes('context7_docs') : isTechnicalDocumentationQuery(options.originalQuery || query);
-        const isCurrentOrExecutiveQuery = !docsQuery && (routerRoute ? ['current', 'recent'].includes(routerRoute.freshness) : /\b(?:ceo|cfo|cto|founder|cofounder|co-founder|president|prime\s+minister|chancellor|minister|director|chair(?:man|person)?|leader|incumbent|current|currently|today|latest|recent|recently|news|update|updates|breaking|happened|ipo|valuation|acquired|acquisition|launch|launched|released?|price|stock|market)\b/i.test(options.originalQuery || query));
+        // Docs refinement: route field when routed; keyword arg-parser is router-down fallback only.
+        const docsQuery = routerRoute ? Boolean(routerRoute.requiredTools?.includes('context7_docs')) : isTechnicalDocumentationQuery(options.originalQuery || query);
+        const isCurrentOrExecutiveQuery = !docsQuery && Boolean(routerRoute
+            && ['current', 'recent'].includes(routerRoute.temporal?.freshness || routerRoute.freshness));
         if (isCurrentOrExecutiveQuery && !['weather', 'sports', 'disasters', 'history'].includes(verticalCategory)) {
             generalProviders.push(['google_news', searchGoogleNewsRss, { decodeUrls: true }]);
         }
         const isStructuredVertical = ['weather', 'crypto', 'finance', 'disasters'].includes(verticalCategory);
         await stage(generalProviders, query, generalStageBudgetMs(timeoutMs, isStructuredVertical), 'general_search');
         const direct = relevant().filter(item => !isGoogleNewsWrapper(item.url) && !/wikipedia\.org|wikidata\.org/i.test(item.url));
-        const docs = routerRoute ? routerRoute.requiredTools?.includes('context7_docs') : isTechnicalDocumentationQuery(options.originalQuery || query);
+        const docs = routerRoute ? Boolean(routerRoute.requiredTools?.includes('context7_docs')) : isTechnicalDocumentationQuery(options.originalQuery || query);
         const hasPrimary = direct.some(item => isDirectPrimarySource(options.originalQuery || query, item.domain || getDomainFromUrl(item.url), item.title));
         const remaining = timeoutMs - (Date.now() - startedAt);
         const hasStructuredPublicApi = relevant().some(item => item.qualitySignals?.includes('free_public_api') || ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event'].includes(item.sourceType));
@@ -601,7 +620,7 @@ export async function searchResearchSources(query, options = {}) {
                 ], query, Math.max(0, timeoutMs - (Date.now() - startedAt)), 'supplementary_news');
             }
         }
-        const ranked = rankSources(options.originalQuery || query, relevant());
+        const ranked = rankSources(options.originalQuery || query, relevant(), { route: routerRoute });
         if (docs) ranked.sort((a, b) => Number(b.authorityTier === 0) - Number(a.authorityTier === 0));
         return ranked.slice(0, limit);
     } finally { scope.abort(); scope.dispose(); }
@@ -645,18 +664,6 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
 
     let resolvedVisuals = null;
     let entityEmitted = false;
-    const rawContextTurns = Array.isArray(req.body?.context) ? req.body.context : [];
-    const looksLikeCorrectionOrFollowUp = rawContextTurns.length > 0 && needsContextualReformulation(rawQuery, rawContextTurns);
-    if (!looksLikeCorrectionOrFollowUp) {
-        void resolveEntityVisuals(rawQuery, { signal: controller.signal })
-            .then(visuals => {
-                if (visuals?.entity && !controller.signal.aborted) {
-                    resolvedVisuals = visuals;
-                }
-                return visuals;
-            })
-            .catch(() => null);
-    }
 
     // A client-supplied precomputedRoute is forged input, never trusted:
     // only the server-side semantic router below may produce one.
@@ -677,8 +684,16 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
         }).catch(() => null);
         if (routed?.source === 'llm_router') precomputedRoute = routed;
     }
+    // Entity visuals resolve from the router standalone query (the
+    // follow-up/officeholder/career rewrite gate is gone).
+    void resolveEntityVisuals(precomputedRoute?.standaloneQuery || rawQuery, { signal: controller.signal })
+        .then(visuals => {
+            if (visuals?.entity && !controller.signal.aborted) resolvedVisuals = visuals;
+            return visuals;
+        })
+        .catch(() => null);
     try {
-        await runWebResearch(rawQuery, {
+        await runWebResearch(precomputedRoute?.standaloneQuery || rawQuery, {
             limit, customGeminiKey, customGroqKey,
             context: contextTurns,
             precomputedRoute,
@@ -1050,16 +1065,41 @@ async function handler(req, res) {
     const contextTurns = sanitizeModelHistory(Array.isArray(req.body?.context) ? req.body.context : req.body?.turns);
     const incomingThreadState = req.body?.threadState || req.body?.ledger || null;
     const requestedMode = normalizeSearchMode(req.body?.mode || req.body?.searchMode || '');
-    const focusedPersonLookup = requestedMode === 'rag' && (parseCurrentOfficeholderQuery(groundedInputQuery) || resolveCareerFollowup(groundedInputQuery, contextTurns));
+    // Router decision first, before any query rewriting: explicit
+    // rag/search modes are the user's live directive (webMode force),
+    // auto/classify let the router decide. Under a router decision
+    // the standalone query is used verbatim and the rewriter is a
+    // no-op; legacy reformulation is router-down fallback only.
+    const classification = await classifyRetrievalDecision(originalQuery, {
+        context: contextTurns,
+        countTowardGenerationBudget: true,
+        customGeminiKey: customGemini,
+        customGroqKey: customGroq,
+        webMode: requestedMode === 'auto' || requestedMode === 'classify' ? 'auto' : 'force',
+        isWebForced: requestedMode !== 'auto' && requestedMode !== 'classify',
+        activeModel: req.body?.selectedModel || '',
+        cacheScope: req.headers?.['x-session-id'] || ''
+    }).catch(() => null);
+    const llmRoute = classification?.llmRoute?.source === 'llm_router' ? classification.llmRoute : null;
     let resolvedQuery = groundedInputQuery;
-    const shouldRewriteRagFollowUp = !focusedPersonLookup && contextTurns.length > 0 && needsContextualReformulation(groundedInputQuery, contextTurns);
-    if (contextTurns.length > 0 && shouldRewriteRagFollowUp) {
-        resolvedQuery = await reformulateQueryWithGroq(groundedInputQuery, contextTurns, { timeoutMs: 2000, threadState: incomingThreadState });
+    let rewrite;
+    let query;
+    if (llmRoute) {
+        resolvedQuery = llmRoute.standaloneQuery || originalQuery;
+        rewrite = { query: resolvedQuery, source: 'llm_router', searchQueries: llmRoute.searchQueries || [] };
+        query = llmRoute.locationDependent
+            ? (applyLocationToSearchQuery(resolvedQuery, searchUserLocation, { locationDependent: true }).query || resolvedQuery)
+            : resolvedQuery;
+    } else {
+        const shouldRewriteRagFollowUp = contextTurns.length > 0 && needsContextualReformulation(groundedInputQuery, contextTurns);
+        if (contextTurns.length > 0 && shouldRewriteRagFollowUp) {
+            resolvedQuery = await reformulateQueryWithGroq(groundedInputQuery, contextTurns, { timeoutMs: 2000, threadState: incomingThreadState });
+        }
+        rewrite = (requestedMode === 'rag' && !shouldRewriteRagFollowUp)
+            ? { query: groundedInputQuery, source: 'router_down_fallback' }
+            : { ...buildSearchQueryRewrite(resolvedQuery, contextTurns, incomingThreadState), source: 'router_down_fallback' };
+        query = applyLocationToSearchQuery(rewrite.query || resolvedQuery, searchUserLocation).query || rewrite.query || resolvedQuery;
     }
-    const rewrite = (requestedMode === 'rag' && !shouldRewriteRagFollowUp)
-        ? { query: groundedInputQuery }
-        : buildSearchQueryRewrite(resolvedQuery, contextTurns, incomingThreadState);
-    const query = applyLocationToSearchQuery(rewrite.query || resolvedQuery, searchUserLocation).query || rewrite.query || resolvedQuery;
     if (!query) {
         return res.status(400).json({
             success: false,
@@ -1079,6 +1119,7 @@ async function handler(req, res) {
             const search = await runWebResearch(query, {
                     answer: req.body?.answer !== false,
                     context: contextTurns,
+                    precomputedRoute: llmRoute,
                     timeZone: req.body?.timeZone,
                     userLocation: searchUserLocation,
                     skipCache: req.body?.skipCache === true,
@@ -1121,13 +1162,10 @@ async function handler(req, res) {
                 timing: { totalMs: search.research?.elapsedMs || 0 }
             });
         }
-        const classification = await classifyRetrievalDecision(originalQuery || query, {
-            context: contextTurns,
-            countTowardGenerationBudget: true
-        });
-        const route = await resolveRetrievalRoute(originalQuery || query, classifyFreeLiveIntent(originalQuery || query), {
+        const route = await resolveRetrievalRoute(originalQuery || query,
+            llmRoute ? {} : classifyFreeLiveIntent(originalQuery || query), {
             forceDecision: classification,
-            precomputedRoute: classification.llmRoute || classification.route
+            precomputedRoute: llmRoute
         });
         if (mode === 'classify') {
             return res.status(200).json({
@@ -1135,13 +1173,13 @@ async function handler(req, res) {
                 query,
                 originalQuery: originalQuery === query ? undefined : originalQuery,
                 searchRewrite: rewrite,
-                decision: classification.decision,
-                confidence: classification.confidence,
-                reason: classification.reason,
-                temporal: classification.temporal,
+                decision: classification?.decision,
+                confidence: classification?.confidence,
+                reason: classification?.reason,
+                temporal: classification?.temporal,
                 route,
-                searchRequired: classification.decision === 'needs_live_search',
-                searchSkipped: classification.decision === 'stable_answer',
+                searchRequired: classification?.decision === 'needs_live_search',
+                searchSkipped: classification?.decision === 'stable_answer',
                 results: [],
                 provider: 'classifier'
             });
@@ -1159,7 +1197,7 @@ async function handler(req, res) {
             });
         }
         if (route.route === 'live_required') {
-            const routerHint = classification.llmRoute || classification.route;
+            const routerHint = llmRoute;
             if (route.category === 'government' || route.category === 'news' || route.category === 'web_search' || route.category === 'technical_documentation') {
                 const searchTarget = rewrite.dateContext ? `${query} ${rewrite.dateContext}` : query;
                 const search = await runVerifiedWebSearch(searchTarget, { limit, precomputedRoute: routerHint });
@@ -1208,7 +1246,7 @@ async function handler(req, res) {
         }
         if (route.route === 'cached_latest') {
             // Realtime policy: latest/news always runs live verified search.
-            const search = await runVerifiedWebSearch(query, { limit, precomputedRoute: classification.llmRoute || classification.route });
+            const search = await runVerifiedWebSearch(query, { limit, precomputedRoute: llmRoute });
             return res.status(200).json({
                 success: true,
                 query,
@@ -1220,7 +1258,7 @@ async function handler(req, res) {
                 ...search
             });
         }
-        const search = await runVerifiedWebSearch(query, { limit, precomputedRoute: classification.llmRoute || classification.route });
+        const search = await runVerifiedWebSearch(query, { limit, precomputedRoute: llmRoute });
         return res.status(200).json({
             success: true,
             engineVersion: '2026.09.30-v2',
@@ -1274,6 +1312,7 @@ function buildSearchSkippedSummary(query, route) {
     };
 }
 
+// Router-down fallback only: keyword retrieval classification.
 export function classifyDeterministicRetrievalIntent(query = '') {
     const text = String(query || '').toLowerCase().trim();
     if (!text) {
@@ -1353,6 +1392,7 @@ export async function classifyRetrievalDecision(query, options = {}) {
             confidence: 0.95,
             reason: options.precomputedRoute.intent || 'centralized_llm_router',
             temporal: options.precomputedRoute.freshness !== 'none',
+            source: 'llm_router',
             route: options.precomputedRoute,
             llmRoute: options.precomputedRoute
         };
@@ -1369,12 +1409,14 @@ export async function classifyRetrievalDecision(query, options = {}) {
                 confidence: 0.95,
                 reason: llmRoute.intent || 'centralized_llm_router',
                 temporal: llmRoute.freshness !== 'none',
+                source: 'llm_router',
                 route: llmRoute,
                 llmRoute
             };
         }
         const deterministicAfterRouter = classifyDeterministicRetrievalIntent(normalized);
-        return deterministicAfterRouter || {
+        return (deterministicAfterRouter ? { ...deterministicAfterRouter, source: 'router_down_fallback' } : null) || {
+            source: 'router_down_fallback',
             decision: isCurrentTopicSearchQuery(normalized) || isDatedChangingFactSearchQuery(normalized) ? 'needs_live_search' : 'stable_answer',
             confidence: 0.85,
             reason: llmRoute?.fallbackReason || 'minimal_router_fallback',
@@ -1386,10 +1428,11 @@ export async function classifyRetrievalDecision(query, options = {}) {
     // Offline / no-key / explicitly forced deterministic fallback
     const deterministic = classifyDeterministicRetrievalIntent(normalized);
     if (deterministic && options.forceModel !== true) {
-        return deterministic;
+        return { ...deterministic, source: 'router_down_fallback' };
     }
 
-    return deterministic || {
+    return (deterministic ? { ...deterministic, source: 'router_down_fallback' } : null) || {
+        source: 'router_down_fallback',
         decision: isCurrentTopicSearchQuery(normalized) || isDatedChangingFactSearchQuery(normalized) ? 'needs_live_search' : 'stable_answer',
         confidence: 0.85,
         reason: 'Evaluated via offline deterministic fallback.',
@@ -1399,7 +1442,55 @@ export async function classifyRetrievalDecision(query, options = {}) {
 
 export async function resolveRetrievalRoute(message, fallbackRoute = {}, options = {}) {
     const route = normalizeRetrievalRoute(fallbackRoute);
+    // Router decision first: when a semantic-router decision (or a
+    // classification carrying one) exists, it alone decides live vs
+    // direct. The free-live category is only provider selection
+    // after live has been decided — it can never force live over a
+    // router direct_chat, however the query is worded.
+    const classification = options.forceDecision || await classifyRetrievalDecision(message, options);
+    const llmRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute
+        : classification?.llmRoute?.source === 'llm_router' ? classification.llmRoute : null;
 
+    if (llmRoute) {
+        const needsLive = Boolean(llmRoute.retrievalRequired || ['live_web', 'hybrid_live_llm'].includes(llmRoute.strategy));
+        if (!needsLive) {
+            return {
+                route: 'llm',
+                category: 'stable_knowledge',
+                confidence: classification?.confidence || 0.95,
+                reasons: [llmRoute.intent || 'centralized_llm_router'],
+                temporal: Boolean(temporalPlanFromRoute(llmRoute)?.isTimeSensitive),
+                decision: 'stable_answer',
+                source: 'llm_router'
+            };
+        }
+        const hintCategory = {
+            weather: 'weather', finance: 'finance', sports: 'sports', disasters: 'disasters',
+            vehicles: 'vehicles', places: 'tourism_food_places', technology: 'technology', history: 'history'
+        }[llmRoute.verticalHint];
+        const category = hintCategory
+            || (llmRoute.requiredTools?.includes('weather') ? 'weather'
+            : llmRoute.requiredTools?.includes('markets') ? 'finance'
+            : llmRoute.requiredTools?.includes('context7_docs') ? 'technical_documentation'
+            : (llmRoute.structuredVerticals || []).includes('weather') ? 'weather'
+            : (llmRoute.structuredVerticals || []).includes('finance') ? 'finance'
+            : (llmRoute.structuredVerticals || []).includes('sports') ? 'sports'
+            : (llmRoute.structuredVerticals || []).includes('disasters') ? 'disasters'
+            : (llmRoute.structuredVerticals || []).includes('places') ? 'tourism_food_places'
+            : isSpecializedRetrievalRoute(route) ? route.category : 'web_search');
+        return {
+            route: 'live_required',
+            category,
+            confidence: classification?.confidence || 0.95,
+            reasons: [llmRoute.intent || 'centralized_llm_router'],
+            temporal: Boolean(temporalPlanFromRoute(llmRoute)?.isTimeSensitive),
+            decision: 'needs_live_search',
+            source: 'llm_router'
+        };
+    }
+
+    // Router-down fallback only: legacy free-live classification may
+    // select a specialized live provider.
     if (isSpecializedRetrievalRoute(route) && route.route === 'live_required') {
         return {
             route: 'live_required',
@@ -1407,22 +1498,22 @@ export async function resolveRetrievalRoute(message, fallbackRoute = {}, options
             confidence: route.confidence || 0.95,
             reasons: route.reasons || ['specialized_live_source_required'],
             temporal: true,
-            decision: 'needs_live_search'
+            decision: 'needs_live_search',
+            source: 'router_down_fallback'
         };
     }
 
-    if (route.route === 'cached_latest' || route.category === 'latest' || (/\b(?:latest|recent|newest|release)\b/i.test(message) && searchItems(message, { limit: 1 }).length > 0)) {
+    if (route.route === 'cached_latest' || route.category === 'latest') {
         return {
             route: 'live_required',
             category: 'latest',
             confidence: 0.95,
             reasons: ['latest_live_lookup'],
             temporal: true,
-            decision: 'needs_live_search'
+            decision: 'needs_live_search',
+            source: 'router_down_fallback'
         };
     }
-
-    const classification = options.forceDecision || await classifyRetrievalDecision(message, options);
 
     if (classification.decision === 'needs_live_search') {
         const category = isSpecializedRetrievalRoute(route) ? route.category : (route.category === 'stable_knowledge' ? 'web_search' : route.category);
@@ -1442,7 +1533,8 @@ export async function resolveRetrievalRoute(message, fallbackRoute = {}, options
             confidence: classification.confidence,
             reasons,
             temporal: classification.temporal,
-            decision: classification.decision
+            decision: classification.decision,
+            source: 'router_down_fallback'
         };
     }
 
@@ -1456,7 +1548,8 @@ export async function resolveRetrievalRoute(message, fallbackRoute = {}, options
         confidence: classification.confidence,
         reasons,
         temporal: classification.temporal,
-        decision: classification.decision
+        decision: classification.decision,
+        source: 'router_down_fallback'
     };
 }
 
@@ -1520,14 +1613,23 @@ export async function searchPublicSources(query, options = {}) {
     const normalizedQuery = normalizeSearchQuery(query);
     if (!normalizedQuery) return [];
     const limit = clampInt(options.limit, 8, 1, 20);
-    const roleIntent = routerRoleIntent(options.precomputedRoute) ?? (hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery));
+    const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+    const roleIntent = routerRoute ? routerRoleIntent(routerRoute)
+        : (hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery));
     const isLeadership = Boolean(roleIntent && isLeadershipOrRoleTerm(roleIntent.role));
-    const isPolitical = isPoliticalOrLeadershipQuery(normalizedQuery);
-    const isTechDocs = isTechnicalDocumentationQuery(normalizedQuery);
-    const deterministicQueries = options.disableRewriter ? [] : buildDeterministicSearchQueries(normalizedQuery);
-    const plannedQueries = Array.isArray(options.plannedQueries) && options.plannedQueries.length
-        ? options.plannedQueries
-        : [];
+    const isPolitical = routerRoute
+        ? Boolean(routerRoute.slots?.office?.role)
+        : isPoliticalOrLeadershipQuery(normalizedQuery);
+    const isTechDocs = routerRoute
+        ? Boolean(routerRoute.requiredTools?.includes('context7_docs'))
+        : isTechnicalDocumentationQuery(normalizedQuery);
+    // buildDeterministicSearchQueries is router-down fallback only;
+    // under a route the planned queries are the router's verbatim.
+    const deterministicQueries = (options.disableRewriter || routerRoute) ? [] : buildDeterministicSearchQueries(normalizedQuery);
+    const plannedQueries = routerRoute
+        ? (Array.isArray(routerRoute.searchQueries) && routerRoute.searchQueries.length
+            ? routerRoute.searchQueries : (Array.isArray(options.plannedQueries) ? options.plannedQueries : []))
+        : (Array.isArray(options.plannedQueries) && options.plannedQueries.length ? options.plannedQueries : []);
     
     // Technical documentation, leadership, or long conversational queries (> 6 words)
     // prioritize concise deterministic queries so search engines never receive conversational fluff.
@@ -1625,7 +1727,12 @@ export async function searchPublicSources(query, options = {}) {
     const targetDateMetadata = extractQueryTargetMetadata(normalizedQuery);
     const dateContextText = `${targetDateMetadata?.dateContext || ''} ${options.dateContext || ''} ${normalizedQuery}`.toLowerCase();
     let effectiveDateFilter = options.dateFilter || null;
-    if (!effectiveDateFilter) {
+    const routeTemporal = temporalPlanFromRoute(routerRoute);
+    if (routeTemporal) {
+        effectiveDateFilter = routeTemporal.filter
+            ? (routeTemporal.filter.ddg === 'd' ? 'day' : routeTemporal.filter.ddg === 'w' ? 'week' : routeTemporal.filter.ddg === 'm' ? 'month' : 'year')
+            : null;
+    } else if (!effectiveDateFilter) {
         if (/\b(?:today|tonight|right\s+now|currently|now|past\s+24\s+hours?)\b/i.test(dateContextText)) {
             effectiveDateFilter = 'day';
         } else if (/\b(?:this\s+week|past\s+week|last\s+week|past\s+7\s+days|few\s+days\s+ago|yesterday)\b/i.test(dateContextText)) {
@@ -1646,7 +1753,7 @@ export async function searchPublicSources(query, options = {}) {
 
     if (tracker) tracker.startProvider('duckduckgo');
     const ddgTasks = webQueries.slice(0, 2).map(candidate =>
-        searchDuckDuckGoHtml(candidate, { limit, timeoutMs: webSearchTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter, onDiagnostic: options.onDiagnostic })
+        searchDuckDuckGoHtml(candidate, { limit, timeoutMs: webSearchTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter, precomputedRoute: routerRoute, onDiagnostic: options.onDiagnostic })
             .then(res => {
                 if (Array.isArray(res) && res.length) {
                     res.forEach(item => { item.__provider = 'duckduckgo'; });
@@ -1667,7 +1774,7 @@ export async function searchPublicSources(query, options = {}) {
     // No API key required. Works on Vercel free tier out of the box.
     if (tracker) tracker.startProvider('searxng');
     const searxngTasks = webQueries.map(candidate =>
-        searchSearXNGRacer(candidate, { limit: 6, timeoutMs: webSearchTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter, onDiagnostic: options.onDiagnostic })
+        searchSearXNGRacer(candidate, { limit: 6, timeoutMs: webSearchTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter, precomputedRoute: routerRoute, onDiagnostic: options.onDiagnostic })
             .then(res => {
                 if (Array.isArray(res) && res.length) {
                     res.forEach(item => { item.__provider = 'searxng'; });
@@ -1922,7 +2029,8 @@ export async function searchPublicSources(query, options = {}) {
         chronological: options.chronological,
         forceChronological: options.forceChronological,
         forceLive: options.forceLive,
-        liveMode: options.liveMode
+        liveMode: options.liveMode,
+        route: routerRoute
     });
     const seenUrls = new Set();
     const deduped = [];
@@ -1938,7 +2046,7 @@ export async function searchPublicSources(query, options = {}) {
 
     if (deduped.length < 2 && !options.signal?.aborted) {
         try {
-            const fallbackRes = await runFreeLiveSearch(normalizedQuery, {}, { limit: Math.max(limit, 4), timeoutMs: 2500 });
+            const fallbackRes = await runFreeLiveSearch(normalizedQuery, {}, { limit: Math.max(limit, 4), timeoutMs: 2500, precomputedRoute: routerRoute });
             if (Array.isArray(fallbackRes?.results)) {
                 for (const item of fallbackRes.results) {
                     if (item.url && !seenUrls.has(item.url)) {
@@ -2657,9 +2765,10 @@ export async function runVerifiedWebSearch(query, options = {}) {
     }
 
     const limit = clampInt(options.limit, 8, 1, 20);
-    const distilled = distillSearchQuery(query);
-    const normalizedQuery = normalizeSearchQuery(distilled || query);
-    const deterministicQueries = buildDeterministicSearchQueries(normalizedQuery);
+    const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+    const distilled = routerRoute ? '' : distillSearchQuery(query);
+    const normalizedQuery = normalizeSearchQuery(routerRoute?.standaloneQuery || distilled || query);
+    const deterministicQueries = routerRoute ? [] : buildDeterministicSearchQueries(normalizedQuery);
     
     let geminiGroundingAnswer = null;
     let geminiPlanningWarning = '';
@@ -2675,7 +2784,7 @@ export async function runVerifiedWebSearch(query, options = {}) {
 
     if (options.retrievalOnly !== true && hasGeminiKey()) {
         const [planRes, groundRes] = await Promise.allSettled([
-            routerQueries.length > 0
+            routerRoute
                 ? Promise.resolve({ queries: routerQueries, warning: '' })
                 : buildGeminiSearchPlan(normalizedQuery).catch(error => ({
                     queries: [],
@@ -2700,17 +2809,16 @@ export async function runVerifiedWebSearch(query, options = {}) {
         }
     }
 
-    const searchQueries = Array.from(new Set([
-        normalizedQuery,
-        ...deterministicQueries,
-        ...planningQueries
-    ]));
+    const searchQueries = routerRoute
+        ? Array.from(new Set(routerQueries.length ? routerQueries : [normalizedQuery]))
+        : Array.from(new Set([normalizedQuery, ...deterministicQueries, ...planningQueries]));
 
     // Search using clean APIs & scraperless engines (Gemini Grounding, Google News RSS, Wikipedia, Wikidata, GDELT)
     // allowDeepCrawl=true enables crawlArticleBody to fetch full article text from returned URLs (built-in free scraper)
     const publicSources = await searchPublicSources(normalizedQuery, {
         limit,
         plannedQueries: searchQueries,
+        precomputedRoute: routerRoute,
         seedResults: initialGroundedResults,
         retrievalOnly: options.retrievalOnly === true,
         skipAutoDeepCrawl: options.skipAutoDeepCrawl === true,
@@ -2723,7 +2831,7 @@ export async function runVerifiedWebSearch(query, options = {}) {
     ];
 
     const publicResults = rankSources(normalizedQuery, dedupeSearchResults(allCandidateSources)
-        .filter(item => isValidCitationSource(item, normalizedQuery))).slice(0, limit);
+        .filter(item => isValidCitationSource(item, normalizedQuery)), { route: routerRoute }).slice(0, limit);
 
     let warnings = buildSearchWarnings(publicResults, geminiPlanningWarning ? [geminiPlanningWarning] : []);
     
@@ -2736,7 +2844,7 @@ export async function runVerifiedWebSearch(query, options = {}) {
             warning: `gemini_enhancement_failed:${error?.upstreamStatus ? `http_${error.upstreamStatus}_` : ''}${String(error?.code || error?.message || 'unknown')}`
         }));
         enhancedResults = rankSources(normalizedQuery, dedupeSearchResults(enhanced.results || publicResults)
-            .filter(item => isValidCitationSource(item, normalizedQuery))).slice(0, limit);
+            .filter(item => isValidCitationSource(item, normalizedQuery)), { route: routerRoute }).slice(0, limit);
         geminiEnhanced = Boolean(enhanced.enhanced);
         warnings = buildSearchWarnings(enhancedResults, [
             ...warnings,
@@ -2796,8 +2904,12 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
         return buildUnverifiedRagSummary(normalizedQuery, [], ['Empty query.']);
     }
 
-    const roleIntent = routerRoleIntent(options.precomputedRoute) ?? (hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery));
-    const isFastFactual = Boolean(roleIntent || isCurrentTopicSearchQuery(normalizedQuery) || isDatedChangingFactSearchQuery(normalizedQuery));
+    const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+    const roleIntent = routerRoute ? routerRoleIntent(routerRoute)
+        : (hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery));
+    const isFastFactual = routerRoute
+        ? Boolean(roleIntent || ['current', 'recent'].includes(routerRoute.temporal?.freshness || routerRoute.freshness))
+        : Boolean(roleIntent || isCurrentTopicSearchQuery(normalizedQuery) || isDatedChangingFactSearchQuery(normalizedQuery));
     timing.intentMs = Number((performance.now() - intentStart).toFixed(1));
     timing.intentDetectionMs = timing.intentMs;
 
@@ -2827,11 +2939,14 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
 
     // Stage 1: Deterministic Query Generation (skip Gemini on fast path)
     const queryGenStart = performance.now();
-    let plannedQueries = (Array.isArray(options.plannedQueries) && options.plannedQueries.length > 0)
+    let plannedQueries = routerRoute
+        ? (Array.isArray(routerRoute.searchQueries) && routerRoute.searchQueries.length
+            ? routerRoute.searchQueries : [routerRoute.standaloneQuery || normalizedQuery])
+        : (Array.isArray(options.plannedQueries) && options.plannedQueries.length > 0)
         ? options.plannedQueries
         : buildDeterministicSearchQueries(normalizedQuery);
     let planningWarning = '';
-    if (!isFastFactual && !plannedQueries.length && options.forceGeminiPlanning === true) {
+    if (!routerRoute && !isFastFactual && !plannedQueries.length && options.forceGeminiPlanning === true) {
         const planning = await buildGeminiSearchPlan(normalizedQuery).catch(error => ({
             queries: [],
             warning: `gemini_query_planning_failed:${String(error?.code || error?.message || 'unknown')}`
@@ -2839,7 +2954,7 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
         plannedQueries = planning.queries || plannedQueries;
         planningWarning = planning.warning || '';
     }
-    const phases = buildWebRagQueryPhases(normalizedQuery, plannedQueries);
+    const phases = buildWebRagQueryPhases(normalizedQuery, plannedQueries, routerRoute);
     timing.planningMs = Number((performance.now() - queryGenStart).toFixed(1));
     timing.queryGenerationMs = timing.planningMs;
 
@@ -2878,6 +2993,7 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
     const publicSearchPromise = searchPublicSources(normalizedQuery, {
         limit,
         plannedQueries: phase1Queries,
+        precomputedRoute: routerRoute,
         skipStructuredRoles: true,
         skipAutoDeepCrawl,
         allowDeepCrawl,
@@ -2978,7 +3094,8 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
             liveMode: options.liveMode
         }).catch(() => rankSources(normalizedQuery, dedupeSearchResults(allResults).filter(item => isValidCitationSource(item, normalizedQuery)), {
             chronological: isLiveRag,
-            forceLive: options.forceLive
+            forceLive: options.forceLive,
+            route: routerRoute
         }));
     allResults = allResults.slice(0, Math.max(limit, 8));
 
@@ -3115,6 +3232,7 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
             const extraPublic = await searchPublicSources(normalizedQuery, {
                 limit,
                 plannedQueries: fallbackQueries,
+                precomputedRoute: routerRoute,
                 skipStructuredRoles: false,
                 skipAutoDeepCrawl: true,
                 skipGdelt: false
@@ -3128,7 +3246,8 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
             allResults = rankSources(normalizedQuery, dedupeSearchResults(allResults)
                 .filter(item => isValidCitationSource(item, normalizedQuery)), {
                     chronological: isLiveRag,
-                    forceLive: options.forceLive
+                    forceLive: options.forceLive,
+                    route: routerRoute
                 })
                 .slice(0, Math.max(limit, 8));
         }
@@ -4250,7 +4369,15 @@ function normalizeLatestCacheResult(item) {
     };
 }
 
-function buildWebRagQueryPhases(query, plannedQueries = []) {
+function buildWebRagQueryPhases(query, plannedQueries = [], route = null) {
+    if (route?.source === 'llm_router') {
+        // Router queries verbatim in one phase; no deterministic
+        // reformulation/official-source phases are invented.
+        const verbatim = Array.from(new Set(
+            (Array.isArray(route.searchQueries) && route.searchQueries.length ? route.searchQueries : plannedQueries)
+                .map(normalizeSearchQuery).filter(Boolean)));
+        return [verbatim.length ? verbatim.slice(0, 4) : [normalizeSearchQuery(route.standaloneQuery || query)]];
+    }
     const normalized = normalizeSearchQuery(query);
     const roleIntent = parseGovernmentRoleQuery(normalized);
     const rewrite = buildSearchQueryRewrite(normalized);
@@ -5633,9 +5760,16 @@ export function detectQueryTopic(query) {
 // Returns a scoring bonus when a result's domain is structurally authoritative
 // for the detected topic of the query. Works for ANY country — no named
 // national publications involved.
-export function getTopicAuthorityBonus(domain, query) {
+export function getTopicAuthorityBonus(domain, query, route = null) {
     if (!domain || !query) return 0;
-    const topic = detectQueryTopic(query);
+    // Topic from route fields under a router decision; keyword topic
+    // detection is router-down fallback only.
+    const topic = route?.source === 'llm_router'
+        ? ({ weather: 'meteorology_atmosphere', finance: 'crypto', sports: 'sports', disasters: 'disasters',
+            technology: 'technology', history: 'education_culture', places: 'travel_tourism_visas',
+            vehicles: 'automotive_mobility', medical: 'disasters', science: 'technology' }[route.verticalHint]
+            || (route.requiredTools?.includes('context7_docs') ? 'technical_documentation' : null))
+        : detectQueryTopic(query);
     if (!topic) return 0;
     const entry = TOPIC_AUTHORITY_REGISTRY[topic];
     if (!entry) return 0;
@@ -5657,12 +5791,14 @@ export function rankSources(query, results, options = {}) {
     const list = Array.isArray(results) ? results : [];
     if (!list.length) return list;
     const terms = tokenize(query);
-    const roleIntent = parseGovernmentRoleQuery(query);
+    const routerRoute = (options.route || options.precomputedRoute)?.source === 'llm_router'
+        ? (options.route || options.precomputedRoute) : null;
+    const roleIntent = routerRoute ? routerRoleIntent(routerRoute) : parseGovernmentRoleQuery(query);
 
     // Run multi-source corroboration annotation for breaking/live queries.
     // Mutates each result in-place to add corroborationScore, corroborationSources,
     // corroborationCluster, and syndicatedContent fields.  Skips for stable queries.
-    if (shouldCorroborate(query)) {
+    if (shouldCorroborate(query, routerRoute)) {
         annotateCorroboration(list, query);
     } else {
         // Ensure fields exist even when corroboration is skipped
@@ -5677,22 +5813,27 @@ export function rankSources(query, results, options = {}) {
     }
 
     const now = Date.now();
-    const dateIntent = extractQueryDateIntent(query);
-    const isHistorical = Boolean(
-        (dateIntent && dateIntent.type === 'target_year' && dateIntent.targetYear && dateIntent.targetYear < new Date(now).getUTCFullYear()) ||
-        /\b(?:history\s+of|origin\s+of|founded\s+in|invented\s+by|built\s+in|born\s+in|died\s+in|ancient|historical(?:ly)?|back\s+in\s+\d{4})\b/i.test(query)
-    );
+    const routeTemporal = temporalPlanFromRoute(routerRoute);
+    const dateIntent = routerRoute ? null : extractQueryDateIntent(query);
+    const isHistorical = routerRoute
+        ? routeTemporal.freshness === 'historical'
+        : Boolean(
+            (dateIntent && dateIntent.type === 'target_year' && dateIntent.targetYear && dateIntent.targetYear < new Date(now).getUTCFullYear()) ||
+            /\b(?:history\s+of|origin\s+of|founded\s+in|invented\s+by|built\s+in|born\s+in|died\s+in|ancient|historical(?:ly)?|back\s+in\s+\d{4})\b/i.test(query)
+        );
 
     const isChronological = Boolean(
         options.forceChronological === true ||
-        (!isHistorical && (
-            (dateIntent && (dateIntent.type === 'immediate' || dateIntent.type === 'recent_week' || dateIntent.type === 'current' || dateIntent.type === 'target_month')) ||
-            /\b(?:today|tonight|yesterday|yesterday's|today's|latest|current|recently|recent|breaking|newest|what('?s|\s+is)\s+new|updates?|hours?\s+ago|days?\s+ago|past\s+24\s+hours?|past\s+48\s+hours?|this\s+week|past\s+week|last\s+week|this\s+month|past\s+month|this\s+year|news|rate\s+cut|inflation|stocks?|markets?|ceasefire|war|election)\b/i.test(query)
-        ))
+        (!isHistorical && (routerRoute
+            ? routeTemporal.isTimeSensitive
+            : (
+                (dateIntent && (dateIntent.type === 'immediate' || dateIntent.type === 'recent_week' || dateIntent.type === 'current' || dateIntent.type === 'target_month')) ||
+                /\b(?:today|tonight|yesterday|yesterday's|today's|latest|current|recently|recent|breaking|newest|what('?s|\s+is)\s+new|updates?|hours?\s+ago|days?\s+ago|past\s+24\s+hours?|past\s+48\s+hours?|this\s+week|past\s+week|last\s+week|this\s+month|past\s+month|this\s+year|news|rate\s+cut|inflation|stocks?|markets?|ceasefire|war|election)\b/i.test(query)
+            )))
     );
 
     const scored = list.map(item => {
-        let score = scoreSearchResult(item, terms, query);
+        let score = scoreSearchResult(item, terms, query, routerRoute);
         const publishedMs = publishedDocumentTime(item, now) || 0; // freshness: published dates only (P1-05)
         if (!isHistorical && !publishedMs && item.dateMs && now - item.dateMs > 365 * 86400000
             && item?.sourceType !== 'encyclopedia' && item?.sourceType !== 'structured_reference') {
@@ -5774,7 +5915,7 @@ export function rankSources(query, results, options = {}) {
     return scored.map(s => s.item);
 }
 
-export function scoreSearchResult(item, terms, query = '') {
+export function scoreSearchResult(item, terms, query = '', route = null) {
     const title = String(item?.title || '').toLowerCase();
     const description = String(item?.description || '').toLowerCase();
     const domain = String(item?.domain || '').toLowerCase();
@@ -5839,7 +5980,7 @@ export function scoreSearchResult(item, terms, query = '') {
     // Backward-compatibility: also run topic-authority bonus from TOPIC_AUTHORITY_REGISTRY.
     // This covers specialised IGO/topic-domain signals (WHO for health, WTO for trade…)
     // that are outside the tier system's scope.
-    const topicBonus = getTopicAuthorityBonus(domain, query);
+    const topicBonus = getTopicAuthorityBonus(domain, query, route);
     if (topicBonus > 0) {
         score += topicBonus;
         if (item.authorityTier === undefined) item.authorityTier = 2;
@@ -6792,6 +6933,8 @@ export function decomposeMultiPartQuery(rawQuery) {
     return Array.from(new Set(decomposed));
 }
 
+// Router-down fallback only: deterministic keyword query expansion.
+// Never called under a semantic-router decision (router queries verbatim).
 export function buildDeterministicSearchQueries(query) {
     const repaired = normalizeQueryCompoundSplits(distillSearchQuery(query));
     const normalized = normalizeSearchQuery(repaired);

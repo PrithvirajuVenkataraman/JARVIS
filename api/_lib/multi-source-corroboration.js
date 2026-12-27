@@ -28,8 +28,9 @@
  *
  * Scope Gating
  * ─────────────
- * Corroboration is only run for queries classified as IMMEDIATE_DAY or
- * RECENT_WEEK by the temporal planner (breaking / live queries).  Stable
+ * Corroboration is only run when the router temporal plan is
+ * current/recent within a day/week window (keyword scope is the
+ * router-down fallback).  Stable
  * historical or educational queries skip corroboration entirely to avoid
  * penalising rare-but-accurate single-source facts.
  *
@@ -48,7 +49,7 @@
 
 'use strict';
 
-import { classifyTemporalScope } from './temporal-query-planner.js';
+import { classifyTemporalScope, temporalPlanFromRoute } from './temporal-query-planner.js';
 import { extractRegistrableDomain } from './domain-trust-registry.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -275,7 +276,17 @@ export function annotateCorroboration(docs, query, _opts = {}) {
  * @param {string} query
  * @returns {boolean}
  */
-export function shouldCorroborate(query) {
+export function shouldCorroborate(query, routeOrOptions = null) {
+    const route = routeOrOptions?.source === 'llm_router' ? routeOrOptions
+        : (routeOrOptions?.route || routeOrOptions?.precomputedRoute || null);
+    const routePlan = temporalPlanFromRoute(route);
+    if (routePlan) {
+        // Corroboration follows the router freshness/window only:
+        // current/recent within a day/week corroborates; a historical
+        // or unconstrained route never does, whatever the wording.
+        return routePlan.isTimeSensitive && ['day', 'week'].includes(routePlan.window);
+    }
+    // Router-down fallback only.
     const scope = classifyTemporalScope(query);
     return scope.scope === 'IMMEDIATE_DAY' || scope.scope === 'RECENT_WEEK'
         || /\b(?:breaking|just\s+in|developing|live\s+update|unfolding|latest\s+on|happened|confirmed)\b/i.test(query);

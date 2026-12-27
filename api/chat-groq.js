@@ -1625,13 +1625,18 @@ async function handler(req, res) {
                     isStreamPreferredGenerationRequest(clientRoutingProbe) ||
                     isStreamPreferredGenerationRequest(effectiveMessage)
                 );
+            // Legacy keyword routing is reachable only router-down
+            // (or explicitly in shadow-compare mode); a routed turn
+            // never runs classifyRoutingDecision/intent-separator.
             const legacyDecision = (prefersStreamGeneration || (hasRequestImages && !hadForcedWebMode))
                 ? { strategy: 'direct', reason: hasRequestImages ? 'multimodal_vision_direct' : 'stream_preferred_generation', webEligible: false }
-                : classifyRoutingDecision(routingMessage, '', {
+                : (llmRoute?.source === 'llm_router' && !isLlmRouterShadowEnabled())
+                ? { strategy: 'direct', reason: 'llm_semantic_router', webEligible: false, source: 'llm_router' }
+                : { ...classifyRoutingDecision(routingMessage, '', {
                     intent,
                     isInternalSummary,
                     isAttachmentGrounding
-                });
+                }), source: 'router_down_fallback' };
             let routeDecision = legacyDecision;
             if (llmRoute?.source === 'llm_router') {
                 const userForcedDeep = req.body?.forceReasoning === true || req.body?.tier === 'deep' || intent === 'deep_reasoning';
@@ -1947,7 +1952,7 @@ async function handler(req, res) {
                         customGeminiKey,
                         mediaQuery: isAttachmentGrounding || hasRequestImages ? locSearchTarget || mediaQuery : ''
                     })
-                    : await ((speculativeSearchPromise && placesAction === 'chat' && llmRoute?.strategy !== 'clarify' && !hasAttachmentContent) ? speculativeSearchPromise.then(r => r || buildLiveRagContext(locSearchTarget || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries)) : buildLiveRagContext(locSearchTarget || mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), req, hasAttachmentContent ? [] : context, hasAttachmentContent ? [locSearchTarget].filter(Boolean) : routeDecision?.llmRoute?.searchQueries));
+                    : await ((speculativeSearchPromise && placesAction === 'chat' && llmRoute?.strategy !== 'clarify' && !hasAttachmentContent) ? speculativeSearchPromise.then(r => r || buildLiveRagContext(locSearchTarget || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries, { route: routeDecision?.llmRoute })) : buildLiveRagContext(locSearchTarget || mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), req, hasAttachmentContent ? [] : context, hasAttachmentContent ? [locSearchTarget].filter(Boolean) : routeDecision?.llmRoute?.searchQueries, { route: hasAttachmentContent ? null : routeDecision?.llmRoute }));
                 timing.searchMs = Date.now() - searchStart;
             }
 
@@ -2094,9 +2099,9 @@ async function handler(req, res) {
             if (escalation.escalate && preferences?.webMode !== 'off') {
                 liveRag = escalation.reason === 'unknown_general_knowledge_answer'
                     ? await buildCrawl4AiFallbackContext(routingMessage, context)
-                    : await buildLiveRagContext(routingMessage, req, context, routeDecision?.llmRoute?.searchQueries);
+                    : await buildLiveRagContext(routingMessage, req, context, routeDecision?.llmRoute?.searchQueries, { route: routeDecision?.llmRoute });
                 if (!liveRag.ragText && escalation.reason === 'unknown_general_knowledge_answer') {
-                    const freeRag = await buildLiveRagContext(routingMessage, req, context, routeDecision?.llmRoute?.searchQueries);
+                    const freeRag = await buildLiveRagContext(routingMessage, req, context, routeDecision?.llmRoute?.searchQueries, { route: routeDecision?.llmRoute });
                     if (freeRag?.ragText) liveRag = { ...freeRag, extractor: freeRag.extractor || 'live_search' };
                 }
                 if (liveRag.extractor) {
@@ -2926,7 +2931,7 @@ async function handler(req, res) {
                     customGeminiKey,
                     mediaQuery: hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent) ? streamSearchTarget || mediaQuery : ''
                 })
-                : await ((options?.speculativeSearchPromise && !options?.hasAttachmentContent) ? options.speculativeSearchPromise.then(r => r || buildLiveRagContext(streamSearchTarget || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries)) : buildLiveRagContext(streamSearchTarget || mediaQuery || (options?.hasAttachmentContent ? '' : effectiveMessage), req, options?.hasAttachmentContent ? [] : context, options?.hasAttachmentContent ? [streamSearchTarget].filter(Boolean) : options?.routeDecision?.llmRoute?.searchQueries));
+                : await ((options?.speculativeSearchPromise && !options?.hasAttachmentContent) ? options.speculativeSearchPromise.then(r => r || buildLiveRagContext(streamSearchTarget || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries, { route: options?.routeDecision?.llmRoute })) : buildLiveRagContext(streamSearchTarget || mediaQuery || (options?.hasAttachmentContent ? '' : effectiveMessage), req, options?.hasAttachmentContent ? [] : context, options?.hasAttachmentContent ? [streamSearchTarget].filter(Boolean) : options?.routeDecision?.llmRoute?.searchQueries, { route: options?.hasAttachmentContent ? null : options?.routeDecision?.llmRoute }));
             timing.searchMs = Date.now() - searchStartedAt;
             // Searching → Reading live sources → Synthesizing → answer
             // (sources re-emitted below the answer at done). The old
@@ -5039,6 +5044,7 @@ async function handler(req, res) {
         return CHAT_ROUTER_MODE !== 'legacy_two_pass';
     }
 
+    // Router-down fallback only (see call site): legacy keyword routing.
     function classifyRoutingDecision(message, clientSystemPrompt, options = {}) {
         if (String(options?.intent || '') === 'chat_title') {
             return {
@@ -5571,20 +5577,26 @@ async function handler(req, res) {
 
     async function buildLiveRagContext(message, req, contextTurns = [], precomputedQueries = null, routeOptions = {}) {
         const userLocation = normalizeUserLocation(req?.body?.userLocation || req?.body?.location);
-        const groundQuery = value => applyLocationToSearchQuery(value, userLocation, typeof routeOptions.locationDependent === 'boolean' ? { locationDependent: routeOptions.locationDependent } : {}).query;
-        const query = groundQuery(resolveContextualLiveQuery(message, contextTurns));
+        const llmRoute = routeOptions.route?.source === 'llm_router' ? routeOptions.route : null;
+        const groundQuery = value => applyLocationToSearchQuery(value, userLocation, typeof routeOptions.locationDependent === 'boolean' ? { locationDependent: routeOptions.locationDependent } : llmRoute ? { locationDependent: llmRoute.locationDependent === true } : {}).query;
         if (!isFactSearchConfigured()) return { ragText: '', sources: [] };
         const routerQueries = Array.isArray(precomputedQueries)
             ? precomputedQueries.map(q => String(q || '').trim()).filter(Boolean)
-            : [];
-        const queries = [...new Set([...routerQueries, ...buildChatLiveSearchQueries(query, contextTurns)].map(groundQuery))].slice(0, 4);
+            : (llmRoute?.searchQueries || []);
+        // Query rewriter is a no-op under a router decision (or with
+        // router queries supplied): verbatim queries only, no
+        // contextual/deterministic expansion. Expansion below is
+        // router-down fallback only.
+        const queries = routerQueries.length
+            ? [...new Set(routerQueries.map(groundQuery))].slice(0, 4)
+            : [...new Set(buildChatLiveSearchQueries(groundQuery(resolveContextualLiveQuery(message, contextTurns)), contextTurns).map(groundQuery))].slice(0, 4);
         const allResults = [];
         const seenUrls = new Set();
 
         const { runVerifiedWebSearch } = await getSearchHelpers();
         const searchPromises = queries.slice(0, 3).map(candidateQuery =>
             runVerifiedWebSearch(candidateQuery, {
-                limit: 6, retrievalOnly: true, skipAutoDeepCrawl: true,
+                limit: 6, retrievalOnly: true, skipAutoDeepCrawl: true, precomputedRoute: llmRoute,
                 // Retry/regenerate must not be served the cached hybrid
                 // evidence the user just rejected.
                 skipCache: req?.body?.skipCache === true || req?.body?.forceLive === true,

@@ -196,8 +196,9 @@ console.log('--- Section 3: Current Facts Realtime (api/current-facts.js) ---');
         body: { query: 'release update' }
     });
     assert.equal(hitRes.statusCode, 200);
-    assert.equal(hitRes.body?.resolved, false);
-    assert.equal(hitRes.body?.sources.length, 0);
+    assert.equal(hitRes.body?.cached, false);
+    assert.ok(!(hitRes.body?.sources || []).some(source => source.url === 'https://example.org/release-update'),
+        'stored item must never be served by the live/no-cache endpoint');
     console.log('  [PASS] Current facts API enforces validation and never serves stored items');
 }
 

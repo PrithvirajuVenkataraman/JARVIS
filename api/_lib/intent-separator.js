@@ -2,20 +2,6 @@ import { extractEntityTarget } from './entity-verifier.js';
 import { BM25Index } from './bm25.js';
 import { isSettledHistoricalExplainerQuery } from '../../app/frontend-routing.js';
 
-class FastLRU {
-    constructor(maxSize = 1000) {
-        this.maxSize = maxSize;
-        this.cache = new Map();
-    }
-    get(_key) {
-        return undefined; // Realtime policy: routing/intent decisions are never reused.
-    }
-    set(_key, _val) {
-        // Realtime policy: do not store routing/intent decisions.
-    }
-}
-
-const INTENT_CACHE = new FastLRU(1000);
 
 export function textToEmbeddingVector(text, dim = 512) {
     const v = new Float32Array(dim);
@@ -320,9 +306,6 @@ export function classifyUniversalEntityIntent(rawQuery = '', context = {}) {
         };
     }
 
-    const cacheKey = `${query.toLowerCase()}::${context.webMode || ''}::${Boolean(context.explicitWeb)}`;
-    const cached = INTENT_CACHE.get(cacheKey);
-    if (cached) return cached;
 
     if (context.webMode === 'off') {
         const res = {
@@ -332,7 +315,6 @@ export function classifyUniversalEntityIntent(rawQuery = '', context = {}) {
             category: 'general_reasoning',
             reason: 'web_mode_off'
         };
-        INTENT_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -344,7 +326,6 @@ export function classifyUniversalEntityIntent(rawQuery = '', context = {}) {
             category: 'explicit_search',
             reason: 'user_requested_search'
         };
-        INTENT_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -356,7 +337,6 @@ export function classifyUniversalEntityIntent(rawQuery = '', context = {}) {
             category: 'casual_conversation',
             reason: 'casual_conversation'
         };
-        INTENT_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -368,7 +348,6 @@ export function classifyUniversalEntityIntent(rawQuery = '', context = {}) {
             category: 'history',
             reason: 'settled_historical_explainer'
         };
-        INTENT_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -441,7 +420,6 @@ export function classifyUniversalEntityIntent(rawQuery = '', context = {}) {
         reason
     };
 
-    INTENT_CACHE.set(cacheKey, res);
     return res;
 }
 

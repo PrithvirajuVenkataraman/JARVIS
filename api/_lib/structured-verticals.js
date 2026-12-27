@@ -23,12 +23,6 @@ const ITUNES_SEARCH_URL = 'https://itunes.apple.com/search';
 const TMDB_BASE = 'https://api.themoviedb.org/3';
 const USER_AGENT = 'JARVIS-Assistant/1.0 (https://jarvisjr.vercel.app)';
 
-const HN_INTENT_RE = /\b(?:hacker\s*news|hn\s+(?:top|front\s*page|story|stories|trending))\b/i;
-const HN_RANKING_RE = /\b(?:top|front\s*page|best|today'?s|trending|latest|#\s*1|number\s+one)\b/i;
-const SCHOLARLY_INTENT_RE = /\b(?:study|studies|paper|papers|research\s+paper|journal|peer[\s-]reviewed|clinical\s+trial|meta[\s-]analysis|systematic\s+review|pubmed|pmid|doi|arxiv|openalex|preprint|efficacy|randomized|cohort|literature\s+review)\b/i;
-const BIOMED_INTENT_RE = /\b(?:clinical\s+trial|pubmed|pmid|disease|syndrome|cancer|diabetes|drug|therapy|vaccine|patient|symptom|diagnosis|biomarker|protein|gene|mutation|randomized|placebo|dosage|antibiotic|infection|virus)\b/i;
-const MUSIC_INTENT_RE = /\b(?:album|albums|single|singles|song|songs|track|tracklist|discography|soundtrack|ost|ep\b|lp\b|music\s+video|released\s+by|singer|band|musician|composer|record\s+label|billboard|spotify)\b/i;
-const MOVIE_INTENT_RE = /\b(?:movie|movies|film|films|cinema|box\s+office|director|directed\s+by|starring|actor|actress|cast|filmography|release\s+date|ott|theatrical|sequel|prequel|tv\s+show|series|web\s+series|season|episode|imdb|tmdb)\b/i;
 
 export function getTmdbApiKey(override) {
     return String(override ?? process.env.TMDB_API_KEY ?? '').trim();
@@ -63,13 +57,24 @@ async function fetchJson(url, { timeoutMs = 2500, signal, headers = {}, fetchFn 
     }
 }
 
-function stripQueryForEntitySearch(query) {
-    return String(query || '')
-        .replace(/^(?:what|who|which|when|where|tell me about|find|list|show me|give me)\s+(?:is|are|was|were|did|does|the|a|an)?\s*/i, '')
-        .replace(/\b(?:most\s+recent|latest|newest|last|upcoming|new|starring|released|directed\s+by|who\s+directed|indian\s+actor|actor|actress|movie|movies|film|films|cinema|album|song|single|music|paper|study|research|about|for|in|of|by|please)\b/gi, ' ')
-        .replace(/[?!.,;:"'()]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+function cleanEntityTerm(value) {
+    return String(value || '').replace(/[?!.,;:"'()]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// Entity selection is router-slot parsing only: the named entity the
+// router extracted (plus its role/context), else the router standalone
+// query verbatim. Query wording is never keyword-stripped to guess an
+// entity, and the work facet/kind slots decide catalog shape.
+export function structuredEntityQuery(route, fallbackQuery = '', preferredTypes = []) {
+    const entities = Array.isArray(route?.entities) ? route.entities.filter(e => cleanEntityTerm(e?.name)) : [];
+    const entity = entities.find(e => preferredTypes.includes(String(e.type || '').toLowerCase())) || entities[0] || null;
+    if (entity) {
+        return {
+            entity,
+            query: cleanEntityTerm([entity.name, entity.roleOrContext].filter(Boolean).join(' '))
+        };
+    }
+    return { entity: null, query: cleanEntityTerm(route?.standaloneQuery || fallbackQuery) };
 }
 
 function reconstructOpenAlexAbstract(invertedIndex) {
@@ -241,8 +246,8 @@ export async function searchMusicCatalog(query, options = {}) {
     const limit = Math.max(1, Math.min(5, Number(options.limit) || 3));
     const timeoutMs = Math.max(600, Math.min(5000, Number(options.timeoutMs) || 2600));
     const fetchFn = options.fetchFn || globalThis.fetch;
-    const isAlbum = /\b(?:album|albums|discography|ep|lp|soundtrack|ost)\b/i.test(q);
-    const cleaned = stripQueryForEntitySearch(q) || q;
+    const isAlbum = ['album'].includes(String(options.workKind || '').toLowerCase());
+    const cleaned = cleanEntityTerm(options.entityQuery || q) || q;
     const nowIso = new Date().toISOString();
 
     const [mb, itunes] = await Promise.all([
@@ -330,9 +335,9 @@ export async function searchTmdb(query, options = {}) {
         return u;
     };
     const nowIso = new Date().toISOString();
-    const cleaned = stripQueryForEntitySearch(q) || q;
-    const wantsRecent = /\b(?:most\s+recent|latest|newest|last|upcoming|next|new)\b/i.test(q);
-    const wantsDirector = /\b(?:director|directed|who\s+directed)\b/i.test(q);
+    const cleaned = cleanEntityTerm(options.entityQuery || q) || q;
+    const wantsRecent = ['current', 'recent', 'scheduled'].includes(String(options.freshness || '').toLowerCase());
+    const wantsDirector = ['credit', 'identity'].includes(String(options.workFacet || '').toLowerCase());
     const out = [];
 
     try {
@@ -347,7 +352,7 @@ export async function searchTmdb(query, options = {}) {
             const topMovie = movieResults[0];
             let director = '';
             let castList = '';
-            if (wantsDirector || /\b(?:cast|starring)\b/i.test(q)) {
+            if (wantsDirector) {
                 const creditsUrl = withKey(`/movie/${encodeURIComponent(topMovie.id)}/credits`);
                 const credits = await fetchJson(creditsUrl.toString(), { timeoutMs: Math.min(1500, timeoutMs), signal: scope.signal, headers, fetchFn });
                 director = (Array.isArray(credits?.crew) ? credits.crew : []).filter(c => c?.job === 'Director').map(c => c.name).filter(Boolean).join(', ');
@@ -379,7 +384,7 @@ export async function searchTmdb(query, options = {}) {
         }
 
         // 2. Person filmography lookup (most recent work for a named person)
-        if (/\b(?:actor|actress|starring|movie|movies|film|films|filmography)\b/i.test(q)) {
+        if (String(options.entityType || '').toLowerCase() === 'person') {
             const personUrl = withKey('/search/person');
             personUrl.searchParams.set('query', cleaned);
             personUrl.searchParams.set('include_adult', 'false');
@@ -434,39 +439,46 @@ export async function searchTmdb(query, options = {}) {
 }
 
 /**
- * Intent-gated dispatcher for free structured vertical APIs.
- * Only hits APIs relevant to the query (zero wasted latency on unrelated queries).
+ * Route-only dispatcher for free structured vertical APIs.
+ * Executes exactly route.structuredVerticals (options.route, with
+ * options.precomputedRoute accepted as the same router decision);
+ * an empty list — or no router decision at all — fetches nothing.
+ * Keyword intent regexes never select a vertical.
  */
 export async function searchStructuredVerticals(query, options = {}) {
     const q = String(query || '').trim();
-    if (!q || options.signal?.aborted) return [];
-
+    const route = options.route || options.precomputedRoute || null;
+    if (!q || options.signal?.aborted || route?.source !== 'llm_router') return [];
+    const verticals = Array.isArray(route.structuredVerticals) ? route.structuredVerticals : [];
+    if (!verticals.length) return [];
+    const work = route.slots?.work || {};
+    const common = { timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn };
     const tasks = [];
-    // Router authority: when a router decision (or explicit vertical
-    // list) is supplied, only those verticals run; keyword intent
-    // regexes are the router-down fallback only.
-    const routerVerticals = Array.isArray(options.verticals) ? options.verticals
-        : options.precomputedRoute?.source === 'llm_router' ? (options.precomputedRoute.structuredVerticals || []) : null;
-    const want = name => routerVerticals ? routerVerticals.includes(name) : null;
-    if (want('hacker_news') ?? (HN_INTENT_RE.test(q) && HN_RANKING_RE.test(q))) {
-        tasks.push(fetchHackerNewsTopStories({ limit: Math.min(5, options.limit || 5), timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
+    if (verticals.includes('hacker_news')) {
+        tasks.push(fetchHackerNewsTopStories({ limit: Math.min(5, options.limit || 5), ...common }));
     }
-    if (want('scholarly') ?? SCHOLARLY_INTENT_RE.test(q)) {
-        tasks.push(searchOpenAlexWorks(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
-        if (want('biomedical') ?? BIOMED_INTENT_RE.test(q)) {
-            tasks.push(searchPubMedArticles(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
-        }
+    if (verticals.includes('scholarly')) {
+        const { query: entityQuery } = structuredEntityQuery(route, q, ['concept', 'other', 'person', 'company', 'event']);
+        tasks.push(searchOpenAlexWorks(entityQuery || q, { limit: 3, ...common }));
     }
-    if (routerVerticals?.includes('biomedical') && !routerVerticals.includes('scholarly')) {
-        tasks.push(searchPubMedArticles(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
+    if (verticals.includes('biomedical')) {
+        const { query: entityQuery } = structuredEntityQuery(route, q, ['concept', 'other', 'person']);
+        tasks.push(searchPubMedArticles(entityQuery || q, { limit: 3, ...common }));
     }
-    if (want('music_catalog') ?? MUSIC_INTENT_RE.test(q)) {
-        tasks.push(searchMusicCatalog(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
+    if (verticals.includes('music_catalog')) {
+        const { query: entityQuery } = structuredEntityQuery(route, q, ['other', 'product', 'person']);
+        tasks.push(searchMusicCatalog(entityQuery || q, {
+            limit: 3, ...common, entityQuery, workKind: work.kind || '', workFacet: work.facet || ''
+        }));
     }
-    if ((want('movies_tv') ?? MOVIE_INTENT_RE.test(q)) && isTmdbConfigured()) {
-        tasks.push(searchTmdb(q, { limit: 3, timeoutMs: options.timeoutMs, signal: options.signal, fetchFn: options.fetchFn }));
+    if (verticals.includes('movies_tv') && isTmdbConfigured()) {
+        const { entity, query: entityQuery } = structuredEntityQuery(route, q, ['other', 'product', 'person']);
+        tasks.push(searchTmdb(entityQuery || q, {
+            limit: 3, ...common, entityQuery, entityType: entity?.type || '',
+            workKind: work.kind || '', workFacet: work.facet || '',
+            freshness: route.temporal?.freshness || route.freshness || ''
+        }));
     }
-
     if (!tasks.length) return [];
     const settled = await Promise.allSettled(tasks);
     return settled.flatMap(r => (r.status === 'fulfilled' && Array.isArray(r.value)) ? r.value : []);

@@ -75,6 +75,9 @@ export function resolveTemporalFrame(referenceEpoch = new Date()) {
  * @param {Object} [frame] - Temporal reference frame
  * @returns {Object} Temporal classification result
  */
+// Router-down fallback only: keyword temporal classification. When a
+// semantic-router decision exists, temporalPlanFromRoute() below is the
+// sole authority and this classifier must not be consulted.
 export function classifyTemporalScope(rawQuery = '', frame = resolveTemporalFrame()) {
     const raw = String(rawQuery || '').trim();
     if (!raw) {
@@ -207,6 +210,103 @@ export function distillTemporalTopic(rawQuery = '') {
         .trim();
 }
 
+
+const WINDOW_DAYS = Object.freeze({ day: 1, week: 7, month: 30, year: 365 });
+const WINDOW_FILTER = Object.freeze({
+    day: Object.freeze({ ddg: 'd', searx: 'day', windowHours: 24 }),
+    week: Object.freeze({ ddg: 'w', searx: 'week', windowDays: 7 }),
+    month: Object.freeze({ ddg: 'm', searx: 'month', windowDays: 30 }),
+    year: Object.freeze({ ddg: 'y', searx: 'year', windowDays: 365 })
+});
+const FRESHNESS_WINDOW = Object.freeze({ current: 'day', recent: 'month', historical: 'none', scheduled: 'none', none: 'none' });
+
+function validIsoDate(value) {
+    const v = String(value || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return '';
+    const d = new Date(`${v}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v ? '' : v;
+}
+function addDaysIso(iso, days) {
+    const d = new Date(`${iso}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+}
+function localIsoDate(epochMs, timeZone) {
+    try {
+        const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(epochMs));
+        const get = type => parts.find(part => part.type === type)?.value || '';
+        const iso = `${get('year')}-${get('month')}-${get('day')}`;
+        return validIsoDate(iso) || new Date(epochMs).toISOString().slice(0, 10);
+    } catch {
+        return new Date(epochMs).toISOString().slice(0, 10);
+    }
+}
+
+/**
+ * Deterministic interval math from a semantic-router decision.
+ * Reads only route.temporal (window/freshness/anchor/range/timeZone)
+ * plus the legacy freshness/temporalWindow mirrors; never inspects
+ * query wording. Returns null when no router decision is supplied.
+ */
+export function temporalPlanFromRoute(route, options = {}) {
+    if (!route || route.source !== 'llm_router') return null;
+    const temporal = route.temporal && typeof route.temporal === 'object' ? route.temporal : {};
+    const freshness = ['none', 'current', 'recent', 'historical', 'scheduled'].includes(temporal.freshness)
+        ? temporal.freshness
+        : (['none', 'current', 'recent', 'historical', 'scheduled'].includes(route.freshness) ? route.freshness : 'none');
+    let window = ['none', 'day', 'week', 'month', 'year'].includes(temporal.window)
+        ? temporal.window
+        : (['none', 'day', 'week', 'month', 'year'].includes(route.temporalWindow) ? route.temporalWindow : 'none');
+    if (window === 'none' && (freshness === 'current' || freshness === 'recent')) window = FRESHNESS_WINDOW[freshness];
+    let timeZone = String(temporal.timeZone || options.timeZone || '').trim();
+    if (timeZone) { try { new Intl.DateTimeFormat('en', { timeZone }); } catch { timeZone = ''; } }
+    const anchorDate = validIsoDate(temporal.anchorDate);
+    const anchorYear = Number.isInteger(temporal.anchorYear) && temporal.anchorYear >= 1000 && temporal.anchorYear <= 9999
+        ? temporal.anchorYear : (anchorDate ? Number(anchorDate.slice(0, 4)) : null);
+    let rangeStart = validIsoDate(temporal.rangeStart);
+    let rangeEnd = validIsoDate(temporal.rangeEnd);
+    if (rangeStart && rangeEnd && rangeStart > rangeEnd) [rangeStart, rangeEnd] = [rangeEnd, rangeStart];
+    const referenceEpoch = options.referenceEpoch instanceof Date ? options.referenceEpoch.getTime()
+        : Number.isFinite(Number(options.referenceEpoch)) && options.referenceEpoch != null ? Number(options.referenceEpoch) : Date.now();
+    const today = localIsoDate(referenceEpoch, timeZone);
+    const days = WINDOW_DAYS[window] || 0;
+    let interval = null;
+    if (rangeStart || rangeEnd) {
+        interval = { start: rangeStart || rangeEnd, end: rangeEnd || rangeStart, timeZone: timeZone || 'UTC' };
+    } else if (freshness === 'historical' && anchorYear) {
+        interval = anchorDate && window !== 'none'
+            ? { start: anchorDate, end: addDaysIso(anchorDate, days - 1), timeZone: timeZone || 'UTC' }
+            : { start: `${anchorYear}-01-01`, end: `${anchorYear}-12-31`, timeZone: timeZone || 'UTC' };
+    } else if (freshness === 'scheduled' && anchorDate) {
+        interval = { start: anchorDate, end: days ? addDaysIso(anchorDate, days - 1) : anchorDate, timeZone: timeZone || 'UTC' };
+    } else if ((freshness === 'current' || freshness === 'recent') && days) {
+        interval = { start: addDaysIso(today, -(days - 1)), end: today, timeZone: timeZone || 'UTC' };
+    } else if (anchorDate && days) {
+        interval = { start: anchorDate, end: addDaysIso(anchorDate, days - 1), timeZone: timeZone || 'UTC' };
+    }
+    const isTimeSensitive = freshness === 'current' || freshness === 'recent';
+    const scope = freshness === 'historical' ? 'HISTORICAL_ANCHORED'
+        : window === 'day' ? 'IMMEDIATE_DAY'
+        : window === 'week' ? 'RECENT_WEEK'
+        : window === 'month' ? 'CURRENT_MONTH'
+        : window === 'year' ? 'CURRENT_YEAR'
+        : 'UNCONSTRAINED';
+    return Object.freeze({
+        source: 'llm_router',
+        scope,
+        freshness,
+        window,
+        isTimeSensitive,
+        filter: isTimeSensitive && WINDOW_FILTER[window] ? WINDOW_FILTER[window] : null,
+        targetYear: anchorYear || (isTimeSensitive ? Number(today.slice(0, 4)) : null),
+        anchorDate,
+        anchorYear,
+        interval,
+        timeZone: timeZone || 'UTC',
+        matchedOperator: null
+    });
+}
+
 /**
  * Plans multi-resolution temporal search queries for search engines
  * @param {string} rawQuery - User search query
@@ -216,6 +316,30 @@ export function distillTemporalTopic(rawQuery = '') {
  * @returns {Object} Structured temporal query plan
  */
 export function planTemporalSearchQueries(rawQuery = '', options = {}) {
+    const routePlan = temporalPlanFromRoute(options.route || options.precomputedRoute, options);
+    if (routePlan) {
+        // Router queries verbatim; temporal fields only set the
+        // deterministic interval/filter, never rewrite wording.
+        const route = options.route || options.precomputedRoute;
+        const verbatim = (Array.isArray(route.searchQueries) ? route.searchQueries : [])
+            .map(q => String(q || '').trim()).filter(Boolean);
+        const queries = (verbatim.length ? verbatim : [String(route.standaloneQuery || rawQuery || '').trim()].filter(Boolean))
+            .slice(0, typeof options.maxQueries === 'number' ? options.maxQueries : 4);
+        return Object.freeze({
+            queries,
+            primaryQuery: queries[0] || '',
+            scope: routePlan.scope,
+            isTimeSensitive: routePlan.isTimeSensitive,
+            filter: routePlan.filter,
+            targetYear: routePlan.targetYear,
+            matchedOperator: null,
+            freshness: routePlan.freshness,
+            window: routePlan.window,
+            interval: routePlan.interval,
+            source: 'llm_router',
+            temporalFrame: resolveTemporalFrame(options.referenceEpoch)
+        });
+    }
     const cleanQ = String(rawQuery || '').trim();
     if (!cleanQ) {
         return {
@@ -287,6 +411,7 @@ export function planTemporalSearchQueries(rawQuery = '', options = {}) {
         filter: classification.filter,
         targetYear: classification.targetYear,
         matchedOperator: classification.matchedOperator,
+        source: 'router_down_fallback',
         temporalFrame: frame
     });
 }

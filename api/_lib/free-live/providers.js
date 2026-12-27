@@ -1,7 +1,7 @@
 import { FREE_LIVE_SOURCES } from './source-registry.js';
 import { cleanQueryTarget, extractQueryTargetMetadata } from '../query-target-cleanup.js';
 import { cleanSnippetText, decodeHtmlEntities } from '../snippet-sanitizer.js';
-import { classifyTemporalScope, resolveRegionFromTimeZone } from '../temporal-query-planner.js';
+import { classifyTemporalScope, resolveRegionFromTimeZone, temporalPlanFromRoute } from '../temporal-query-planner.js';
 import { parseDocumentDateWithOrigin, formatDocumentDate, sourceDateLabel } from '../hybrid-reranker.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -113,6 +113,12 @@ async function resolveDynamicCryptoAsset(query, options = {}) {
 }
 
 export function resolveDateFilter(options = {}, query = '') {
+    const routePlan = temporalPlanFromRoute(options.route || options.precomputedRoute);
+    if (routePlan) {
+        // Router temporal authority: freshness/window decide the
+        // provider date filter; query wording is never classified.
+        return routePlan.filter ? { ddg: routePlan.filter.ddg, searx: routePlan.filter.searx } : null;
+    }
     if (options.dateFilter) {
         const df = String(options.dateFilter).toLowerCase();
         if (df === 'day' || df === 'd') return { ddg: 'd', searx: 'day' };
@@ -120,7 +126,7 @@ export function resolveDateFilter(options = {}, query = '') {
         if (df === 'month' || df === 'm') return { ddg: 'm', searx: 'month' };
         if (df === 'year' || df === 'y') return { ddg: 'y', searx: 'year' };
     }
-    const scope = classifyTemporalScope(query);
+    const scope = classifyTemporalScope(query); // router-down fallback only
     if (scope.isTimeSensitive && scope.filter) {
         return { ddg: scope.filter.ddg, searx: scope.filter.searx };
     }
@@ -1916,7 +1922,20 @@ export async function searchTransportAndItineraries(query, options = {}) {
 }
 
 export async function runFreeLiveSearch(query, route = {}, options = {}) {
-    const pre = options.precomputedRoute || route?.precomputedRoute || null;
+    const pre = options.route || options.precomputedRoute || route?.precomputedRoute || null;
+    if (pre?.source === 'llm_router'
+        && !pre.retrievalRequired
+        && !['live_web', 'hybrid_live_llm'].includes(pre.strategy)) {
+        // Router decision first: a direct/clarify route is never
+        // forced live by a free-live category, however the query is
+        // worded. Category selection below only picks providers
+        // after live retrieval has already been decided.
+        return {
+            results: [], provider: 'centralized_llm_router', publicSourceCount: 0,
+            category: 'stable_knowledge', searchSkipped: true,
+            warnings: ['Live search skipped because the semantic router routed this as direct chat.']
+        };
+    }
     const hintToCategory = {
         weather: 'weather',
         finance: 'crypto',
@@ -1927,8 +1946,23 @@ export async function runFreeLiveSearch(query, route = {}, options = {}) {
         technology: 'technology',
         history: 'history'
     };
-    const llmCategory = pre?.verticalHint && pre.verticalHint !== 'general' ? hintToCategory[pre.verticalHint] : '';
-    const category = llmCategory || String(route?.category || '').trim() || inferCategory(query);
+    const llmCategory = pre?.source === 'llm_router'
+        ? (pre.verticalHint && pre.verticalHint !== 'general' ? hintToCategory[pre.verticalHint] || 'general_live_web'
+            : pre.requiredTools?.includes('weather') ? 'weather'
+            : pre.requiredTools?.includes('markets') ? 'finance'
+            : (pre.structuredVerticals || []).includes('weather') ? 'weather'
+            : (pre.structuredVerticals || []).includes('finance') ? 'finance'
+            : (pre.structuredVerticals || []).includes('sports') ? 'sports'
+            : (pre.structuredVerticals || []).includes('disasters') ? 'disasters'
+            : (pre.structuredVerticals || []).includes('places') ? 'tourism_food_places'
+            : 'general_live_web')
+        : '';
+    // Under a router route the category is route-only; the free-live
+    // route category / inferCategory are router-down provider
+    // selection after live was already decided by the caller.
+    const category = pre?.source === 'llm_router'
+        ? llmCategory
+        : (String(route?.category || '').trim() || inferCategory(query));
     const slots = options.slots || route?.slots || pre?.slots || {};
     const limit = clampInt(options.limit, 8, 1, 20);
     if (category === 'weather') return searchWeather(query, { limit, slots });
@@ -1980,7 +2014,7 @@ export async function runFreeLiveSearch(query, route = {}, options = {}) {
         searchBingNewsRss(query, { limit: 5, timeoutMs: raceTimeoutMs, signal: options.signal }),
         searchYahooNewsRss(query, { limit: 4, timeoutMs: raceTimeoutMs, signal: options.signal }),
         searchWorldWireRss(query, { limit: 4, timeoutMs: raceTimeoutMs, signal: options.signal }),
-        searchDuckDuckGoHtml(query, { limit: 6, timeoutMs: raceTimeoutMs, signal: options.signal }),
+        searchDuckDuckGoHtml(query, { limit: 6, timeoutMs: raceTimeoutMs, signal: options.signal, precomputedRoute: pre }),
         searchWikipediaApi(query, { limit: 3, timeoutMs: raceTimeoutMs, signal: options.signal }),
         searchGdeltNews(query, { limit: 3, timeoutMs: raceTimeoutMs, signal: options.signal })
     ]);

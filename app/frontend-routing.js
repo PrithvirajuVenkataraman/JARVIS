@@ -181,21 +181,6 @@ export function computeBM25Scores(query, documents = [], options = {}) {
     return index.scoreAll(query);
 }
 
-class FastLRU {
-    constructor(maxSize = 1000) {
-        this.maxSize = maxSize;
-        this.cache = new Map();
-    }
-    get(_key) {
-        return undefined; // Realtime policy: routing/intent decisions are never reused.
-    }
-    set(_key, _val) {
-        // Realtime policy: do not store routing/intent decisions.
-    }
-}
-
-const FRONTEND_ROUTE_CACHE = new FastLRU(1000);
-const FRONTEND_UNIVERSAL_CACHE = new FastLRU(1000);
 
 export function textToEmbeddingVector(text, dim = 512) {
     const v = new Float32Array(dim);
@@ -787,9 +772,6 @@ export function classifyUniversalEntityIntent(text = '', context = {}) {
         };
     }
 
-    const cacheKey = `${raw.toLowerCase()}::${context.webMode || ''}::${Boolean(context.explicitWeb)}`;
-    const cached = FRONTEND_UNIVERSAL_CACHE.get(cacheKey);
-    if (cached) return cached;
 
     if (context.webMode === 'off') {
         const res = {
@@ -799,7 +781,6 @@ export function classifyUniversalEntityIntent(text = '', context = {}) {
             category: 'general_reasoning',
             reason: 'web_mode_off'
         };
-        FRONTEND_UNIVERSAL_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -811,7 +792,6 @@ export function classifyUniversalEntityIntent(text = '', context = {}) {
             category: 'explicit_search',
             reason: 'user_requested_search'
         };
-        FRONTEND_UNIVERSAL_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -823,7 +803,6 @@ export function classifyUniversalEntityIntent(text = '', context = {}) {
             category: 'casual_conversation',
             reason: 'casual_conversation'
         };
-        FRONTEND_UNIVERSAL_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -839,7 +818,6 @@ export function classifyUniversalEntityIntent(text = '', context = {}) {
             category: 'history',
             reason: 'settled_historical_explainer'
         };
-        FRONTEND_UNIVERSAL_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -912,7 +890,6 @@ export function classifyUniversalEntityIntent(text = '', context = {}) {
         reason
     };
 
-    FRONTEND_UNIVERSAL_CACHE.set(cacheKey, res);
     return res;
 }
 
@@ -1928,7 +1905,6 @@ export function buildAttachmentSearchQuery(text = '', attachmentText = '', optio
 export function decideFrontendRoute(text, context = {}) {
 
     const raw = String(text || '').trim();
-    const turnSource = String(context.turnSource || context.source || '').toLowerCase();
     const isWebOff = context.webMode === 'off';
     const base = {
         route: 'chat_direct',
@@ -1953,9 +1929,6 @@ export function decideFrontendRoute(text, context = {}) {
     const isForceReasoning = context.forceReasoning === true;
     const hasAttachments = context.hasAttachments === true || context.hasAttachmentContext === true
         || Number(context.attachmentCount) > 0;
-    const cacheKey = `${raw.toLowerCase()}::${context.webMode || ''}::${Boolean(context.explicitWeb)}::${Boolean(context.placeGrounded)}::${Boolean(context.safetySensitive)}::${isForceReasoning}::${turnSource}::${threadKey}::${hasAttachments}::${Boolean(context.forceWebSearch)}`;
-    const cached = FRONTEND_ROUTE_CACHE.get(cacheKey);
-    if (cached) return cached;
 
     // Prompt opt-out beats every toggle (see requiresTurnSearch policy).
     if (classifyLookupIntent(raw) === 'offline') {
@@ -1966,7 +1939,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'none'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -1999,7 +1971,6 @@ export function decideFrontendRoute(text, context = {}) {
                 sourcePolicy: 'none',
                 attachmentSearch
             };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2013,7 +1984,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: true,
             sourcePolicy: 'required'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2035,7 +2005,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: true,
             sourcePolicy: 'required'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2052,7 +2021,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: true,
             sourcePolicy: 'required'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2064,7 +2032,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'none'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2078,7 +2045,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: true,
             sourcePolicy: 'place_grounded'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2099,7 +2065,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'none'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
     if (!isWebForced && lookupIntent === 'fresh' && isPureToolLookupQuery(raw)) {
@@ -2110,7 +2075,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'tool'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
     if (!isWebOff && (lookupIntent === 'explicit' || lookupIntent === 'fresh')) {
@@ -2122,7 +2086,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: true,
             sourcePolicy: 'required'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2136,7 +2099,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: true,
             sourcePolicy: 'required'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2151,7 +2113,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'none'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2164,7 +2125,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'safety'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2178,7 +2138,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'none'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2196,7 +2155,6 @@ export function decideFrontendRoute(text, context = {}) {
                 requiresSources: false,
                 sourcePolicy: 'none'
             };
-            FRONTEND_ROUTE_CACHE.set(cacheKey, res);
             return res;
         }
         const res = {
@@ -2206,7 +2164,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'none'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2233,7 +2190,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: true,
             sourcePolicy: 'required'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2247,7 +2203,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'none'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2261,7 +2216,6 @@ export function decideFrontendRoute(text, context = {}) {
             requiresSources: false,
             sourcePolicy: 'none'
         };
-        FRONTEND_ROUTE_CACHE.set(cacheKey, res);
         return res;
     }
 
@@ -2274,7 +2228,6 @@ export function decideFrontendRoute(text, context = {}) {
         requiresSources: false,
         sourcePolicy: 'none'
     };
-    FRONTEND_ROUTE_CACHE.set(cacheKey, res);
     return res;
 }
 
