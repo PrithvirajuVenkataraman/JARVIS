@@ -543,8 +543,13 @@ export async function searchResearchSources(query, options = {}) {
         // general stage, not only as a late supplement (A6). Public SearXNG
         // may still refuse JSON from datacenter egress; diagnostics say so.
         generalProviders.push(['duckduckgo', searchDuckDuckGoHtml], ['searxng', searchSearXNGRacer], ['bing_news', searchBingNewsRss], ['wikipedia', (_, cfg) => searchWikipedia(wikiQuery, { ...cfg, limit: 3 })]);
-        if (primaryEntity?.name || !/\b(?:latest|today|breaking|headlines?|news\s+today)\b/i.test(options.originalQuery || query)) {
-            generalProviders.push(['wikidata', (_, cfg) => searchWikidata(wikiQuery, { ...cfg, limit: 2 })]);
+        const wikidataQuery = String(primaryEntity?.name || query)
+            .replace(/^(?:who|what)\s+(?:is|are|was|were)\s+/i, '')
+            .replace(/\s+(?:and\s+)?(?:what\s+is\s+)?(?:his|her|their|its)?\s*(?:latest|recent|current|today'?s?)?\s*(?:news|updates?|biography|bio|profile|career|personal\s+life|works?|overview|facts?|controversies|net\s+worth|age|height|wife|husband|family|20\d{2}).*$/i, '')
+            .replace(/[?!.,]+$/u, '')
+            .trim();
+        if (wikidataQuery && (primaryEntity?.name || !/\b(?:latest|today|breaking|headlines?|news\s+today)\b/i.test(options.originalQuery || query))) {
+            generalProviders.push(['wikidata', (_, cfg) => searchWikidata(wikidataQuery, { ...cfg, limit: 2 })]);
         }
         const comparisonCandidates = buildComparisonSearchQueries(query); for (const [index, candidate] of comparisonCandidates.entries()) {
             generalProviders.push([`wikipedia_subject_${index + 1}`, (_, config) => searchWikipedia(candidate.replace(/\s+overview\s+features\s+specs$/i, ''), { ...config, limit: 1 })], [`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]);

@@ -1260,7 +1260,9 @@ test('searchResearchSources queries wikidata and google_news RSS even when route
             disablePaidSearch: true,
             onDiagnostic: d => entityDiagnostics.push(d.provider)
         });
-        assert.ok(seenUrls.some(u => u.includes('www.wikidata.org/w/api.php')), 'wikidata must run inside searchResearchSources for entity queries');
+        const wdUrl = seenUrls.find(u => u.includes('www.wikidata.org/w/api.php'));
+        assert.ok(wdUrl, 'wikidata must run inside searchResearchSources for entity queries');
+        assert.equal(new URL(wdUrl).searchParams.get('search'), 'Sundar Pichai', 'wikidata must receive clean entity name without biography/news suffix');
     } finally {
         globalThis.fetch = origFetch;
     }
