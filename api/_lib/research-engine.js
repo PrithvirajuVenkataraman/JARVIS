@@ -603,11 +603,14 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
     if (!facts.length) return normalizeReplyText(String(validation?.content || '').trim());
     const seen = new Set();
     const uniqueFacts = facts.filter(fact => {
-        const key = `${String(fact.label || '').toLowerCase()}: ${String(fact.value || '').trim().toLowerCase()}`;
-        if (!String(fact.value || '').trim() || seen.has(key)) return false;
+        const val = String(fact.value || '').trim();
+        const key = `${String(fact.label || '').toLowerCase()}: ${val.toLowerCase()}`;
+        if (!val || seen.has(key)) return false;
         seen.add(key);
         return true;
     });
+    const cleanUniqueFacts = uniqueFacts.filter(fact => !EXTRACTIVE_BOILERPLATE_RE.test(String(fact.value || '')));
+    const renderFacts = cleanUniqueFacts.length > 0 ? cleanUniqueFacts : uniqueFacts;
     const sourceById = new Map(_sources.map(source => [Number(source.id), source]));
     const isNewsRoundup = wantsRecentSearchNews(_question);
     const sourceFactCounts = new Map();
@@ -666,8 +669,8 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
             .replace(/[?!.]+$/, '')
             .replace(/\s+(?:in|as)\s+(?:a\s+)?(?:table|list|bullets?|chart|summary)\b.*$/i, '')
             .replace(/\s+(?:side[\s-]by[\s-]side|with\s+sources?|step[\s-]by[\s-]step|in\s+detail|briefly)\s*$/i, '')
+            .replace(/\s+(?:specs?|specifications?|prices?|pricing|features?|reviews?)\s+and\s+(?:specs?|specifications?|prices?|pricing|features?|reviews?)$/i, '')
             .replace(/\s+(?:specs?|specifications?|prices?|pricing|features?|reviews?|comparison|differences?|pros\s+and\s+cons|for\s+[\w\s]+|in\s+20\d{2})$/i, '')
-            .replace(/\s+(?:specs?|specifications?|prices?|pricing|features?)\s+and\s+(?:specs?|specifications?|prices?|pricing|features?)$/i, '')
             .trim();
         const match = /^(.{2,45}?)\s+(?:vs\.?|versus)\s+(.{2,45})$/i.exec(cleaned);
         if (!match) return [];
@@ -676,7 +679,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         return left && right && left.toLowerCase() !== right.toLowerCase() ? [left, right] : [];
     };
     const comparisonSubjects = extractComparisonSubjects(_question);
-    if (comparisonSubjects.length === 2 && uniqueFacts.length >= 2) {
+    if (comparisonSubjects.length === 2 && renderFacts.length >= 2) {
         const [subjA, subjB] = comparisonSubjects;
         const termsA = researchTerms(subjA);
         const termsB = researchTerms(subjB);
@@ -689,7 +692,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         const bucketA = [];
         const bucketB = [];
         const bucketShared = [];
-        for (const fact of uniqueFacts) {
+        for (const fact of renderFacts) {
             const rawVal = String(fact.value || '').trim().replace(/^(?:#{1,6}\s+|[-*•]\s+)/, '');
             const src = sourceById.get(Number(fact.sourceId));
             const ctx = `${rawVal} ${src?.title || ''}`;
@@ -737,13 +740,13 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         ? '*Note: Live coverage for this place was limited; confirm current prices, menus, or hours directly with the venue before visiting.*'
         : '';
     if (isNewsRoundup) {
-        const orderedFacts = [...uniqueFacts].sort((a, b) => (searchPublicationTime(sourceById.get(Number(b.sourceId))) || 0) - (searchPublicationTime(sourceById.get(Number(a.sourceId))) || 0));
+        const orderedFacts = [...renderFacts].sort((a, b) => (searchPublicationTime(sourceById.get(Number(b.sourceId))) || 0) - (searchPublicationTime(sourceById.get(Number(a.sourceId))) || 0));
         const hasFallbackFacts = orderedFacts.some(f => f.extractiveFallback || f.headlineFallback);
         const cappedFacts = hasFallbackFacts ? orderedFacts.slice(0, 15) : orderedFacts;
         const items = cappedFacts.map(buildNewsHeadlineBullet);
         const distinctSources = new Set(cappedFacts.map(f => Number(f.sourceId))).size;
         const details = formatPublicResearchGaps(gaps);
-        const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && uniqueFacts.every(fact => fact.label);
+        const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && renderFacts.every(fact => fact.label);
         return normalizeReplyText([
             items.join('\n'),
             !fullyAnsweredSpecificFacts && distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
@@ -752,7 +755,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         ].filter(Boolean).join('\n\n'));
     }
     const bySource = new Map();
-    for (const fact of uniqueFacts) {
+    for (const fact of renderFacts) {
         const label = fact.label ? `**${fact.label}:** ` : '';
         const row = `${label}${String(fact.value).trim()} [${fact.sourceId}]`;
         const group = bySource.get(fact.sourceId) || [];
