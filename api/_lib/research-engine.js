@@ -1503,6 +1503,51 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 warnings.add('extractive_fallback');
             }
         }
+        // For broad latest-news roundups, top up sparse extracted results with distinct,
+        // verified dated headlines from the remaining news/RSS sources (up to 15 stories)
+        // so paywalled Indian/global outlets never collapse a daily roundup into 1 item.
+        if (isNewsRoundupRescue && !wantsBrevityFinal && options.strictNoFallback !== true && options.answer !== false) {
+            const usedSourceIds = new Set((validation.facts || []).map(f => Number(f.sourceId)));
+            const seenHeadlineSets = (validation.facts || []).map(f => sentenceTokenSet(f?.value || ''));
+            const reqId = (Array.isArray(requirements) && requirements[0]?.id) || 'r1';
+            const headlineAdditions = [];
+            const sortedNews = [...finalSources]
+                .filter(s => s?.id && !usedSourceIds.has(Number(s.id)) && searchPublicationTime(s, start))
+                .sort((a, b) => (searchPublicationTime(b, start) || 0) - (searchPublicationTime(a, start) || 0));
+            const targetTotal = 15;
+            for (const src of sortedNews) {
+                if (usedSourceIds.size + headlineAdditions.length >= targetTotal) break;
+                const rawTitle = clean(String(src.title || '').replace(/\s+[-|]\s+[^-|]{2,40}$/, ''));
+                const wordCount = rawTitle.split(/\s+/).filter(Boolean).length;
+                if (rawTitle.length < 28 || wordCount < 5) continue;
+                if (/^(?:latest news|top news|india news|breaking news|world news|home ?page|live updates?)$/i.test(rawTitle)) continue;
+                const hTokens = sentenceTokenSet(rawTitle);
+                if (hTokens.size < 4 || seenHeadlineSets.some(set => tokenJaccard(set, hTokens) >= 0.65)) continue;
+                seenHeadlineSets.push(hTokens);
+                usedSourceIds.add(Number(src.id));
+                const value = /[.!?]$/.test(rawTitle) ? rawTitle : `${rawTitle}.`;
+                headlineAdditions.push({
+                    id: `hd${headlineAdditions.length + 1}`,
+                    requirementId: reqId,
+                    value,
+                    quote: String(src.title || rawTitle),
+                    sourceId: src.id,
+                    sourceUrl: src.url,
+                    headlineFallback: true
+                });
+            }
+            if (headlineAdditions.length > 0) {
+                const mergedFacts = [...(validation.facts || []), ...headlineAdditions];
+                validation = {
+                    ...validation,
+                    facts: mergedFacts,
+                    claims: mergedFacts,
+                    answerStatus: validation.answerStatus === 'unavailable' ? 'partial' : validation.answerStatus,
+                    verified: validation.verified === true && validation.answerStatus === 'complete',
+                    content: formatVerifiedFactsMarkdown({ facts: mergedFacts, gaps: validation.gaps || [] }, plan.query)
+                };
+            }
+        }
         const lyricLookup = requestedLyricist && requirements.length === 1 && requirements[0].lyricist;
         const lyricCredit = lyricLookup && lyricistEvidence(plan.query, validation.facts, finalSources);
         if (lyricLookup) {

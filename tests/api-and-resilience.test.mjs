@@ -3282,7 +3282,7 @@ const stylesCss = fs.readFileSync(path.resolve('styles.css'), 'utf8');
 // Stylesheet clearance and scrim
 assert.ok(stylesCss.includes('padding-bottom: calc(var(--input-bar-safe-height) + 24px + env(safe-area-inset-bottom)) !important;'),
     'Base .chat-center-column must have safe-area padding-bottom for composer clearance');
-assert.ok(stylesCss.includes('background: linear-gradient(to top, rgba(10, 10, 15, 0.95) 0%, rgba(10, 10, 15, 0.75) 60%, transparent 100%) !important;'),
+assert.ok(stylesCss.includes('background: linear-gradient(to top, #080808 0%, #080808 68%, rgba(8, 8, 8, 0.92) 86%, transparent 100%) !important;'),
     '#input-bar-container must have backdrop gradient scrim');
 assert.ok(stylesCss.includes('.feedback-container'),
     '.feedback-container must have dedicated styling in styles.css');
