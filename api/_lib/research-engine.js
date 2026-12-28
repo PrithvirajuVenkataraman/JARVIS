@@ -636,6 +636,9 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         let formatted = rawValue;
         if (fact.label) {
             formatted = `**${fact.label}:** ${rawValue}`;
+        } else if (fact.headline) {
+            const cleanHead = clean(String(fact.headline)).replace(/[:.!?]+$/, '');
+            formatted = cleanHead && !rawValue.toLowerCase().startsWith(cleanHead.toLowerCase()) ? `**${cleanHead}:** ${rawValue}` : rawValue;
         } else {
             const colonMatch = /^([^:\n]{8,85}):\s+(.+)$/s.exec(rawValue);
             if (colonMatch) {
@@ -1361,7 +1364,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !plan.historicalAttribution
             && !plan.narrowDate;
         const detailedExtractionGuidance = isNewsRoundupExtraction && !wantsBrevity
-            ? '\nFor this latest news roundup, extract 10 to 15 distinct, non-repetitive dated stories across as many different sources as sourceExcerpts supports (one clear factual sentence per story, newest first). Do NOT stop at 1 to 4 stories when more dated news stories exist in sourceExcerpts.'
+            ? '\nFor this latest news roundup, extract 10 to 15 distinct, non-repetitive dated stories across as many different sources as sourceExcerpts supports (one clear factual sentence per story, newest first). Include a short "headline" field (3 to 7 words, strictly grounded in that quote with no invented numbers or names) on every fact object. Do NOT stop at 1 to 4 stories when more dated news stories exist in sourceExcerpts.'
             : !focusedLookup && !wantsBrevity && plan.answerScope !== 'narrow_fact' && !plan.historicalAttribution
             ? '\nThe user did not ask for a brief answer. Extract 10 to 25 distinct, non-repetitive verbatim facts (as many as the source excerpts genuinely support) covering background/causes, timeline, key people/entities, exact numbers/casualties/specifications, outcomes/impact, and investigation/aftermath or current developments. Do NOT stop at 3 or 4 summary sentences when richer verified passages exist in sourceExcerpts.'
             : '';

@@ -1048,7 +1048,22 @@ export function validateResearchAnswer(data, requirements, sources) {
             return shorter.length >= 2 && new RegExp(`(?:^|[\\s,.])${regexLiteral(shorter)}(?:$|[\\s,.])`, 'u').test(longer);
         });
         if (facts.some(f => f.requirementId === requirement.id && normalizedText(f.value) === normVal) || isDuplicateName) continue;
-        facts.push({ id: cleanText(input.id) || `f${index + 1}`, requirementId: requirement.id, value, sourceId: source.id, sourceUrl: source.url, quote, ...(requirement.label ? { label: requirement.label } : {}) });
+        const rawHeadline = cleanText(input?.headline).replace(/[*_`#[\]]+/g, '').replace(/[:.!?]+$/, '').trim();
+        let verifiedHeadline = '';
+        if (rawHeadline && rawHeadline.length >= 6 && rawHeadline.length <= 80 && !/[\r\n]/.test(rawHeadline)) {
+            const hWords = rawHeadline.split(/\s+/).filter(Boolean);
+            const qNorm = normalizedText(quote);
+            const hNums = rawHeadline.match(/\d+(?:[.,]\d+)*/g) || [];
+            const qNums = new Set((quote.match(/\d+(?:[.,]\d+)*/g) || []).map(n => n.replace(/,/g, '')));
+            const numsOk = hNums.every(n => qNums.has(n.replace(/,/g, '')));
+            const hTerms = researchTerms(rawHeadline);
+            const matchedTerms = hTerms.filter(t => qNorm.includes(t)).length;
+            const overlapOk = hTerms.length >= 2 && matchedTerms >= Math.min(2, hTerms.length) && matchedTerms / hTerms.length >= 0.55;
+            if (hWords.length >= 2 && hWords.length <= 12 && numsOk && overlapOk) {
+                verifiedHeadline = rawHeadline;
+            }
+        }
+        facts.push({ id: cleanText(input.id) || `f${index + 1}`, requirementId: requirement.id, value, sourceId: source.id, sourceUrl: source.url, quote, ...(requirement.label ? { label: requirement.label } : {}), ...(verifiedHeadline ? { headline: verifiedHeadline } : {}) });
     }
     const correction = countContradiction(data?.premise, requested, available);
     if (correction) facts.push(correction);

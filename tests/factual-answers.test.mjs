@@ -1957,24 +1957,36 @@ test('streaming chat treats forged client sources as unverified user text, not l
 
 test('latest news roundup splits multi-story digests into one bullet per story with newspaper headline pointers', async () => {
     const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const { validateResearchAnswer } = await import('../api/_lib/research-evidence.js');
     const { LIVE_SEARCH_ANSWER_RULES } = await import('../api/_lib/live-search-answer.js');
     assert.match(LIVE_SEARCH_ANSWER_RULES, /STRICTLY ONE story per bullet/i);
     assert.match(LIVE_SEARCH_ANSWER_RULES, /\*\*Main Headline:\*\*/);
 
     const sources = [
-        { id: 1, title: 'Top News Today: Latest Updates - Indian Express', url: 'https://indianexpress.com/live', publishedDate: '2026-12-28T06:00:00Z' },
+        { id: 1, title: 'Top News Today: Latest Updates - Indian Express', url: 'https://indianexpress.com/live', publishedDate: '2026-12-28T06:00:00Z', fullArticleText: 'Twelve-year-old chess player Charvi Anilkumar climbed 778 spots at the World Rapid Championship. IIT Madras Class of 1986 pledged Rs 50 crore for its 40-year reunion.' },
         { id: 2, title: 'SpiceJet funding talks with investors - Economic Times', url: 'https://economictimes.indiatimes.com/spicejet', publishedDate: '2026-12-28T08:00:00Z' }
     ];
+    const validated = validateResearchAnswer({
+        facts: [
+            { id: 'f1', requirementId: 'r1', sourceId: 1, headline: 'Charvi Anilkumar Climbs 778 Spots', value: 'Twelve-year-old chess player Charvi Anilkumar climbed 778 spots at the World Rapid Championship.', quote: 'Twelve-year-old chess player Charvi Anilkumar climbed 778 spots at the World Rapid Championship.' },
+            { id: 'f2', requirementId: 'r1', sourceId: 1, headline: 'IIT Madras 999 Crore Gift', value: 'IIT Madras Class of 1986 pledged Rs 50 crore for its 40-year reunion.', quote: 'IIT Madras Class of 1986 pledged Rs 50 crore for its 40-year reunion.' }
+        ],
+        gaps: []
+    }, [{ id: 'r1', type: 'explanation', description: 'Latest India news' }], sources);
+    assert.equal(validated.facts[0].headline, 'Charvi Anilkumar Climbs 778 Spots');
+    assert.equal(validated.facts[1].headline, undefined, 'Headline with unsupported number must be stripped');
+
     const facts = [
-        { sourceId: 1, value: 'Twelve-year-old chess player Charvi Anilkumar climbed 778 spots at the World Rapid Championship.' },
+        validated.facts[0],
         { sourceId: 1, value: 'India-Poland trade pact: Both nations aim to double bilateral trade by 2030.' },
-        { sourceId: 1, value: 'IIT Madras Class of 1986 pledged Rs 50 crore for its 40-year reunion.' },
+        validated.facts[1],
         { sourceId: 2, value: 'SpiceJet Chairman Ajay Singh told employees funding talks with several investors are underway to clear salaries.' }
     ];
     const md = formatVerifiedFactsMarkdown({ facts, gaps: [], answerStatus: 'complete' }, 'Latest India news today', sources);
     const bullets = md.split('\n').filter(line => line.startsWith('- '));
     assert.equal(bullets.length, 4, `Expected 4 separate story bullets, got:\n${md}`);
     assert.match(bullets[0], /^\- \*\*SpiceJet funding talks with investors:\*\* SpiceJet Chairman Ajay Singh/);
+    assert.ok(bullets.some(b => b.startsWith('- **Charvi Anilkumar Climbs 778 Spots:** Twelve-year-old chess player')));
     assert.ok(bullets.some(b => b.startsWith('- **India-Poland trade pact:** Both nations aim to double')));
     assert.ok(!bullets.some(b => b.includes('Charvi Anilkumar') && b.includes('IIT Madras')), 'Unrelated stories from the same digest must never be merged into one bullet');
     assert.doesNotMatch(md, /Top News Today: Latest Updates/, 'Generic live-blog digest title must not be repeated as a story headline');
