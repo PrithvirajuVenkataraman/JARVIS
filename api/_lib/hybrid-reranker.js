@@ -12,6 +12,7 @@
 
 import { rankTextsByEmbedding, rerankTexts, hasNvidiaEmbeddingKey, isNvidiaRerankEnabled } from './embeddings.js';
 import { classifyDomainTrustTier, normaliseDomain } from './domain-trust-registry.js';
+import { parseSourceDateValue, extractDateFromText, extractDateFromUrl, validDateMs } from '../../app/source-date.js';
 
 const RRF_K = 60; // Standard reciprocal rank fusion damping factor
 
@@ -33,6 +34,13 @@ const MONTH_NAMES_MAP = Object.freeze({
 
 export function extractQueryDateIntent(query = '') {
     const raw = String(query || '').toLowerCase();
+    const monthYear = raw.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b[^.]{0,24}?\b(19\d\d|20\d\d)\b/)
+        || raw.match(/\b(19\d\d|20\d\d)\b[^.]{0,24}?\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/);
+    if (monthYear) {
+        const monthName = /^\d/.test(monthYear[1]) ? monthYear[2] : monthYear[1];
+        const year = /^\d/.test(monthYear[1]) ? monthYear[1] : monthYear[2];
+        return { type: 'target_month', targetMonth: MONTH_NAMES_MAP[monthName], targetYear: parseInt(year, 10), weight: 1.5 };
+    }
     
     // Check for explicit 4-digit year (1900-2099)
     const yearMatch = raw.match(/\b(19\d\d|20\d\d)\b/);
@@ -82,8 +90,6 @@ export function extractQueryDateIntent(query = '') {
     return { type: 'neutral', weight: 0.3 };
 }
 
-const KNOWN_TODAY_BRANDS = /\b(?:[A-Z][\w&']*(?:\s+[A-Z][\w&']*)*\s+Today|Today'?s\s+[A-Z][\w&']*|Today\s+(?:Show|FM)|today\.[a-z]{2,})\b/g;
-const CASUAL_TODAY_PHRASES = /\b(?:in\s+today's\s+(?:world|society|market|digital\s+age|economy)|available\s+today|join\s+today|call\s+(?:us\s+)?today|apply\s+today|start\s+today|order\s+today|buy\s+today|sign\s+up\s+today|shop\s+today|visit\s+today|book\s+today)\b/gi;
 
 /**
  * Robustly parses publication/update timestamp from document metadata, URL paths, or snippets
@@ -92,15 +98,8 @@ const CASUAL_TODAY_PHRASES = /\b(?:in\s+today's\s+(?:world|society|market|digita
 const DATE_ORIGINS = new Set(['published', 'modified', 'inferred', 'event']);
 const EVENT_DATE_CONTEXT_RE = /\b(?:event|match|game|concert|show|festival|ceremony|launch|release|released|premiere|scheduled|kickoff|tournament|election|summit|conference|held on|takes place|taking place|starts? on|begins? on)\b/i;
 
-function parseDateValue(value) {
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value < 10000000000 ? value * 1000 : value;
-    if (typeof value === 'string') {
-        const trimmed = value.trim();
-        if (/^\d{10,13}$/.test(trimmed)) { const num = parseInt(trimmed, 10); return num < 10000000000 ? num * 1000 : num; }
-        const parsed = Date.parse(trimmed);
-        if (!Number.isNaN(parsed) && parsed > 0) return parsed;
-    }
-    return null;
+function parseDateValue(value, doc = {}, now = Date.now()) {
+    return parseSourceDateValue(value, doc, now);
 }
 
 /**
@@ -115,21 +114,20 @@ export function parseDocumentDateWithOrigin(doc = {}, now = Date.now()) {
     if (!doc || typeof doc !== 'object') return { ms: null, origin: null };
     const declared = DATE_ORIGINS.has(doc.dateOrigin) ? doc.dateOrigin : null;
     // Explicit event-date fields never masquerade as publication dates.
-    const eventMs = parseDateValue(doc.eventDate ?? doc.event_date);
+    const eventMs = parseDateValue(doc.eventDate ?? doc.event_date, doc, now);
     const publishedField = doc.publishedAt ?? doc.pubDate ?? doc.publishedDate ?? doc.published_date ?? doc.timestamp ?? doc.datetime;
-    const publishedMs = parseDateValue(publishedField);
+    const publishedMs = parseDateValue(publishedField, doc, now);
     if (publishedMs) return { ms: publishedMs, origin: declared === 'published' || !declared ? 'published' : declared };
-    const modifiedMs = parseDateValue(doc.modifiedDate ?? doc.dateModified ?? doc.modifiedAt ?? doc.updatedAt);
+    const modifiedMs = parseDateValue(doc.modifiedDate ?? doc.dateModified ?? doc.modifiedAt ?? doc.updatedAt, doc, now);
     if (modifiedMs) return { ms: modifiedMs, origin: 'modified' };
     if (eventMs && !doc.date) return { ms: eventMs, origin: 'event' };
-    const genericMs = parseDateValue(doc.date ?? doc.time);
+    const genericMs = parseDateValue(doc.date ?? doc.time, doc, now);
     // Search result dates may describe a crawl/update rather than the original
     // article. When a dated URL conflicts substantially with generic metadata,
     // do not promote it into the current news window. Explicit publishing
     // metadata above remains authoritative.
-    const urlDate = String(doc.url || '').match(/(?:^|\/)((?:19|20)\d\d)[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])(?:\/|$|\?|\.)/);
-    const pathDateMs = urlDate ? Date.UTC(Number(urlDate[1]), Number(urlDate[2]) - 1, Number(urlDate[3])) : null;
-    const candidateMs = genericMs || (declared ? parseDateValue(doc.dateMs) : null);
+    const pathDateMs = extractDateFromUrl(doc.url, doc);
+    const candidateMs = genericMs || (declared ? parseDateValue(doc.dateMs, doc, now) : null);
     if (candidateMs && pathDateMs && (!declared || declared === 'published') && Math.abs(candidateMs - pathDateMs) > 7 * 86400000) {
         return { ms: pathDateMs, origin: 'inferred' };
     }
@@ -202,154 +200,43 @@ function leadingDatelineMs(doc = {}) {
     const m = candidate.match(DATELINE_DATE_RE)
         || (explicit ? candidate.match(new RegExp(DATELINE_DATE_RE.source.replace(/\\s\*\[-.*$/, '\\b'), 'i')) : null);
     if (!m) return null;
-    if (m[1]) return Date.UTC(parseInt(m[3], 10), MONTH_NAMES_MAP[m[1].toLowerCase().replace('.', '')], parseInt(m[2], 10));
-    if (m[4]) return Date.UTC(parseInt(m[6], 10), MONTH_NAMES_MAP[m[5].toLowerCase().replace('.', '')], parseInt(m[4], 10));
-    if (m[7]) return Date.UTC(parseInt(m[7], 10), parseInt(m[8], 10) - 1, parseInt(m[9], 10));
+    if (m[1]) return validDateMs(parseInt(m[3], 10), MONTH_NAMES_MAP[m[1].toLowerCase().replace('.', '')], parseInt(m[2], 10));
+    if (m[4]) return validDateMs(parseInt(m[6], 10), MONTH_NAMES_MAP[m[5].toLowerCase().replace('.', '')], parseInt(m[4], 10));
+    if (m[7]) return validDateMs(parseInt(m[7], 10), parseInt(m[8], 10) - 1, parseInt(m[9], 10));
     return null;
 }
 
 function extractInferredDocumentDate(doc = {}, now = Date.now()) {
     if (!doc || typeof doc !== 'object') return null;
-
-    // 1. Check explicit structured date fields
     const directDate = doc.date || doc.publishedAt || doc.pubDate || doc.timestamp || doc.published_date || doc.time || doc.datetime;
-    if (directDate) {
-        if (typeof directDate === 'number' && Number.isFinite(directDate) && directDate > 0) {
-            return { ms: directDate, origin: 'published' };
-        }
-        if (typeof directDate === 'string') {
-            const trimmed = directDate.trim();
-            if (/^\d{10,13}$/.test(trimmed)) {
-                const num = parseInt(trimmed, 10);
-                return { ms: num < 10000000000 ? num * 1000 : num, origin: 'published' };
-            }
-            const parsed = Date.parse(trimmed);
-            if (!Number.isNaN(parsed) && parsed > 0) return { ms: parsed, origin: 'published' };
-        }
-    }
-
+    const directMs = parseDateValue(directDate, doc, now);
+    if (directMs) return { ms: directMs, origin: 'published' };
     const earlyDatelineMs = leadingDatelineMs(doc);
     if (earlyDatelineMs) return { ms: earlyDatelineMs, origin: 'published' };
-
-    // 2. Check URL path patterns (e.g., /2026/10/11/ or /2026-10-11/)
     const url = String(doc.url || '');
-    if (url) {
-        const urlDateMatch = url.match(/(?:^|\/)((?:19|20)\d\d)[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])(?:\/|$|\?|\.)/);
-        if (urlDateMatch) {
-            const parsed = Date.UTC(parseInt(urlDateMatch[1], 10), parseInt(urlDateMatch[2], 10) - 1, parseInt(urlDateMatch[3], 10));
-            if (!Number.isNaN(parsed)) return { ms: parsed, origin: 'inferred' };
-        }
-    }
-
-    // 3. Check snippet / title / description for leading date patterns (American, UK, ISO & Relative)
+    const urlMs = extractDateFromUrl(url, doc);
+    if (urlMs) return { ms: urlMs, origin: 'inferred' };
     const rawText = `${doc.title || ''} ${doc.description || ''} ${doc.snippet || ''} ${doc.text || ''}`.trim();
-    if (!rawText) {
-        if (url) {
-            const urlYearMatch = url.match(/(?:^|\/)((?:19|20)\d\d)(?:\/|$|\?|\.)/);
-            if (urlYearMatch) {
-                const parsed = Date.parse(`${urlYearMatch[1]}-01-01`);
-                if (!Number.isNaN(parsed)) return { ms: parsed, origin: 'inferred' };
+    if (rawText) {
+        const currentYear = new Date(now).getUTCFullYear();
+        const explicitYears = [...`${url} ${rawText}`.matchAll(/\b((?:19|20)\d\d)\b/g)]
+            .map(match => parseInt(match[1], 10))
+            .filter(yr => yr >= 1990 && yr <= currentYear + 1);
+        const found = extractDateFromText(rawText, doc, now, {
+            contextYear: explicitYears.length ? Math.max(...explicitYears) : null
+        });
+        if (found) {
+            if (found.relative) {
+                const match = found.match || { 0: '', index: 0 };
+                return { ms: found.ms, origin: relativeDateOrigin(rawText, match, doc) };
             }
-        }
-        return null;
-    }
-
-    const currentYear = new Date(now).getUTCFullYear();
-    const currentMonth = new Date(now).getUTCMonth();
-    const explicitYears = [...`${url} ${rawText}`.matchAll(/\b((?:19|20)\d\d)\b/g)]
-        .map(match => parseInt(match[1], 10))
-        .filter(yr => yr >= 1990 && yr <= currentYear + 1);
-    const inferredContextYear = explicitYears.length ? Math.max(...explicitYears) : currentYear;
-
-    // 3a. Explicit Calendar Dates FIRST (American Month DD YYYY, UK DD Month YYYY, ISO, Numeric)
-    // American Format: Month DD, YYYY or Month DD (e.g. "October 11, 2026", "Oct 11 2026", "Oct 11")
-    let m = rawText.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+((?:19|20)\d\d))?\b/i);
-    if (m) {
-        const mo = MONTH_NAMES_MAP[m[1].toLowerCase().replace('.', '')];
-        const day = parseInt(m[2], 10);
-        let yr = m[3] ? parseInt(m[3], 10) : inferredContextYear;
-        if (!m[3] && !explicitYears.length && mo > currentMonth) yr = currentYear - 1;
-        if (mo != null && day >= 1 && day <= 31) return { ms: Date.UTC(yr, mo, day), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
-    }
-
-    // UK / International Format: DD Month YYYY or DD Month (e.g. "11 October 2026", "11th Oct 2026", "11 Oct")
-    m = rawText.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?:,?\s+((?:19|20)\d\d))?\b/i);
-    if (m) {
-        const day = parseInt(m[1], 10);
-        const mo = MONTH_NAMES_MAP[m[2].toLowerCase().replace('.', '')];
-        let yr = m[3] ? parseInt(m[3], 10) : inferredContextYear;
-        if (!m[3] && !explicitYears.length && mo > currentMonth) yr = currentYear - 1;
-        if (mo != null && day >= 1 && day <= 31) return { ms: Date.UTC(yr, mo, day), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
-    }
-
-    // ISO Format: YYYY-MM-DD or YYYY/MM/DD
-    m = rawText.match(/\b((?:19|20)\d\d)[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])\b/);
-    if (m) {
-        return { ms: Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10)), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
-    }
-
-    // Numeric US & UK Formats: MM/DD/YYYY or DD/MM/YYYY
-    m = rawText.match(/\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d\d)\b/);
-    if (m) {
-        const n1 = parseInt(m[1], 10);
-        const n2 = parseInt(m[2], 10);
-        const yr = parseInt(m[3], 10);
-        const domainStr = String(doc.domain || doc.url || '').toLowerCase();
-        const isUkOrIntl = /\.(?:uk|au|nz|za|ie|in)\b/i.test(domainStr);
-        if (n1 > 12 && n2 <= 12) {
-            // Unambiguous UK: DD/MM/YYYY
-            return { ms: Date.UTC(yr, n2 - 1, n1), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
-        } else if (n2 > 12 && n1 <= 12) {
-            // Unambiguous US: MM/DD/YYYY
-            return { ms: Date.UTC(yr, n1 - 1, n2), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
-        } else if (n1 <= 12 && n2 <= 31) {
-            if (isUkOrIntl) {
-                return { ms: Date.UTC(yr, n2 - 1, n1), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
-            }
-            return { ms: Date.UTC(yr, n1 - 1, n2), origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
+            return { ms: found.ms, origin: EVENT_DATE_CONTEXT_RE.test(rawText) ? 'event' : 'inferred' };
         }
     }
-
-    // 3b. Relative timestamps (Search snippets: "2 hours ago", "yesterday", "3 days ago")
-    // Sanitize known publisher brand names and casual marketing phrases containing "today"
-    const sanitizedText = rawText
-        .replace(KNOWN_TODAY_BRANDS, ' ')
-        .replace(CASUAL_TODAY_PHRASES, ' ');
-
-    m = sanitizedText.match(/\b(\d+)\s*(?:seconds?|secs?)\s*ago\b/i);
-    if (m) return { ms: now - parseInt(m[1], 10) * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
-    m = sanitizedText.match(/\b(\d+)\s*(?:minutes?|mins?)\s*ago\b/i);
-    if (m) return { ms: now - parseInt(m[1], 10) * 60 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
-    m = sanitizedText.match(/\b(\d+)\s*(?:hours?|hrs?)\s*ago\b/i);
-    if (m) return { ms: now - parseInt(m[1], 10) * 3600 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
-    m = sanitizedText.match(/\b(\d+)\s*days?\s*ago\b/i);
-    if (m) return { ms: now - parseInt(m[1], 10) * 24 * 3600 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
-    m = sanitizedText.match(/\b(\d+)\s*weeks?\s*ago\b/i);
-    if (m) return { ms: now - parseInt(m[1], 10) * 7 * 24 * 3600 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
-    m = sanitizedText.match(/\b(\d+)\s*months?\s*ago\b/i);
-    if (m) return { ms: now - parseInt(m[1], 10) * 30 * 24 * 3600 * 1000, origin: relativeDateOrigin(sanitizedText, m, doc) };
-
-    // Publication-prefixed or explicit marker relative dates
-    const snippetText = String(doc.snippet || doc.description || '').replace(KNOWN_TODAY_BRANDS, ' ').replace(CASUAL_TODAY_PHRASES, ' ').trim();
-    if (/(?:^|[|•·—–\-\n])\s*(?:just\s+now|moments?\s+ago|right\s+now|today)\b/i.test(sanitizedText) ||
-        /(?:^|[|•·—–\-\n])\s*(?:just\s+now|moments?\s+ago|right\s+now|today)\b/i.test(snippetText) ||
-        /\b(?:published|updated|posted|date:?|released)\s+(?:just\s+now|moments?\s+ago|right\s+now|today)\b/i.test(sanitizedText) ||
-        /\btoday\s*[-—–:•·|]/i.test(sanitizedText)) {
-        return { ms: now, origin: 'published' };
-    }
-    if (/\b(?:yesterday|yesterday's)\b/i.test(sanitizedText)) {
-        return { ms: now - 24 * 3600 * 1000, origin: /^\s*(?:yesterday)\b/i.test(snippetText) || /\b(?:published|updated|posted)\s+yesterday\b/i.test(sanitizedText) ? 'published' : 'inferred' };
-    }
-
-    // 3c. Fallback to URL year if present
     if (url) {
         const urlYearMatch = url.match(/(?:^|\/)((?:19|20)\d\d)(?:\/|$|\?|\.)/);
-        if (urlYearMatch) {
-            const parsed = Date.parse(`${urlYearMatch[1]}-01-01`);
-            if (!Number.isNaN(parsed)) return { ms: parsed, origin: 'inferred' };
-        }
+        if (urlYearMatch) return { ms: validDateMs(Number(urlYearMatch[1]), 0, 1), origin: 'inferred' };
     }
-
     return null;
 }
 
@@ -388,11 +275,19 @@ export function computeTemporalScore(docDateMs, dateIntent = { type: 'neutral' }
     }
 
     if (dateIntent.type === 'target_month' && dateIntent.targetMonth !== undefined) {
-        const docMonth = new Date(docDateMs).getUTCMonth();
-        const diffMonths = Math.abs(docMonth - dateIntent.targetMonth);
+        const d = new Date(docDateMs);
+        const docTotal = d.getUTCFullYear() * 12 + d.getUTCMonth();
+        const targetTotal = (dateIntent.targetYear ?? d.getUTCFullYear()) * 12 + dateIntent.targetMonth;
+        const diffMonths = Math.abs(docTotal - targetTotal);
         return Number((1.0 / (1.0 + diffMonths * 0.8)).toFixed(3));
     }
 
+    // Future-dated sources must not win freshness: allow a timezone-sized
+    // tolerance, then decay by how far ahead the date claims to be.
+    const futureDays = (docDateMs - now) / 86400000;
+    if (futureDays > 1.5) {
+        return Number(Math.max(0.005, Math.exp(-0.693 * ((futureDays - 1.5) / 7))).toFixed(3));
+    }
     const ageDays = Math.max(0, (now - docDateMs) / (1000 * 60 * 60 * 24));
 
     let halfLifeDays = 365;
@@ -543,11 +438,13 @@ export async function hybridRerank(query, documents = [], options = {}) {
     if (isChronological) {
         if (dateIntent && dateIntent.type === 'target_month' && dateIntent.targetMonth !== undefined) {
             fused.sort((a, b) => {
-                const moA = a.publishedMs ? new Date(a.publishedMs).getUTCMonth() : null;
-                const moB = b.publishedMs ? new Date(b.publishedMs).getUTCMonth() : null;
+                const total = ms => { const d = new Date(ms); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+                const targetTotal = (dateIntent.targetYear ?? new Date(now).getUTCFullYear()) * 12 + dateIntent.targetMonth;
+                const moA = a.publishedMs ? total(a.publishedMs) : null;
+                const moB = b.publishedMs ? total(b.publishedMs) : null;
                 if (moA != null && moB != null) {
-                    const diffA = Math.abs(moA - dateIntent.targetMonth);
-                    const diffB = Math.abs(moB - dateIntent.targetMonth);
+                    const diffA = Math.abs(moA - targetTotal);
+                    const diffB = Math.abs(moB - targetTotal);
                     if (diffA !== diffB) return diffA - diffB;
                     return b.rrfScore - a.rrfScore;
                 }

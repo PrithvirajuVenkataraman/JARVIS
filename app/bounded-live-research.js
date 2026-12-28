@@ -1,3 +1,4 @@
+import { parseSourceDateValue, extractDateFromText, extractDateFromUrl, validDateMs } from './source-date.js';
 import { bindUiEvent } from './trusted-ui.js';
 /**
  * Bounded Live-Web Research Pipeline (Perplexity-Style)
@@ -322,142 +323,23 @@ export function distillSearchQuery(rawQuery) {
     return text.trim() || rawQuery;
 }
 
-const SOURCE_MONTH_NAMES_MAP = Object.freeze({
-    jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
-    may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
-    sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11
-});
-
-const KNOWN_TODAY_BRANDS = /\b(?:[A-Z][\w&']*(?:\s+[A-Z][\w&']*)*\s+Today|Today'?s\s+[A-Z][\w&']*|Today\s+(?:Show|FM)|today\.[a-z]{2,})\b/g;
-const CASUAL_TODAY_PHRASES = /\b(?:in\s+today's\s+(?:world|society|market|digital\s+age|economy)|available\s+today|join\s+today|call\s+(?:us\s+)?today|apply\s+today|start\s+today|order\s+today|buy\s+today|sign\s+up\s+today|shop\s+today|visit\s+today|book\s+today)\b/gi;
-
 export function parseSourceDate(item, now = Date.now()) {
     if (!item || typeof item !== 'object') return null;
-    const directDate = item.date || item.publishedAt || item.pubDate || item.timestamp;
-    if (directDate) {
-        if (typeof directDate === 'number' && Number.isFinite(directDate) && directDate > 0) return directDate;
-        if (typeof directDate === 'string') {
-            const trimmed = directDate.trim();
-            if (/^\d{10,13}$/.test(trimmed)) {
-                const num = parseInt(trimmed, 10);
-                return num < 10000000000 ? num * 1000 : num;
-            }
-            const parsed = Date.parse(trimmed);
-            if (!Number.isNaN(parsed) && parsed > 0) return parsed;
-        }
-    }
+    const directDate = item.date || item.publishedAt || item.pubDate || item.publishedDate || item.published_date || item.timestamp || item.datetime;
+    const directMs = parseSourceDateValue(directDate, item, now);
+    if (directMs) return directMs;
     const url = String(item.url || '');
-    if (url) {
-        const urlDateMatch = url.match(/(?:^|\/)((?:19|20)\d\d)[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])(?:\/|$|\?|\.)/);
-        if (urlDateMatch) {
-            const parsed = Date.UTC(parseInt(urlDateMatch[1], 10), parseInt(urlDateMatch[2], 10) - 1, parseInt(urlDateMatch[3], 10));
-            if (!Number.isNaN(parsed)) return parsed;
-        }
-    }
+    const urlMs = extractDateFromUrl(url, item);
+    if (urlMs) return urlMs;
     const rawText = `${item.title || ''} ${item.description || ''} ${item.snippet || ''}`.trim();
-    if (!rawText) {
-        if (url) {
-            const urlYearMatch = url.match(/(?:^|\/)((?:19|20)\d\d)(?:\/|$|\?|\.)/);
-            if (urlYearMatch) {
-                const parsed = Date.parse(`${urlYearMatch[1]}-01-01`);
-                if (!Number.isNaN(parsed)) return parsed;
-            }
-        }
-        return null;
+    if (rawText) {
+        const found = extractDateFromText(rawText, item, now);
+        if (found) return found.ms;
     }
-
-    const currentYear = new Date(now).getUTCFullYear();
-    const currentMonth = new Date(now).getUTCMonth();
-
-    // 1. Explicit Calendar Dates FIRST (American Month DD YYYY, UK DD Month YYYY, ISO, Numeric)
-    // American Format: Month DD, YYYY or Month DD (e.g. "October 11, 2026", "Oct 11 2026", "Oct 11")
-    let m = rawText.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+((?:19|20)\d\d))?\b/i);
-    if (m) {
-        const mo = SOURCE_MONTH_NAMES_MAP[m[1].toLowerCase().replace('.', '')];
-        const day = parseInt(m[2], 10);
-        let yr = m[3] ? parseInt(m[3], 10) : currentYear;
-        if (!m[3] && mo > currentMonth) yr = currentYear - 1;
-        if (mo != null && day >= 1 && day <= 31) return Date.UTC(yr, mo, day);
-    }
-
-    // UK / International Format: DD Month YYYY or DD Month (e.g. "11 October 2026", "11th Oct 2026", "11 Oct")
-    m = rawText.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?:,?\s+((?:19|20)\d\d))?\b/i);
-    if (m) {
-        const day = parseInt(m[1], 10);
-        const mo = SOURCE_MONTH_NAMES_MAP[m[2].toLowerCase().replace('.', '')];
-        let yr = m[3] ? parseInt(m[3], 10) : currentYear;
-        if (!m[3] && mo > currentMonth) yr = currentYear - 1;
-        if (mo != null && day >= 1 && day <= 31) return Date.UTC(yr, mo, day);
-    }
-
-    // ISO Format: YYYY-MM-DD or YYYY/MM/DD
-    m = rawText.match(/\b((?:19|20)\d\d)[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])\b/);
-    if (m) {
-        return Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
-    }
-
-    // Numeric US & UK Formats: MM/DD/YYYY or DD/MM/YYYY
-    m = rawText.match(/\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d\d)\b/);
-    if (m) {
-        const n1 = parseInt(m[1], 10);
-        const n2 = parseInt(m[2], 10);
-        const yr = parseInt(m[3], 10);
-        const domainStr = String(item.domain || item.url || '').toLowerCase();
-        const isUkOrIntl = /\.(?:uk|au|nz|za|ie|in)\b/i.test(domainStr);
-        if (n1 > 12 && n2 <= 12) {
-            // Unambiguous UK: DD/MM/YYYY
-            return Date.UTC(yr, n2 - 1, n1);
-        } else if (n2 > 12 && n1 <= 12) {
-            // Unambiguous US: MM/DD/YYYY
-            return Date.UTC(yr, n1 - 1, n2);
-        } else if (n1 <= 12 && n2 <= 31) {
-            if (isUkOrIntl) {
-                return Date.UTC(yr, n2 - 1, n1);
-            }
-            return Date.UTC(yr, n1 - 1, n2);
-        }
-    }
-
-    // 2. Relative timestamps (Search snippets: "2 hours ago", "yesterday", "3 days ago")
-    // Sanitize known publisher brand names and casual marketing phrases containing "today"
-    const sanitizedText = rawText
-        .replace(KNOWN_TODAY_BRANDS, ' ')
-        .replace(CASUAL_TODAY_PHRASES, ' ');
-
-    m = sanitizedText.match(/\b(\d+)\s*(?:seconds?|secs?)\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 1000;
-    m = sanitizedText.match(/\b(\d+)\s*(?:minutes?|mins?)\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 60 * 1000;
-    m = sanitizedText.match(/\b(\d+)\s*(?:hours?|hrs?)\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 3600 * 1000;
-    m = sanitizedText.match(/\b(\d+)\s*days?\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 24 * 3600 * 1000;
-    m = sanitizedText.match(/\b(\d+)\s*weeks?\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 7 * 24 * 3600 * 1000;
-    m = sanitizedText.match(/\b(\d+)\s*months?\s*ago\b/i);
-    if (m) return now - parseInt(m[1], 10) * 30 * 24 * 3600 * 1000;
-
-    // Publication-prefixed or explicit marker relative dates
-    const snippetText = String(item.snippet || item.description || '').replace(KNOWN_TODAY_BRANDS, ' ').replace(CASUAL_TODAY_PHRASES, ' ').trim();
-    if (/(?:^|[|•·—–\-\n])\s*(?:just\s+now|moments?\s+ago|right\s+now|today)\b/i.test(sanitizedText) ||
-        /(?:^|[|•·—–\-\n])\s*(?:just\s+now|moments?\s+ago|right\s+now|today)\b/i.test(snippetText) ||
-        /\b(?:published|updated|posted|date:?|released)\s+(?:just\s+now|moments?\s+ago|right\s+now|today)\b/i.test(sanitizedText) ||
-        /\btoday\s*[-—–:•·|]/i.test(sanitizedText)) {
-        return now;
-    }
-    if (/\b(?:yesterday|yesterday's)\b/i.test(sanitizedText)) {
-        return now - 24 * 3600 * 1000;
-    }
-
-    // 3. Fallback to URL year if present
     if (url) {
         const urlYearMatch = url.match(/(?:^|\/)((?:19|20)\d\d)(?:\/|$|\?|\.)/);
-        if (urlYearMatch) {
-            const parsed = Date.parse(`${urlYearMatch[1]}-01-01`);
-            if (!Number.isNaN(parsed)) return parsed;
-        }
+        if (urlYearMatch) return validDateMs(Number(urlYearMatch[1]), 0, 1);
     }
-
     return null;
 }
 
@@ -478,7 +360,7 @@ export function parseSourceDateWithOrigin(item, now = Date.now()) {
     if (declared) return { ms, origin: declared };
     if (explicit) return { ms, origin: 'published' };
     const snippet = String(item.snippet || item.description || '').trim();
-    if (/^(?:just now|moments? ago|today|yesterday|\d+\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?)\s+ago)\b/i.test(snippet)) {
+    if (/^(?:just now|moments? ago|today|yesterday|(?:\d+|an?)\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago)\b/i.test(snippet)) {
         return { ms, origin: 'published' };
     }
     // Leading search-result dateline / explicit Published marker.
