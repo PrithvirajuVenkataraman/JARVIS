@@ -363,9 +363,13 @@ body #help-modal .settings-row:has(.settings-voice-select-wrap) { display:grid; 
 body #help-modal .settings-section-label { letter-spacing:0.06em; font-size:10.5px; font-weight:600; color:var(--core-muted); margin:18px 0 8px 4px; }
 body #help-modal .settings-row-title { font-size:13.5px; }
 body #help-modal .settings-row { padding:14px 16px; transition:background-color 140ms ease; }
+@media (max-width:480px) {
+    body #help-modal .settings-row { padding:12px; gap:10px; }
+    body #help-modal .settings-row-left { gap:10px; }
+}
 body #help-modal .settings-row + .settings-row { border-top:1px solid rgba(255,255,255,0.06); }
 body:not(.dark) #help-modal .settings-row + .settings-row { border-top-color:rgba(15,23,42,0.06); }
-body #help-modal .settings-group-card { overflow:hidden; background:#141519; border:1px solid rgba(255,255,255,0.08); border-radius:14px; }
+body #help-modal .settings-group-card { overflow:hidden; padding:0; background:#141519; border:1px solid rgba(255,255,255,0.08); border-radius:14px; }
 body:not(.dark) #help-modal .settings-group-card { background:#ffffff; border-color:rgba(15,23,42,0.09); }
 body #help-modal .settings-icon-badge { border-radius:10px; background:rgba(255,255,255,0.045); border:1px solid rgba(255,255,255,0.08); }
 body:not(.dark) #help-modal .settings-icon-badge { background:#f4f6f8; border-color:rgba(15,23,42,0.08); color:#334155; }
@@ -610,7 +614,7 @@ body:not(.dark) .assistant-message-text {
     --response-quote-surface:#f4f4f4;
     --response-quote-text:#393939;
 }
-body #help-modal .settings-row-title { margin:0; font-size:14.5px; line-height:1.4; font-weight:600; letter-spacing:normal; word-break:normal; overflow-wrap:break-word; color:var(--core-text); }
+body #help-modal .settings-row-title { margin:0; font-size:13.5px; line-height:1.4; font-weight:600; letter-spacing:normal; word-break:normal; overflow-wrap:break-word; color:var(--core-text); }
 body #help-modal .settings-modal-heading { font-size:clamp(14.5px, 4vw, 18px); line-height:1.35; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center; max-width:100%; }
 body #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn) { min-height:var(--core-hit-area); border-radius:var(--core-radius); font-size:13px; font-weight:500; line-height:1.35; padding:8px 12px; background:var(--core-raised); border:1px solid var(--core-border); color:var(--core-text); white-space:nowrap; }
 body #help-modal .settings-danger-btn { min-height:34px; border-radius:9px; font-size:12.5px; font-weight:500; line-height:1.2; padding:6px 11px; background:rgba(239,68,68,0.1); border:1px solid rgba(239,68,68,0.32); color:#f87171; display:inline-flex; align-items:center; justify-content:center; gap:5px; white-space:nowrap; box-shadow:none; }
