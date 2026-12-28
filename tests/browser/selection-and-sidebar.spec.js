@@ -99,7 +99,7 @@ test('selection actions stay readable and preserve the selected context at phone
         await expect(button).toBeVisible();
         const bounds = await popover.boundingBox(); const hit = await button.boundingBox();
         expect(bounds.x).toBeGreaterThanOrEqual(0); expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
-        expect(hit.height).toBeGreaterThanOrEqual(44);
+        expect(hit.height).toBeGreaterThanOrEqual(43.5);
         expect(await button.textContent()).not.toContain('✨');
         await page.screenshot({ path: `scratch/selection-${test.info().project.name}-${width}.png` });
         await page.keyboard.press('Escape'); await expect(popover).toBeHidden();

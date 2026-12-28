@@ -543,6 +543,9 @@ export async function searchResearchSources(query, options = {}) {
         // general stage, not only as a late supplement (A6). Public SearXNG
         // may still refuse JSON from datacenter egress; diagnostics say so.
         generalProviders.push(['duckduckgo', searchDuckDuckGoHtml], ['searxng', searchSearXNGRacer], ['bing_news', searchBingNewsRss], ['wikipedia', (_, cfg) => searchWikipedia(wikiQuery, { ...cfg, limit: 3 })]);
+        if (primaryEntity?.name || !/\b(?:latest|today|breaking|headlines?|news\s+today)\b/i.test(options.originalQuery || query)) {
+            generalProviders.push(['wikidata', (_, cfg) => searchWikidata(wikiQuery, { ...cfg, limit: 2 })]);
+        }
         const comparisonCandidates = buildComparisonSearchQueries(query); for (const [index, candidate] of comparisonCandidates.entries()) {
             generalProviders.push([`wikipedia_subject_${index + 1}`, (_, config) => searchWikipedia(candidate.replace(/\s+overview\s+features\s+specs$/i, ''), { ...config, limit: 1 })], [`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]);
         }
@@ -594,10 +597,17 @@ export async function searchResearchSources(query, options = {}) {
         }
         // Docs refinement: route field when routed; keyword arg-parser is router-down fallback only.
         const docsQuery = routerRoute ? Boolean(routerRoute.requiredTools?.includes('context7_docs')) : isTechnicalDocumentationQuery(options.originalQuery || query);
-        const isCurrentOrExecutiveQuery = !docsQuery && Boolean(routerRoute
-            && ['current', 'recent'].includes(routerRoute.temporal?.freshness || routerRoute.freshness));
+        const queryLooksCurrentNews = /\b(?:latest|today|tonight|yesterday|breaking|headlines?|news|updates?|current|recent)\b/i.test(options.originalQuery || query);
+        const isCurrentOrExecutiveQuery = !docsQuery && (
+            Boolean(routerRoute && ['current', 'recent'].includes(routerRoute.temporal?.freshness || routerRoute.freshness))
+            || (!routerRoute && queryLooksCurrentNews)
+        );
         if (isCurrentOrExecutiveQuery && !['weather', 'sports', 'disasters', 'history'].includes(verticalCategory)) {
-            generalProviders.push(['google_news', searchGoogleNewsRss, { decodeUrls: true }]);
+            const isRoundupQuery = /\b(?:latest|today|breaking|top)\b[\s\w]{0,20}\b(?:news|headlines?|updates?)\b/i.test(options.originalQuery || query);
+            generalProviders.push(['google_news', searchGoogleNewsRss, { decodeUrls: true, limit: isRoundupQuery ? Math.max(limit, 12) : limit }]);
+            if (isBlueskyConfigured()) {
+                generalProviders.push(['bluesky', searchBlueskyPosts]);
+            }
         }
         const isStructuredVertical = ['weather', 'crypto', 'finance', 'disasters'].includes(verticalCategory);
         await stage(generalProviders, query, generalStageBudgetMs(timeoutMs, isStructuredVertical), 'general_search');
@@ -649,6 +659,10 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
     });
     res.flushHeaders?.();
     const controller = new AbortController();
+    const streamStartedAt = Date.now();
+    const streamGuardTimer = setTimeout(() => {
+        if (!controller.signal.aborted) controller.abort(new DOMException('Streaming research hard deadline reached', 'TimeoutError'));
+    }, 50_000);
     const abort = () => controller.abort();
     const close = () => { if (!res.writableEnded) abort(); };
     req.on?.('aborted', abort);
@@ -673,6 +687,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             };
         }
         res.write('event: ' + event + '\ndata: ' + JSON.stringify(normalizeReplyPayload(payload)) + '\n\n');
+        if (typeof res.flush === 'function') res.flush();
     };
     const heartbeat = setInterval(() => {
         if (!controller.signal.aborted && !res.writableEnded && (Number(res.writableLength) || 0) <= 1024 * 1024) res.write(': heartbeat\n\n');
@@ -722,7 +737,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             skipAutoDeepCrawl: req.body?.skipAutoDeepCrawl === true || req.body?.deepResearch !== true,
             selectedModel: req.body?.selectedModel,
             preferences: req.body?.preferences,
-            timeoutMs: RESEARCH_LIMITS.TOTAL_MS,
+            timeoutMs: Math.max(15_000, RESEARCH_LIMITS.TOTAL_MS - (Date.now() - streamStartedAt)),
             signal: controller.signal,
             onEvent: async (event, data) => {
                 if (event === 'entity') {
@@ -766,6 +781,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             send('done', { success: false, content: 'The research request was interrupted before enough evidence could be verified. Please try again.', sources: [], results: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources', fallback: true, error: { code: 'research_unavailable' } });
         }
     } finally {
+        clearTimeout(streamGuardTimer);
         clearInterval(heartbeat);
         req.removeListener?.('aborted', abort);
         res.removeListener?.('close', close);
@@ -2217,7 +2233,8 @@ export async function searchGoogleNewsRss(query, options = {}) {
 
     // Concurrently decode top Google News JS-redirect URLs into direct publisher links
     if (options.decodeUrls !== false && items.length > 0) {
-        await Promise.allSettled(items.slice(0, 5).map(async (item) => {
+        const decodeCount = limit > 8 ? 10 : 5;
+        await Promise.allSettled(items.slice(0, decodeCount).map(async (item) => {
             if (item.url && item.url.includes('news.google.com')) {
                 const resolved = await decodeGoogleNewsUrl(item.url, { timeoutMs: 1400, signal: options.signal });
                 if (resolved && resolved.startsWith('http') && !resolved.includes('news.google.com')) {

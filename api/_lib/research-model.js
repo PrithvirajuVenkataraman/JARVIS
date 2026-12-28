@@ -9,8 +9,8 @@ import { groqApiKeys } from './groq-keys.js';
 import { getKvConfig } from './distributed-cache.js';
 
 const cooldowns = new Map();
-const TRANSIENT_COOLDOWN_MS = 180_000;
-const QUOTA_COOLDOWN_MS = 15 * 60_000;
+const TRANSIENT_COOLDOWN_MS = 60_000;
+const QUOTA_COOLDOWN_MS = 5 * 60_000;
 const DEPRECATED_COOLDOWN_MS = 10 * 60_000;
 const KV_COOLDOWN_PREFIX = 'jarvis:rmcd:v1:';
 const KV_HYDRATE_TTL_MS = 30_000;
@@ -212,7 +212,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         }
         if (geminiKeyForHealth) {
             kvKeys.push(providerHealthKey({ name: 'gemini', key: geminiKeyForHealth }));
-            for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']) {
+            for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-4-hydrogen']) {
                 kvKeys.push(modelHealthKey({ name: 'gemini', key: geminiKeyForHealth, model }));
             }
         }
@@ -250,7 +250,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         const fallbackReserve = hasRemainingAlternative ? Math.min(5000, Math.max(1, Math.floor(available * 0.38))) : 0;
         const isHeavyPrimaryGemini = provider.name === 'gemini' && provider.model === 'gemini-3.8-flash';
         const primaryCap = isHeavyPrimaryGemini && hasRemainingAlternative
-            ? 9500
+            ? 5500
             : ((stage === 'initial_answer' || stage === 'final_answer') && available > 12000 ? 13500 : 9500);
         const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? primaryCap : 16500, available - fallbackReserve));
         const scope = researchTimeoutSignal(attemptMs, signal);
@@ -358,7 +358,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         } catch {
             networkAttempts++;
             attempt.outcome = signal?.aborted ? 'cancelled' : scope.signal.aborted ? 'timeout' : 'network_error';
-            if (!signal?.aborted) recordCooldown(modelHealthKey(provider), TRANSIENT_COOLDOWN_MS);
+            if (!signal?.aborted) recordCooldown(modelHealthKey(provider), TRANSIENT_COOLDOWN_MS, { persist: attempt.outcome === 'timeout' });
             if (emitted) return null;
         } finally {
             attempt.durationMs = Date.now() - started;

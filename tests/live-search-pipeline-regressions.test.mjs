@@ -1173,3 +1173,95 @@ test('runResearch never returns a dead unavailable wall when 12 live sources exi
         globalThis.fetch = origFetch;
     }
 });
+
+test('non-numeric comparison facts accept grounded paraphrases while numeric comparisons stay strict', async () => {
+    const { validateResearchAnswer } = await import('../api/_lib/research-evidence.js');
+    const src = {
+        id: 1,
+        url: 'https://nextjs.org/docs/app',
+        title: 'Next.js App Router vs Pages Router',
+        snippet: 'The App Router allows you to use React Server Components and nested layouts by default, whereas the Pages Router uses traditional file-system routing.'
+    };
+    const ok = validateResearchAnswer({
+        facts: [{
+            id: 'f1',
+            requirementId: 'r1',
+            sourceId: 1,
+            value: 'App Router uses React Server Components and nested layouts by default.',
+            quote: src.snippet
+        }]
+    }, [{ id: 'r1', type: 'comparison', query: 'Compare Next.js App Router vs Pages Router', attribute: 'routing model' }], [src]);
+    assert.equal(ok.facts.length, 1, 'Grounded non-numeric comparison paraphrase must pass validation');
+
+    const numericRejected = validateResearchAnswer({
+        facts: [{
+            id: 'f2',
+            requirementId: 'r2',
+            sourceId: 1,
+            value: 'App Router latency is faster than Pages Router.',
+            quote: src.snippet
+        }]
+    }, [{ id: 'r2', type: 'comparison', query: 'Compare latency of App Router vs Pages Router', attribute: 'latency' }], [src]);
+    assert.equal(numericRejected.facts.length, 0, 'Numeric comparison without figures must still be rejected');
+});
+
+test('near-duplicate headline deduplication merges paraphrased duplicates of the same news story', () => {
+    const facts = extractVerifiedPassagesFallback('Sundar Pichai latest news', [
+        {
+            id: 1,
+            url: 'https://outlet-a.example.org/story-1',
+            publishedAt: new Date().toISOString(),
+            fullArticleText: "Hope you're enjoying some quiet time: Sundar Pichai rings in Christmas with special message and Google's 2026 Doodle. The festive artwork appeared on Google Search homepages across multiple regions."
+        },
+        {
+            id: 2,
+            url: 'https://outlet-b.example.org/story-2',
+            publishedAt: new Date().toISOString(),
+            fullArticleText: "Sundar Pichai says Hope you're enjoying some quiet time as he highlights the 2026 Christmas Doodle. Readers shared the holiday greeting widely across social platforms today."
+        },
+        {
+            id: 3,
+            url: 'https://outlet-c.example.org/story-3',
+            publishedAt: new Date().toISOString(),
+            fullArticleText: 'Google CEO Sundar Pichai announced new Gemini agent workflows during the developer keynote. Developers can connect enterprise tools directly inside the updated workspace platform.'
+        }
+    ]);
+    const doodleHits = facts.filter(f => /christmas|doodle/i.test(f.value));
+    assert.equal(doodleHits.length, 1, `Expected paraphrased duplicate Doodle story merged to 1, got ${doodleHits.length}`);
+});
+
+test('searchResearchSources queries wikidata and google_news RSS even when routerRoute is absent on latest news', async () => {
+    const { searchResearchSources } = await import('../api/search.js');
+    const seenUrls = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+        const href = String(url);
+        seenUrls.push(href);
+        if (href.includes('news.google.com/rss')) {
+            return new Response(`<?xml version="1.0"?><rss><channel><item><title>India expands rail freight network - Reuters</title><link>https://reuters.example/rail</link><pubDate>${new Date().toUTCString()}</pubDate><source url="https://reuters.example">Reuters</source></item></channel></rss>`, { status: 200, headers: { 'content-type': 'application/rss+xml' } });
+        }
+        if (href.includes('www.wikidata.org/w/api.php')) {
+            return Response.json({ search: [{ id: 'Q3503829', label: 'Sundar Pichai', description: 'CEO of Alphabet and Google', concepturi: 'http://www.wikidata.org/entity/Q3503829' }] });
+        }
+        return Response.json({ results: [] });
+    };
+    try {
+        const newsDiagnostics = [];
+        await searchResearchSources('Latest India news updates', {
+            timeoutMs: 3000,
+            disablePaidSearch: true,
+            onDiagnostic: d => newsDiagnostics.push(d.provider)
+        });
+        assert.ok(seenUrls.some(u => u.includes('news.google.com/rss')), 'google_news RSS must run for latest news even without routerRoute');
+
+        const entityDiagnostics = [];
+        await searchResearchSources('Sundar Pichai biography', {
+            timeoutMs: 3000,
+            disablePaidSearch: true,
+            onDiagnostic: d => entityDiagnostics.push(d.provider)
+        });
+        assert.ok(seenUrls.some(u => u.includes('www.wikidata.org/w/api.php')), 'wikidata must run inside searchResearchSources for entity queries');
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+});

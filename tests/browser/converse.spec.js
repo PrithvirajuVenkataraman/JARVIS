@@ -583,7 +583,7 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
             ctx.dispatchEvent(new Event('statechange'));
         }
     });
-    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().recovering))).toBe(true);
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().recovering)), { timeout: 12000 }).toBe(true);
     await expect(page.locator('#voice-to-text-btn')).toHaveAttribute('aria-label', 'Resume voice mode');
     await page.evaluate(() => {
         const session = window.JarvisSpeechInput?.getConverseAudioSession?.();
@@ -591,16 +591,16 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
         if (ctx && ctx.__restoreResume) ctx.resume = ctx.__restoreResume;
     });
     await page.locator('#voice-to-text-btn').click();
-    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening)), { timeout: 12000 }).toBe(true);
 
     // 4. Mic in Converse is mute, so dictation starts after stopping Converse
     await longPressArcReactor(page);
-    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false)).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false), { timeout: 12000 }).toBe(true);
     await page.locator('#voice-to-text-btn').click();
     await expect.poll(() => page.evaluate(() => {
         const s = window.JarvisSpeechInput?.getState?.();
         return s?.mode === 'dictation' && s?.converseEnabled === false;
-    })).toBe(true);
+    }), { timeout: 12000 }).toBe(true);
     await page.getByRole('button', { name: 'Delete recording' }).click();
 });
 

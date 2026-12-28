@@ -872,7 +872,10 @@ function valueFitsExplanationEvidence(val, quote, source = {}) {
 function valueFitsRequirement(value, quote, requirement, source = {}) {
     const val = cleanText(value);
     const quoteContiguous = normalizedText(quote).includes(normalizedText(val));
-    const quoteSupported = quoteContiguous || (requirement.type === 'explanation' && valueFitsExplanationEvidence(val, quote, source));
+    const isNonNumericComparison = requirement.type === 'comparison'
+        && !/\b(?:population|area|price|cost|speed|latency|GDP|life expectancy|literacy|tax|fees)\b/i.test(requirement.attribute || '');
+    const quoteSupported = quoteContiguous
+        || ((requirement.type === 'explanation' || isNonNumericComparison) && valueFitsExplanationEvidence(val, quote, source));
     if (!val || val.length > 1800 || !quoteSupported) return false;
     if (normalizedText(val) === normalizedText(requirement.query) || !/[\p{L}\p{N}]/u.test(val)) return false;
     if (requirement.lyricist && !lyricistEvidence(requirement.query, [{ value: val, quote, sourceId: source.id }], [source])) return false;

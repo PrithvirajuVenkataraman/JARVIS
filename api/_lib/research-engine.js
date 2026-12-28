@@ -830,11 +830,13 @@ function sentenceTokenSet(text = '') {
     return new Set(researchTerms(text));
 }
 
-function tokenJaccard(a, b) {
-    if (!a.size || !b.size) return 0;
+function isNearDuplicatePassage(a, b, jaccardThreshold = 0.5) {
+    if (!a.size || !b.size) return false;
     let inter = 0;
     for (const t of a) if (b.has(t)) inter++;
-    return inter / (a.size + b.size - inter);
+    if (inter / (a.size + b.size - inter) >= jaccardThreshold) return true;
+    const smaller = Math.min(a.size, b.size);
+    return smaller >= 5 && (inter / smaller) >= 0.65;
 }
 
 /**
@@ -941,7 +943,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 const candidate = bucket.find(item => {
                     const count = sourceCounts.get(item.source.id) || 0;
                     if (count >= maxPerSource || picked.some(p => p.quote === item.sentence)) return false;
-                    return !seenSets.some(set => tokenJaccard(set, item.tokens) >= 0.72);
+                    return !seenSets.some(set => isNearDuplicatePassage(set, item.tokens, 0.55));
                 });
                 if (!candidate) continue;
                 seenSets.push(candidate.tokens);
@@ -1537,7 +1539,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 if (EXTRACTIVE_BOILERPLATE_RE.test(rawTitle)) continue;
                 const cleanTitle = rawTitle.replace(/\s+\b(?:and|or|the|of|to|in|with|for|at|by|from)\s*$/i, '').trim();
                 const hTokens = sentenceTokenSet(cleanTitle);
-                if (hTokens.size < 4 || seenHeadlineSets.some(set => tokenJaccard(set, hTokens) >= 0.65)) continue;
+                if (hTokens.size < 4 || seenHeadlineSets.some(set => isNearDuplicatePassage(set, hTokens, 0.5))) continue;
                 seenHeadlineSets.push(hTokens);
                 usedSourceIds.add(Number(src.id));
                 const value = /[.!?…]$/.test(cleanTitle) ? cleanTitle : `${cleanTitle}.`;
@@ -1739,7 +1741,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 if (EXTRACTIVE_BOILERPLATE_RE.test(rawTitle)) continue;
                 const cleanTitle = rawTitle.replace(/\s+\b(?:and|or|the|of|to|in|with|for|at|by|from)\s*$/i, '').trim();
                 const tokens = sentenceTokenSet(cleanTitle);
-                if (tokens.size < 3 || seenSets.some(set => tokenJaccard(set, tokens) >= 0.65)) continue;
+                if (tokens.size < 3 || seenSets.some(set => isNearDuplicatePassage(set, tokens, 0.5))) continue;
                 seenSets.push(tokens);
                 usedIds.add(Number(src.id));
                 headlineItems.push({
