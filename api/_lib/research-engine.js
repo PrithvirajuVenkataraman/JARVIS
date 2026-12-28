@@ -608,17 +608,15 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         seen.add(key);
         return true;
     });
-    const bySource = new Map();
-    for (const fact of uniqueFacts) {
-        const label = fact.label ? `**${fact.label}:** ` : '';
-        const row = `${label}${String(fact.value).trim()} [${fact.sourceId}]`;
-        const group = bySource.get(fact.sourceId) || [];
-        group.push(row);
-        bySource.set(fact.sourceId, group);
-    }
     const sourceById = new Map(_sources.map(source => [Number(source.id), source]));
-    const groups = [...bySource].sort(([a], [b]) => (searchPublicationTime(sourceById.get(Number(b))) || 0) - (searchPublicationTime(sourceById.get(Number(a))) || 0));
+    const isNewsRoundup = wantsRecentSearchNews(_question);
+    const sourceFactCounts = new Map();
+    for (const fact of uniqueFacts) {
+        const sid = Number(fact.sourceId);
+        sourceFactCounts.set(sid, (sourceFactCounts.get(sid) || 0) + 1);
+    }
     const EXPLICIT_FULL_DATE_RE = /\b(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})\b/i;
+    const GENERIC_DIGEST_TITLE_RE = /\b(?:live\s+updates?|top\s+news|news\s+today|breaking\s+news|latest\s+news|daily\s+roundup|news\s+roundup|morning\s+brief|evening\s+brief|headlines\s+today|highlights)\b/i;
     const shouldAppendSourceDate = (text, dateLabel) => {
         if (!dateLabel) return false;
         const body = String(text || '');
@@ -630,6 +628,53 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         }
         return true;
     };
+    const buildNewsHeadlineBullet = (fact) => {
+        const sid = Number(fact.sourceId);
+        const rawValue = String(fact.value || '').trim();
+        const source = sourceById.get(sid);
+        const date = source ? sourceDateLabel(source) : '';
+        let formatted = rawValue;
+        if (fact.label) {
+            formatted = `**${fact.label}:** ${rawValue}`;
+        } else {
+            const colonMatch = /^([^:\n]{8,85}):\s+(.+)$/s.exec(rawValue);
+            if (colonMatch) {
+                formatted = `**${colonMatch[1].trim()}:** ${colonMatch[2].trim()}`;
+            } else if ((sourceFactCounts.get(sid) || 0) === 1 && source?.title) {
+                const cleanTitle = clean(String(source.title).replace(/\s+[-|]\s+[^-|]{2,40}$/, '')).replace(/[.!?]+$/, '');
+                const titleWords = cleanTitle.split(/\s+/).filter(Boolean);
+                const valTerms = new Set(researchTerms(rawValue));
+                const overlap = researchTerms(cleanTitle).filter(t => valTerms.has(t)).length;
+                const repeatsBody = cleanTitle.length >= rawValue.length * 0.85 || rawValue.toLowerCase().startsWith(cleanTitle.toLowerCase().slice(0, Math.min(24, cleanTitle.length)));
+                if (titleWords.length >= 3 && titleWords.length <= 16 && cleanTitle.length <= 110 && !GENERIC_DIGEST_TITLE_RE.test(cleanTitle) && overlap >= 2 && !repeatsBody) {
+                    formatted = `**${cleanTitle}:** ${rawValue}`;
+                }
+            }
+        }
+        const cited = `${formatted} [${fact.sourceId}]`;
+        return `- ${cited}${shouldAppendSourceDate(rawValue, date) ? ` (${date})` : ''}`;
+    };
+    if (isNewsRoundup) {
+        const orderedFacts = [...uniqueFacts].sort((a, b) => (searchPublicationTime(sourceById.get(Number(b.sourceId))) || 0) - (searchPublicationTime(sourceById.get(Number(a.sourceId))) || 0));
+        const items = orderedFacts.map(buildNewsHeadlineBullet);
+        const distinctSources = new Set(orderedFacts.map(f => Number(f.sourceId))).size;
+        const details = formatPublicResearchGaps(gaps);
+        const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && uniqueFacts.every(fact => fact.label);
+        return normalizeReplyText([
+            items.join('\n'),
+            !fullyAnsweredSpecificFacts && distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
+            details ? `*Note: Live sources did not confirm ${details}.*` : ''
+        ].filter(Boolean).join('\n\n'));
+    }
+    const bySource = new Map();
+    for (const fact of uniqueFacts) {
+        const label = fact.label ? `**${fact.label}:** ` : '';
+        const row = `${label}${String(fact.value).trim()} [${fact.sourceId}]`;
+        const group = bySource.get(fact.sourceId) || [];
+        group.push(row);
+        bySource.set(fact.sourceId, group);
+    }
+    const groups = [...bySource].sort(([a], [b]) => (searchPublicationTime(sourceById.get(Number(b))) || 0) - (searchPublicationTime(sourceById.get(Number(a))) || 0));
     const bulletsOnly = detectExplicitFormatRequest(_question) === 'bullets';
     let lead = !bulletsOnly && groups.length ? groups[0][1].shift() : '';
     if (lead && groups[0][1].length === 0) {
