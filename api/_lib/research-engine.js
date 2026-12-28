@@ -822,7 +822,7 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
     return selected;
 }
 
-const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*©|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+the\s+app|enable\s+javascript|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here)\b/i;
+const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*©|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+the\s+app|enable\s+javascript|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines))\b/i;
 const EXTRACTIVE_DANGLING_LEAD_RE = /^(?:the\s+(?:veteran|former|late|young|senior|other|same)\s+(?:politician|leader|minister|official|man|woman|actor|person)\b|this\s+(?:week|month|year)\s*,?\s*(?:we|they|it)\b|(?:we|they)\s+(?:sensed|felt|thought|believe|noticed|spoke|talked|chatted|discussed)\b)/i;
 const EXTRACTIVE_EDITORIAL_WE_RE = /\bwe\s+(?:sensed|felt|thought|noticed|chatted)\b/i;
 
@@ -1719,7 +1719,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             // ("could not verify…" plus "service unavailable…").
             if (!validation.facts.length && /^(?:I could not verify|No qualifying search results)/.test(content)) {
                 content = finalSources.length
-                    ? `I found ${finalSources.length} source${finalSources.length === 1 ? '' : 's'}, but the answer service is temporarily unavailable, so I could not turn them into a verified answer. The source links are below — please retry in a moment.`
+                    ? `I found ${finalSources.length} source${finalSources.length === 1 ? '' : 's'}, but the answer service is temporarily unavailable, so I could not turn them into a verified answer. The source links are below, please retry in a moment.`
                     : 'The answer service is temporarily unavailable and no qualifying sources were retrieved. Please retry in a moment.';
             } else if (!content.includes('temporarily unavailable')) {
                 content += '\n\nThe answer service is temporarily unavailable; the retrieved source links remain available.';
