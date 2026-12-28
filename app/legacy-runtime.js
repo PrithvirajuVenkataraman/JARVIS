@@ -4119,9 +4119,11 @@ async function streamChatCompletion(payload, options = {}) {
         if (event.event === 'status') {
             resetIdleTimer();
             const nextState = event.data?.state || 'THINKING';
-            if (firstDeltaLogged && (nextState === 'SEARCHING' || event.data?.stage)) return; // late status never repaints over answer
+            const isAutoEscalation = event.data?.autoEscalation === true || event.data?.stage === 'auto_escalation';
+            if (firstDeltaLogged && (nextState === 'SEARCHING' || event.data?.stage) && !isAutoEscalation) return; // late status never repaints over answer
             let label = event.data?.label || (nextState === 'SEARCHING' ? 'SEARCHING' : 'Thinking...');
             if (/\banalyz/i.test(label)) label = 'Thinking...';
+            if (isAutoEscalation && event.data?.label) options.autoEscalationLabel = String(event.data.label);
             window.JarvisInteractionState?.transition?.(['ANALYZING', 'VERIFYING'].includes(nextState) ? 'THINKING' : nextState); if (event.data) updateThinkingSearchTrace(event.data);
             if (nextState === 'SEARCHING' || event.data?.stage) {
                 // One sequential status component in the assistant row;
@@ -4141,15 +4143,21 @@ async function streamChatCompletion(payload, options = {}) {
                     : ((Array.isArray(options?.sources) && options.sources.length > 0)
                         ? options.sources
                         : (Array.isArray(options?.readingSources) ? options.readingSources : []));
+                const statusOverrideLabel = (isAutoEscalation || (!hasReadProgress && !event.data?.stage)) && options.autoEscalationLabel
+                    ? options.autoEscalationLabel
+                    : (isAutoEscalation ? label : undefined);
+                if (hasReadProgress || event.data?.stage === 'reading' || event.data?.stage === 'synthesizing') {
+                    options.autoEscalationLabel = '';
+                }
                 const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
                 if (typeof advanceFn === 'function' && typeof renderResearchSourcesBar === 'function') {
                     advanceFn(id, {
                         stage: event.data?.stage || 'searching',
                         state: nextState,
                         message: event.data?.label || ''
-                    }, phase => renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true, phase, readingProgress: hasReadProgress }));
+                    }, phase => renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true, phase, readingProgress: hasReadProgress, overrideLabel: statusOverrideLabel }));
                 } else if (typeof renderResearchSourcesBar === 'function') {
-                    renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true, readingProgress: hasReadProgress });
+                    renderResearchSourcesBar(id, activeLogoSources, true, { logosOnly: true, readingProgress: hasReadProgress, overrideLabel: statusOverrideLabel });
                 }
                 hideThinkingIndicator(true);
             } else {
@@ -4273,6 +4281,7 @@ async function streamChatCompletion(payload, options = {}) {
             tokenChunkCount = 0;
             options.sources = [];
             options.readingSources = [];
+            options.autoEscalationLabel = '';
             const id = ensureStreamMessage();
             // Regeneration reuses this message id: the old phase entry,
             // expanded set and source bar must not leak into the new
@@ -13618,11 +13627,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const phaseHeaderHtml = activeLabel => {
                 return `<div class="research-status-header" aria-live="polite"><span class="research-phase-active">${escapeHtml(activeLabel)}</span></div>`;
             };
-            const phaseLabel = phaseName === 'reading'
-                ? 'Reading live sources…'
-                : phaseName === 'synthesizing'
-                    ? 'Synthesizing…'
-                    : 'Searching…';
+            const phaseLabel = (typeof renderOptions?.overrideLabel === 'string' && renderOptions.overrideLabel.trim())
+                ? renderOptions.overrideLabel.trim()
+                : phaseName === 'reading'
+                    ? 'Reading live sources…'
+                    : phaseName === 'synthesizing'
+                        ? 'Synthesizing…'
+                        : 'Searching…';
             // Label-only transitions update the existing aria-live header
             // in place: recreating it (and the logo strip) on every phase
             // or detail change flickered the orbs and dropped the live
@@ -13650,9 +13661,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     bar.innerHTML = phaseHeaderHtml(phaseLabel);
                     return;
                 }
-                const signature = 'logos-placeholder:' + phaseName;
+                const labelKey = renderOptions?.overrideLabel ? ':custom' : '';
+                const signature = 'logos-placeholder:' + phaseName + labelKey;
                 bar.classList.add('is-logos-only');
-                if (bar.dataset.renderSignature === signature) return;
+                if (bar.dataset.renderSignature === signature && bar.querySelector('.research-phase-active')?.textContent === phaseLabel) return;
                 if (updateLogosHeaderInPlace('placeholder', signature, phaseLabel, false)) return;
                 bar.dataset.renderSignature = signature;
                 bar.dataset.logoSignature = 'placeholder';

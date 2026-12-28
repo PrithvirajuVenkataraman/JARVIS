@@ -976,3 +976,16 @@ test('Groq request_too_large skips remaining Groq models immediately without was
         resetTokenBudgetState();
     }
 });
+
+test('auto web escalation triggers on explicit LLM insufficiency without em dashes and bypasses late-status drop', () => {
+    const chatSource = fs.readFileSync(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
+    const uiSource = fs.readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
+    assert.match(chatSource, /stage:\s*'auto_escalation'/);
+    assert.match(chatSource, /autoEscalation:\s*true/);
+    assert.match(chatSource, /label:\s*"I don't have that info, checking the web for you…"/);
+    assert.doesNotMatch(chatSource, /I don't have that info[^"\n]*—/);
+    assert.match(chatSource, /my\\s\+knowledge\\s\+cutoff/);
+    assert.match(chatSource, /options\?\.llmRoute\?\.userDirective !== 'opt_out'/);
+    assert.match(uiSource, /isAutoEscalation\s*=\s*event\.data\?\.autoEscalation === true/);
+    assert.match(uiSource, /overrideLabel:\s*statusOverrideLabel/);
+});

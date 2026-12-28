@@ -3163,7 +3163,8 @@ async function handler(req, res) {
             let autoEscalatedFactual = null;
             const canAutoEscalateStream = completionStatus === 'complete'
                 && options?.webMode === 'auto'
-                && options?.llmRoute?.source === 'llm_router' && options.llmRoute.escalationAllowed === true
+                && options?.llmRoute?.userDirective !== 'opt_out'
+                && !options?.llmRoute?.webDisabled
                 && !requiresLiveRetrievalBeforeStream
                 && !liveRag.ragText
                 && !hasStreamImagesInput
@@ -3174,8 +3175,15 @@ async function handler(req, res) {
                 && !['moderation_refusal', 'clarification'].includes(String(streamResult?.parsedResponse?.intent || ''));
             if (canAutoEscalateStream && finalText !== unverifiedSongCredit) {
                 const streamEsc = getUnknownGeneralKnowledgeEscalationDecision(finalText);
-                if (streamEsc.escalate && !currentRequestSignal()?.aborted) {
-                    writeSse(res, 'status', { state: 'SEARCHING', label: 'Searching web & MCPs for verified details…' });
+                const routerPreApproved = options?.llmRoute?.source === 'llm_router' && options.llmRoute.escalationAllowed === true;
+                const shouldEscalate = streamEsc.escalate && (routerPreApproved || streamEsc.trigger === 'explicit_insufficiency');
+                if (shouldEscalate && !currentRequestSignal()?.aborted) {
+                    writeSse(res, 'status', {
+                        state: 'SEARCHING',
+                        stage: 'auto_escalation',
+                        autoEscalation: true,
+                        label: "I don't have that info, checking the web for you…"
+                    });
                     const reqPrefs = req?.body?.preferences || { selectedModel, webMode: options?.webMode || 'auto' };
                     const factualResult = await factualAnswer(streamUserQuery, {
                         context,
@@ -5272,7 +5280,7 @@ async function handler(req, res) {
             return { escalate: true, reason: 'unknown_general_knowledge_answer', trigger: 'generic_advice_answer' };
         }
 
-        const explicitInsufficiency = answer.length <= 700 && !answer.includes('```') && /\b(?:i\s+(?:do\s+not|don['’]t|lack)\s+(?:know|have\s+(?:enough|sufficient|any|reliable|verified)\s+(?:information|details|data))|i['’]?m\s+not\s+(?:sure|certain)|i\s+am\s+not\s+(?:sure|certain)|(?:i\s+)?(?:can['’]?t|cannot|am\s+unable\s+to)\s+(?:verify|confirm|identify|determine|find\s+(?:enough|verified|reliable)))\b/i.test(answer);
+        const explicitInsufficiency = answer.length <= 700 && !answer.includes('```') && /\b(?:i\s+(?:do\s+not|don['’]t|lack)\s+(?:know|have\s+(?:enough|sufficient|any|reliable|verified|up-to-date|current|real-time)\s+(?:information|details|data)|access\s+to\s+(?:real-time|live|current|up-to-date|the\s+web|internet|recent))|i\s+have\s+no\s+(?:verified\s+|reliable\s+)?(?:information|details|data)\s+(?:about|on|regarding)|my\s+knowledge\s+cutoff|as\s+of\s+my\s+last\s+(?:update|training|knowledge)|i['’]?m\s+not\s+(?:sure|certain)|i\s+am\s+not\s+(?:sure|certain)|(?:i\s+)?(?:can['’]?t|cannot|am\s+unable\s+to)\s+(?:verify|confirm|identify|determine|find\s+(?:enough|verified|reliable)))\b/i.test(answer);
         if (explicitInsufficiency) {
             return { escalate: true, reason: 'unknown_general_knowledge_answer', trigger: 'explicit_insufficiency' };
         }
