@@ -1020,6 +1020,9 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     assert.ok(coreUxCss.includes('.compliance-policy-row') && coreUxCss.includes('.compliance-diagnostics-header'), 'Compliance header and diagnostics rows must stack cleanly on narrow viewports');
     assert.ok(coreUxCss.includes('44px minmax(0,1fr) 68px'), 'Preserve the existing mobile settings header geometry');
     assert.ok(coreUxCss.includes('.settings-row-title') && coreUxCss.includes('word-break:normal'), 'Settings row titles must never break mid-word');
+    assert.ok(coreUxCss.includes('Production grouped-list design for sidebar + settings'), 'Sidebar/settings must keep the production grouped-list design');
+    assert.ok(coreUxCss.includes('.settings-row-interactive { grid-template-columns:minmax(0,1fr) auto;'), 'Settings chevron must stay on the same row as its title at phone width');
+    assert.ok(coreUxCss.includes('.settings-row.settings-permissions-row { display:flex;'), 'Device permissions action must stay on the same row as its title');
     assert.ok(settingsRuntimeJs.includes('compliance-policy-row') && settingsRuntimeJs.includes('compliance-diagnostics-header'), 'Settings runtime must apply responsive compliance row classes');
 
     assert.ok(coreUxCss.includes('#composer-think-btn') && coreUxCss.includes('touch-action:manipulation'), 'Think button must opt into crisp mobile tap handling and elevated stacking');

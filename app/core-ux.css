@@ -1084,3 +1084,123 @@ body .chat-delete-dialog-btn { min-height:44px; }
 
 body :is(.chat-session-menu,.assistant-action-menu,.settings-export-menu,.chat-delete-dialog,.custom-confirm-dialog) { border-radius:16px; }
 body :is(.source-card-pill,.research-source-card) { border-radius:14px; }
+
+/* Production grouped-list design for sidebar + settings (Meta/Google/Gemini
+   standard): one compact row per item, icon + title/subtitle left, chevron or
+   compact action aligned right on the SAME row at every width. This replaces
+   the stacked-card mobile layout where chevrons and giant buttons dropped
+   below the text. */
+body .chat-sidebar-panel { width:min(320px, calc(100vw - 48px)); padding:calc(10px + env(safe-area-inset-top)) 10px calc(14px + env(safe-area-inset-bottom)); gap:4px; }
+body .chat-sidebar-header { padding:6px 8px 10px; }
+body .chat-sidebar-brand { width:36px; height:36px; }
+body .jarvis-sidebar-logo { width:34px; height:34px; border-radius:10px; filter:none; }
+body .chat-sidebar-close { width:44px; height:44px; border:0; border-radius:999px; color:var(--core-muted); background:transparent; }
+body .chat-sidebar-close:hover { background:var(--core-raised); color:var(--core-text); }
+body .chat-sidebar-nav { gap:2px; padding:0; }
+body .chat-sidebar-nav-item { min-height:48px; padding:0 14px; grid-template-columns:24px minmax(0,1fr); gap:14px; border:0; border-radius:12px; color:var(--core-text); background:transparent; }
+body .chat-sidebar-nav-item svg { width:21px; height:21px; opacity:.85; }
+body .chat-sidebar-nav-item span { font-size:15px; line-height:1.35; font-weight:500; letter-spacing:normal; }
+body .chat-sidebar-nav-item:hover, body .chat-sidebar-nav-item:focus-visible { background:var(--core-raised); color:var(--core-text); }
+body .chat-sidebar-nav-item.is-primary { background:var(--core-raised); border:0; }
+body .chat-sidebar-search-field { margin:10px 2px 2px; min-height:44px; border-radius:999px; background:var(--core-raised); border:1px solid transparent; padding:0 14px; display:flex; align-items:center; gap:10px; }
+body .chat-sidebar-search-field input { font-size:15px; background:transparent; border:0; outline:none; color:var(--core-text); width:100%; min-width:0; }
+body .chat-sidebar-section-title { margin:18px 14px 6px; font-size:13px; font-weight:500; letter-spacing:normal; text-transform:none; color:var(--core-muted); }
+body .chat-sidebar-list { gap:2px; padding:0; }
+body .chat-session-row { min-height:48px; padding:6px 6px 6px 14px; border:0; border-radius:12px; }
+body .chat-session-row:hover { transform:none; background:var(--core-raised); }
+body .chat-session-row.is-active { background:var(--core-raised); border:0; }
+body .chat-session-title { font-size:15px; line-height:1.35; font-weight:400; color:var(--core-text); }
+body .chat-sidebar-empty { margin:8px 14px; font-size:14px; color:var(--core-muted); }
+
+body #help-modal .help-modal-body { padding:8px 16px calc(28px + env(safe-area-inset-bottom, 0px)); gap:0; }
+body #help-modal .settings-section-label { margin:26px 4px 8px; font-size:12px; font-weight:600; letter-spacing:.05em; color:var(--core-muted); }
+body #help-modal .help-modal-body > .settings-section-label:first-child { margin-top:10px; }
+body #help-modal .settings-group-card { padding:0; border-radius:20px; background:var(--core-surface); border:1px solid var(--core-border); overflow:hidden; }
+body #help-modal .settings-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:12px; min-height:64px; padding:12px 16px; text-align:left; width:100%; box-sizing:border-box; }
+body #help-modal .settings-row + .settings-row { border-top:1px solid var(--core-border); }
+body #help-modal .settings-row-left { display:flex; align-items:center; gap:14px; min-width:0; }
+body #help-modal .settings-icon-badge { width:36px; height:36px; flex:0 0 36px; border-radius:12px; display:inline-flex; align-items:center; justify-content:center; background:var(--core-raised); border:0; color:var(--core-muted); box-shadow:none; }
+body #help-modal .settings-icon-badge svg { width:19px; height:19px; }
+body #help-modal .settings-row-text { min-width:0; }
+body #help-modal .settings-row-title { margin:0; font-size:15px; line-height:1.35; font-weight:500; letter-spacing:normal; color:var(--core-text); word-break:normal; overflow-wrap:break-word; }
+body #help-modal .settings-row-desc { margin:2px 0 0; font-size:13px; line-height:1.45; font-weight:400; color:var(--core-muted); word-break:normal; overflow-wrap:break-word; }
+body #help-modal .settings-row-meta, body #help-modal .settings-privacy-summary { font-size:12px; line-height:1.45; color:var(--core-muted); }
+body #help-modal .settings-row-right { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex:none; width:auto; padding:0; }
+body #help-modal .settings-chevron { width:18px; height:18px; flex:none; color:var(--core-muted); }
+body #help-modal .settings-row-interactive { cursor:pointer; background:transparent; border:0; font:inherit; }
+body #help-modal .settings-row-interactive:hover { background:var(--core-raised); }
+body #help-modal .settings-row-interactive:active { background:var(--core-raised); }
+body #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn) { min-height:44px; padding:0 16px; border-radius:999px; font-size:14px; font-weight:500; line-height:1.2; background:var(--core-raised); border:0; color:var(--core-text); white-space:nowrap; box-shadow:none; }
+body #help-modal .settings-danger-btn { min-height:44px; padding:0 16px; border-radius:999px; font-size:14px; font-weight:500; background:rgba(239,68,68,.1); border:0; color:#f87171; }
+body:not(.dark) #help-modal .settings-danger-btn { color:#dc2626; background:rgba(220,38,38,.08); }
+body #help-modal .settings-permissions-row { grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+body #help-modal .settings-permissions-row > button { justify-self:end; margin:0; max-width:none; }
+/* Select rows: control sits under the label, full width, compact height. */
+body #help-modal .settings-row:has(.settings-select) { grid-template-columns:minmax(0,1fr); gap:10px; padding-block:14px; }
+body #help-modal .settings-row:has(.settings-select) .settings-row-right { justify-self:stretch; justify-content:flex-start; width:100%; padding-inline-start:50px; box-sizing:border-box; }
+body #help-modal .settings-select { width:100%; min-width:0; max-width:100%; min-height:48px; padding:0 40px 0 16px; border-radius:14px; border:0; background-color:var(--core-raised); text-align:left; text-align-last:left; }
+body #help-modal .settings-row:has(.settings-voice-select-wrap) { grid-template-columns:minmax(0,1fr); }
+body #help-modal .settings-voice-select-wrap { width:100%; display:flex; gap:8px; }
+body #help-modal .settings-voice-select-wrap .settings-select { flex:1 1 auto; width:auto; min-width:0; }
+body #help-modal .settings-export-buttons { position:relative; }
+body #help-modal .recall-cache-actions { padding:0 16px 14px 66px; min-height:0; display:flex; }
+@media (max-width:640px) {
+  body #help-modal .settings-row { padding:12px 14px; gap:10px; }
+  body #help-modal .settings-row-left { gap:12px; }
+  body #help-modal .settings-row:has(.settings-select) .settings-row-right { padding-inline-start:48px; }
+  body #help-modal .recall-cache-actions { padding-inline-start:62px; }
+  body #help-modal .settings-row-interactive { grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; }
+  body #help-modal .settings-row-interactive .settings-row-right { width:auto; justify-self:end; justify-content:flex-end; padding-inline-start:0; }
+}
+body #help-modal .settings-row:has(.settings-row-right > .settings-action-btn),
+body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn),
+body #help-modal .settings-row:has(.settings-export-buttons),
+body #help-modal .settings-row.settings-permissions-row { grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+body #help-modal .settings-row:has(.settings-row-right > .settings-action-btn) .settings-row-right,
+body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right,
+body #help-modal .settings-row:has(.settings-export-buttons) .settings-row-right { justify-self:end; justify-content:flex-end; width:auto; padding-inline-start:0; }
+body #help-modal .settings-row.settings-permissions-row { display:flex; align-items:center; gap:12px; }
+body #help-modal .settings-permissions-row .settings-row-left { flex:1 1 auto; }
+body #help-modal .settings-permissions-row > button { flex:none; }
+/* Destructive action is its own quiet list action under the summary,
+   not a giant pill squeezing the text column. */
+body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) { grid-template-columns:minmax(0,1fr); gap:6px; }
+body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right { justify-self:start; justify-content:flex-start; padding-inline-start:50px; }
+body #help-modal .settings-danger-btn { background:transparent; padding:0 6px; margin-inline-start:-6px; }
+@media (max-width:640px) {
+  body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right { padding-inline-start:48px; }
+}
+body .chat-sidebar-search-field { padding:0 14px; gap:14px; }
+body .chat-sidebar-search-field svg { width:24px; height:24px; flex:0 0 24px; }
+@media (max-width:400px) {
+  body #help-modal .settings-row { padding:12px; gap:8px; }
+  body #help-modal .settings-row-left { gap:10px; }
+  body #help-modal .settings-icon-badge { width:32px; height:32px; flex-basis:32px; border-radius:10px; }
+  body #help-modal .settings-row-title { font-size:14.5px; }
+  body #help-modal .settings-row-desc { font-size:12.5px; }
+  body #help-modal :is(.settings-action-btn,.settings-danger-btn) { padding:0 12px; font-size:13.5px; }
+  body #help-modal .settings-row:has(.settings-select) .settings-row-right { padding-inline-start:42px; }
+  body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right { padding-inline-start:42px; }
+}
+body .chat-sidebar-search-field input { padding-left:35px; }
+body:not(.dark) .chat-sidebar-panel { background:#ffffff; color:#111318; border-right-color:rgba(15,23,42,.08); }
+body:not(.dark) .chat-sidebar-nav-item, body:not(.dark) .chat-session-title { color:#111318; }
+body:not(.dark) .chat-sidebar-nav-item:hover, body:not(.dark) .chat-sidebar-nav-item.is-primary,
+body:not(.dark) .chat-session-row:hover, body:not(.dark) .chat-session-row.is-active { background:#f1f3f4; }
+body:not(.dark) .chat-sidebar-search-field { background:#f1f3f4; }
+body:not(.dark) .chat-sidebar-search-field input { color:#111318; }
+body:not(.dark) .chat-sidebar-section-title, body:not(.dark) .chat-sidebar-empty { color:#5f6368; }
+body:not(.dark) #help-modal .settings-group-card { background:#ffffff; border-color:rgba(15,23,42,.09); }
+body:not(.dark) #help-modal .settings-row-title { color:#111318; }
+body:not(.dark) #help-modal .settings-row-desc, body:not(.dark) #help-modal .settings-row-meta,
+body:not(.dark) #help-modal .settings-privacy-summary, body:not(.dark) #help-modal .settings-section-label { color:#5f6368; }
+body:not(.dark) #help-modal .settings-icon-badge { background:#f1f3f4; color:#444746; }
+body:not(.dark) #help-modal .settings-chevron { color:#80868b; }
+body:not(.dark) #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn) { background:#f1f3f4; color:#111318; }
+body:not(.dark) #help-modal .settings-select { background-color:#f1f3f4; color:#111318; }
+body:not(.dark) #help-modal .settings-row + .settings-row { border-top-color:rgba(15,23,42,.07); }
+body:not(.dark) #help-modal .settings-row-interactive:hover { background:#f8f9fa; }
+body:not(.dark) .chat-sidebar-nav-item svg, body:not(.dark) .chat-sidebar-search-field svg { color:#444746; }
+body:not(.dark) .chat-sidebar-search-field input::placeholder { color:#80868b; }
+body:not(.dark) #help-modal .settings-danger-btn { background:transparent; color:#dc2626; }
+body:not(.dark) #help-modal .settings-export-trigger { background:#f1f3f4; color:#111318; }

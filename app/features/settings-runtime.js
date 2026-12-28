@@ -583,7 +583,7 @@ function showHelpModal() {
                                     </div>
                                     <div class="settings-row-right">
                                         <button type="button" class="settings-action-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { closeHelpModal(); showMemoryManager(); })}>
-                                            <span>Manage &rarr;</span>
+                                            <span>Manage</span>
                                         </button>
                                     </div>
                                 </div>
