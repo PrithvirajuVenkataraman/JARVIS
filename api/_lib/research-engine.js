@@ -1851,7 +1851,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && answerStatus === 'unavailable'
             && !validation.facts.length
             && finalSources.length >= 2
-            && !strictSourceOnly
+            && !sourceTarget
             && !lyricLookup
             && !plan.officeholder
             && allowPassageRescue
