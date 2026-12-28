@@ -1,5 +1,5 @@
 /* Core UI uses neutral component colors; scientific content keeps its own styles. */
-body #input-bar-inner.composer-shell:focus-within { border-color:rgba(255,255,255,0.24); box-shadow:none; }
+body #input-bar-inner.composer-shell:focus-within { border-color:rgba(255,255,255,0.22); box-shadow:0 0 0 3px rgba(255,255,255,0.05), 0 14px 36px rgba(0,0,0,0.46); }
 body #composer-mode-badge { display:none; }
 .composer-mode-chips { display:flex; gap:8px; flex-wrap:wrap; padding:0 4px 8px; }
 .composer-mode-chips:empty { display:none; }
@@ -103,7 +103,7 @@ body .composer-action-item[hidden], .composer-web-search-active[hidden] { displa
 body :is(.composer-actions-menu,.slash-command-picker) :focus-visible { outline:2px solid #e4e4e7; outline-offset:-2px; }
 /* The web outline follows the saved mode, not network progress or input focus. */
 @property --web-outline-angle { syntax:"<angle>"; inherits:false; initial-value:0deg; }
-body #input-bar-inner.composer-shell { position:relative; isolation:isolate; display:flex; align-items:flex-end; gap:2px; min-height:54px; padding:5px 6px 5px 8px; border-radius:26px; background:#1c1d22; border:1px solid rgba(255,255,255,0.12); box-shadow:none; transition:border-color 160ms ease, background 160ms ease; }
+body #input-bar-inner.composer-shell { position:relative; isolation:isolate; display:flex; align-items:flex-end; gap:2px; min-height:54px; padding:5px 6px 5px 8px; border-radius:26px; background:#17181d; border:1px solid rgba(255,255,255,0.1); box-shadow:0 10px 30px rgba(0,0,0,0.36); transition:border-color 160ms ease, background 160ms ease, box-shadow 180ms ease; }
 @media(min-width:641px) and (max-width:1024px) {
     body #input-bar-container.floating-input-bar { padding:0 max(20px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-right)); }
     body .composer-wrap { padding:0; }
@@ -475,6 +475,23 @@ body #input-bar-inner #text-input { color:var(--core-text) !important; -webkit-t
     body.sidebar-docked #input-bar-container { left:var(--sidebar-docked-width,280px); }
 }
 body #chat-empty-state:empty { display:none; }
+.chat-empty-state:not(.hidden) { display:flex; align-items:center; justify-content:center; min-height:min(62dvh, 520px); padding:24px 12px 12px; }
+.jarvis-empty-hero { display:flex; flex-direction:column; align-items:center; text-align:center; gap:12px; max-width:440px; width:100%; }
+.jarvis-empty-emblem { position:relative; width:56px; height:56px; border-radius:18px; display:grid; place-items:center; color:var(--core-text); background:radial-gradient(circle at 50% 45%, rgba(56,189,248,0.16), rgba(255,255,255,0.03) 70%); border:1px solid rgba(255,255,255,0.09); box-shadow:0 8px 28px rgba(0,0,0,0.35); margin-bottom:2px; }
+.jarvis-empty-title { margin:0; font-family:var(--app-display-font-family); font-size:clamp(1.5rem, 1.2rem + 1vw, 2rem); font-weight:560; line-height:1.2; letter-spacing:-0.025em; color:var(--core-text); text-wrap:balance; }
+.jarvis-empty-subtitle { margin:0; font-size:0.9375rem; line-height:1.5; color:var(--core-muted); max-width:34ch; }
+.jarvis-empty-subtitle strong { color:var(--core-text); font-weight:600; }
+body #app-header { border-bottom:1px solid rgba(255,255,255,0.06); background:rgba(10,11,15,0.82); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); }
+body #input-bar-inner :is(.composer-plus-btn,.composer-think-btn,.speech-input-btn):hover { background:rgba(255,255,255,0.08); color:var(--core-text); }
+body:not(.dark) .jarvis-empty-emblem { background:radial-gradient(circle at 50% 45%, rgba(14,165,233,0.14), rgba(15,23,42,0.03) 72%); border-color:rgba(15,23,42,0.1); box-shadow:0 8px 24px rgba(15,23,42,0.08); }
+body:not(.dark) #app-header { border-bottom-color:rgba(15,23,42,0.08); background:rgba(255,255,255,0.86); }
+body:not(.dark) #input-bar-inner.composer-shell:focus-within { border-color:rgba(15,23,42,0.28); box-shadow:0 0 0 3px rgba(15,23,42,0.05), 0 10px 28px rgba(15,23,42,0.08); }
+body:not(.dark) #input-bar-inner :is(.composer-plus-btn,.composer-think-btn,.speech-input-btn):hover { background:rgba(15,23,42,0.06); color:#0f172a; }
+@media (max-width:640px) {
+    .chat-empty-state:not(.hidden) { min-height:min(54dvh, 420px); padding:16px 8px 8px; }
+    .jarvis-empty-emblem { width:48px; height:48px; border-radius:15px; }
+    .jarvis-empty-subtitle { font-size:0.875rem; }
+}
 body #help-modal .settings-routing-card { margin:0 0 16px; padding:18px; border-radius:10px; }
 .settings-routing-card h4 { margin:0 0 8px; color:#eee; font-size:15px; line-height:1.5; font-weight:600; }
 .settings-routing-card p { margin:0; color:#aaa; font-size:13px; line-height:1.7; }
