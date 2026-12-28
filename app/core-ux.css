@@ -1,5 +1,5 @@
 /* Core UI uses neutral component colors; scientific content keeps its own styles. */
-body #input-bar-inner.composer-shell:focus-within { border-color:rgba(255,255,255,0.22); box-shadow:0 0 0 3px rgba(255,255,255,0.05), 0 14px 36px rgba(0,0,0,0.46); }
+body #input-bar-inner.composer-shell:focus-within { border-color:rgba(255,255,255,0.28); background:#1a1c22; box-shadow:none; }
 body #composer-mode-badge { display:none; }
 .composer-mode-chips { display:flex; gap:8px; flex-wrap:wrap; padding:0 4px 8px; }
 .composer-mode-chips:empty { display:none; }
@@ -103,7 +103,7 @@ body .composer-action-item[hidden], .composer-web-search-active[hidden] { displa
 body :is(.composer-actions-menu,.slash-command-picker) :focus-visible { outline:2px solid #e4e4e7; outline-offset:-2px; }
 /* The web outline follows the saved mode, not network progress or input focus. */
 @property --web-outline-angle { syntax:"<angle>"; inherits:false; initial-value:0deg; }
-body #input-bar-inner.composer-shell { position:relative; isolation:isolate; display:flex; align-items:flex-end; gap:2px; min-height:54px; padding:5px 6px 5px 8px; border-radius:26px; background:#17181d; border:1px solid rgba(255,255,255,0.1); box-shadow:0 10px 30px rgba(0,0,0,0.36); transition:border-color 160ms ease, background 160ms ease, box-shadow 180ms ease; }
+body #input-bar-inner.composer-shell { position:relative; isolation:isolate; display:flex; align-items:flex-end; gap:2px; min-height:54px; padding:5px 6px 5px 8px; border-radius:26px; background:#16171c; border:1px solid rgba(255,255,255,0.12); box-shadow:none; transition:border-color 160ms ease, background 160ms ease; }
 @media(min-width:641px) and (max-width:1024px) {
     body #input-bar-container.floating-input-bar { padding:0 max(20px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-right)); }
     body .composer-wrap { padding:0; }
@@ -485,8 +485,27 @@ body #app-header { border-bottom:1px solid rgba(255,255,255,0.06); background:rg
 body #input-bar-inner :is(.composer-plus-btn,.composer-think-btn,.speech-input-btn):hover { background:rgba(255,255,255,0.08); color:var(--core-text); }
 body:not(.dark) .jarvis-empty-emblem { background:radial-gradient(circle at 50% 45%, rgba(14,165,233,0.14), rgba(15,23,42,0.03) 72%); border-color:rgba(15,23,42,0.1); box-shadow:0 8px 24px rgba(15,23,42,0.08); }
 body:not(.dark) #app-header { border-bottom-color:rgba(15,23,42,0.08); background:rgba(255,255,255,0.86); }
-body:not(.dark) #input-bar-inner.composer-shell:focus-within { border-color:rgba(15,23,42,0.28); box-shadow:0 0 0 3px rgba(15,23,42,0.05), 0 10px 28px rgba(15,23,42,0.08); }
+body:not(.dark) #input-bar-inner.composer-shell:focus-within { border-color:rgba(15,23,42,0.32); background:#ffffff; box-shadow:none; }
 body:not(.dark) #input-bar-inner :is(.composer-plus-btn,.composer-think-btn,.speech-input-btn):hover { background:rgba(15,23,42,0.06); color:#0f172a; }
+/* Deeper anti-slop polish: calmer surfaces, hairline depth, balanced prose & card rhythm */
+body.dark .chat-bubble-user { background:#22242a; border:1px solid rgba(255,255,255,0.07); border-radius:20px; padding:10px 16px; color:#f4f4f5; }
+body:not(.dark) .chat-bubble-user { background:#f1f3f5; border:1px solid rgba(15,23,42,0.07); border-radius:20px; padding:10px 16px; color:#0f172a; }
+body .assistant-message-text .assistant-md-inline-code { background:rgba(255,255,255,0.07); border:1px solid rgba(255,255,255,0.09); border-radius:5px; padding:0.12em 0.38em; font-size:0.86em; }
+body:not(.dark) .assistant-message-text .assistant-md-inline-code { background:rgba(15,23,42,0.055); border-color:rgba(15,23,42,0.09); }
+body .assistant-message-text .assistant-md-table-wrap { border:1px solid rgba(255,255,255,0.09); border-radius:10px; overflow-x:auto; }
+body .assistant-message-text .assistant-md-table thead th { background:rgba(255,255,255,0.04); font-weight:600; border-bottom:1px solid rgba(255,255,255,0.1); }
+body .assistant-message-text .assistant-md-table tbody td { border-top:1px solid rgba(255,255,255,0.06); }
+body:not(.dark) .assistant-message-text .assistant-md-table-wrap { border-color:rgba(15,23,42,0.1); }
+body:not(.dark) .assistant-message-text .assistant-md-table thead th { background:rgba(15,23,42,0.035); border-bottom-color:rgba(15,23,42,0.1); }
+body:not(.dark) .assistant-message-text .assistant-md-table tbody td { border-top-color:rgba(15,23,42,0.06); }
+body .research-source-card { background:#15161b; border:1px solid rgba(255,255,255,0.09); border-radius:12px; transition:border-color 150ms ease, background 150ms ease; }
+body .research-source-card:hover { background:#1b1d24; border-color:rgba(255,255,255,0.18); }
+body:not(.dark) .research-source-card { background:#f8fafc; border-color:rgba(15,23,42,0.09); }
+body:not(.dark) .research-source-card:hover { background:#f1f5f9; border-color:rgba(15,23,42,0.18); }
+body .chat-sidebar-nav-item { border-radius:9px; transition:background 140ms ease, color 140ms ease; }
+body .chat-sidebar-item { border-radius:9px; transition:background 140ms ease; }
+body #help-modal .settings-group-card { border-radius:12px; border:1px solid rgba(255,255,255,0.09); }
+body:not(.dark) #help-modal .settings-group-card { border-color:rgba(15,23,42,0.09); }
 @media (max-width:640px) {
     .chat-empty-state:not(.hidden) { min-height:min(54dvh, 420px); padding:16px 8px 8px; }
     .jarvis-empty-emblem { width:48px; height:48px; border-radius:15px; }
