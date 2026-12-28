@@ -861,6 +861,40 @@ function stripInlinePromoTail(text = '') {
         .trim();
 }
 
+function namedSubjectEntities(plan) {
+    const raw = Array.isArray(plan?.entities) ? plan.entities : [];
+    return raw.filter(e => {
+        const name = String(e?.name || '').trim();
+        const type = String(e?.type || '').toLowerCase();
+        return name.length >= 2 && type !== 'location' && type !== 'place' && type !== 'country';
+    });
+}
+
+function matchesEntityTokens(text, entityTerms = []) {
+    if (!entityTerms.length) return true;
+    const lower = String(text || '').toLowerCase();
+    return entityTerms.some(term => term.length >= 3 && lower.includes(term));
+}
+
+function buildEntityTermList(plan) {
+    const subjects = namedSubjectEntities(plan);
+    const terms = [];
+    for (const ent of subjects) {
+        const words = String(ent.name || '').toLowerCase().split(/[\s.,'’-]+/).filter(w => w.length >= 3);
+        // Prefer surnames/distinctive tokens as well as full name.
+        terms.push(...words);
+    }
+    return [...new Set(terms)];
+}
+
+function isBareSocialAuthorTitle(title = '', source = null) {
+    if (source?.sourceType === 'social_discussion' || /\bbsky\.app\b/i.test(String(source?.url || source?.domain || ''))) {
+        return true;
+    }
+    return /\bon\s+(?:bluesky|x|twitter)$/i.test(String(title || '').trim())
+        || /^.+?\(@[a-z0-9._-]+\)/i.test(String(title || '').trim());
+}
+
 /**
  * Zero-hallucination extractive rescue: selects diverse, verbatim, boilerplate-free sentences
  * from fetched articles when LLM extraction fails or returns too few facts (<4) on a detailed query.
@@ -915,6 +949,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 && !/\?\s*(\.\.\.|…)?$/.test(fragment)
                 ? [fragment] : completeSentences;
 
+            const isSocialPost = source?.sourceType === 'social_discussion' || /\bbsky\.app\b/i.test(String(source?.url || source?.domain || ''));
             const scored = [];
             const localSeen = new Set();
             rawSentences.forEach((sentence, idx) => {
@@ -925,6 +960,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 if (sTokens.size < 5) return;
                 const matchedTerms = queryTerms.filter(t => sTokens.has(t)).length;
                 const overlap = queryTerms.length ? matchedTerms / queryTerms.length : 0;
+                if (isSocialPost && queryTerms.length && matchedTerms === 0) return;
                 if (useSnippets && queryTerms.length) {
                     const minOverlap = allowTruncatedFragment ? 0.25 : 0.15;
                     if (overlap < minOverlap && matchedTerms < 2) return;
@@ -1549,7 +1585,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         // so paywalled Indian/global outlets never collapse a daily roundup into 1 item.
         if (isNewsRoundupRescue && !wantsBrevityFinal && options.strictNoFallback !== true && options.answer !== false) {
             const usedSourceIds = new Set((validation.facts || []).map(f => Number(f.sourceId)));
-            const seenHeadlineSets = (validation.facts || []).map(f => sentenceTokenSet(f?.value || ''));
+            const seenHeadlineSets = (validation.facts || []).map(f => ({
+                full: sentenceTokenSet(f?.value || ''),
+                lead: leadSentenceTokenSet(f?.value || '')
+            }));
+            const entityTerms = buildEntityTermList(plan);
             const reqId = (Array.isArray(requirements) && requirements[0]?.id) || 'r1';
             const headlineAdditions = [];
             const sortedNews = [...finalSources]
@@ -1561,12 +1601,15 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 const rawTitle = clean(String(src.title || '').replace(/\s+[-|]\s+[^-|]{2,40}$/, ''));
                 const wordCount = rawTitle.split(/\s+/).filter(Boolean).length;
                 if (rawTitle.length < 28 || wordCount < 5) continue;
+                if (isBareSocialAuthorTitle(rawTitle, src)) continue;
                 if (/^(?:latest news|top news|india news|breaking news|world news|home ?page|live updates?)$/i.test(rawTitle)) continue;
                 if (EXTRACTIVE_BOILERPLATE_RE.test(rawTitle)) continue;
+                if (entityTerms.length && !matchesEntityTokens(rawTitle, entityTerms)) continue;
                 const cleanTitle = rawTitle.replace(/\s+\b(?:and|or|the|of|to|in|with|for|at|by|from)\s*$/i, '').trim();
                 const hTokens = sentenceTokenSet(cleanTitle);
-                if (hTokens.size < 4 || seenHeadlineSets.some(set => isNearDuplicatePassage(set, hTokens, 0.5))) continue;
-                seenHeadlineSets.push(hTokens);
+                const hLead = leadSentenceTokenSet(cleanTitle);
+                if (hTokens.size < 4 || seenHeadlineSets.some(entry => isNearDuplicateEntry(entry.full, entry.lead, hTokens, hLead, 0.5))) continue;
+                seenHeadlineSets.push({ full: hTokens, lead: hLead });
                 usedSourceIds.add(Number(src.id));
                 const value = /[.!?…]$/.test(cleanTitle) ? cleanTitle : `${cleanTitle}.`;
                 headlineAdditions.push({
@@ -1755,7 +1798,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             // wall when live retrieved sources (SearXNG, Bluesky, RSS, crawlers) exist.
             const directPassages = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, [], 15);
             const usedIds = new Set(directPassages.map(f => Number(f.sourceId)));
-            const seenSets = directPassages.map(f => sentenceTokenSet(f?.value || ''));
+            const seenSets = directPassages.map(f => ({
+                full: sentenceTokenSet(f?.value || ''),
+                lead: leadSentenceTokenSet(f?.value || '')
+            }));
+            const emergencyEntityTerms = buildEntityTermList(plan);
             const reqId = (Array.isArray(requirements) && requirements[0]?.id) || 'r1';
             const headlineItems = [];
             for (const src of finalSources) {
@@ -1763,12 +1810,15 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 if (!src?.id || usedIds.has(Number(src.id))) continue;
                 const rawTitle = clean(String(src.title || '').replace(/\s+[-|]\s+[^-|]{2,40}$/, ''));
                 if (rawTitle.length < 24 || rawTitle.split(/\s+/).filter(Boolean).length < 4) continue;
+                if (isBareSocialAuthorTitle(rawTitle, src)) continue;
                 if (/^(?:latest news|top news|india news|breaking news|world news|home ?page|live updates?)$/i.test(rawTitle)) continue;
                 if (EXTRACTIVE_BOILERPLATE_RE.test(rawTitle)) continue;
+                if (emergencyEntityTerms.length && !matchesEntityTokens(rawTitle, emergencyEntityTerms)) continue;
                 const cleanTitle = rawTitle.replace(/\s+\b(?:and|or|the|of|to|in|with|for|at|by|from)\s*$/i, '').trim();
                 const tokens = sentenceTokenSet(cleanTitle);
-                if (tokens.size < 3 || seenSets.some(set => isNearDuplicatePassage(set, tokens, 0.5))) continue;
-                seenSets.push(tokens);
+                const lead = leadSentenceTokenSet(cleanTitle);
+                if (tokens.size < 3 || seenSets.some(entry => isNearDuplicateEntry(entry.full, entry.lead, tokens, lead, 0.5))) continue;
+                seenSets.push({ full: tokens, lead });
                 usedIds.add(Number(src.id));
                 headlineItems.push({
                     id: `hd_emg_${headlineItems.length + 1}`,

@@ -1343,3 +1343,59 @@ test('callResearchModel trims oversized prompts for Groq free-tier TPM while lea
         resetTokenBudgetState();
     }
 });
+
+test('entity news fallback blocks bare Bluesky author titles and off-topic headlines unrelated to the named person', async () => {
+    const todayIso = new Date().toISOString();
+    const sources = [
+        {
+            id: 1,
+            title: 'Even Trump’s Friend Putin Is Trashing His Cuba Bombing',
+            url: 'https://news.example.org/cuba-putin',
+            publishedAt: todayIso,
+            snippet: 'Analysts reacted sharply to the strike over Cuba today.'
+        },
+        {
+            id: 2,
+            title: 'LynnZ (@zizij.bsky.social) on Bluesky',
+            url: 'https://bsky.app/profile/zizij.bsky.social/post/abc123',
+            sourceType: 'social_discussion',
+            publishedAt: todayIso,
+            snippet: 'Enjoying sunny weather in the park this afternoon!'
+        },
+        {
+            id: 3,
+            title: 'PM Modi meets Sundar Pichai to discuss AI talent and cloud investments in India',
+            url: 'https://news.example.org/modi-pichai',
+            publishedAt: todayIso,
+            snippet: 'PM Modi met Google CEO Sundar Pichai to expand AI developer programs across India.'
+        }
+    ];
+    const rescued = extractVerifiedPassagesFallback('Who is Sundar Pichai and what is his latest news', sources);
+    assert.ok(rescued.every(f => !/sunny weather in the park/i.test(f.value)), 'Off-topic Bluesky post must be dropped');
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response('Rate limited', { status: 429 });
+    try {
+        const result = await runResearch('Who is Sundar Pichai and what is his latest news', {
+            allowExtractiveFallback: true,
+            customGroqKey: 'gsk_dummy',
+            customGeminiKey: 'AIza_dummy',
+            precomputedRoute: {
+                source: 'llm_router',
+                strategy: 'live_web',
+                answerScope: 'person_bio',
+                retrievalRequired: true,
+                entities: [{ name: 'Sundar Pichai', type: 'person' }],
+                searchQueries: ['Sundar Pichai latest news']
+            }
+        }, {
+            search: async () => sources,
+            readPage: async () => null
+        });
+        assert.doesNotMatch(result.content || '', /on Bluesky/i, 'Bare Bluesky author label must never appear as a news headline');
+        assert.doesNotMatch(result.content || '', /Cuba Bombing/i, 'Off-topic Cuba headline must not appear in Sundar Pichai news');
+        assert.match(result.content || '', /Sundar Pichai/i, 'Relevant Sundar Pichai headline must be preserved');
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+});
