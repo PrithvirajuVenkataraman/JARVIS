@@ -874,7 +874,7 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
     return selected;
 }
 
-const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*(?:©|\(c\)|&copy;|\b(?:19|20)\d{2}\b)|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|get\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|stay\s+updated!|it\s+has\s+come\s+to\s+our\s+attention\s+that|soliciting\s+funds\s+on\s+the\s+false\s+promise|assured\s+returns\s+on\s+their\s+investments|representing\s+themselves\s+as\s+affiliates\s+of|obtain\s+personal\s+finance\s+insights|tax\s+queries,?\s+and\s+expert\s+opinions|also\s+read\s*:|enable\s+javascript|javascript\s+is\s+(?:disabled|not\s+available)|list\s+of\s+supported\s+browsers|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines)|chief\s+content\s+producer|digital\s+newsroom\s+experience|high[\s-]engagement\s+storytelling|about\s+the\s+author|author\s+bio|views\s+expressed\s+are\s+personal)\b|\b(?:journalist|reporter|editor|correspondent|columnist|producer|staff\s+writer|content\s+writer)\b[^.]{0,80}\b(?:with\s+over|has\s+over|\d+\+?\s+years?\s+(?:of\s+)?(?:experience|journalism|reporting|newsroom))|(?:©|&copy;)\s*(?:19|20)\d{2}\b/i;
+const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*(?:©|\(c\)|&copy;|\b(?:19|20)\d{2}\b)|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|get\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|stay\s+updated!|it\s+has\s+come\s+to\s+our\s+attention\s+that|soliciting\s+funds\s+on\s+the\s+false\s+promise|assured\s+returns\s+on\s+their\s+investments|representing\s+themselves\s+as\s+affiliates\s+of|obtain\s+personal\s+finance\s+insights|tax\s+queries,?\s+and\s+expert\s+opinions|also\s+read\s*:|enable\s+javascript|javascript\s+is\s+(?:disabled|not\s+available)|list\s+of\s+supported\s+browsers|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines)|chief\s+content\s+producer|digital\s+newsroom\s+experience|high[\s-]engagement\s+storytelling|about\s+the\s+author|author\s+bio|views\s+expressed\s+are\s+personal)\b|\b(?:his|her|their)\s+(?:reporting|coverage|beats?|writing|journalism)\s+(?:spans?|covers?|focuses?\s+on|includes?)\b|\bwrites?\s+(?:human[\s-]interest|feature|opinion)\s+stories\b|\b(?:journalist|reporter|editor|correspondent|columnist|producer|staff\s+writer|content\s+writer)\b[^.]{0,80}\b(?:with\s+over|has\s+over|\d+\+?\s+years?\s+(?:of\s+)?(?:experience|journalism|reporting|newsroom))|(?:©|&copy;)\s*(?:19|20)\d{2}\b/i;
 const EXTRACTIVE_DANGLING_LEAD_RE = /^(?:the\s+(?:veteran|former|late|young|senior|other|same)\s+(?:politician|leader|minister|official|man|woman|actor|person)\b|this\s+(?:week|month|year)\s*,?\s*(?:we|they|it)\b|(?:we|they)\s+(?:sensed|felt|thought|believe|noticed|spoke|talked|chatted|discussed)\b)/i;
 const EXTRACTIVE_EDITORIAL_WE_RE = /\bwe\s+(?:sensed|felt|thought|noticed|chatted)\b/i;
 
@@ -1058,21 +1058,24 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
         return buckets.sort((a, b) => (b[0]?.score || 0) - (a[0]?.score || 0));
     };
 
+    const globalSourceCounts = new Map();
+    for (const f of Array.isArray(existingFacts) ? existingFacts : []) {
+        if (f?.sourceId != null) globalSourceCounts.set(f.sourceId, (globalSourceCounts.get(f.sourceId) || 0) + 1);
+    }
     const collect = (buckets, isSnippetPass) => {
         const picked = [];
         const maxPerSource = buckets.length >= 4 ? 2 : (isSnippetPass ? 2 : 5);
-        const sourceCounts = new Map();
         for (let pass = 0; pass < maxPerSource && picked.length < maxPassages; pass++) {
             for (const bucket of buckets) {
                 if (picked.length >= maxPassages) break;
                 const candidate = bucket.find(item => {
-                    const count = sourceCounts.get(item.source.id) || 0;
+                    const count = globalSourceCounts.get(item.source.id) || 0;
                     if (count >= maxPerSource || picked.some(p => p.quote === item.sentence)) return false;
                     return !seenSets.some(entry => isNearDuplicateEntry(entry.full, entry.lead, item.tokens, item.leadTokens, 0.55));
                 });
                 if (!candidate) continue;
                 seenSets.push({ full: candidate.tokens, lead: candidate.leadTokens });
-                sourceCounts.set(candidate.source.id, (sourceCounts.get(candidate.source.id) || 0) + 1);
+                globalSourceCounts.set(candidate.source.id, (globalSourceCounts.get(candidate.source.id) || 0) + 1);
                 picked.push({
                     id: `ext${picked.length + 1}`,
                     requirementId: req.id,
