@@ -186,6 +186,22 @@ export async function consumeResearchSse(body, onEvent, signal) {
     } finally { signal?.removeEventListener('abort', abort); releaseStreamReader(reader); }
 }
 
+function trimPromptForGroq(prompt, maxChars = 14_000) {
+    const raw = String(prompt || '');
+    if (raw.length <= maxChars) return raw;
+    const marker = '\n\n...[middle evidence trimmed to fit Groq token limit]...\n\n';
+    const budget = Math.max(2000, maxChars - marker.length);
+    const headTarget = Math.floor(budget * 0.72);
+    const tailTarget = budget - headTarget;
+    let head = raw.slice(0, headTarget);
+    const lastHeadBreak = head.lastIndexOf('\n');
+    if (lastHeadBreak > Math.floor(headTarget * 0.75)) head = head.slice(0, lastHeadBreak);
+    let tail = raw.slice(raw.length - tailTarget);
+    const firstTailBreak = tail.indexOf('\n');
+    if (firstTailBreak > 0 && firstTailBreak < Math.floor(tailTarget * 0.25)) tail = tail.slice(firstTailBreak + 1);
+    return `${head}${marker}${tail}`;
+}
+
 function retryDelay(response) {
     const raw = response.headers?.get('retry-after') || '';
     const seconds = Number(raw);
@@ -266,10 +282,13 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     ? 'https://api.groq.com/openai/v1/chat/completions'
                     : `https://generativelanguage.googleapis.com/v1beta/models/${provider.model}:${streaming ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
                 const tokens = maxOutputTokens || 24576;
-                const groqTokens = json ? Math.min(tokens, options.narrowExtraction ? 4096 : 6144) : tokens;
+                const groqPrompt = provider.name === 'groq' ? trimPromptForGroq(prompt, 14_000) : prompt;
+                const groqTokens = json
+                    ? Math.min(tokens, options.narrowExtraction ? 3072 : (promptChars > 10_000 ? 4096 : 6144))
+                    : tokens;
                 const groqReasoningEffort = stage === 'final_answer' && !options.narrowExtraction ? 'medium' : 'low';
                 const body = provider.name === 'groq'
-                    ? { model: provider.model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: groqTokens, stream: streaming, ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: groqReasoningEffort } : {}), ...(json ? { response_format: { type: 'json_object' } } : {}) }
+                    ? { model: provider.model, messages: [{ role: 'system', content: system }, { role: 'user', content: groqPrompt }], temperature: 0.1, max_tokens: groqTokens, stream: streaming, ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: groqReasoningEffort } : {}), ...(json ? { response_format: { type: 'json_object' } } : {}) }
                     : { system_instruction: { parts: [{ text: system }] }, contents: [{ parts: [{ text: prompt }] }], generationConfig: normalizeGeminiGenerationConfig(provider.model, { temperature: 0.1, maxOutputTokens: tokens, thinkingConfig: { thinkingBudget: 0 }, ...(json ? { responseMimeType: 'application/json' } : {}) }) };
                 const purpose = options.narrowExtraction ? 'extraction' : stage.includes('answer') ? 'answer' : 'planner';
                 const requestedTarget = Number(options.responseRequirements?.targetOutputTokens) || 0;

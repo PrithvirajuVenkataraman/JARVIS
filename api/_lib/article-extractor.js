@@ -370,6 +370,8 @@ function extractJsonLdAndMetaFallback(html) {
     return out;
 }
 
+const ARTICLE_PROMO_BOILERPLATE_RE = /\b(?:all rights reserved|terms of (?:service|use)|privacy policy|cookie (?:settings|policy|preferences)|subscribe to our newsletter|sign up for free|download (?:the|our) [\w\s]{0,24}\bapp\b|get (?:the|our) [\w\s]{0,24}\bapp\b|stay updated!|follow us on (?:facebook|twitter|instagram|whatsapp|telegram|youtube)|it has come to our attention that|soliciting funds on the false promise|assured returns on their investments|representing themselves as affiliates of|obtain personal finance insights|tax queries,?\s+and expert opinions|also read\s*:|recommended stories)\b/i;
+
 function extractParagraphCandidates(scopedHtml) {
     const rawParagraphMatches = String(scopedHtml || '').match(/<(?:p|li|blockquote|h[2-4]|tr)\b[^>]*>[\s\S]*?<\/(?:p|li|blockquote|h[2-4]|tr)>/gi) || [];
     const candidateParagraphs = [];
@@ -387,7 +389,7 @@ function extractParagraphCandidates(scopedHtml) {
             cleanedP = stripHtmlTags(p);
         }
         const minLength = /^(?:li|h[2-4]|tr)$/.test(tag) ? 5 : 40;
-        if (cleanedP.length >= minLength && !/\b(?:all rights reserved|terms of service|privacy policy|cookie settings|subscribe to our newsletter|sign up for free)\b/i.test(cleanedP)) {
+        if (cleanedP.length >= minLength && !ARTICLE_PROMO_BOILERPLATE_RE.test(cleanedP)) {
             candidateParagraphs.push(cleanedP);
             candidateTags.push(tag);
         }

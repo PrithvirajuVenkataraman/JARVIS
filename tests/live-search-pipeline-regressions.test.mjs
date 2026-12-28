@@ -1267,3 +1267,79 @@ test('searchResearchSources queries wikidata and google_news RSS even when route
         globalThis.fetch = origFetch;
     }
 });
+
+test('extractor and fallback strip publisher promo/disclaimer tails and deduplicate lead sentences across varying lengths', async () => {
+    const { extractArticleFromHtml } = await import('../api/_lib/article-extractor.js');
+    const html = `<html><head><title>Sundar Pichai Christmas Doodle</title></head><body><article>
+        <p>Google CEO Sundar Pichai wished people a Merry Christmas and highlighted Google's 2026 Christmas Doodle featuring handcrafted artwork collected from around the world.</p>
+        <p>Obtain Personal Finance insights, tax queries, and expert opinions on the portal or download the Finance App to stay updated!</p>
+        <p>It has come to our attention that certain individuals are representing themselves as affiliates of the site and soliciting funds on the false promise of assured returns on their investments.</p>
+    </article></body></html>`;
+    const extracted = extractArticleFromHtml(html, 'https://finance.example.org/pichai-doodle', 'Sundar Pichai');
+    assert.ok(extracted?.bodyText);
+    assert.match(extracted.bodyText, /Christmas Doodle/i);
+    assert.doesNotMatch(extracted.bodyText, /download the Finance App|assured returns on their investments|representing themselves as affiliates/i);
+
+    const facts = extractVerifiedPassagesFallback('Sundar Pichai latest news', [
+        {
+            id: 1,
+            url: 'https://outlet-a.example.org/story-1',
+            publishedAt: new Date().toISOString(),
+            fullArticleText: "Google CEO Sundar Pichai wished people a Merry Christmas and highlighted Google's 2026 Christmas Doodle, describing handcrafted artwork. * IT Sector Investing Playbook 2027: Large Caps or Midcaps? Obtain Personal Finance insights, tax queries, and expert opinions or download the Finance App to stay updated!"
+        },
+        {
+            id: 2,
+            url: 'https://outlet-b.example.org/story-2',
+            publishedAt: new Date().toISOString(),
+            fullArticleText: "Sundar Pichai highlights Google's 2026 Christmas Doodle in his holiday message to users worldwide. Readers widely shared the festive artwork today."
+        }
+    ]);
+    assert.ok(facts.every(f => !/IT Sector Investing Playbook|download the Finance App/i.test(f.value)));
+    const doodleHits = facts.filter(f => /doodle/i.test(f.value));
+    assert.equal(doodleHits.length, 1, `Expected lead-sentence dedup to collapse duplicate Doodle bullets to 1, got ${doodleHits.length}`);
+});
+
+test('callResearchModel trims oversized prompts for Groq free-tier TPM while leaving Gemini prompts untrimmed', async () => {
+    clearResearchModelHealth();
+    resetTokenBudgetState();
+    const original = globalThis.fetch;
+    const seen = [];
+    const hugePrompt = `HEADER_QUESTION\n${'Evidence line about Next.js App Router performance and layouts.\n'.repeat(420)}FOOTER_SCHEMA_RULE`;
+    assert.ok(hugePrompt.length > 24000);
+    globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const body = JSON.parse(init.body);
+        if (u.includes('groq.com')) {
+            seen.push({ provider: 'groq', len: body.messages[1].content.length, text: body.messages[1].content });
+            return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ facts: [] }) } }] }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' }
+            });
+        }
+        seen.push({ provider: 'gemini', len: body.contents[0].parts[0].text.length, text: body.contents[0].parts[0].text });
+        return new Response(JSON.stringify({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ facts: [] }) }] } }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+        });
+    };
+    try {
+        await callResearchModel({
+            system: 'Return JSON.',
+            prompt: hugePrompt,
+            json: true,
+            stage: 'initial_answer',
+            selectedModel: 'openai/gpt-oss-120b',
+            customGroqKey: 'gsk_trim_test',
+            customGeminiKey: 'AIza_trim_test'
+        });
+        const groqCall = seen.find(s => s.provider === 'groq');
+        assert.ok(groqCall, 'Expected Groq call');
+        assert.ok(groqCall.len <= 14000, `Groq prompt must be trimmed <= 14000 chars, got ${groqCall.len}`);
+        assert.ok(groqCall.text.includes('HEADER_QUESTION'), 'Must preserve prompt head');
+        assert.ok(groqCall.text.includes('FOOTER_SCHEMA_RULE'), 'Must preserve prompt tail');
+    } finally {
+        globalThis.fetch = original;
+        clearResearchModelHealth();
+        resetTokenBudgetState();
+    }
+});

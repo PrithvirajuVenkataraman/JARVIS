@@ -822,12 +822,17 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
     return selected;
 }
 
-const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*©|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+the\s+app|enable\s+javascript|javascript\s+is\s+(?:disabled|not\s+available)|list\s+of\s+supported\s+browsers|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines))\b/i;
+const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*©|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|get\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|stay\s+updated!|it\s+has\s+come\s+to\s+our\s+attention\s+that|soliciting\s+funds\s+on\s+the\s+false\s+promise|assured\s+returns\s+on\s+their\s+investments|representing\s+themselves\s+as\s+affiliates\s+of|obtain\s+personal\s+finance\s+insights|tax\s+queries,?\s+and\s+expert\s+opinions|also\s+read\s*:|enable\s+javascript|javascript\s+is\s+(?:disabled|not\s+available)|list\s+of\s+supported\s+browsers|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines))\b/i;
 const EXTRACTIVE_DANGLING_LEAD_RE = /^(?:the\s+(?:veteran|former|late|young|senior|other|same)\s+(?:politician|leader|minister|official|man|woman|actor|person)\b|this\s+(?:week|month|year)\s*,?\s*(?:we|they|it)\b|(?:we|they)\s+(?:sensed|felt|thought|believe|noticed|spoke|talked|chatted|discussed)\b)/i;
 const EXTRACTIVE_EDITORIAL_WE_RE = /\bwe\s+(?:sensed|felt|thought|noticed|chatted)\b/i;
 
 function sentenceTokenSet(text = '') {
     return new Set(researchTerms(text));
+}
+
+function leadSentenceTokenSet(text = '') {
+    const first = String(text || '').split(/(?<=[.!?])\s+|\n+/)[0] || String(text || '');
+    return sentenceTokenSet(first);
 }
 
 function isNearDuplicatePassage(a, b, jaccardThreshold = 0.5) {
@@ -839,6 +844,23 @@ function isNearDuplicatePassage(a, b, jaccardThreshold = 0.5) {
     return smaller >= 5 && (inter / smaller) >= 0.65;
 }
 
+function isNearDuplicateEntry(existingSet, existingLead, candidateSet, candidateLead, jaccardThreshold = 0.5) {
+    if (isNearDuplicatePassage(existingSet, candidateSet, jaccardThreshold)) return true;
+    if (!(existingLead?.size >= 4 && candidateLead?.size >= 4)) return false;
+    if (isNearDuplicatePassage(existingLead, candidateLead, Math.min(jaccardThreshold, 0.48))) return true;
+    let inter = 0;
+    for (const t of existingLead) if (candidateLead.has(t)) inter++;
+    const smaller = Math.min(existingLead.size, candidateLead.size);
+    return inter >= 5 && (inter / smaller) >= 0.45;
+}
+
+function stripInlinePromoTail(text = '') {
+    return String(text || '')
+        .replace(/\s*\*\s+[A-Z][\w\s:&–-]{10,80}\b(?:Playbook|Insights|Newsletter|Guide|Edition)\b[\s\S]*$/i, '')
+        .replace(/\s*(?:Obtain Personal Finance insights|It has come to our attention that|Download (?:the|our) [\w\s]{0,24}\bApp\b)[\s\S]*$/i, '')
+        .trim();
+}
+
 /**
  * Zero-hallucination extractive rescue: selects diverse, verbatim, boilerplate-free sentences
  * from fetched articles when LLM extraction fails or returns too few facts (<4) on a detailed query.
@@ -846,13 +868,17 @@ function isNearDuplicatePassage(a, b, jaccardThreshold = 0.5) {
 export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12) {
     const req = Array.isArray(requirements) && requirements.length ? requirements[0] : { id: 'r1', type: 'explanation', query };
     const queryTerms = researchTerms(query);
-    const seenSets = (Array.isArray(existingFacts) ? existingFacts : []).map(f => sentenceTokenSet(f?.value || ''));
+    const seenSets = (Array.isArray(existingFacts) ? existingFacts : []).map(f => ({
+        full: sentenceTokenSet(f?.value || ''),
+        lead: leadSentenceTokenSet(f?.value || '')
+    }));
     const buildBuckets = (useSnippets = false, allowTruncatedFragment = false) => {
         const buckets = [];
         for (const source of Array.isArray(sources) ? sources : []) {
-            const rawText = useSnippets
+            const rawInput = useSnippets
                 ? String(source?.snippet || source?.description || '').trim()
                 : String(source?.fullArticleText || source?.extract || '').trim();
+            const rawText = stripInlinePromoTail(rawInput);
             if (!source?.id || !rawText) continue;
             if (!useSnippets && rawText.length < 120) continue;
             if (useSnippets) {
@@ -925,7 +951,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 const anecdotalQuotePenalty = /^["“']?(?:i|we|my|our)\s+(?:saw|heard|felt|think|asked|tried|love|hate)\b/i.test(sentence) ? -1.4 : 0;
                 const danglingPenalty = EXTRACTIVE_DANGLING_LEAD_RE.test(sentence) || EXTRACTIVE_EDITORIAL_WE_RE.test(sentence) ? -1.5 : 0;
                 const score = overlap * 1.6 + leadBonus + refBonus + numBonus + recencyBonus + zeroOverlapPenalty + anecdotalQuotePenalty + danglingPenalty;
-                scored.push({ sentence, score, idx, tokens: sTokens, source, snippetFallback: useSnippets });
+                scored.push({ sentence, score, idx, tokens: sTokens, leadTokens: leadSentenceTokenSet(sentence), source, snippetFallback: useSnippets });
             });
             scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
             if (scored.length) buckets.push(scored.slice(0, 8));
@@ -943,10 +969,10 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 const candidate = bucket.find(item => {
                     const count = sourceCounts.get(item.source.id) || 0;
                     if (count >= maxPerSource || picked.some(p => p.quote === item.sentence)) return false;
-                    return !seenSets.some(set => isNearDuplicatePassage(set, item.tokens, 0.55));
+                    return !seenSets.some(entry => isNearDuplicateEntry(entry.full, entry.lead, item.tokens, item.leadTokens, 0.55));
                 });
                 if (!candidate) continue;
-                seenSets.push(candidate.tokens);
+                seenSets.push({ full: candidate.tokens, lead: candidate.leadTokens });
                 sourceCounts.set(candidate.source.id, (sourceCounts.get(candidate.source.id) || 0) + 1);
                 picked.push({
                     id: `ext${picked.length + 1}`,
