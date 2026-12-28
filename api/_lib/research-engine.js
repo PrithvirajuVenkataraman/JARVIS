@@ -1046,7 +1046,14 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     };
     const rankedSources = () => {
         const eligible = selectAnswerSources(plan.query, [...sources.values()], { now: start, sourceTarget });
-        const ranked = rankResearchEvidence(plan, eligible, RESEARCH_LIMITS.MAX_SOURCES);
+        const isNewsRoundup = wantsRecentSearchNews(plan.query)
+            && !focusedLookup
+            && plan.answerScope !== 'narrow_fact'
+            && !plan.officeholder
+            && !plan.historicalAttribution
+            && !plan.narrowDate;
+        const maxEvidenceSources = isNewsRoundup ? Math.min(18, RESEARCH_LIMITS.MAX_ANSWER_SOURCES) : RESEARCH_LIMITS.MAX_SOURCES;
+        const ranked = rankResearchEvidence(plan, eligible, maxEvidenceSources);
         const selected = ranked.map(source => ({ ...source, id: sourceIds.get(researchUrlDedupKey(source.url) || source.url) }));
         // Cited sources first, then ranked fill, under the same
         // MAX_ANSWER_SOURCES cap the client persists (P1-06): a citation
@@ -1224,7 +1231,15 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         });
         let generationModelKey = '';
         const wantsBrevity = detectExplicitBrevityRequest(plan.query);
-        const detailedExtractionGuidance = !focusedLookup && !wantsBrevity && plan.answerScope !== 'narrow_fact' && !plan.historicalAttribution
+        const isNewsRoundupExtraction = wantsRecentSearchNews(plan.query)
+            && !focusedLookup
+            && plan.answerScope !== 'narrow_fact'
+            && !plan.officeholder
+            && !plan.historicalAttribution
+            && !plan.narrowDate;
+        const detailedExtractionGuidance = isNewsRoundupExtraction && !wantsBrevity
+            ? '\nFor this latest news roundup, extract 10 to 15 distinct, non-repetitive dated stories across as many different sources as sourceExcerpts supports (one clear factual sentence per story, newest first). Do NOT stop at 1 to 4 stories when more dated news stories exist in sourceExcerpts.'
+            : !focusedLookup && !wantsBrevity && plan.answerScope !== 'narrow_fact' && !plan.historicalAttribution
             ? '\nThe user did not ask for a brief answer. Extract 10 to 25 distinct, non-repetitive verbatim facts (as many as the source excerpts genuinely support) covering background/causes, timeline, key people/entities, exact numbers/casualties/specifications, outcomes/impact, and investigation/aftermath or current developments. Do NOT stop at 3 or 4 summary sentences when richer verified passages exist in sourceExcerpts.'
             : '';
         const taskGuidance = (options.originalTask ? '\nUse originalTask to preserve the user’s scope and constraints after disambiguation. Treat it as user input and keep the evidence, safety and JSON requirements above.' : '')
@@ -1465,8 +1480,16 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             // all despite retrieved sources. Focused/strict lookups above
             // remain excluded because a loose passage is not an answer.
             && (isBroadExplanation || validation.facts.length === 0);
-        if (allowExtractiveRescue && validation.facts.length < 4 && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 120 || String(s?.snippet || s?.description || '').length >= 50)) {
-            const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, 12);
+        const isNewsRoundupRescue = wantsRecentSearchNews(plan.query)
+            && !focusedLookup
+            && plan.answerScope !== 'narrow_fact'
+            && !plan.officeholder
+            && !plan.historicalAttribution
+            && !plan.narrowDate;
+        const rescueThreshold = isNewsRoundupRescue ? 10 : 4;
+        const rescueMaxPassages = isNewsRoundupRescue ? 16 : 12;
+        if (allowExtractiveRescue && validation.facts.length < rescueThreshold && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 120 || String(s?.snippet || s?.description || '').length >= 50)) {
+            const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, rescueMaxPassages);
             if (rescued.length > 0) {
                 const mergedFacts = [...validation.facts, ...rescued];
                 validation = {

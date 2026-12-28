@@ -1723,10 +1723,15 @@ export async function searchPublicSources(query, options = {}) {
         ...targetQueries
     ])).slice(0, 2);
 
+    const isNewsRoundupQuery = /\b(?:news|headlines?|updates?|breaking|latest|today|recent)\b/i.test(normalizedQuery)
+        && !/\b(?:stable|lts|version|release|changelog)\b/i.test(normalizedQuery);
+    const rssGoogleLimit = isNewsRoundupQuery ? Math.max(limit, 16) : Math.min(limit, 4);
+    const rssOtherLimit = isNewsRoundupQuery ? Math.max(limit, 10) : 4;
+    const rssBingLimit = isNewsRoundupQuery ? Math.max(limit, 10) : Math.min(limit, 6);
     if (tracker) tracker.startProvider('google_news_rss');
     const taskNews = isTechDocs
         ? Promise.resolve().then(() => { if (tracker) tracker.finishProvider('google_news_rss', { resultCount: 0, status: 204 }); })
-        : Promise.allSettled(newsQueries.map(candidate => searchGoogleNewsRss(candidate, { limit: Math.min(limit, 4), timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal, timeZone: options.timeZone })))
+        : Promise.allSettled(newsQueries.map(candidate => searchGoogleNewsRss(candidate, { limit: rssGoogleLimit, timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal, timeZone: options.timeZone })))
             .then(s => {
                 liveNews = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
                 liveNews.forEach(item => { item.__provider = 'google_news_rss'; });
@@ -1738,7 +1743,7 @@ export async function searchPublicSources(query, options = {}) {
     if (tracker) tracker.startProvider('yahoo_news_rss');
     const taskYahooNews = isTechDocs
         ? Promise.resolve().then(() => { if (tracker) tracker.finishProvider('yahoo_news_rss', { resultCount: 0, status: 204 }); })
-        : Promise.allSettled(newsQueries.slice(0, 1).map(candidate => searchYahooNewsRss(candidate, { limit: 4, timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal })))
+        : Promise.allSettled(newsQueries.slice(0, 1).map(candidate => searchYahooNewsRss(candidate, { limit: rssOtherLimit, timeoutMs: Math.min(boundedTimeoutMs, 3000), signal: options.signal })))
             .then(s => {
                 liveYahooNews = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
                 liveYahooNews.forEach(item => { item.__provider = 'yahoo_news_rss'; });
@@ -1911,7 +1916,7 @@ export async function searchPublicSources(query, options = {}) {
     if (tracker) tracker.startProvider('bing_news');
     const taskBingNews = isTechDocs
         ? Promise.resolve().then(() => { if (tracker) tracker.finishProvider('bing_news', { resultCount: 0, status: 204 }); })
-        : Promise.allSettled(newsQueries.slice(0, 1).map(candidate => searchBingNewsRss(candidate, { limit: Math.min(limit, 6), timeoutMs: boundedTimeoutMs, signal: options.signal, timeZone: options.timeZone })))
+        : Promise.allSettled(newsQueries.slice(0, 1).map(candidate => searchBingNewsRss(candidate, { limit: rssBingLimit, timeoutMs: boundedTimeoutMs, signal: options.signal, timeZone: options.timeZone })))
             .then(s => {
                 bingNews = s.flatMap(r => r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []);
                 bingNews.forEach(item => { item.__provider = 'bing_news'; });

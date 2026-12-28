@@ -1017,3 +1017,44 @@ test('extractive fallback rejects zero-overlap meme quotes and prefers fresher d
     assert.ok(!/tarot is cheaper than therapy/i.test(picked[0].value), 'Zero-overlap meme quote must never lead recent news');
     assert.match(picked[0].value, /open-weight reasoning models today/i, 'Fresh article must outrank 22-day-old article');
 });
+
+test('news roundup pipeline raises RSS limits, evidence cap to 18, and synthesis prompt to 10-15 dated items', () => {
+    const searchSrc = fs.readFileSync(new URL('../api/search.js', import.meta.url), 'utf8');
+    const engineSrc = fs.readFileSync(new URL('../api/_lib/research-engine.js', import.meta.url), 'utf8');
+    const answerSrc = fs.readFileSync(new URL('../api/_lib/live-search-answer.js', import.meta.url), 'utf8');
+    assert.match(searchSrc, /rssGoogleLimit = isNewsRoundupQuery \? Math\.max\(limit, 16\)/);
+    assert.match(searchSrc, /rssOtherLimit = isNewsRoundupQuery \? Math\.max\(limit, 10\)/);
+    assert.match(searchSrc, /rssBingLimit = isNewsRoundupQuery \? Math\.max\(limit, 10\)/);
+    assert.match(engineSrc, /const maxEvidenceSources = isNewsRoundup \? Math\.min\(18, RESEARCH_LIMITS\.MAX_ANSWER_SOURCES\)/);
+    assert.match(engineSrc, /const rescueMaxPassages = isNewsRoundupRescue \? 16 : 12;/);
+    assert.match(answerSrc, /10 to 15 distinct dated items/);
+    assert.match(answerSrc, /3 to 5 items, newest first/);
+
+    // Simulate 14 distinct dated news stories; fallback must return 12+ distinct items.
+    const todayIso = new Date().toISOString();
+    const stories = [
+        'India unveiled a revised coastal shipping tariff framework aimed at lowering freight costs across major ports today.',
+        'Parliament cleared amendments to the national digital broadcasting oversight bill following debate in New Delhi.',
+        'Indian space engineers completed thermal testing on an upcoming weather satellite scheduled for launch next quarter.',
+        'Railways introduced semi-high-speed sleeper coaches along the Western corridor connecting Mumbai and Ahmedabad.',
+        'Monsoon forecasting offices released updated district rainfall models covering southern agrarian regions this week.',
+        'Domestic automakers reported stronger electric scooter registrations across tier-two urban centers during December.',
+        'The central bank published liquidity guidance for small cooperative lenders expanding rural credit access.',
+        'Cricket selectors named a fresh bowling rotation ahead of next month white-ball series in Visakhapatnam.',
+        'Health officials launched an expanded cervical cancer screening initiative across municipal clinics in Tamil Nadu.',
+        'Renewable energy developers commissioned a utility-scale solar storage plant in Rajasthan desert grid zones.',
+        'Aviation regulators approved winter schedule additions at Bengaluru and Hyderabad international terminals.',
+        'Supreme Court adjourned hearings on interstate river water allocations pending updated hydrology affidavits.',
+        'Semiconductor packaging partners broke ground on a cleanroom testing facility near Noida electronics hub.',
+        'Education boards released revised practical examination timetables for secondary students nationwide today.'
+    ];
+    const sources = stories.map((story, i) => ({
+        id: i + 1,
+        url: `https://news${i + 1}.example.org/story-${i + 1}`,
+        publishedAt: todayIso,
+        fullArticleText: `${story} Officials confirmed follow-up briefings will continue through the week.`
+    }));
+    const picked = extractVerifiedPassagesFallback('Latest India news today', sources, [], [], 16);
+    assert.ok(picked.length >= 12, `Expected at least 12 distinct news items, got ${picked.length}`);
+    assert.ok(new Set(picked.map(p => p.sourceId)).size >= 12, 'Must span at least 12 distinct sources');
+});
