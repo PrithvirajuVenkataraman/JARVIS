@@ -129,6 +129,9 @@ const BOT_CHALLENGE_INTERSTITIAL_PHRASES = [
     /please complete the security check/i,
     /verify you are human/i,
     /enable javascript and cookies to continue/i,
+    /javascript is (?:disabled|not available) in this browser/i,
+    /we['’]?ve detected that javascript is disabled/i,
+    /list of supported browsers in our help center/i,
     /cf-turnstile-wrapper/i
 ];
 

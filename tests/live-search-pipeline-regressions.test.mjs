@@ -1089,4 +1089,15 @@ test('systemic answer hygiene: strips invisible joiners, blocks aggregator meta-
         [{ id: 1, url: 'https://en.wikipedia.org/wiki/2008_Mumbai_attacks', publishedAt: '2008-11-26T00:00:00Z' }]
     );
     assert.doesNotMatch(formatted, /8 December 2026[^\n]*\(Nov 26, 2008\)/i, 'Must not stamp conflicting 2008 date onto a 2026 court update');
+
+    const jsWall = extractVerifiedPassagesFallback('Who is Sundar Pichai', [
+        {
+            id: 2,
+            url: 'https://x.com/sundarpichai',
+            fullArticleText: "We’ve detected that JavaScript is disabled in this browser. You can see a list of supported browsers in our Help Center. Sundar Pichai is the chief executive officer of Alphabet Inc. and its subsidiary Google."
+        }
+    ]);
+    assert.ok(jsWall.length >= 1);
+    assert.ok(jsWall.every(p => !/javascript is disabled|supported browsers/i.test(p.value)), 'X/Twitter noscript wall must be stripped from facts');
+    assert.match(jsWall[0].value, /chief executive officer of Alphabet/i);
 });
