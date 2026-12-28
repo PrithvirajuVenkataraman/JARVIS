@@ -1057,8 +1057,8 @@ export function validateResearchAnswer(data, requirements, sources) {
             const qNums = new Set((quote.match(/\d+(?:[.,]\d+)*/g) || []).map(n => n.replace(/,/g, '')));
             const numsOk = hNums.every(n => qNums.has(n.replace(/,/g, '')));
             const hTerms = researchTerms(rawHeadline);
-            const matchedTerms = hTerms.filter(t => qNorm.includes(t)).length;
-            const overlapOk = hTerms.length >= 2 && matchedTerms >= Math.min(2, hTerms.length) && matchedTerms / hTerms.length >= 0.55;
+            const matchedTerms = hTerms.filter(t => qNorm.includes(t) || (t.length >= 6 && qNorm.includes(t.slice(0, 5)))).length;
+            const overlapOk = hTerms.length >= 2 && matchedTerms >= Math.min(2, hTerms.length) && matchedTerms / hTerms.length >= 0.5;
             if (hWords.length >= 2 && hWords.length <= 12 && numsOk && overlapOk) {
                 verifiedHeadline = rawHeadline;
             }
