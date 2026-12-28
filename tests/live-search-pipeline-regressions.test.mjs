@@ -1058,3 +1058,35 @@ test('news roundup pipeline raises RSS limits, evidence cap to 18, and synthesis
     assert.ok(picked.length >= 12, `Expected at least 12 distinct news items, got ${picked.length}`);
     assert.ok(new Set(picked.map(p => p.sourceId)).size >= 12, 'Must span at least 12 distinct sources');
 });
+
+test('systemic answer hygiene: strips invisible joiners, blocks aggregator meta-spam, and prevents contradictory source-date suffixes', async () => {
+    const { normalizeReplyText } = await import('../app/reply-style.js');
+    const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+
+    assert.equal(normalizeReplyText('in \u2060the model \u200bon\uFEFF line'), 'in the model on line');
+
+    const meta = extractVerifiedPassagesFallback('Latest cricket news today', [
+        {
+            id: 1,
+            url: 'https://sports.example.org/hub',
+            publishedAt: new Date().toISOString(),
+            fullArticleText: 'The latest cricket news - 40 stories updated automatically from trusted sources worldwide every single minute. India sealed a 17-run victory over Sri Lanka in the third T20I match in Pune yesterday.'
+        }
+    ]);
+    assert.ok(meta.length >= 1);
+    assert.ok(meta.every(p => !/updated automatically from trusted sources/i.test(p.value)), 'Aggregator meta-spam must be filtered out');
+    assert.match(meta[0].value, /17-run victory over Sri Lanka/i);
+
+    const formatted = formatVerifiedFactsMarkdown(
+        {
+            facts: [
+                { sourceId: 1, value: 'On 8 December 2026, a special NIA court declared eight suspects proclaimed offenders.' },
+                { sourceId: 1, value: 'Twelve coordinated attacks lasted four days across Mumbai landmarks.' }
+            ],
+            gaps: []
+        },
+        'Explain the 2008 Mumbai attacks in detail',
+        [{ id: 1, url: 'https://en.wikipedia.org/wiki/2008_Mumbai_attacks', publishedAt: '2008-11-26T00:00:00Z' }]
+    );
+    assert.doesNotMatch(formatted, /8 December 2026[^\n]*\(Nov 26, 2008\)/i, 'Must not stamp conflicting 2008 date onto a 2026 court update');
+});

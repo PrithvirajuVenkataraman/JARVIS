@@ -1,7 +1,9 @@
 // Keep the same deterministic rule for streamed deltas and completed replies.
 // Source records and verification quotes are left intact by their callers.
 export function normalizeReplyText(text) {
-    return String(text ?? '').replace(/\u2014|&(?:mdash|#0*8212|#x0*2014);/gi, '-');
+    return String(text ?? '')
+        .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+        .replace(/\u2014|&(?:mdash|#0*8212|#x0*2014);/gi, '-');
 }
 
 export function normalizeReplyPayload(payload) {

@@ -618,17 +618,30 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
     }
     const sourceById = new Map(_sources.map(source => [Number(source.id), source]));
     const groups = [...bySource].sort(([a], [b]) => (searchPublicationTime(sourceById.get(Number(b))) || 0) - (searchPublicationTime(sourceById.get(Number(a))) || 0));
+    const EXPLICIT_FULL_DATE_RE = /\b(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})\b/i;
+    const shouldAppendSourceDate = (text, dateLabel) => {
+        if (!dateLabel) return false;
+        const body = String(text || '');
+        if (EXPLICIT_FULL_DATE_RE.test(body)) return false;
+        const labelYear = /\b(1[89]\d{2}|20\d{2})\b/.exec(dateLabel)?.[1];
+        if (labelYear) {
+            const bodyYears = body.match(/\b(1[89]\d{2}|20\d{2})\b/g) || [];
+            if (bodyYears.length && !bodyYears.includes(labelYear)) return false;
+        }
+        return true;
+    };
     const bulletsOnly = detectExplicitFormatRequest(_question) === 'bullets';
     let lead = !bulletsOnly && groups.length ? groups[0][1].shift() : '';
     if (lead && groups[0][1].length === 0) {
         const source = sourceById.get(Number(groups[0][0]));
         const date = source ? sourceDateLabel(source) : '';
-        if (date) lead += ` (${date})`;
+        if (shouldAppendSourceDate(lead, date)) lead += ` (${date})`;
     }
     const items = groups.filter(([, values]) => values.length).map(([id, values]) => {
         const source = sourceById.get(Number(id));
         const date = source ? sourceDateLabel(source) : '';
-        return `- ${values.join(' ')}${date ? ` (${date})` : ''}`;
+        const text = values.join(' ');
+        return `- ${text}${shouldAppendSourceDate(text, date) ? ` (${date})` : ''}`;
     });
     const details = formatPublicResearchGaps(gaps);
     const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && uniqueFacts.every(fact => fact.label);
@@ -809,7 +822,7 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
     return selected;
 }
 
-const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*©|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+the\s+app|enable\s+javascript|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column))\b/i;
+const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*©|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+the\s+app|enable\s+javascript|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here)\b/i;
 const EXTRACTIVE_DANGLING_LEAD_RE = /^(?:the\s+(?:veteran|former|late|young|senior|other|same)\s+(?:politician|leader|minister|official|man|woman|actor|person)\b|this\s+(?:week|month|year)\s*,?\s*(?:we|they|it)\b|(?:we|they)\s+(?:sensed|felt|thought|believe|noticed|spoke|talked|chatted|discussed)\b)/i;
 const EXTRACTIVE_EDITORIAL_WE_RE = /\bwe\s+(?:sensed|felt|thought|noticed|chatted)\b/i;
 
@@ -1521,11 +1534,13 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 const wordCount = rawTitle.split(/\s+/).filter(Boolean).length;
                 if (rawTitle.length < 28 || wordCount < 5) continue;
                 if (/^(?:latest news|top news|india news|breaking news|world news|home ?page|live updates?)$/i.test(rawTitle)) continue;
-                const hTokens = sentenceTokenSet(rawTitle);
+                if (EXTRACTIVE_BOILERPLATE_RE.test(rawTitle)) continue;
+                const cleanTitle = rawTitle.replace(/\s+\b(?:and|or|the|of|to|in|with|for|at|by|from)\s*$/i, '').trim();
+                const hTokens = sentenceTokenSet(cleanTitle);
                 if (hTokens.size < 4 || seenHeadlineSets.some(set => tokenJaccard(set, hTokens) >= 0.65)) continue;
                 seenHeadlineSets.push(hTokens);
                 usedSourceIds.add(Number(src.id));
-                const value = /[.!?]$/.test(rawTitle) ? rawTitle : `${rawTitle}.`;
+                const value = /[.!?…]$/.test(cleanTitle) ? cleanTitle : `${cleanTitle}.`;
                 headlineAdditions.push({
                     id: `hd${headlineAdditions.length + 1}`,
                     requirementId: reqId,
