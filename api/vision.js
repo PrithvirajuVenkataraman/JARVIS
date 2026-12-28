@@ -324,8 +324,8 @@ async function fetchWithTimeout(url, init = {}) {
 const GEMINI_API_VERSIONS = ['v1beta', 'v1'];
 const GEMINI_MODEL_FALLBACKS = [
     'gemini-3.5-flash-lite',
-    'gemini-3.5-flash',
     'gemini-3.6-flash',
+    'gemini-3.5-flash',
     'gemini-3.8-flash',
     'gemini-4-hydrogen',
     'gemini-flash-latest'
@@ -479,6 +479,7 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
 
 async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mimeType, imageBase64, allowCompatibilityRetry = false }) {
     let lastError = null;
+    let transientModelMisses = 0;
     const modelFallbacks = filterVisionCandidates('gemini-vision', [
         String(configuredModel || '').trim(),
         ...GEMINI_MODEL_FALLBACKS
@@ -549,12 +550,24 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                         allowGenerationAttempts(4);
                         continue;
                     }
+                    const isIncomplete = response.headers?.get('x-jarvis-error-category') === 'incomplete_response';
+                    if (!isIncomplete && [502, 503, 504].includes(response.status) && transientModelMisses < 2) {
+                        transientModelMisses++;
+                        allowGenerationAttempts(3 + transientModelMisses);
+                        continue;
+                    }
                     break;
                 }
 
                 return await response.json();
             } catch (err) {
                 lastError = err;
+                const isTransientTimeout = ['AbortError', 'TimeoutError'].includes(err?.name) && !currentRequestSignal()?.aborted;
+                if (isTransientTimeout && transientModelMisses < 2) {
+                    transientModelMisses++;
+                    allowGenerationAttempts(3 + transientModelMisses);
+                    continue;
+                }
                 break;
             }
         }

@@ -271,6 +271,7 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
 
 async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mimeType, imageBase64, allowCompatibilityRetry, retryOnNonAuthFailure = false, timeoutMs = PROVIDER_TIMEOUT_MS, failures }) {
     try { allowGenerationAttempts(10); } catch (_) {}
+    let transientModelMisses = 0;
     const modelFallbacks = filterAvailableExtractModels('gemini', [String(configuredModel || '').trim(), ...GEMINI_MODEL_FALLBACKS]);
     const maxModels = modelFallbacks.length;
     const deadlineAt = Date.now() + Math.max(8000, Math.min(Number(timeoutMs) || PROVIDER_TIMEOUT_MS, 38_000));
@@ -328,6 +329,11 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                 if (!response.ok) {
                     failures.push({ status: response.status });
                     if (response.headers?.get('x-jarvis-local-rejection') === 'true') continue;
+                    const isIncomplete = response.headers?.get('x-jarvis-error-category') === 'incomplete_response';
+                    if (!isIncomplete && [502, 503, 504].includes(response.status) && transientModelMisses < 2) {
+                        transientModelMisses++;
+                        continue;
+                    }
                     if (retryOnNonAuthFailure || allowCompatibilityRetry) continue;
                     return '';
                 }

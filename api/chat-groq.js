@@ -3939,8 +3939,7 @@ async function handler(req, res) {
                     const model = provider === 'gemini' ? /\/models\/([^:]+):/.exec(url)?.[1] : JSON.parse(init.body).model;
                     failures.push({ status: result.status, upstream: await describeUpstreamFailure(result, provider, model) });
                     const isPreviewGeminiUnavailable = provider === 'gemini'
-                        && !hasImages
-                        && allowTwoGeminiAttempts
+                        && (allowTwoGeminiAttempts || hasImages)
                         && /^(?:gemini-4-hydrogen|gemini-3\.8-flash|gemini-3\.7-flash)$/i.test(String(model || ''))
                         && result.status === 503;
                     if (provider === 'gemini' && geminiModelMisses < 2 && (result.status === 404 || result.status === 410 || isPreviewGeminiUnavailable)) {
@@ -4493,7 +4492,7 @@ async function handler(req, res) {
                 if (result.status === 401 || result.status === 403) {
                     break;
                 }
-                const isPreviewGeminiUnavailable = !hasImages && allowTwoGeminiStreamAttempts
+                const isPreviewGeminiUnavailable = (allowTwoGeminiStreamAttempts || hasImages)
                     && /^(?:gemini-4-hydrogen|gemini-3\.8-flash|gemini-3\.7-flash)$/i.test(model)
                     && result.status === 503;
                 if (geminiModelMisses < 2 && (result.status === 404 || result.status === 410 || isPreviewGeminiUnavailable)) {

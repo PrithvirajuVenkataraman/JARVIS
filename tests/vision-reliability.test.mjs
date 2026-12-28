@@ -397,3 +397,24 @@ test('OCR enforces a 100-page cap across client and server PDF pipelines and sup
         assert.equal(res.statusCode, 200, `Expected 200 on 100-page OCR page ${page}, got ${res.statusCode}`);
     }
 }));
+
+test('vision cascades past preview Gemini 503 to healthy flash fallback instead of failing', async () => environment(async () => {
+    const models = [];
+    globalThis.fetch = async (input) => {
+        const match = /\/models\/([^:]+):/.exec(String(input));
+        const model = match ? match[1] : String(input);
+        models.push(model);
+        if (model === 'gemini-4-hydrogen') {
+            return Response.json({ error: { message: 'Service temporarily unavailable' } }, { status: 503 });
+        }
+        return Response.json({
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ fullText: 'Invoice #42 Total $19.99' }) }] } }]
+        });
+    };
+    const res = response();
+    await visionHandler(request({ task: 'text_extract', imageBase64: png, mimeType: 'image/png' }), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(models[0], 'gemini-4-hydrogen');
+    assert.equal(models[1], 'gemini-3.5-flash-lite');
+    assert.match(res.data.response, /Invoice #42/);
+}));
