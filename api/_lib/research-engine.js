@@ -1602,9 +1602,12 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const finalSources = rankedSources();
         const wantsBrevityFinal = detectExplicitBrevityRequest(plan.query);
         const isBroadExplanation = requirements.some(r => r.type === 'explanation' || r.type === 'comparison');
+        const allowPassageRescue = options.allowSourcePassageRescue !== undefined
+            ? options.allowSourcePassageRescue === true
+            : options.strictNoFallback !== true;
         const allowExtractiveRescue = (isProductionRetrieval || options.allowExtractiveFallback === true)
             && options.answer !== false
-            && options.strictNoFallback !== true
+            && allowPassageRescue
             && !wantsBrevityFinal
             && !focusedLookup
             && !plan.historicalAttribution
@@ -1642,7 +1645,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         // For broad latest-news roundups, top up sparse extracted results with distinct,
         // verified dated headlines from the remaining news/RSS sources (up to 15 stories)
         // so paywalled Indian/global outlets never collapse a daily roundup into 1 item.
-        if (isNewsRoundupRescue && !wantsBrevityFinal && options.strictNoFallback !== true && options.answer !== false) {
+        if (isNewsRoundupRescue && !wantsBrevityFinal && allowPassageRescue && options.answer !== false) {
             const usedSourceIds = new Set((validation.facts || []).map(f => Number(f.sourceId)));
             const seenHeadlineSets = (validation.facts || []).map(f => ({
                 full: sentenceTokenSet(f?.value || ''),
@@ -1851,7 +1854,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !strictSourceOnly
             && !lyricLookup
             && !plan.officeholder
-            && options.strictNoFallback !== true
+            && allowPassageRescue
             && options.answer !== false) {
             // Never show a dead "I found N sources, but answer service is unavailable"
             // wall when live retrieved sources (SearXNG, Bluesky, RSS, crawlers) exist.

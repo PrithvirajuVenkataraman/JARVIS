@@ -125,11 +125,14 @@ export async function factualAnswer(message, { context = [], preferences = {}, s
     // stays fail-closed and must not spend generation quota on unsupported
     // model knowledge. Auto-mode live routes may degrade to the labelled
     // model-knowledge fallback in the research engine.
-    const effectiveStrictNoFallback = strictNoFallback === true
-        || preferences?.webMode === 'force'
-        || preferences?.isWebForced === true
+    // Forced web mode still allows rescuing direct passages/headlines from
+    // verified retrieved sources (zero model memory) when extraction is empty.
+    const explicitStrict = strictNoFallback === true
         || isStrictSourceOnlyRequest(message, { precomputedRoute });
-    const result = await run(message, { context, preferences, selectedModel: preferences.selectedModel, customGroqKey, customGeminiKey, signal, onEvent, precomputedRoute, originalTask, timeZone, userLocation, skipCache, forceLive, strictNoFallback: effectiveStrictNoFallback, maxModelCalls: 4 });
+    const effectiveStrictNoFallback = explicitStrict
+        || preferences?.webMode === 'force'
+        || preferences?.isWebForced === true;
+    const result = await run(message, { context, preferences, selectedModel: preferences.selectedModel, customGroqKey, customGeminiKey, signal, onEvent, precomputedRoute, originalTask, timeZone, userLocation, skipCache, forceLive, strictNoFallback: effectiveStrictNoFallback, allowSourcePassageRescue: !explicitStrict, maxModelCalls: 4 });
     return { ...result, response: result.content, intent: 'factual_answer', provider: 'public_sources', sourceBased: Boolean(result.facts?.length), verificationScope: 'retrieved_passages', modelUsed: result.research?.modelAttempts?.findLast(attempt => attempt.outcome === 'success')?.model };
 }
 

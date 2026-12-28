@@ -2020,3 +2020,25 @@ test('broad topic news updates are not dropped by strict named-entity filtering 
     assert.ok(result.content.includes('nitrogen') || result.content.includes('fungal') || result.content.includes('Biofungicides'), `Expected rescued science highlights, got:\n${result.content}`);
     assert.doesNotMatch(result.content, /I could not verify the background details/i);
 });
+
+test('forced web mode keeps model-knowledge fallback blocked while still allowing real-source passage rescue', async () => {
+    let seenOptions = null;
+    await factualAnswer('Give me some latest updates on agricultural microbiology', {
+        preferences: { webMode: 'force', isWebForced: true }
+    }, async (_q, opts) => {
+        seenOptions = opts;
+        return { content: 'ok', facts: [], sources: [], answerStatus: 'partial', verified: false };
+    });
+    assert.equal(seenOptions?.strictNoFallback, true, 'webMode=force must keep unverified model-knowledge fallback disabled');
+    assert.equal(seenOptions?.allowSourcePassageRescue, true, 'webMode=force must still allow grounded passage/headline rescue from retrieved live sources');
+
+    let explicitSeen = null;
+    await factualAnswer('Strictly source-only verification check', {
+        strictNoFallback: true,
+        preferences: { webMode: 'force' }
+    }, async (_q, opts) => {
+        explicitSeen = opts;
+        return { content: 'ok', facts: [], sources: [], answerStatus: 'unavailable', verified: false };
+    });
+    assert.equal(explicitSeen?.allowSourcePassageRescue, false, 'explicit strictNoFallback must disable passage rescue too');
+});
