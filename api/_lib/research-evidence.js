@@ -609,7 +609,8 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
             });
         }
         add('explanation', `Awards, recognition, vital status (whether living or passed away/deceased, with date if reported), latest news, current status, ongoing projects, and any reported recent controversies or disputes if documented for ${subjectLabel}`, {
-            searchQuery: `${subjectTerms} latest news recent updates ongoing controversies`
+            searchQuery: `${subjectTerms} latest news recent updates ongoing controversies`,
+            optionalUnlessAsked: !/\b(?:award|awards|prize|honor|honour|recognition|alive|dead|deceased|died|vital\s+status|controvers)\b/i.test(q)
         });
         const specificDate = !/\bwho\s+(?:is|was)\b/i.test(focusQ)
             && /\bwhen\b|\b(?:what|which)\s+(?:is\s+the\s+)?(?:date|year)|\b(?:release|birth|publication|election|founding|launch|start|end|next|upcoming)?\s*dates?\b/i.test(focusQ);
@@ -1062,10 +1063,19 @@ export function validateResearchAnswer(data, requirements, sources) {
             }
         }
     }
+    const currentYear = new Date().getUTCFullYear();
+    const recentYearRe = new RegExp(`\\b(?:${currentYear}|${currentYear - 1})\\b`);
+    const hasRecentVerifiedNewsFact = facts.some(f => {
+        if (recentYearRe.test(String(f?.value || ''))) return true;
+        const src = available.find(s => s.id != null && String(s.id) === String(f?.sourceId));
+        const ts = Date.parse(String(src?.publishedAt || src?.published || src?.date || ''));
+        return Number.isFinite(ts) && (Date.now() - ts) <= 180 * 86_400_000;
+    });
     const missing = requested.filter(requirement => {
         const matches = facts.filter(f => f.requirementId === requirement.id);
         if (requirement.type === 'date' && matches.length) return false;
         if ((Array.isArray(data?.gaps) ? data.gaps : []).some(g => g?.requirementId === requirement.id && cleanText(g.detail))) return true;
+        if (requirement.optionalUnlessAsked === true && hasRecentVerifiedNewsFact && facts.length >= 2) return false;
         const corrected = matches.find(f => f.premiseCorrection);
         if (corrected) return corrected.correctedCount === undefined || matches.filter(f => !f.premiseCorrection).length < corrected.correctedCount;
         return matches.length < Math.max(1, requirement.expectedCount || 1) || !hasExclusiveCountSupport(requirement, matches);

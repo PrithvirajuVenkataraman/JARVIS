@@ -1400,3 +1400,37 @@ test('entity news fallback blocks bare Bluesky author titles and off-topic headl
         globalThis.fetch = origFetch;
     }
 });
+
+test('person_bio does not return false partial when dated recent-news facts land in r1/r2 and awards were not asked', async () => {
+    const { buildResearchRequirements, validateResearchAnswer } = await import('../api/_lib/research-evidence.js');
+    const reqs = buildResearchRequirements('Who is Sundar Pichai', [], {
+        answerScope: 'person_bio',
+        entities: [{ name: 'Sundar Pichai', type: 'person' }]
+    });
+    const todayIso = new Date().toISOString();
+    const sources = [
+        { id: 1, url: 'https://en.wikipedia.org/wiki/Sundar_Pichai', title: 'Sundar Pichai', snippet: 'Sundar Pichai is an Indian-American business executive and CEO of Alphabet Inc. and Google.' },
+        { id: 2, url: 'https://news.example.org/pichai-2026', title: 'Sundar Pichai latest news keynote', publishedAt: todayIso, snippet: 'Sundar Pichai highlighted new Gemini agent updates during the 2026 keynote.' }
+    ];
+    const res = validateResearchAnswer({
+        facts: [
+            { id: 'f1', requirementId: 'r1', sourceId: 1, value: 'Sundar Pichai is an Indian-American business executive and CEO of Alphabet Inc. and Google.', quote: sources[0].snippet },
+            { id: 'f2', requirementId: 'r2', sourceId: 2, value: 'Sundar Pichai highlighted new Gemini agent updates during the 2026 keynote.', quote: sources[1].snippet }
+        ]
+    }, reqs, sources);
+    assert.equal(res.answerStatus, 'complete', `Expected complete when dated news facts are verified, got ${res.answerStatus} (gaps: ${JSON.stringify(res.coverage?.gaps)})`);
+    assert.equal(res.verified, true);
+    assert.equal(res.coverage.gaps.length, 0);
+
+    const awardsReqs = buildResearchRequirements('What awards has Sundar Pichai won?', [], {
+        answerScope: 'person_bio',
+        entities: [{ name: 'Sundar Pichai', type: 'person' }]
+    });
+    const awardsRes = validateResearchAnswer({
+        facts: [
+            { id: 'f1', requirementId: 'r1', sourceId: 1, value: 'Sundar Pichai is CEO of Alphabet Inc. and Google.', quote: sources[0].snippet },
+            { id: 'f2', requirementId: 'r2', sourceId: 2, value: 'Sundar Pichai highlighted new Gemini agent updates during the 2026 keynote.', quote: sources[1].snippet }
+        ]
+    }, awardsReqs, sources);
+    assert.equal(awardsRes.answerStatus, 'partial', 'Explicit awards query must still report partial when r3 is missing');
+});
