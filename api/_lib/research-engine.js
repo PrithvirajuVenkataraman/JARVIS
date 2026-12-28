@@ -630,21 +630,23 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
     };
     const buildNewsHeadlineBullet = (fact) => {
         const sid = Number(fact.sourceId);
-        const rawValue = String(fact.value || '').trim();
+        const rawValue = String(fact.value || '').trim().replace(/^(?:#{1,6}\s+|[-*•]\s+)/, '');
         const source = sourceById.get(sid);
         const date = source ? sourceDateLabel(source) : '';
         let formatted = rawValue;
         if (fact.label) {
             formatted = `**${fact.label}:** ${rawValue}`;
         } else if (fact.headline) {
-            const cleanHead = clean(String(fact.headline)).replace(/[:.!?]+$/, '');
+            const cleanHead = clean(String(fact.headline)).replace(/^(?:#{1,6}\s+)/, '').replace(/[:.!?]+$/, '');
             formatted = cleanHead && !rawValue.toLowerCase().startsWith(cleanHead.toLowerCase()) ? `**${cleanHead}:** ${rawValue}` : rawValue;
         } else {
             const colonMatch = /^([^:\n]{8,85}):\s+(.+)$/s.exec(rawValue);
-            if (colonMatch) {
-                formatted = `**${colonMatch[1].trim()}:** ${colonMatch[2].trim()}`;
+            const rhs = colonMatch ? colonMatch[2].trim() : '';
+            const rhsWords = rhs ? rhs.split(/\s+/).filter(Boolean).length : 0;
+            if (colonMatch && rhsWords >= 5 && rhs.length >= 25) {
+                formatted = `**${colonMatch[1].trim()}:** ${rhs}`;
             } else if ((sourceFactCounts.get(sid) || 0) === 1 && source?.title) {
-                const cleanTitle = clean(String(source.title).replace(/\s+[-|]\s+[^-|]{2,40}$/, '')).replace(/[.!?]+$/, '');
+                const cleanTitle = clean(String(source.title).replace(/\s+[-–|]\s+[^-–|]{2,40}$/, '')).replace(/^(?:#{1,6}\s+)/, '').replace(/[.!?]+$/, '');
                 const titleWords = cleanTitle.split(/\s+/).filter(Boolean);
                 const valTerms = new Set(researchTerms(rawValue));
                 const overlap = researchTerms(cleanTitle).filter(t => valTerms.has(t)).length;
@@ -659,8 +661,10 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
     };
     if (isNewsRoundup) {
         const orderedFacts = [...uniqueFacts].sort((a, b) => (searchPublicationTime(sourceById.get(Number(b.sourceId))) || 0) - (searchPublicationTime(sourceById.get(Number(a.sourceId))) || 0));
-        const items = orderedFacts.map(buildNewsHeadlineBullet);
-        const distinctSources = new Set(orderedFacts.map(f => Number(f.sourceId))).size;
+        const hasFallbackFacts = orderedFacts.some(f => f.extractiveFallback || f.headlineFallback);
+        const cappedFacts = hasFallbackFacts ? orderedFacts.slice(0, 15) : orderedFacts;
+        const items = cappedFacts.map(buildNewsHeadlineBullet);
+        const distinctSources = new Set(cappedFacts.map(f => Number(f.sourceId))).size;
         const details = formatPublicResearchGaps(gaps);
         const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && uniqueFacts.every(fact => fact.label);
         return normalizeReplyText([
@@ -870,7 +874,7 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
     return selected;
 }
 
-const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*(?:©|\(c\)|&copy;|\b(?:19|20)\d{2}\b)|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|get\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|stay\s+updated!|it\s+has\s+come\s+to\s+our\s+attention\s+that|soliciting\s+funds\s+on\s+the\s+false\s+promise|assured\s+returns\s+on\s+their\s+investments|representing\s+themselves\s+as\s+affiliates\s+of|obtain\s+personal\s+finance\s+insights|tax\s+queries,?\s+and\s+expert\s+opinions|also\s+read\s*:|enable\s+javascript|javascript\s+is\s+(?:disabled|not\s+available)|list\s+of\s+supported\s+browsers|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines))\b|(?:©|&copy;)\s*(?:19|20)\d{2}\b/i;
+const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*(?:©|\(c\)|&copy;|\b(?:19|20)\d{2}\b)|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|get\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|stay\s+updated!|it\s+has\s+come\s+to\s+our\s+attention\s+that|soliciting\s+funds\s+on\s+the\s+false\s+promise|assured\s+returns\s+on\s+their\s+investments|representing\s+themselves\s+as\s+affiliates\s+of|obtain\s+personal\s+finance\s+insights|tax\s+queries,?\s+and\s+expert\s+opinions|also\s+read\s*:|enable\s+javascript|javascript\s+is\s+(?:disabled|not\s+available)|list\s+of\s+supported\s+browsers|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines)|chief\s+content\s+producer|digital\s+newsroom\s+experience|high[\s-]engagement\s+storytelling|about\s+the\s+author|author\s+bio|views\s+expressed\s+are\s+personal)\b|\b(?:journalist|reporter|editor|correspondent|columnist|producer|staff\s+writer|content\s+writer)\b[^.]{0,80}\b(?:with\s+over|has\s+over|\d+\+?\s+years?\s+(?:of\s+)?(?:experience|journalism|reporting|newsroom))|(?:©|&copy;)\s*(?:19|20)\d{2}\b/i;
 const EXTRACTIVE_DANGLING_LEAD_RE = /^(?:the\s+(?:veteran|former|late|young|senior|other|same)\s+(?:politician|leader|minister|official|man|woman|actor|person)\b|this\s+(?:week|month|year)\s*,?\s*(?:we|they|it)\b|(?:we|they)\s+(?:sensed|felt|thought|believe|noticed|spoke|talked|chatted|discussed)\b)/i;
 const EXTRACTIVE_EDITORIAL_WE_RE = /\bwe\s+(?:sensed|felt|thought|noticed|chatted)\b/i;
 
@@ -992,7 +996,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 : 0.35;
 
             const completeSentences = rawText.split(/(?<=[.!?])\s+(?=[A-Z"'(\[])|\n+/)
-                .map(s => s.replace(/\s+/g, ' ').trim())
+                .map(s => s.replace(/\s+/g, ' ').trim().replace(/^(?:#{1,6}\s+|[-*•]\s+)/, '').replace(/\s+[-–|]\s+[A-Z][\w.&'’\s]{1,34}$/, '').trim())
                 .filter(s => s.length >= 40 && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
             // Last-resort fragment pass: only reached when no complete
             // passage exists anywhere. The ellipsis stays visible so a
@@ -1056,7 +1060,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
 
     const collect = (buckets, isSnippetPass) => {
         const picked = [];
-        const maxPerSource = isSnippetPass ? 2 : 5;
+        const maxPerSource = buckets.length >= 4 ? 2 : (isSnippetPass ? 2 : 5);
         const sourceCounts = new Map();
         for (let pass = 0; pass < maxPerSource && picked.length < maxPassages; pass++) {
             for (const bucket of buckets) {

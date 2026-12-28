@@ -2042,3 +2042,28 @@ test('forced web mode keeps model-knowledge fallback blocked while still allowin
     });
     assert.equal(explicitSeen?.allowSourcePassageRescue, false, 'explicit strictNoFallback must disable passage rescue too');
 });
+
+test('extractive fallback and news formatter strip author bios, heading hashes, short colon attributions, and diversify sources', async () => {
+    const { extractVerifiedPassagesFallback, formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const sources = [
+        { id: 1, title: 'Example Outlet Tech Desk', url: 'https://a.example.test/1', publishedDate: '2026-12-28T09:00:00Z', fullArticleText: 'Alex Example is a Chief Content Producer at Example Outlet with over six years of digital newsroom experience. Specialising in high-engagement storytelling, they cover AI and finance. # Is the Quantum Chip Rollout Ahead of Schedule? Researchers announced a 2026 milestone in quantum chip cooling efficiency across three labs.' },
+        { id: 2, title: 'Quantum cooling lab trial', url: 'https://b.example.test/2', publishedDate: '2026-12-28T08:00:00Z', fullArticleText: 'The second quantum chip lab reported stable operation at higher temperatures during 2026 trials. Engineers confirmed lower energy draw in continuous benchmarks.' },
+        { id: 3, title: 'Quantum materials update', url: 'https://c.example.test/3', publishedDate: '2026-12-28T07:00:00Z', fullArticleText: 'A third quantum chip materials team published open cryogenic fabrication notes in December 2026. Partners plan pilot wafers in early 2027.' },
+        { id: 4, title: 'Quantum chip supply chain', url: 'https://d.example.test/4', publishedDate: '2026-12-28T06:00:00Z', fullArticleText: 'Foundries expanded quantum chip packaging capacity across two facilities in December 2026. Orders rose steadily across research centers.' }
+    ];
+    const extracted = extractVerifiedPassagesFallback('Latest quantum chip updates', sources, [{ id: 'r1', type: 'explanation' }], [], 12);
+    assert.ok(extracted.length >= 4);
+    assert.ok(!extracted.some(f => /Chief Content Producer|digital newsroom experience|high-engagement storytelling/i.test(f.value)), 'Author bio lines must be filtered out');
+    assert.ok(!extracted.some(f => /^#+\s/.test(f.value)), 'Leading markdown heading hashes must be stripped');
+    const source1Count = extracted.filter(f => Number(f.sourceId) === 1).length;
+    assert.ok(source1Count <= 2, `Expected max 2 bullets per source when >= 4 sources exist, got ${source1Count}`);
+    const distinctSources = new Set(extracted.map(f => Number(f.sourceId)));
+    assert.ok(distinctSources.size >= 3, 'Expected diverse multi-source coverage');
+
+    const md = formatVerifiedFactsMarkdown({
+        facts: [{ sourceId: 1, value: 'Shelved plans to rename Atlantic after no from CEO: Spokesperson.' }],
+        gaps: [],
+        answerStatus: 'complete'
+    }, 'Latest news today', sources);
+    assert.doesNotMatch(md, /\*\*Shelved plans[^*]+:\*\*\s*Spokesperson\./, 'Short trailing attribution after colon must not split into a bogus 1-word pointer');
+});
