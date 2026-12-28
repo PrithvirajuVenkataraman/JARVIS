@@ -1714,6 +1714,63 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         const visualData = completedVisuals;
         enrichment.abort();
+        if ((isProductionRetrieval || options.allowExtractiveFallback === true)
+            && answerStatus === 'unavailable'
+            && !validation.facts.length
+            && finalSources.length >= 2
+            && !strictSourceOnly
+            && !lyricLookup
+            && !plan.officeholder
+            && options.strictNoFallback !== true
+            && options.answer !== false) {
+            // Never show a dead "I found N sources, but answer service is unavailable"
+            // wall when live retrieved sources (SearXNG, Bluesky, RSS, crawlers) exist.
+            const directPassages = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, [], 15);
+            const usedIds = new Set(directPassages.map(f => Number(f.sourceId)));
+            const seenSets = directPassages.map(f => sentenceTokenSet(f?.value || ''));
+            const reqId = (Array.isArray(requirements) && requirements[0]?.id) || 'r1';
+            const headlineItems = [];
+            for (const src of finalSources) {
+                if (directPassages.length + headlineItems.length >= 15) break;
+                if (!src?.id || usedIds.has(Number(src.id))) continue;
+                const rawTitle = clean(String(src.title || '').replace(/\s+[-|]\s+[^-|]{2,40}$/, ''));
+                if (rawTitle.length < 24 || rawTitle.split(/\s+/).filter(Boolean).length < 4) continue;
+                if (/^(?:latest news|top news|india news|breaking news|world news|home ?page|live updates?)$/i.test(rawTitle)) continue;
+                if (EXTRACTIVE_BOILERPLATE_RE.test(rawTitle)) continue;
+                const cleanTitle = rawTitle.replace(/\s+\b(?:and|or|the|of|to|in|with|for|at|by|from)\s*$/i, '').trim();
+                const tokens = sentenceTokenSet(cleanTitle);
+                if (tokens.size < 3 || seenSets.some(set => tokenJaccard(set, tokens) >= 0.65)) continue;
+                seenSets.push(tokens);
+                usedIds.add(Number(src.id));
+                headlineItems.push({
+                    id: `hd_emg_${headlineItems.length + 1}`,
+                    requirementId: reqId,
+                    value: /[.!?…]$/.test(cleanTitle) ? cleanTitle : `${cleanTitle}.`,
+                    quote: String(src.title || cleanTitle),
+                    sourceId: src.id,
+                    sourceUrl: src.url,
+                    headlineFallback: true
+                });
+            }
+            const emergencyFacts = [...directPassages, ...headlineItems];
+            if (emergencyFacts.length > 0) {
+                validation = {
+                    ...validation,
+                    facts: emergencyFacts,
+                    claims: emergencyFacts,
+                    answerStatus: 'partial',
+                    verified: false
+                };
+                answerStatus = 'partial';
+                verified = false;
+                warnings.add('extractive_fallback');
+                const summary = formatVerifiedFactsMarkdown({ facts: emergencyFacts, gaps: [] }, plan.query, finalSources);
+                const busyNote = ledger.attempts.some(attempt => ['rate_limited', 'timeout', 'no_available_credentials'].includes(attempt.outcome))
+                    ? '\n\n*Showing live source highlights directly while the AI writer resets.*'
+                    : '';
+                content = `${summary}${busyNote}`;
+            }
+        }
         if (answerStatus === 'unavailable' && ledger.attempts.some(attempt => ['rate_limited', 'timeout', 'no_available_credentials'].includes(attempt.outcome))) {
             // One honest terminal message, not two stacked excuses
             // ("could not verify…" plus "service unavailable…").

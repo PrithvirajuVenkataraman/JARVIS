@@ -1101,3 +1101,75 @@ test('systemic answer hygiene: strips invisible joiners, blocks aggregator meta-
     assert.ok(jsWall.every(p => !/javascript is disabled|supported browsers/i.test(p.value)), 'X/Twitter noscript wall must be stripped from facts');
     assert.match(jsWall[0].value, /chief executive officer of Alphabet/i);
 });
+
+test('crawlArticleResilient extracts X/Twitter status URLs via fxtwitter and falls back to official oEmbed', async () => {
+    const fx = await crawlArticleResilient('https://x.com/jack/status/20', 'twitter first post', {
+        fetchFn: async url => {
+            assert.match(String(url), /api\.fxtwitter\.com\/jack\/status\/20/);
+            return Response.json({
+                tweet: {
+                    text: 'just setting up my twttr',
+                    created_at: 'Tue Mar 21 20:50:14 +0000 2006',
+                    author: { name: 'jack', screen_name: 'jack' }
+                }
+            });
+        }
+    });
+    assert.ok(fx);
+    assert.equal(fx.extractor, 'x_fxtwitter');
+    assert.match(fx.bodyText, /just setting up my twttr/);
+    assert.equal(fx.publishedAt, '2006-03-21T20:50:14.000Z');
+
+    const oe = await crawlArticleResilient('https://twitter.com/jack/status/20', 'twitter first post', {
+        fetchFn: async url => {
+            if (String(url).includes('fxtwitter')) return new Response('', { status: 503 });
+            assert.match(String(url), /publish\.twitter\.com\/oembed/);
+            return Response.json({
+                author_name: 'jack',
+                html: '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">just setting up my twttr</p>&mdash; jack</blockquote>'
+            });
+        }
+    });
+    assert.ok(oe);
+    assert.equal(oe.extractor, 'x_oembed');
+    assert.match(oe.bodyText, /just setting up my twttr/);
+});
+
+test('runResearch never returns a dead unavailable wall when 12 live sources exist and the AI writer is rate limited', async () => {
+    const todayIso = new Date().toISOString();
+    const topics = [
+        'railways corridor', 'coastal shipping', 'solar storage', 'aviation schedule',
+        'cricket series', 'river allocation', 'digital broadcast', 'weather satellite',
+        'cleanroom facility', 'municipal clinics', 'cooperative lenders', 'board exams'
+    ];
+    const mockSources = topics.map((topic, i) => ({
+        title: `India announces major ${topic} milestone across participating state agencies today`,
+        url: `https://outlet${i + 1}.example.org/news-${i + 1}`,
+        publishedAt: todayIso,
+        snippet: `India announces major ${topic} milestone across participating state agencies today`
+    }));
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response('Rate limited', { status: 429 });
+    try {
+        const result = await runResearch('Latest India news today', {
+            allowExtractiveFallback: true,
+            customGroqKey: 'gsk_dummy',
+            customGeminiKey: 'AIza_dummy',
+            precomputedRoute: {
+                source: 'llm_router',
+                strategy: 'live_web',
+                answerScope: 'narrow_fact',
+                retrievalRequired: true,
+                searchQueries: ['Latest India news today']
+            }
+        }, {
+            search: async () => mockSources,
+            readPage: async () => null
+        });
+        assert.doesNotMatch(result.content || '', /answer service is temporarily unavailable/i, 'Must surface retrieved headlines instead of dead unavailable wall');
+        assert.ok((result.sources || []).length >= 2, `Expected live sources preserved, got ${(result.sources || []).length}`);
+        assert.ok((result.content || '').length >= 80, 'Expected real headline digest text');
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+});

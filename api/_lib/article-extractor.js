@@ -559,10 +559,84 @@ export function extractArticleFromHtml(html, url = '', query = '') {
  * @param {Object} [options={}] - Optional fetch options (timeoutMs, profile)
  * @returns {Promise<Object|null>} Extracted article or null if failed / blocked
  */
+const X_STATUS_URL_RE = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,30})\/status(?:es)?\/(\d{1,25})(?:[/?#]|$)/i;
+
+async function extractXStatusPost(targetUrl, options = {}) {
+    const match = X_STATUS_URL_RE.exec(String(targetUrl || '').trim());
+    if (!match || options.signal?.aborted) return null;
+    const [, handle, statusId] = match;
+    const fetchFn = options.fetchFn || globalThis.fetch;
+    const timeoutMs = Math.min(Number(options.timeoutMs) || 3000, 4000);
+    // 1. Free structured X mirror (returns exact text + author + created_at date)
+    try {
+        const fxScope = researchTimeoutSignal(Math.min(2200, timeoutMs), options.signal);
+        try {
+            const res = await fetchFn(`https://api.fxtwitter.com/${encodeURIComponent(handle)}/status/${encodeURIComponent(statusId)}`, {
+                headers: { Accept: 'application/json', 'User-Agent': 'JARVIS/1.0' },
+                signal: fxScope.signal
+            });
+            if (res.ok) {
+                const data = await res.json();
+                const tweet = data?.tweet;
+                const text = String(tweet?.text || '').replace(/\s+/g, ' ').trim();
+                if (text.length >= 12) {
+                    const author = String(tweet?.author?.name || handle).trim();
+                    const screenName = String(tweet?.author?.screen_name || handle).trim();
+                    const pubMs = tweet?.created_at ? Date.parse(tweet.created_at) : NaN;
+                    const publishedAt = Number.isFinite(pubMs) ? new Date(pubMs).toISOString() : null;
+                    return {
+                        url: targetUrl,
+                        title: `${author} (@${screenName}) on X`,
+                        bodyText: `${author} (@${screenName}): ${text}`,
+                        publishedAt,
+                        extractor: 'x_fxtwitter',
+                        links: []
+                    };
+                }
+            }
+        } finally { fxScope.dispose(); }
+    } catch { /* fall through to official X oEmbed */ }
+    if (options.signal?.aborted) return null;
+    // 2. Official free X/Twitter oEmbed endpoint (no API key required)
+    try {
+        const oeScope = researchTimeoutSignal(Math.min(2200, timeoutMs), options.signal);
+        try {
+            const canonical = `https://x.com/${handle}/status/${statusId}`;
+            const res = await fetchFn(`https://publish.twitter.com/oembed?url=${encodeURIComponent(canonical)}&omit_script=true`, {
+                headers: { Accept: 'application/json', 'User-Agent': 'JARVIS/1.0' },
+                signal: oeScope.signal
+            });
+            if (res.ok) {
+                const data = await res.json();
+                const rawHtml = String(data?.html || '');
+                const pMatch = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(rawHtml);
+                const text = decodeHtmlEntities(stripHtmlTags(pMatch ? pMatch[1] : rawHtml)).replace(/\s+/g, ' ').trim();
+                if (text.length >= 12) {
+                    const author = String(data?.author_name || handle).trim();
+                    return {
+                        url: targetUrl,
+                        title: `${author} (@${handle}) on X`,
+                        bodyText: `${author} (@${handle}): ${text}`,
+                        publishedAt: null,
+                        extractor: 'x_oembed',
+                        links: []
+                    };
+                }
+            }
+        } finally { oeScope.dispose(); }
+    } catch { /* let remote JS readers try next */ }
+    return null;
+}
+
 export async function crawlArticleResilient(url, query = '', options = {}) {
     const targetUrl = String(url || '').trim();
     if (!isPublicWebUrl(targetUrl) || options.signal?.aborted) return null;
     if (/\.(pdf|jpg|jpeg|png|gif|svg|mp4|mp3|zip|gz|tar)$/i.test(targetUrl)) return null;
+
+    if (X_STATUS_URL_RE.test(targetUrl)) {
+        const xPost = await extractXStatusPost(targetUrl, options);
+        if (xPost) return xPost;
+    }
 
     const host = extractHostname(targetUrl);
     if (!host) return null;
