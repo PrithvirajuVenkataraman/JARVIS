@@ -25,6 +25,7 @@ import {
     runResearch
 } from '../api/_lib/research-engine.js';
 import { callResearchModel, clearResearchModelHealth } from '../api/_lib/research-model.js';
+import { resetTokenBudgetState } from '../api/_lib/token-budget.js';
 import { searchSearXNGRacer } from '../api/_lib/free-live/providers.js';
 import { searchBlueskyPosts, clearBlueskySessionCache, isBlueskyConfigured } from '../api/_lib/bluesky-client.js';
 import { crawlArticleResilient, isDomainTemporarilyBlocked, clearExtractorCaches as clearArticleExtractorCaches } from '../api/_lib/article-extractor.js';
@@ -807,4 +808,171 @@ test('TinyFish and Jina readers emit specific failure diagnostics and Jina round
     assert.deepEqual(jinaDiags, ['rate_limited']);
     clearTinyFishState();
     clearJinaReaderState();
+});
+
+test('fast quota_exhausted and Groq request_too_large do not starve healthy gemini-3.5-flash-lite fallback', async () => {
+    clearResearchModelHealth();
+    resetTokenBudgetState();
+    const original = globalThis.fetch;
+    const seen = [];
+    globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const model = u.includes('googleapis.com')
+            ? (/\/models\/([^:]+):/.exec(u)?.[1] || 'gemini')
+            : JSON.parse(init.body).model;
+        seen.push(model);
+        if (model === 'gemini-3.8-flash' || model === 'gemini-3.6-flash') {
+            return new Response(JSON.stringify({ error: { code: 'quota_exhausted', status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded for metric: generate_content_free_tier_requests' } }), {
+                status: 429,
+                headers: { 'content-type': 'application/json' }
+            });
+        }
+        if (model === 'openai/gpt-oss-120b' || model === 'qwen/qwen3.8-27b') {
+            return new Response(JSON.stringify({ error: { code: 'rate_limit_exceeded', type: 'tokens', message: 'Request too large for model on tokens per minute (TPM): Limit 8000, Requested 10500.' } }), {
+                status: 413,
+                headers: { 'content-type': 'application/json' }
+            });
+        }
+        return Response.json({
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ facts: [], gaps: [] }) }] } }]
+        });
+    };
+    const budget = { calls: 0, maxCalls: 4 };
+    try {
+        const result = await callResearchModel({
+            system: 'Extract facts JSON.',
+            prompt: 'Status update',
+            json: true,
+            stage: 'initial_answer',
+            reserveAttempts: 2,
+            maxAttempts: 2,
+            budget,
+            customGeminiKey: 'gem-quota-key',
+            customGroqKey: 'groq-tpm-key'
+        });
+        assert.deepEqual(result, { facts: [], gaps: [] });
+        assert.ok(seen.includes('gemini-3.8-flash'));
+        assert.ok(seen.includes('gemini-3.6-flash'));
+        assert.ok(seen.includes('gemini-3.5-flash-lite'), `Expected gemini-3.5-flash-lite fallback, got ${seen.join(', ')}`);
+        assert.equal(budget.calls, 1, 'Only the succeeding call should consume MAX_MODEL_CALLS');
+    } finally {
+        globalThis.fetch = original;
+        clearResearchModelHealth();
+        resetTokenBudgetState();
+    }
+});
+
+test('research model cooldowns persist to and hydrate from Upstash KV across cold starts', async () => {
+    clearResearchModelHealth();
+    resetTokenBudgetState();
+    const savedUrl = process.env.UPSTASH_REDIS_REST_URL;
+    const savedToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+    process.env.UPSTASH_REDIS_REST_URL = 'https://kv.example.test';
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'kv-test-token';
+    const kvStore = new Map();
+    const original = globalThis.fetch;
+    const calledModels = [];
+    globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        if (u.startsWith('https://kv.example.test/set/')) {
+            const parts = u.slice('https://kv.example.test/set/'.length).split('/');
+            kvStore.set(decodeURIComponent(parts[0]), parts[1]);
+            return Response.json({ result: 'OK' });
+        }
+        if (u.startsWith('https://kv.example.test/mget/')) {
+            const keys = u.slice('https://kv.example.test/mget/'.length).split('/').map(decodeURIComponent);
+            return Response.json({ result: keys.map(k => kvStore.get(k) ?? null) });
+        }
+        const model = u.includes('googleapis.com')
+            ? (/\/models\/([^:]+):/.exec(u)?.[1] || 'gemini')
+            : JSON.parse(init.body).model;
+        calledModels.push(model);
+        if (model === 'gemini-3.8-flash') {
+            return new Response(JSON.stringify({ error: { code: 'quota_exhausted', status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded for metric: generate_content_free_tier_requests' } }), {
+                status: 429,
+                headers: { 'content-type': 'application/json' }
+            });
+        }
+        return Response.json({
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ facts: [], gaps: [] }) }] } }]
+        });
+    };
+    try {
+        await callResearchModel({
+            system: 'Extract facts JSON.',
+            prompt: 'Status update',
+            json: true,
+            stage: 'initial_answer',
+            selectedModel: 'gemini-3.8-flash',
+            budget: { calls: 0, maxCalls: 4 },
+            customGeminiKey: 'gem-kv-key'
+        });
+        await new Promise(r => setTimeout(r, 20));
+        assert.ok(kvStore.size >= 1, 'Expected quota_exhausted cooldown persisted to KV');
+
+        // Simulate fresh serverless cold start: wipe in-memory map only
+        clearResearchModelHealth();
+        calledModels.length = 0;
+        await callResearchModel({
+            system: 'Extract facts JSON.',
+            prompt: 'Status update',
+            json: true,
+            stage: 'initial_answer',
+            selectedModel: 'gemini-3.8-flash',
+            budget: { calls: 0, maxCalls: 4 },
+            customGeminiKey: 'gem-kv-key'
+        });
+        assert.ok(!calledModels.includes('gemini-3.8-flash'), `Cold start should skip hydrated cooled-down model, called: ${calledModels.join(', ')}`);
+        assert.ok(calledModels.includes('gemini-3.6-flash') || calledModels.includes('gemini-3.5-flash-lite'));
+    } finally {
+        globalThis.fetch = original;
+        if (savedUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+        else process.env.UPSTASH_REDIS_REST_URL = savedUrl;
+        if (savedToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+        else process.env.UPSTASH_REDIS_REST_TOKEN = savedToken;
+        clearResearchModelHealth();
+        resetTokenBudgetState();
+    }
+});
+
+test('Groq request_too_large skips remaining Groq models immediately without wasting calls on qwen/gpt-oss-20b', async () => {
+    clearResearchModelHealth();
+    resetTokenBudgetState();
+    const original = globalThis.fetch;
+    const calledModels = [];
+    globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const model = u.includes('googleapis.com')
+            ? (/\/models\/([^:]+):/.exec(u)?.[1] || 'gemini')
+            : JSON.parse(init.body).model;
+        calledModels.push(model);
+        if (u.includes('groq.com')) {
+            return new Response(JSON.stringify({ error: { code: 'rate_limit_exceeded', type: 'tokens', message: 'Request too large for model on tokens per minute (TPM): Limit 8000, Requested 10500.' } }), {
+                status: 413,
+                headers: { 'content-type': 'application/json' }
+            });
+        }
+        return Response.json({
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ facts: [], gaps: [] }) }] } }]
+        });
+    };
+    try {
+        const result = await callResearchModel({
+            system: 'Extract facts JSON.',
+            prompt: 'Status update',
+            json: true,
+            stage: 'initial_answer',
+            budget: { calls: 0, maxCalls: 4 },
+            customGroqKey: 'groq-skip-key',
+            customGeminiKey: 'gem-fallback-key'
+        });
+        assert.deepEqual(result, { facts: [], gaps: [] });
+        assert.ok(!calledModels.includes('qwen/qwen3.8-27b'), `Must skip qwen after Groq request_too_large, got: ${calledModels.join(', ')}`);
+        assert.ok(!calledModels.includes('openai/gpt-oss-20b'), `Must skip gpt-oss-20b after Groq request_too_large, got: ${calledModels.join(', ')}`);
+        assert.ok(calledModels.includes('gemini-3.8-flash'));
+    } finally {
+        globalThis.fetch = original;
+        clearResearchModelHealth();
+        resetTokenBudgetState();
+    }
 });

@@ -187,7 +187,9 @@ function isFactSearchEnabled() {
 
 async function syncRetrievalFlagsFromDiagnostics() {
     try {
-        const data = await window.JarvisApi?.postJson?.((window.APP_CONFIG || APP_CONFIG).endpoints.diagnostics, {}, { timeoutMs: 8000 });
+        const data = typeof window.__jarvisFetchDiagnostics === 'function'
+            ? await window.__jarvisFetchDiagnostics({ timeoutMs: 8000 })
+            : await window.JarvisApi?.postJson?.((window.APP_CONFIG || APP_CONFIG).endpoints.diagnostics, {}, { timeoutMs: 8000 });
         const retrieval = data?.diagnostics?.retrieval || {};
         if (retrieval.liveSearchEnabled === true) {
             globalThis.JARVIS_LIVE_RETRIEVAL_ENABLED = true;
@@ -6320,8 +6322,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
 
             let diagnostics = null;
             try {
-                const res = await fetch('/api/diagnostics');
-                const json = await res.json();
+                const json = typeof window.__jarvisFetchDiagnostics === 'function'
+                    ? await window.__jarvisFetchDiagnostics({ timeoutMs: 8000 })
+                    : await (await fetch('/api/diagnostics')).json();
                 diagnostics = json?.diagnostics || {};
             } catch (_) {}
 
@@ -6459,9 +6462,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         async function getServerPublicKey() {
             if (__jarvisServerPublicKey) return __jarvisServerPublicKey;
             try {
-                const res = await fetch('/api/diagnostics');
-                if (!res.ok) throw new Error('HTTP ' + res.status);
-                const data = await res.json();
+                const data = typeof window.__jarvisFetchDiagnostics === 'function'
+                    ? await window.__jarvisFetchDiagnostics({ timeoutMs: 8000 })
+                    : await (async () => {
+                        const res = await fetch('/api/diagnostics');
+                        if (!res.ok) throw new Error('HTTP ' + res.status);
+                        return res.json();
+                    })();
                 const jwk = data?.diagnostics?.model?.byokPublicKey?.jwk;
                 if (!jwk || !window.crypto || !window.crypto.subtle) return null;
                 __jarvisServerPublicKey = await window.crypto.subtle.importKey(

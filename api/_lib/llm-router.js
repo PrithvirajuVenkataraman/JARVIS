@@ -116,6 +116,8 @@ export function isLlmRouterShadowEnabled(options = {}) {
     return process.env.JARVIS_LLM_ROUTER_SHADOW === 'true';
 }
 
+const TRIVIAL_SOCIAL_WEB_OFF_RE = /^(?:(?:hi+|hey+|hello+|hiya|yo|sup|howdy|good\s+(?:morning|afternoon|evening|night)|thanks?(?:\s+you)?|thank\s+you(?:\s+(?:so|very)\s+much)?|ok(?:ay)?|cool|great|nice|awesome|got\s+it|bye+|goodbye|see\s+ya|cheers)(?:\s+(?:jarvis|assistant|there|buddy|friend|everyone))?|say\s+(?:hi|hello)(?:\s+in\s+(?:one|a)\s+(?:short\s+)?(?:sentence|line|word))?)[!.?,\s]*$/i;
+
 export function shouldBypassRouter(message = '', options = {}) {
     const raw = String(message || '').trim();
     if (!raw) return { bypass: true, reason: 'empty_message' };
@@ -125,6 +127,20 @@ export function shouldBypassRouter(message = '', options = {}) {
     }
     if (SLASH_COMMAND_RE.test(raw)) {
         return { bypass: true, reason: 'explicit_slash_command' };
+    }
+    const webMode = String(options.webMode || '').trim().toLowerCase();
+    const hasAttachments = Boolean(options.hasAttachments || (Array.isArray(options.attachments) && options.attachments.length > 0));
+    const hasImages = Array.isArray(options.images) && options.images.length > 0;
+    const isSimpleWebOff = webMode === 'off'
+        && !options.isWebForced
+        && !options.grounded
+        && !options.pendingClarification
+        && !hasAttachments
+        && !hasImages
+        && raw.length <= 64
+        && TRIVIAL_SOCIAL_WEB_OFF_RE.test(raw);
+    if (isSimpleWebOff) {
+        return { bypass: true, reason: 'trivial_social_web_off' };
     }
     return { bypass: false, reason: '' };
 }

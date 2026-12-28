@@ -1421,7 +1421,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             if (validation.answerStatus === 'complete' && !shallowOverview) break;
             if (options.answer === false && sources.size >= 2) break;
             if (options.answer === false && [...sources.values()].some(source => source.pageFetched)) break;
-            if (rounds >= 2 && sources.size >= 6 && timeLeft() < 22000) break;
+            const fetchedSourceCount = [...sources.values()].filter(source => source.pageFetched).length;
+            if (rounds >= 2 && sources.size >= 6 && (fetchedSourceCount >= 6 || timeLeft() < 22000)) break;
             pending = gapQueries();
             if (!pending.length && shallowOverview) {
                 pending = unsearchedQueries([...(plan.queries || []), ...requirements.map(r => r.searchQuery).filter(Boolean)])

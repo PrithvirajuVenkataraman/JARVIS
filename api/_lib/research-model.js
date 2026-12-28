@@ -6,10 +6,16 @@ import { researchTimeoutSignal, RESEARCH_LIMITS } from '../../app/search/researc
 import { createSseDecoder } from '../../app/sse-decoder.js';
 import { readStreamChunk, releaseStreamReader } from '../../app/stream-reader.js';
 import { groqApiKeys } from './groq-keys.js';
+import { getKvConfig } from './distributed-cache.js';
 
 const cooldowns = new Map();
 const TRANSIENT_COOLDOWN_MS = 180_000;
+const QUOTA_COOLDOWN_MS = 15 * 60_000;
 const DEPRECATED_COOLDOWN_MS = 10 * 60_000;
+const KV_COOLDOWN_PREFIX = 'jarvis:rmcd:v1:';
+const KV_HYDRATE_TTL_MS = 30_000;
+let lastKvHydrateAt = 0;
+let kvHydrateInFlight = null;
 const providerHealthKey = provider => createHash('sha256').update(`provider:${provider.name}:${provider.key}`).digest('hex');
 const modelHealthKey = provider => createHash('sha256').update(`model:${provider.name}:${provider.model}:${provider.key}`).digest('hex');
 
@@ -22,13 +28,75 @@ function isCoolingDown(key) {
     return true;
 }
 
-function recordCooldown(key, durationMs) {
+function setLocalCooldown(key, durationMs) {
     if (!key || !Number.isFinite(durationMs) || durationMs <= 0) return;
     if (cooldowns.size >= 200) cooldowns.delete(cooldowns.keys().next().value);
     cooldowns.set(key, Date.now() + durationMs);
 }
 
-export function clearResearchModelHealth() { cooldowns.clear(); }
+function persistCooldownToKv(key, durationMs) {
+    const kv = getKvConfig();
+    if (!kv.enabled || !key || durationMs < 15_000) return;
+    const ttlMs = Math.min(24 * 60 * 60_000, Math.round(durationMs));
+    const until = Date.now() + ttlMs;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 500);
+    fetch(`${kv.url}/set/${encodeURIComponent(KV_COOLDOWN_PREFIX + key)}/${until}/PX/${ttlMs}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${kv.token}` },
+        signal: controller.signal
+    }).catch(() => {}).finally(() => clearTimeout(timer));
+}
+
+function recordCooldown(key, durationMs, { persist = false } = {}) {
+    setLocalCooldown(key, durationMs);
+    if (persist) persistCooldownToKv(key, durationMs);
+}
+
+async function hydrateCooldownsFromKv(keys) {
+    const kv = getKvConfig();
+    if (!kv.enabled || !Array.isArray(keys) || !keys.length) return;
+    if (Date.now() - lastKvHydrateAt < KV_HYDRATE_TTL_MS) return;
+    if (kvHydrateInFlight) { await kvHydrateInFlight; return; }
+    const uniqueKeys = [...new Set(keys.filter(Boolean))];
+    if (!uniqueKeys.length) return;
+    kvHydrateInFlight = (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 500);
+        try {
+            const redisKeys = uniqueKeys.map(k => KV_COOLDOWN_PREFIX + k);
+            const res = await fetch(`${kv.url}/mget/${redisKeys.map(encodeURIComponent).join('/')}`, {
+                method: 'GET',
+                headers: { Authorization: `Bearer ${kv.token}` },
+                signal: controller.signal
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            const values = Array.isArray(data?.result) ? data.result : [];
+            const now = Date.now();
+            for (let i = 0; i < uniqueKeys.length; i++) {
+                const until = Number(values[i]);
+                if (Number.isFinite(until) && until > now) {
+                    const existing = cooldowns.get(uniqueKeys[i]) || 0;
+                    if (until > existing) setLocalCooldown(uniqueKeys[i], until - now);
+                }
+            }
+            lastKvHydrateAt = now;
+        } catch {
+            // Best-effort cross-instance health hydration; never block inference.
+        } finally {
+            clearTimeout(timer);
+            kvHydrateInFlight = null;
+        }
+    })();
+    await kvHydrateInFlight;
+}
+
+export function clearResearchModelHealth() {
+    cooldowns.clear();
+    lastKvHydrateAt = 0;
+    kvHydrateInFlight = null;
+}
 
 export function researchModelProviders(options = {}) {
     const groqKeys = groqApiKeys(options.customGroqKey);
@@ -78,8 +146,8 @@ export function researchModelProviders(options = {}) {
         if (activeGemini) providers.push({ name: 'gemini', key: gemini, model: activeGemini });
     }
     // Prefer Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b) by default for compact calls;
-    // prefer Gemini when explicitly selected OR when large multi-source research payloads (>=10k chars)
-    // would blow Groq's free-tier 8k TPM cap and starve final_answer / fluent_answer.
+    // prefer Gemini when explicitly selected OR when large multi-source research payloads
+    // (>=10k chars, >=4k for fluent_answer) would blow Groq's free-tier 8k TPM cap.
     const promptChars = Number(options?.promptChars) || 0;
     const explicitGroqModel = allowedGroq.includes(selected);
     const largeThreshold = options?.stage === 'fluent_answer' ? 4000 : 10000;
@@ -132,6 +200,24 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
     if (!allowance || signal?.aborted) return null;
     const deadline = Date.now() + Math.max(1, timeoutMs);
     const promptChars = String(system || '').length + String(prompt || '').length;
+    if (getKvConfig().enabled) {
+        const kvKeys = [];
+        const groqKeysForHealth = groqApiKeys(options.customGroqKey);
+        const geminiKeyForHealth = String(options.customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+        for (const k of groqKeysForHealth) {
+            kvKeys.push(providerHealthKey({ name: 'groq', key: k }));
+            for (const model of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b']) {
+                kvKeys.push(modelHealthKey({ name: 'groq', key: k, model }));
+            }
+        }
+        if (geminiKeyForHealth) {
+            kvKeys.push(providerHealthKey({ name: 'gemini', key: geminiKeyForHealth }));
+            for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']) {
+                kvKeys.push(modelHealthKey({ name: 'gemini', key: geminiKeyForHealth, model }));
+            }
+        }
+        await hydrateCooldownsFromKv(kvKeys);
+    }
     const initialProviders = researchModelProviders({ ...options, stage, promptChars });
     if (!initialProviders.length) {
         ledger.attempts.push({ stage, outcome: 'no_available_credentials', durationMs: 0 });
@@ -141,6 +227,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
     let skipGroqForCall = false;
     let lastProviderName = '';
     let networkAttempts = 0;
+    let fastRejections = 0;
     const maxLoopIterations = Math.max(allowance, 6);
     for (let index = 0; index < maxLoopIterations && networkAttempts < allowance; index++) {
         if (signal?.aborted || ledger.calls >= ledger.maxCalls - reserveAttempts) break;
@@ -179,9 +266,10 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     ? 'https://api.groq.com/openai/v1/chat/completions'
                     : `https://generativelanguage.googleapis.com/v1beta/models/${provider.model}:${streaming ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
                 const tokens = maxOutputTokens || 24576;
+                const groqTokens = json ? Math.min(tokens, options.narrowExtraction ? 4096 : 6144) : tokens;
                 const groqReasoningEffort = stage === 'final_answer' && !options.narrowExtraction ? 'medium' : 'low';
                 const body = provider.name === 'groq'
-                    ? { model: provider.model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: tokens, stream: streaming, ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: groqReasoningEffort } : {}), ...(json ? { response_format: { type: 'json_object' } } : {}) }
+                    ? { model: provider.model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }], temperature: 0.1, max_tokens: groqTokens, stream: streaming, ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: groqReasoningEffort } : {}), ...(json ? { response_format: { type: 'json_object' } } : {}) }
                     : { system_instruction: { parts: [{ text: system }] }, contents: [{ parts: [{ text: prompt }] }], generationConfig: normalizeGeminiGenerationConfig(provider.model, { temperature: 0.1, maxOutputTokens: tokens, thinkingConfig: { thinkingBudget: 0 }, ...(json ? { responseMimeType: 'application/json' } : {}) }) };
                 const purpose = options.narrowExtraction ? 'extraction' : stage.includes('answer') ? 'answer' : 'planner';
                 const requestedTarget = Number(options.responseRequirements?.targetOutputTokens) || 0;
@@ -201,24 +289,32 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     attempt.outcome = response.headers?.get('x-jarvis-error-category') || (response.status === 429 ? 'rate_limited' : `http_${response.status}`);
                     const isLocalRejection = response.headers?.get('x-jarvis-local-rejection') === 'true';
                     const isSizeOrTokenQuota = attempt.outcome === 'request_too_large' || attempt.outcome === 'token_quota_exhausted';
+                    const isFastQuotaExhausted = attempt.outcome === 'quota_exhausted' && (Date.now() - started) < 2000;
                     const isFastUpstream503 = response.status >= 500 && (Date.now() - started) < 4000;
-                    if (isLocalRejection) ledger.calls--;
-                    else if (!isSizeOrTokenQuota && !isFastUpstream503) networkAttempts++;
+                    if (isLocalRejection) {
+                        ledger.calls--;
+                    } else if ((isSizeOrTokenQuota || isFastQuotaExhausted) && fastRejections < 4) {
+                        fastRejections++;
+                        ledger.calls--;
+                    } else if (!isSizeOrTokenQuota && !isFastQuotaExhausted && !isFastUpstream503) {
+                        networkAttempts++;
+                    }
                     if (attempt.outcome === 'request_too_large' && provider.name === 'groq') {
                         skipGroqForCall = true;
                     }
                     if (attempt.outcome === 'authentication_failed') {
-                        recordCooldown(providerHealthKey(provider), 900000);
+                        recordCooldown(providerHealthKey(provider), 900000, { persist: true });
                     } else if (attempt.outcome === 'quota_exhausted') {
-                        recordCooldown(modelHealthKey(provider), 60000);
+                        recordCooldown(modelHealthKey(provider), Math.max(QUOTA_COOLDOWN_MS, retryDelay(response)), { persist: true });
                     } else if (attempt.outcome === 'token_quota_exhausted' || attempt.outcome === 'request_too_large') {
                         recordCooldown(modelHealthKey(provider), 20000);
                     } else if (response.status === 429 && response.headers?.get('x-jarvis-local-rejection') !== 'true') {
-                        recordCooldown(modelHealthKey(provider), retryDelay(response));
+                        const delay = retryDelay(response);
+                        recordCooldown(modelHealthKey(provider), delay, { persist: delay >= 60_000 });
                     } else if (response.status === 404 || response.status === 410) {
-                        recordCooldown(modelHealthKey(provider), DEPRECATED_COOLDOWN_MS);
+                        recordCooldown(modelHealthKey(provider), DEPRECATED_COOLDOWN_MS, { persist: true });
                     } else if (response.status >= 500) {
-                        recordCooldown(modelHealthKey(provider), TRANSIENT_COOLDOWN_MS);
+                        recordCooldown(modelHealthKey(provider), TRANSIENT_COOLDOWN_MS, { persist: true });
                     }
                     void response.body?.cancel().catch(() => {});
                     return null;

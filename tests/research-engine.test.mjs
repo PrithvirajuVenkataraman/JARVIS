@@ -991,7 +991,7 @@ test('a slow primary gets a bounded attempt while fallback still gets its own ti
     const budget = { calls: 0, maxCalls: 4 };
     try {
         const pending = invoke({ timeoutMs: 1000, budget });
-        await primaryStarted; t.mock.timers.tick(600);
+        await primaryStarted; t.mock.timers.tick(650);
         assert.deepEqual(await pending, body);
         assert.deepEqual(attempted, ['groq', 'gemini']);
         assert.equal(aborted, true);
@@ -1009,7 +1009,7 @@ test('body-read timeout also permits fallback instead of hanging after headers',
     const budget = { calls: 0, maxCalls: 4 };
     try {
         const pending = invoke({ timeoutMs: 1000, budget });
-        await bodyStarted; t.mock.timers.tick(600);
+        await bodyStarted; t.mock.timers.tick(650);
         assert.deepEqual(await pending, body);
         assert.deepEqual(budget.attempts.map(a => a.outcome), ['timeout', 'success']);
     } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }

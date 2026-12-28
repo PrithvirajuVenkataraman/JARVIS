@@ -1,6 +1,34 @@
 let capabilities = null;
 let retryTimer;
 let lastRefreshAt = 0;
+let diagnosticsCache = null;
+let diagnosticsCacheAt = 0;
+let diagnosticsInFlight = null;
+const DIAGNOSTICS_CACHE_TTL_MS = 15000;
+
+export async function fetchDiagnosticsCached({ force = false, timeoutMs = 8000 } = {}) {
+    if (!force && diagnosticsCache && Date.now() - diagnosticsCacheAt < DIAGNOSTICS_CACHE_TTL_MS) {
+        return diagnosticsCache;
+    }
+    if (!force && diagnosticsInFlight) return diagnosticsInFlight;
+    const task = (async () => {
+        const response = await fetch('/api/diagnostics', { signal: AbortSignal.timeout(timeoutMs) });
+        if (!response.ok) throw new Error('Diagnostics unavailable');
+        const data = await response.json();
+        diagnosticsCache = data;
+        diagnosticsCacheAt = Date.now();
+        return data;
+    })();
+    diagnosticsInFlight = task;
+    try {
+        return await task;
+    } finally {
+        if (diagnosticsInFlight === task) diagnosticsInFlight = null;
+    }
+}
+if (typeof window !== 'undefined') {
+    window.__jarvisFetchDiagnostics = fetchDiagnosticsCached;
+}
 const selectors = {
     search: '#web-search-toggle-btn, [data-capability="live_search"], [data-capability="live-search"]',
     vision: '#composer-camera-btn, [data-capability="vision"], [data-capability="document_ocr"]',
@@ -38,9 +66,7 @@ export function applyCapabilities(value) {
 export async function refreshCapabilities() {
     lastRefreshAt = Date.now();
     try {
-        const response = await fetch('/api/diagnostics', { signal: AbortSignal.timeout(8000) });
-        if (!response.ok) throw new Error('Diagnostics unavailable');
-        const data = await response.json();
+        const data = await fetchDiagnosticsCached({ timeoutMs: 8000 });
         applyCapabilities(data.diagnostics?.capabilities);
     } catch {
         if (!capabilities) {

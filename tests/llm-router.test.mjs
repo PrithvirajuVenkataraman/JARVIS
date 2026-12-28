@@ -653,3 +653,19 @@ test('expanded router schema sanitizes strictly and derives legacy fields', () =
         assert.match(prompt, new RegExp(field), field);
     }
 });
+
+test('trivial social greetings bypass routeWithLlm only when webMode is explicitly off and ungrounded', () => {
+    for (const msg of ['hi', 'Hello!', 'Thanks JARVIS', 'good morning', 'Say hello in one sentence.']) {
+        const res = shouldBypassRouter(msg, { webMode: 'off' });
+        assert.equal(res.bypass, true, `Expected bypass for "${msg}" with webMode=off`);
+        assert.equal(res.reason, 'trivial_social_web_off');
+    }
+    assert.equal(shouldBypassRouter('Say hello in one sentence.', { webMode: 'auto' }).bypass, false);
+    assert.equal(shouldBypassRouter('hello', { webMode: 'off', isWebForced: true }).bypass, false);
+    assert.equal(shouldBypassRouter('hello', { webMode: 'off', images: [{ data: 'x' }] }).bypass, false);
+    assert.equal(shouldBypassRouter('hello', { webMode: 'off', attachments: [{ name: 'a.pdf' }] }).bypass, false);
+    assert.equal(shouldBypassRouter('hello', { webMode: 'off', pendingClarification: { id: 'c1' } }).bypass, false);
+    assert.equal(shouldBypassRouter('coffee near me', { webMode: 'off' }).bypass, false);
+    assert.equal(shouldBypassRouter('where am I', { webMode: 'off' }).bypass, false);
+    assert.equal(shouldBypassRouter('latest news', { webMode: 'off' }).bypass, false);
+});
