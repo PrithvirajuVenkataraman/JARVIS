@@ -136,7 +136,6 @@ export async function factualAnswer(message, { context = [], preferences = {}, s
     return { ...result, response: result.content, intent: 'factual_answer', provider: 'public_sources', sourceBased: Boolean(result.facts?.length), verificationScope: 'retrieved_passages', modelUsed: result.research?.modelAttempts?.findLast(attempt => attempt.outcome === 'success')?.model };
 }
 
-const HYBRID_UNVERIFIED_LABEL = '*Not fully verified against the cited sources: treat unsupported names, dates and figures below as unconfirmed.*';
 
 /**
  * Hybrid-path citation policy (P1-03): the same strict source/date/
@@ -203,11 +202,30 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
             return { text: filtered, ok: false, removed, labelled: true, reasons: initial.reasons };
         }
     }
-    if (body.includes(HYBRID_UNVERIFIED_LABEL)) {
-        return { text: body, ok: false, removed, labelled: true, reasons: initial.reasons };
+    // Decider: drop the specific unsupported sentences, keep verified
+    // ones. Never ship a blanket unverified disclaimer over the answer.
+    const keptSentences = [];
+    let dropped = removed;
+    for (const line of kept) {
+        const trimmed = line.trim();
+        if (!trimmed || /^#{1,6}\s/.test(trimmed) || /^\|/.test(trimmed)) { keptSentences.push(line); continue; }
+        const sentences = trimmed.match(/[^.!?]+(?:[.!?]+|$)/g) || [trimmed];
+        const passing = sentences.map(x => x.trim()).filter(x => x && validate(x).ok);
+        dropped += sentences.filter(x => x.trim()).length - passing.length;
+        if (passing.length) keptSentences.push(passing.join(' '));
+    }
+    const decided = keptSentences.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    const tokens = [...new Set(initial.reasons.map(r => r.token).filter(Boolean))].slice(0, 4);
+    if (decided && validate(decided).ok && /[\p{L}\d]/u.test(decided.replace(/^#{1,6}.*$/gm, ''))) {
+        return {
+            text: `${decided}\n\n*${dropped} claim${dropped === 1 ? '' : 's'} the sources did not support ${dropped === 1 ? 'was' : 'were'} omitted.*`,
+            ok: false, removed: dropped, labelled: true, reasons: initial.reasons
+        };
     }
     return {
-        text: `${HYBRID_UNVERIFIED_LABEL}\n\n${body.trim()}`,
-        ok: false, removed, labelled: true, reasons: initial.reasons
+        text: tokens.length
+            ? `I couldn't verify ${tokens.join(', ')} from the sources I found, so I won't state it as fact.`
+            : "I couldn't verify that from the sources I found, so I won't state it as fact.",
+        ok: false, removed: dropped, labelled: true, reasons: initial.reasons
     };
 }

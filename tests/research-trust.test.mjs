@@ -171,12 +171,13 @@ test('hybrid: latest table stale/uncited rows are filtered, not presented as lat
     assert.match(out.text, /omitted/);
 });
 
-test('hybrid: uncited stale prose claim is labelled', () => {
+test('hybrid: uncited stale prose claim is dropped by decider, no blanket label', () => {
     const out = enforceHybridCitationPolicy('Acme Corp raised 10 million [2].', {
         message: 'latest Acme Corp funding', sources: hybridSources, now: NOW
     });
     assert.equal(out.ok, false);
-    assert.match(out.text, /Not fully verified against the cited sources/);
+    assert.doesNotMatch(out.text, /Not fully verified/);
+    assert.match(out.text, /couldn't verify/);
 });
 
 test('hybrid: source-only phrasing is strict, never hybrid', () => {
@@ -206,9 +207,9 @@ test('hybrid: source-only phrasing is strict, never hybrid', () => {
     assert.equal(answerEvidencePolicy({ message: 'make a table of the latest Acme funding', webMode: 'auto' }).hybrid, true);
 });
 
-test('trust: general sourced prose with invented name is flagged, supported passes', () => {
+test('trust: general sourced prose with invented name is dropped, supported passes', () => {
   const sources=[{id:1,title:'Acme report',snippet:'Acme Corp raised 10 million in 2026.'}];
   assert.equal(enforceHybridCitationPolicy('Acme Corp raised 10 million [1].',{message:'Acme funding',sources}).ok,true);
   const bad=enforceHybridCitationPolicy('Zylith Labs raised 99 million [1].',{message:'Acme funding',sources});
-  assert.equal(bad.ok,false); assert.match(bad.text,/Not fully verified/);
+  assert.equal(bad.ok,false); assert.doesNotMatch(bad.text,/Not fully verified/); assert.doesNotMatch(bad.text,/Zylith Labs raised/);
 });
