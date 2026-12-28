@@ -1274,11 +1274,12 @@ test('extractor and fallback strip publisher promo/disclaimer tails and deduplic
         <p>Google CEO Sundar Pichai wished people a Merry Christmas and highlighted Google's 2026 Christmas Doodle featuring handcrafted artwork collected from around the world.</p>
         <p>Obtain Personal Finance insights, tax queries, and expert opinions on the portal or download the Finance App to stay updated!</p>
         <p>It has come to our attention that certain individuals are representing themselves as affiliates of the site and soliciting funds on the false promise of assured returns on their investments.</p>
+        <p>Copyright © 2026 Example Publishing India Pvt. Ltd.</p>
     </article></body></html>`;
     const extracted = extractArticleFromHtml(html, 'https://finance.example.org/pichai-doodle', 'Sundar Pichai');
     assert.ok(extracted?.bodyText);
     assert.match(extracted.bodyText, /Christmas Doodle/i);
-    assert.doesNotMatch(extracted.bodyText, /download the Finance App|assured returns on their investments|representing themselves as affiliates/i);
+    assert.doesNotMatch(extracted.bodyText, /download the Finance App|assured returns on their investments|representing themselves as affiliates|Copyright © 2026/i);
 
     const facts = extractVerifiedPassagesFallback('Sundar Pichai latest news', [
         {

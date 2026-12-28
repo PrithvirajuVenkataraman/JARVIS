@@ -196,7 +196,10 @@ async function longPressArcReactor(page) {
         const btn = document.getElementById('send-message-btn');
         btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
     });
-    await page.waitForTimeout(800);
+    // Wait for the long-press hold timer to exit Converse on slow WebKit CI
+    // before dispatching pointerup/click so the trailing click never restarts Converse.
+    await page.waitForFunction(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false, null, { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(200);
     await page.evaluate(() => {
         const btn = document.getElementById('send-message-btn');
         btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
@@ -563,13 +566,13 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
     await chatReq;
     await expect(sendBtn).toHaveClass(/is-converse-active/);
     await longPressArcReactor(page);
-    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false)).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false), { timeout: 12000 }).toBe(true);
     await expect(page.locator('#input-bar-inner')).not.toHaveClass(/is-converse-mode/);
     await expect(micBtn).toHaveAttribute('aria-label', 'Voice typing (Dictation)');
 
     // Restart Converse for the recovery check.
     await sendBtn.click();
-    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);
+    await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening)), { timeout: 12000 }).toBe(true);
 
     // 3. Hardware AudioContext suspension where auto-resume is blocked: mic tap resumes LISTENING
     await page.evaluate(async () => {
