@@ -319,7 +319,7 @@ function showHelpModal() {
                                         </div>
                                     </div>
                                     <div class="settings-row-right flex items-center gap-2">
-                                        <select id="settings-voice-select" class="settings-select" style="max-width: 155px;" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('voiceURI', this.value) })} aria-labelledby="settings-voice-label">
+                                        <select id="settings-voice-select" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('voiceURI', this.value) })} aria-labelledby="settings-voice-label">
                                             <option value="">Auto (Recommended)</option>
                                         </select>
                                         <button type="button" id="btn-preview-voice" class="settings-chip-btn" style="min-width: auto; height: 34px; padding: 0 10px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { window.previewSelectedVoice?.() })}>Preview</button>
