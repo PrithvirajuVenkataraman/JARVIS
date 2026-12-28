@@ -1303,9 +1303,12 @@ option {
     right: 0;
     bottom: var(--keyboard-offset, 0px);
     width: 100%;
-    background: linear-gradient(to top, rgba(10, 10, 15, 0.95) 0%, rgba(10, 10, 15, 0.75) 60%, transparent 100%) !important;
+    background: linear-gradient(to top, #080808 0%, #080808 68%, rgba(8, 8, 8, 0.92) 86%, transparent 100%) !important;
     padding: 0 0 calc(10px + env(safe-area-inset-bottom));
     pointer-events: none;
+}
+body:not(.dark) #input-bar-container {
+    background: linear-gradient(to top, #ffffff 0%, #ffffff 68%, rgba(255, 255, 255, 0.92) 86%, transparent 100%) !important;
 }
 
 .composer-wrap {
