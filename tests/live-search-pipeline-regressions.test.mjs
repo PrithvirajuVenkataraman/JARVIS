@@ -1402,11 +1402,17 @@ test('entity news fallback blocks bare Bluesky author titles and off-topic headl
 });
 
 test('person_bio does not return false partial when dated recent-news facts land in r1/r2 and awards were not asked', async () => {
-    const { buildResearchRequirements, validateResearchAnswer } = await import('../api/_lib/research-evidence.js');
-    const reqs = buildResearchRequirements('Who is Sundar Pichai', [], {
+    const { buildResearchRequirements, splitResearchQuestions, validateResearchAnswer } = await import('../api/_lib/research-evidence.js');
+    assert.deepEqual(
+        splitResearchQuestions('Who is Sundar Pichai and what is his latest news'),
+        ['Who is Sundar Pichai and what is his latest news'],
+        'Compound query with dependent pronoun ("his") must not split into a broken second requirement'
+    );
+    const reqs = buildResearchRequirements('Who is Sundar Pichai and what is his latest news', [], {
         answerScope: 'person_bio',
         entities: [{ name: 'Sundar Pichai', type: 'person' }]
     });
+    assert.equal(reqs.length, 3, `Expected 3 cohesive person_bio requirements (no r4 split), got ${reqs.length}`);
     const todayIso = new Date().toISOString();
     const sources = [
         { id: 1, url: 'https://en.wikipedia.org/wiki/Sundar_Pichai', title: 'Sundar Pichai', snippet: 'Sundar Pichai is an Indian-American business executive and CEO of Alphabet Inc. and Google.' },

@@ -232,8 +232,10 @@ export function splitResearchQuestions(query = '') {
         .map(part => part.replace(/^(?:and|also)\s+/i, '').trim())
         .filter(part => part.length >= 4 && researchTerms(part).length >= 1);
     if (substantive.length < 2) return [cleanText(raw)];
-    // Avoid splitting when the 2nd clause only begins with a dependent pronoun referring back to the 1st clause.
-    if (substantive.length === 2 && !QUESTION_START_RE.test(substantive[1])) {
+    // Avoid splitting when the 2nd clause refers back to the 1st clause via a dependent pronoun
+    // (e.g. "Who is Sundar Pichai and what is his latest news").
+    const DEPENDENT_CLAUSE_PRONOUN_RE = /\b(?:he|him|his|she|her|hers|they|them|their|theirs|it|its)\b/i;
+    if (substantive.length === 2 && (!QUESTION_START_RE.test(substantive[1]) || DEPENDENT_CLAUSE_PRONOUN_RE.test(substantive[1]))) {
         return [cleanText(raw)];
     }
     return substantive.slice(0, 4);
