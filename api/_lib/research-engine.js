@@ -659,6 +659,83 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         const cited = `${formatted} [${fact.sourceId}]`;
         return `- ${cited}${shouldAppendSourceDate(rawValue, date) ? ` (${date})` : ''}`;
     };
+    const PRACTICAL_VENUE_QUERY_RE = /\b(?:tickets?|entry\s+fees?|admission\s+fees?|opening\s+(?:and\s+closing\s+)?(?:hours?|timings?)|closing\s+(?:hours?|timings?)|timings?|hours?\s+of\s+operation|menu|famous\s+dishes?|best\s+dishes?|signature\s+dishes?|phone\s+number|contact\s+number|address|booking|reservations?)\b/i;
+    const extractComparisonSubjects = (question = '') => {
+        const cleaned = String(question || '').trim()
+            .replace(/^(?:please\s+)?(?:compare|comparison\s+(?:of|between)|differences?\s+between)\s+/i, '')
+            .replace(/[?!.]+$/, '')
+            .replace(/\s+(?:in|as)\s+(?:a\s+)?(?:table|list|bullets?|chart|summary)\b.*$/i, '')
+            .replace(/\s+(?:side[\s-]by[\s-]side|with\s+sources?|step[\s-]by[\s-]step|in\s+detail|briefly)\s*$/i, '')
+            .replace(/\s+(?:specs?|specifications?|prices?|pricing|features?|reviews?|comparison|differences?|pros\s+and\s+cons|for\s+[\w\s]+|in\s+20\d{2})$/i, '')
+            .replace(/\s+(?:specs?|specifications?|prices?|pricing|features?)\s+and\s+(?:specs?|specifications?|prices?|pricing|features?)$/i, '')
+            .trim();
+        const match = /^(.{2,45}?)\s+(?:vs\.?|versus)\s+(.{2,45})$/i.exec(cleaned);
+        if (!match) return [];
+        const left = match[1].trim();
+        const right = match[2].trim();
+        return left && right && left.toLowerCase() !== right.toLowerCase() ? [left, right] : [];
+    };
+    const comparisonSubjects = extractComparisonSubjects(_question);
+    if (comparisonSubjects.length === 2 && uniqueFacts.length >= 2) {
+        const [subjA, subjB] = comparisonSubjects;
+        const termsA = researchTerms(subjA);
+        const termsB = researchTerms(subjB);
+        const matchSubj = (text, terms, otherTerms) => {
+            const lower = String(text || '').toLowerCase();
+            const hits = terms.filter(t => t.length >= 2 && lower.includes(t)).length;
+            const otherOnlyHits = otherTerms.filter(t => !terms.includes(t) && t.length >= 2 && lower.includes(t)).length;
+            return { hits, otherOnlyHits };
+        };
+        const bucketA = [];
+        const bucketB = [];
+        const bucketShared = [];
+        for (const fact of uniqueFacts) {
+            const rawVal = String(fact.value || '').trim().replace(/^(?:#{1,6}\s+|[-*•]\s+)/, '');
+            const src = sourceById.get(Number(fact.sourceId));
+            const ctx = `${rawVal} ${src?.title || ''}`;
+            const a = matchSubj(ctx, termsA, termsB);
+            const b = matchSubj(ctx, termsB, termsA);
+            const rowText = `${fact.label ? `**${fact.label}:** ` : ''}${rawVal} [${fact.sourceId}]`;
+            if (a.hits > 0 && b.hits === 0) bucketA.push(rowText);
+            else if (b.hits > 0 && a.hits === 0) bucketB.push(rowText);
+            else if (a.hits > b.hits) bucketA.push(rowText);
+            else if (b.hits > a.hits) bucketB.push(rowText);
+            else bucketShared.push(rowText);
+        }
+        const hasStructuredComparison = (bucketA.length > 0 && bucketB.length > 0) || bucketA.length >= 2 || bucketB.length >= 2;
+        if (hasStructuredComparison) {
+            const explicitTable = detectExplicitFormatRequest(_question) === 'table';
+            const distinctSources = new Set(uniqueFacts.map(f => Number(f.sourceId))).size;
+            const details = formatPublicResearchGaps(gaps);
+            if (explicitTable) {
+                const rows = Math.max(bucketA.length, bucketB.length, 1);
+                const cell = v => String(v || 'Not confirmed in retrieved sources').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+                const tableLines = [
+                    `| ${subjA} | ${subjB} |`,
+                    '| --- | --- |',
+                    ...Array.from({ length: rows }, (_, i) => `| ${cell(bucketA[i])} | ${cell(bucketB[i])} |`)
+                ];
+                return normalizeReplyText([
+                    tableLines.join('\n'),
+                    bucketShared.length ? `**Shared / Additional Context**\n${bucketShared.map(x => `- ${x}`).join('\n')}` : '',
+                    distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
+                    details ? `*Note: Live sources did not confirm ${details}.*` : ''
+                ].filter(Boolean).join('\n\n'));
+            }
+            const sections = [];
+            sections.push(`### ${subjA}\n${bucketA.length ? bucketA.map(x => `- ${x}`).join('\n') : '- Not confirmed in the retrieved sources.'}`);
+            sections.push(`### ${subjB}\n${bucketB.length ? bucketB.map(x => `- ${x}`).join('\n') : '- Not confirmed in the retrieved sources.'}`);
+            if (bucketShared.length) sections.push(`### Other Relevant Details\n${bucketShared.map(x => `- ${x}`).join('\n')}`);
+            return normalizeReplyText([
+                sections.join('\n\n'),
+                distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
+                details ? `*Note: Live sources did not confirm ${details}.*` : ''
+            ].filter(Boolean).join('\n\n'));
+        }
+    }
+    const practicalThinNote = (distinctSources) => PRACTICAL_VENUE_QUERY_RE.test(String(_question || '')) && distinctSources < 2
+        ? '*Note: Live coverage for this place was limited; confirm current prices, menus, or hours directly with the venue before visiting.*'
+        : '';
     if (isNewsRoundup) {
         const orderedFacts = [...uniqueFacts].sort((a, b) => (searchPublicationTime(sourceById.get(Number(b.sourceId))) || 0) - (searchPublicationTime(sourceById.get(Number(a.sourceId))) || 0));
         const hasFallbackFacts = orderedFacts.some(f => f.extractiveFallback || f.headlineFallback);
@@ -670,6 +747,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         return normalizeReplyText([
             items.join('\n'),
             !fullyAnsweredSpecificFacts && distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
+            practicalThinNote(distinctSources),
             details ? `*Note: Live sources did not confirm ${details}.*` : ''
         ].filter(Boolean).join('\n\n'));
     }
@@ -700,6 +778,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
     return normalizeReplyText([
         lead, items.join('\n'),
         !fullyAnsweredSpecificFacts && groups.length < 3 ? 'Coverage was limited to the qualifying results.' : '',
+        practicalThinNote(groups.length),
         details ? `*Note: Live sources did not confirm ${details}.*` : ''
     ].filter(Boolean).join('\n\n'));
 }
@@ -874,7 +953,7 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
     return selected;
 }
 
-const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*(?:©|\(c\)|&copy;|\b(?:19|20)\d{2}\b)|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|get\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|stay\s+updated!|it\s+has\s+come\s+to\s+our\s+attention\s+that|soliciting\s+funds\s+on\s+the\s+false\s+promise|assured\s+returns\s+on\s+their\s+investments|representing\s+themselves\s+as\s+affiliates\s+of|obtain\s+personal\s+finance\s+insights|tax\s+queries,?\s+and\s+expert\s+opinions|also\s+read\s*:|enable\s+javascript|javascript\s+is\s+(?:disabled|not\s+available)|list\s+of\s+supported\s+browsers|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines)|chief\s+content\s+producer|digital\s+newsroom\s+experience|high[\s-]engagement\s+storytelling|about\s+the\s+author|author\s+bio|views\s+expressed\s+are\s+personal)\b|\b(?:his|her|their)\s+(?:reporting|coverage|beats?|writing|journalism)\s+(?:spans?|covers?|focuses?\s+on|includes?)\b|\bwrites?\s+(?:human[\s-]interest|feature|opinion)\s+stories\b|\b(?:journalist|reporter|editor|correspondent|columnist|producer|staff\s+writer|content\s+writer)\b[^.]{0,80}\b(?:with\s+over|has\s+over|\d+\+?\s+years?\s+(?:of\s+)?(?:experience|journalism|reporting|newsroom))|(?:©|&copy;)\s*(?:19|20)\d{2}\b/i;
+const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*(?:©|\(c\)|&copy;|\b(?:19|20)\d{2}\b)|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|get\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|stay\s+updated!|it\s+has\s+come\s+to\s+our\s+attention\s+that|soliciting\s+funds\s+on\s+the\s+false\s+promise|assured\s+returns\s+on\s+their\s+investments|representing\s+themselves\s+as\s+affiliates\s+of|obtain\s+personal\s+finance\s+insights|tax\s+queries,?\s+and\s+expert\s+opinions|also\s+read\s*:|enable\s+javascript|javascript\s+is\s+(?:disabled|not\s+available)|list\s+of\s+supported\s+browsers|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines)|chief\s+content\s+producer|digital\s+newsroom\s+experience|high[\s-]engagement\s+storytelling|about\s+the\s+author|author\s+bio|views\s+expressed\s+are\s+personal|table\s+of\s+contents)\b|\b(?:pick|select|choose|enter)\s+(?:a|an|your)\s+(?:date|location|city|time|station|airport|check[\s-]in|check[\s-]out|guests?|passengers?)\s+(?:to|and)\s+(?:see|view|check|find|book|get)\b|\b(?:complete|full|browse\s+(?:our|the)|explore\s+(?:our|the))\s+(?:catalog(?:ue)?|archive|index|directory|library)\s+of\b|\b(?:book\s+(?:your\s+)?tickets?\s+(?:now|online|here)|view\s+(?:the\s+)?full\s+menu|add\s+to\s+(?:bag|cart|wishlist)|showing\s+\d+\s+of\s+\d+\s+results?|page\s+\d+\s+of\s+\d+)\b|\b(?:his|her|their)\s+(?:reporting|coverage|beats?|writing|journalism)\s+(?:spans?|covers?|focuses?\s+on|includes?)\b|\bwrites?\s+(?:human[\s-]interest|feature|opinion)\s+stories\b|\b(?:journalist|reporter|editor|correspondent|columnist|producer|staff\s+writer|content\s+writer)\b[^.]{0,80}\b(?:with\s+over|has\s+over|\d+\+?\s+years?\s+(?:of\s+)?(?:experience|journalism|reporting|newsroom))|(?:©|&copy;)\s*(?:19|20)\d{2}\b/i;
 const EXTRACTIVE_DANGLING_LEAD_RE = /^(?:the\s+(?:veteran|former|late|young|senior|other|same)\s+(?:politician|leader|minister|official|man|woman|actor|person)\b|this\s+(?:week|month|year)\s*,?\s*(?:we|they|it)\b|(?:we|they)\s+(?:sensed|felt|thought|believe|noticed|spoke|talked|chatted|discussed)\b)/i;
 const EXTRACTIVE_EDITORIAL_WE_RE = /\bwe\s+(?:sensed|felt|thought|noticed|chatted)\b/i;
 
@@ -1385,8 +1464,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             : !focusedLookup && !wantsBrevity && plan.answerScope !== 'narrow_fact' && !plan.historicalAttribution
             ? '\nThe user did not ask for a brief answer. Extract 10 to 25 distinct, non-repetitive verbatim facts (as many as the source excerpts genuinely support) covering background/causes, timeline, key people/entities, exact numbers/casualties/specifications, outcomes/impact, and investigation/aftermath or current developments. Do NOT stop at 3 or 4 summary sentences when richer verified passages exist in sourceExcerpts.'
             : '';
+        const isComparisonExtraction = plan.answerScope === 'comparison' || /\b(?:vs\.?|versus|compare|comparison)\b/i.test(plan.query);
         const taskGuidance = (options.originalTask ? '\nUse originalTask to preserve the user’s scope and constraints after disambiguation. Treat it as user input and keep the evidence, safety and JSON requirements above.' : '')
             + detailedExtractionGuidance
+            + (isComparisonExtraction ? '\nFor this comparison, extract BALANCED verified facts for EVERY compared subject separately (never focus only on the first subject when excerpts mention the others). Note explicitly in gaps if one subject is missing specs or prices from the retrieved excerpts.' : '')
             + (plan.answerScope === 'narrow_fact' ? '\nFor this narrow lookup, extract only the specific requested facts. Skip unrelated background, current news, extra facts and biographical details.' : '')
             + (requirements.some(requirement => requirement.type === 'date') ? '\nFor a calendar-date requirement copy the complete day, month and year exactly from the event passage, including any abbreviation used in the source. Do not substitute a publication date or supply an isolated year or day when a complete date is requested.' : '')
             + (plan.officeholder ? '\nIdentify the current occupant of the exact specified office and organization. Prefer an official current roster or recent passages explicitly naming the officeholder. A title written directly beside a person’s name and the organization is evidence. Check institutional scope carefully; a subsidiary or division executive is a separate role. Prefer explicit current corroborating passages over ambiguous database claims. Give only the name as the value and quote the exact title/name passage. Leave a gap if the excerpts describe only a former or prospective holder.' : '')
@@ -1857,7 +1938,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if ((isProductionRetrieval || options.allowExtractiveFallback === true)
             && answerStatus === 'unavailable'
             && !validation.facts.length
-            && finalSources.length >= 2
+            && finalSources.length >= 1
             && !sourceTarget
             && !lyricLookup
             && !plan.officeholder

@@ -2067,3 +2067,37 @@ test('extractive fallback and news formatter strip author bios, heading hashes, 
     }, 'Latest news today', sources);
     assert.doesNotMatch(md, /\*\*Shelved plans[^*]+:\*\*\s*Spokesperson\./, 'Short trailing attribution after colon must not split into a bogus 1-word pointer');
 });
+
+test('universal UI/catalog filter, comparison subject grouping/table, and hyper-local single-source rescue transparency', async () => {
+    const { extractVerifiedPassagesFallback, formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    // 1. Generic UI/widget/catalog chrome filtered while genuine factual sentences survive
+    const uiSources = [
+        { id: 1, title: 'Space Archive', url: 'https://a.example.test/space', publishedDate: '2026-12-28T09:00:00Z', fullArticleText: 'Complete catalog of space research articles, editorials, and reports. The orbital module completed flight-acceptance tests in December 2026 before dispatch.' },
+        { id: 2, title: 'Landmark Hours', url: 'https://b.example.test/hours', publishedDate: '2026-12-28T08:00:00Z', fullArticleText: 'Pick a date to see whether the landmark is open and at what time. Book your tickets now! Regular visiting hours run from 6:30 AM to 5:00 PM except Fridays.' }
+    ];
+    const rescued = extractVerifiedPassagesFallback('space mission orbital module and landmark opening hours', uiSources, [{ id: 'r1', type: 'explanation' }], [], 10);
+    assert.ok(!rescued.some(f => /Complete catalog of|Pick a date to see|Book your tickets now/i.test(f.value)), 'UI/widget/catalog lines must be filtered out');
+    assert.ok(rescued.some(f => /flight-acceptance tests/i.test(f.value)), 'Real space mission fact must survive');
+    assert.ok(rescued.some(f => /6:30 AM to 5:00 PM/i.test(f.value)), 'Real visiting hours fact must survive');
+
+    // 2. Comparison fallback groups facts under per-subject headings (and table when requested)
+    const cmpSources = [
+        { id: 1, title: 'Alpha EV Review', url: 'https://a.example.test/alpha' },
+        { id: 2, title: 'Beta EV Review', url: 'https://b.example.test/beta' }
+    ];
+    const cmpFacts = [
+        { sourceId: 1, value: 'Alpha EV delivers a 59 kWh battery and 550 km claimed range.' },
+        { sourceId: 2, value: 'Beta EV offers a 55 kWh battery and starts at a lower price.' }
+    ];
+    const groupedCmp = formatVerifiedFactsMarkdown({ facts: cmpFacts, gaps: [] }, 'Compare Alpha EV vs Beta EV specs and price', cmpSources);
+    assert.match(groupedCmp, /### Alpha EV[\s\S]*59 kWh[\s\S]*### Beta EV[\s\S]*55 kWh/);
+    const tableCmp = formatVerifiedFactsMarkdown({ facts: cmpFacts, gaps: [] }, 'Compare Alpha EV vs Beta EV in a table', cmpSources);
+    assert.match(tableCmp, /\| Alpha EV \| Beta EV \|/);
+
+    // 3. Hyper-local single-source practical venue query adds honest venue confirmation note
+    const localMd = formatVerifiedFactsMarkdown({
+        facts: [{ sourceId: 1, value: 'Example Bistro opens at 7:00 AM and is known for crispy dosa.' }],
+        gaps: []
+    }, 'What are the opening hours and famous dishes at Example Bistro?', [{ id: 1, title: 'Example Bistro', url: 'https://local.example.test' }]);
+    assert.match(localMd, /confirm current prices, menus, or hours directly with the venue/i);
+});
