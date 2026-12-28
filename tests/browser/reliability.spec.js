@@ -609,6 +609,7 @@ test('server needs-location decision resumes with device GPS for near-me and liv
     await page.locator('#text-input').fill('What is 2 + 2?');
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect(page.locator('#send-message-btn')).not.toHaveClass(/composer-send-stop/);
     expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
     expect(chatPayloads.at(-1)?.userLocation).toBeUndefined();
 
@@ -618,10 +619,19 @@ test('server needs-location decision resumes with device GPS for near-me and liv
     await page.locator('#text-input').fill('What are the best coffee shops near me?');
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('.place-location-chip').last()).toBeVisible();
+    // Wait for the turn to fully finish before clicking the chip: the chip
+    // renders with the done payload while finalization (source expansion,
+    // action bar, busy reset) is still running, and clicking into that
+    // window intermittently stalls under CI load (Quality #379/#385/#390
+    // all timed out at 60s in this test with 506 passed, 1 failed).
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect(page.locator('#send-message-btn')).not.toHaveClass(/composer-send-stop/);
     expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
     expect(chatPayloads.at(-1)?.userLocation).toBeUndefined();
     await page.locator('.place-location-chip').last().click();
     await expect(page.locator('.assistant-message-text').last()).toContainText('Third Wave Coffee');
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect(page.locator('#send-message-btn')).not.toHaveClass(/composer-send-stop/);
     expect(await page.evaluate(() => window.__geoCalls)).toBeGreaterThanOrEqual(1);
     const locationChat = chatPayloads.at(-1);
     expect(locationChat?.message).toBe('What are the best coffee shops near me?');
@@ -636,6 +646,8 @@ test('server needs-location decision resumes with device GPS for near-me and liv
     await page.locator('#text-input').fill('Local news near my location');
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('.place-location-chip').last()).toBeVisible();
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect(page.locator('#send-message-btn')).not.toHaveClass(/composer-send-stop/);
     await page.locator('.place-location-chip').last().click();
     await expect.poll(() => chatPayloads.at(-1)?.userLocation?.label || '').toContain('Bengaluru');
     const locationSearch = chatPayloads.at(-1);
