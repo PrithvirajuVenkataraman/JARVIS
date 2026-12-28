@@ -899,7 +899,7 @@ function isBareSocialAuthorTitle(title = '', source = null) {
  * Zero-hallucination extractive rescue: selects diverse, verbatim, boilerplate-free sentences
  * from fetched articles when LLM extraction fails or returns too few facts (<4) on a detailed query.
  */
-export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12) {
+export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12, entityTerms = []) {
     const req = Array.isArray(requirements) && requirements.length ? requirements[0] : { id: 'r1', type: 'explanation', query };
     const queryTerms = researchTerms(query);
     const seenSets = (Array.isArray(existingFacts) ? existingFacts : []).map(f => ({
@@ -961,6 +961,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 const matchedTerms = queryTerms.filter(t => sTokens.has(t)).length;
                 const overlap = queryTerms.length ? matchedTerms / queryTerms.length : 0;
                 if (isSocialPost && queryTerms.length && matchedTerms === 0) return;
+                if (entityTerms.length && !matchesEntityTokens(`${source?.title || ''} ${sentence}`, entityTerms)) return;
                 if (useSnippets && queryTerms.length) {
                     const minOverlap = allowTruncatedFragment ? 0.25 : 0.15;
                     if (overlap < minOverlap && matchedTerms < 2) return;
@@ -1566,7 +1567,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const rescueThreshold = isNewsRoundupRescue ? 10 : 4;
         const rescueMaxPassages = isNewsRoundupRescue ? 16 : 12;
         if (allowExtractiveRescue && validation.facts.length < rescueThreshold && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 120 || String(s?.snippet || s?.description || '').length >= 50)) {
-            const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, rescueMaxPassages);
+            const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, rescueMaxPassages, buildEntityTermList(plan));
             if (rescued.length > 0) {
                 const mergedFacts = [...validation.facts, ...rescued];
                 validation = {
@@ -1796,13 +1797,13 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && options.answer !== false) {
             // Never show a dead "I found N sources, but answer service is unavailable"
             // wall when live retrieved sources (SearXNG, Bluesky, RSS, crawlers) exist.
-            const directPassages = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, [], 15);
+            const emergencyEntityTerms = buildEntityTermList(plan);
+            const directPassages = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, [], 15, emergencyEntityTerms);
             const usedIds = new Set(directPassages.map(f => Number(f.sourceId)));
             const seenSets = directPassages.map(f => ({
                 full: sentenceTokenSet(f?.value || ''),
                 lead: leadSentenceTokenSet(f?.value || '')
             }));
-            const emergencyEntityTerms = buildEntityTermList(plan);
             const reqId = (Array.isArray(requirements) && requirements[0]?.id) || 'r1';
             const headlineItems = [];
             for (const src of finalSources) {
