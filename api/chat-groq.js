@@ -4461,7 +4461,10 @@ async function handler(req, res) {
                     : undefined;
                 const isDeepOrReasoning = routingTier === 'deep' || isReasoningQuery || options?.forceReasoning === true;
                 const isThinkingGemini = supportsGeminiThinking(model);
-                const geminiStreamTimeoutMs = options.tokenProfile.complexity === 'deep'
+                const isPreviewGemini = /^(?:gemini-4|gemini-3\.8|gemini-3\.7)/i.test(model);
+                const geminiStreamTimeoutMs = isPreviewGemini
+                    ? clampInt(lengthPolicy?.timeoutMs, hasImages ? 10_000 : 9_000, STREAM_MODEL_FETCH_TIMEOUT_MS, 12_000)
+                    : options.tokenProfile.complexity === 'deep'
                     ? clampInt(lengthPolicy?.timeoutMs, 20000, STREAM_MODEL_FETCH_TIMEOUT_MS, 20000)
                     : (hasImages || isDeepOrReasoning)
                     ? clampInt(lengthPolicy?.timeoutMs, 12_000, STREAM_MODEL_FETCH_TIMEOUT_MS, 15_000)
@@ -4703,7 +4706,7 @@ async function handler(req, res) {
 
         const controller = new AbortController();
         const effectiveTimeoutMs = Math.max(Number(timeoutMs) || 0, STREAM_MODEL_FETCH_TIMEOUT_MS);
-        const idleChunkTimeoutMs = 30_000;
+        const idleChunkTimeoutMs = /^(?:gemini-4|gemini-3\.8|gemini-3\.7)/i.test(model) ? 12_000 : 18_000;
 
         let idleTimer = null;
         const resetIdleTimer = () => {

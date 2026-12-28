@@ -340,7 +340,8 @@ body #help-modal .settings-switch-input:checked + .settings-switch-slider { back
 body #help-modal .settings-switch-input:focus-visible + .settings-switch-slider { box-shadow:0 0 0 3px #d4d4d855; }
 body #help-modal .settings-section-label { margin:12px 0 0; font-size:12px; line-height:1.5; letter-spacing:.06em; font-weight:500; color:var(--core-muted); }
 body #help-modal .help-modal-body > .settings-section-label:first-child { margin-top:0; }
-body #help-modal .settings-select { appearance:none !important; -webkit-appearance:none !important; -moz-appearance:none !important; width:auto; min-width:140px; max-width:100%; min-height:42px; padding:9px 34px; font-size:12.5px; line-height:1.4; border-radius:10px; border:1px solid rgba(255,255,255,0.12); background-color:rgba(255,255,255,0.045); background-image:url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23d4d4d8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e"); background-repeat:no-repeat; background-position:right 12px center; background-size:14px; text-align:center; text-align-last:center; text-overflow:ellipsis; transition:border-color 150ms ease, background-color 150ms ease; }
+body #help-modal .settings-select { box-sizing:border-box; appearance:none !important; -webkit-appearance:none !important; -moz-appearance:none !important; width:auto; min-width:140px; max-width:100%; min-height:42px; padding:9px 34px; font-size:12.5px; line-height:1.4; border-radius:10px; border:1px solid rgba(255,255,255,0.12); background-color:rgba(255,255,255,0.045); background-image:url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23d4d4d8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e"); background-repeat:no-repeat; background-position:right 12px center; background-size:14px; text-align:center; text-align-last:center; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; transition:border-color 150ms ease, background-color 150ms ease; }
+body #help-modal .settings-select::-ms-expand { display:none; }
 body #help-modal .settings-select:hover { border-color:rgba(255,255,255,0.22); background-color:rgba(255,255,255,0.075); }
 body:not(.dark) #help-modal .settings-select { border-color:rgba(15,23,42,0.14); background-color:#f8fafc; color:#0f172a; background-image:url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23334155' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e"); }
 body:not(.dark) #help-modal .settings-select:hover { border-color:rgba(15,23,42,0.26); background-color:#f1f5f9; }
@@ -352,9 +353,12 @@ body #help-modal .settings-row-right { display:flex; align-items:center; justify
 body #help-modal .settings-row:has(.settings-voice-select-wrap) { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:14px; }
 @media (max-width:640px) {
     body #help-modal .settings-row:has(.settings-voice-select-wrap) { grid-template-columns:minmax(0,1fr); }
-    body #help-modal .settings-row:has(.settings-voice-select-wrap) .settings-row-right { justify-content:flex-start; padding-inline-start:44px; }
-    body #help-modal .settings-voice-select-wrap { width:100%; justify-content:flex-start; }
-    body #help-modal .settings-voice-select-wrap .settings-select { width:auto; max-width:100%; }
+    body #help-modal .settings-row:has(.settings-voice-select-wrap) .settings-row-right { justify-self:stretch; justify-content:flex-start; padding-inline-start:0; width:100%; }
+    body #help-modal .settings-voice-select-wrap { width:100%; justify-content:flex-start; flex-wrap:nowrap; }
+    body #help-modal .settings-voice-select-wrap .settings-select { flex:1 1 auto; width:auto; min-width:0; max-width:100%; }
+}
+@media (max-width:360px) {
+    body #help-modal .settings-voice-select-wrap { flex-wrap:wrap; }
 }
 body #help-modal .settings-section-label { letter-spacing:0.06em; font-size:10.5px; font-weight:600; color:var(--core-muted); margin:18px 0 8px 4px; }
 body #help-modal .settings-row-title { font-size:13.5px; }
@@ -436,8 +440,8 @@ body #help-modal #backup-restore-status:empty { display:none; }
     body #help-modal .settings-row-left { flex-basis:auto; }
     body #help-modal .settings-row-right { margin-left:0; }
     body #help-modal .settings-row:has(.settings-select), body #help-modal .settings-row:has(.settings-row-right > .settings-action-btn), body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn), body #help-modal .settings-row:has(.settings-export-buttons), body #help-modal .settings-permissions-row { grid-template-columns:minmax(0,1fr); }
-    body #help-modal .settings-row:has(.settings-select) .settings-row-right, body #help-modal .settings-row:has(.settings-row-right > .settings-action-btn) .settings-row-right, body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right, body #help-modal .settings-row:has(.settings-export-buttons) .settings-row-right { justify-self:stretch; justify-content:flex-start; padding-inline-start:44px; }
-    body #help-modal .settings-select { width:100%; }
+    body #help-modal .settings-row:has(.settings-select) .settings-row-right, body #help-modal .settings-row:has(.settings-row-right > .settings-action-btn) .settings-row-right, body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right, body #help-modal .settings-row:has(.settings-export-buttons) .settings-row-right { justify-self:stretch; justify-content:flex-start; padding-inline-start:0; width:100%; }
+    body #help-modal .settings-select { width:100%; min-width:0; max-width:100%; padding:9px 30px 9px 14px; text-align:left; text-align-last:left; }
     body #help-modal .settings-permissions-row { align-items:flex-start; }
     body #help-modal .settings-permissions-row > button { justify-self:start; margin-inline-start:46px; max-width:calc(100% - 46px); }
 }
