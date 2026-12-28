@@ -892,13 +892,24 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 const isRecentQuery = wantsRecentSearchNews(query);
                 const currentYear = new Date().getUTCFullYear();
                 const yearsInSentence = (sentence.match(/\b(1[89]\d{2}|20\d{2})\b/g) || []).map(Number);
+                const hasRecentYear = yearsInSentence.some(y => y >= currentYear - 1);
                 const onlyStaleYears = isRecentQuery && yearsInSentence.length > 0 && Math.max(...yearsInSentence) < currentYear - 1;
+                // On recent/breaking queries, heavily demote zero-overlap sentences that also
+                // lack a current/recent year (e.g. anecdotal meme quotes unrelated to the query).
+                const zeroOverlapPenalty = isRecentQuery && queryTerms.length && matchedTerms === 0 && !hasRecentYear ? -1.8 : 0;
+                const pubRaw = source?.publishedAt || source?.published || source?.date || '';
+                const pubTs = pubRaw ? Date.parse(String(pubRaw)) : NaN;
+                const ageDays = Number.isFinite(pubTs) ? Math.max(0, (Date.now() - pubTs) / 86_400_000) : NaN;
+                const recencyBonus = isRecentQuery && Number.isFinite(ageDays)
+                    ? (ageDays <= 2 ? 0.9 : ageDays <= 7 ? 0.45 : ageDays > 14 ? -0.6 : 0)
+                    : 0;
                 const leadBonus = idx < 2 && refBonus >= 0.8 && overlap >= 0.3 ? 1.1 : (idx < 5 ? 0.45 : (idx < 12 ? 0.2 : 0));
                 const numBonus = isRecentQuery
                     ? (yearsInSentence.some(y => y >= currentYear - 1) ? 0.25 : (onlyStaleYears ? -0.9 : (/\d/.test(sentence) ? 0.1 : 0)))
                     : (yearsInSentence.length ? 0.25 : (/\d/.test(sentence) ? 0.12 : 0));
+                const anecdotalQuotePenalty = /^["“']?(?:i|we|my|our)\s+(?:saw|heard|felt|think|asked|tried|love|hate)\b/i.test(sentence) ? -1.4 : 0;
                 const danglingPenalty = EXTRACTIVE_DANGLING_LEAD_RE.test(sentence) || EXTRACTIVE_EDITORIAL_WE_RE.test(sentence) ? -1.5 : 0;
-                const score = overlap * 1.6 + leadBonus + refBonus + numBonus + danglingPenalty;
+                const score = overlap * 1.6 + leadBonus + refBonus + numBonus + recencyBonus + zeroOverlapPenalty + anecdotalQuotePenalty + danglingPenalty;
                 scored.push({ sentence, score, idx, tokens: sTokens, source, snippetFallback: useSnippets });
             });
             scored.sort((a, b) => b.score - a.score || a.idx - b.idx);

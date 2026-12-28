@@ -16,7 +16,7 @@ export function personPhotoQuery(input, reference = null) {
         .replace(/[?!.,]+$/, '').trim();
     if (!/^[\p{L}\p{M}][\p{L}\p{M}\s.'’\-()]{1,110}$/u.test(text) || text.split(/\s+/).length > 6) return '';
     if (/^(?:read|extract|analy[sz]e|evaluate|check|write|review|generate|create|edit|convert)\b/i.test(text)) return '';
-    if (/\b(?:it|its|this|that|he|him|his|she|her|they|them|their|above|earlier|previous|what|where|why|how|which|hello|thanks|please|explain|calculate|solve|compare|describe|identify|translate|summarize|help)\b/i.test(text)) return '';
+    if (/\b(?:it|its|this|that|he|him|his|she|her|they|them|their|above|earlier|previous|what|where|why|how|which|hello|thanks|please|explain|calculate|solve|compare|describe|identify|translate|summarize|help|news|headlines?|updates?|breaking|today|yesterday|tonight|forecast|weather|price|prices|stock|stocks|score|scores)\b/i.test(text)) return '';
     return text;
 }
 

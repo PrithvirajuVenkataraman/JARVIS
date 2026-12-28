@@ -13,7 +13,7 @@ const WEB_PAGE_HEADERS = {
     'Accept-Language': 'en-US,en;q=0.9'
 };
 const SKIPPED_WEB_PHOTO_DOMAINS = /(?:^|\.)(?:linkedin\.com|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com|pinterest\.[a-z.]+|gettyimages\.[a-z.]+|shutterstock\.com|alamy\.com|istockphoto\.com|dreamstime\.com|123rf\.com|vecteezy\.com|youtube\.com|youtu\.be)$/i;
-const NON_PORTRAIT_IMAGE_RE = /(?:^|[/_-])(?:logo|favicon|sprite|icon|placeholder|default[-_]?avatar|blank|pixel|1x1|spacer|badge|banner-bg)(?:[/_.-]|$)|\.(?:svg|ico)(?:[?#]|$)/i;
+const NON_PORTRAIT_IMAGE_RE = /(?:^|[/_-])(?:logo|favicon|sprite|icon|placeholder|default[-_]?(?:avatar|image|img|share|og|thumb|card|social|news|article)|(?:og|share|social|site|brand)[-_]?(?:default|logo|image|img|fallback|brand)|fallback[-_]?(?:image|img|og)|masthead|wordmark|blank|pixel|1x1|spacer|badge|banner-bg)(?:[/_.-]|$)|\/(?:images|static|assets)\/default\b|\.(?:svg|ico)(?:[?#]|$)/i;
 const cache = new Map();
 const profileCache = new Map();
 const profileStatusCache = new Map();

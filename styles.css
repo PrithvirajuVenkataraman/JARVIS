@@ -1427,11 +1427,9 @@ option {
 .floating-input-bar {
     background: linear-gradient(
         to top,
-        var(--ui-bg) 0%,
-        rgba(9, 9, 11, 0.98) 32%,
-        rgba(9, 9, 11, 0.82) 55%,
-        rgba(9, 9, 11, 0.42) 76%,
-        rgba(9, 9, 11, 0.10) 90%,
+        #080808 0%,
+        #080808 62%,
+        rgba(8, 8, 8, 0.9) 80%,
         transparent 100%
     ) !important;
     border-top: none !important;
@@ -1441,6 +1439,15 @@ option {
     box-shadow: none !important;
     pointer-events: none;
     z-index: 40;
+}
+body:not(.dark) .floating-input-bar {
+    background: linear-gradient(
+        to top,
+        #ffffff 0%,
+        #ffffff 62%,
+        rgba(255, 255, 255, 0.9) 80%,
+        transparent 100%
+    ) !important;
 }
 
 .modern-input:focus-within,
@@ -3801,9 +3808,7 @@ body.dark .chat-bubble-assistant {
     padding: 0 !important;
 }
 
-body .chat-row .chat-bubble-user,
 body .chat-row .chat-bubble-assistant,
-body.dark .chat-row .chat-bubble-user,
 body.dark .chat-row .chat-bubble-assistant {
     background: transparent !important;
     border: none !important;

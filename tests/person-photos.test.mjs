@@ -153,4 +153,14 @@ test('non-Wikipedia people fall back to verified public web page portrait metada
         fetchPage: async url => ({ url, response: new Response('<html><head><title>Logo Only Person</title><meta property="og:image" content="https://example.com/assets/logo.png"></head></html>', { status: 200 }) })
     });
     assert.equal(badLogoOnly, null);
+
+    const badDefaultOg = await resolveWebPersonPhoto('Default Banner Person', {}, {
+        search: async () => [{ title: 'Default Banner Person', url: 'https://news.example.com/story' }],
+        fetchPage: async url => ({ url, response: new Response('<html><head><title>Default Banner Person</title><meta property="og:image" content="https://news.example.com/assets/default_og_image.jpg"></head></html>', { status: 200 }) })
+    });
+    assert.equal(badDefaultOg, null);
+
+    for (const newsQuery of ['Latest India news today', 'Breaking news updates', 'India headlines today']) {
+        assert.equal(personPhotoQuery(newsQuery), '', `News query must never trigger person portrait lookup: ${newsQuery}`);
+    }
 });

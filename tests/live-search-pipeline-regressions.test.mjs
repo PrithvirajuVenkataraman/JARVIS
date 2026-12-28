@@ -989,3 +989,31 @@ test('auto web escalation triggers on explicit LLM insufficiency without em dash
     assert.match(uiSource, /isAutoEscalation\s*=\s*event\.data\?\.autoEscalation === true/);
     assert.match(uiSource, /overrideLabel:\s*statusOverrideLabel/);
 });
+
+test('extractive fallback rejects zero-overlap meme quotes and prefers fresher dated articles on recent news queries', () => {
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+    const older = new Date(Date.now() - 22 * 86_400_000).toISOString();
+    const picked = extractVerifiedPassagesFallback('Latest AI news today', [
+        {
+            id: 1,
+            url: 'https://blog.example.org/meme',
+            publishedAt: yesterday,
+            fullArticleText: '"I saw a meme on Instagram that said tarot is cheaper than therapy and I think that pretty much sums it up," a commentator told reporters during the cultural discussion.'
+        },
+        {
+            id: 2,
+            url: 'https://news.example.org/old-ai',
+            publishedAt: older,
+            fullArticleText: 'Major AI laboratories announced updated benchmark scores for enterprise reasoning deployments across regional cloud data centers earlier this month.'
+        },
+        {
+            id: 3,
+            url: 'https://news.example.org/fresh-ai',
+            publishedAt: yesterday,
+            fullArticleText: 'Leading AI companies released new open-weight reasoning models today with faster inference speeds and expanded multimodal safety evaluations.'
+        }
+    ]);
+    assert.ok(picked.length >= 1);
+    assert.ok(!/tarot is cheaper than therapy/i.test(picked[0].value), 'Zero-overlap meme quote must never lead recent news');
+    assert.match(picked[0].value, /open-weight reasoning models today/i, 'Fresh article must outrank 22-day-old article');
+});
