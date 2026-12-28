@@ -909,12 +909,22 @@ function stripInlinePromoTail(text = '') {
         .trim();
 }
 
+const STRICT_NAMED_ENTITY_TYPES = new Set([
+    'person', 'people', 'politician', 'celebrity', 'athlete', 'author', 'actor', 'executive', 'leader',
+    'organization', 'org', 'company', 'corporation', 'institution', 'agency', 'startup', 'brand', 'team', 'university',
+    'product', 'software', 'app', 'device', 'model', 'drug', 'vehicle', 'aircraft', 'ship',
+    'event', 'incident', 'attack', 'work', 'film', 'movie', 'book', 'album', 'song', 'show', 'game'
+]);
+
 function namedSubjectEntities(plan) {
     const raw = Array.isArray(plan?.entities) ? plan.entities : [];
     return raw.filter(e => {
         const name = String(e?.name || '').trim();
-        const type = String(e?.type || '').toLowerCase();
-        return name.length >= 2 && type !== 'location' && type !== 'place' && type !== 'country';
+        const type = String(e?.type || '').toLowerCase().trim();
+        if (name.length < 2) return false;
+        if (type) return STRICT_NAMED_ENTITY_TYPES.has(type);
+        // If planner omitted entity type, only gate proper-noun capitalized names (not lowercase topic phrases).
+        return /^[A-Z]/.test(name);
     });
 }
 

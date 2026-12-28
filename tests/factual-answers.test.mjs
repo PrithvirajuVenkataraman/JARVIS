@@ -1991,3 +1991,32 @@ test('latest news roundup splits multi-story digests into one bullet per story w
     assert.ok(!bullets.some(b => b.includes('Charvi Anilkumar') && b.includes('IIT Madras')), 'Unrelated stories from the same digest must never be merged into one bullet');
     assert.doesNotMatch(md, /Top News Today: Latest Updates/, 'Generic live-blog digest title must not be repeated as a story headline');
 });
+
+test('broad topic news updates are not dropped by strict named-entity filtering when extraction is empty', async () => {
+    const { runResearch } = await import('../api/_lib/research-engine.js');
+    const sources = [
+        { id: 1, title: 'Could cereal crops fix nitrogen? Research suggests microbial pathways', url: 'https://agweek.com/crops/nitrogen', snippet: 'Agricultural microbiology field research explores engineered root bacteria that help cereal crops fix nitrogen.', publishedDate: '2026-12-28T11:31:00Z' },
+        { id: 2, title: 'New insight into fungal tolerance points to better crop protection', url: 'https://phys.org/news/fungal-tolerance', snippet: 'Biologists in agricultural microbiology identified a cellular mechanism that explains how soil fungi adapt to drought stress.', publishedDate: '2026-12-23T11:20:06Z' },
+        { id: 3, title: 'Bacterial Biofungicides for Wheat Disease Control in Field Trials', url: 'https://arablewire.com/wheat-trials', snippet: 'Multi-site agricultural microbiology trials tested beneficial Bacillus strains against fusarium head blight in wheat.', publishedDate: '2026-12-12T04:44:37Z' }
+    ];
+    const result = await runResearch('Give me some latest updates on agricultural microbiology', {
+        productionMode: true,
+        allowExtractiveFallback: true
+    }, {
+        plan: async () => ({
+            query: 'Give me some latest updates on agricultural microbiology',
+            originalQuery: 'Give me some latest updates on agricultural microbiology',
+            queries: ['latest updates agricultural microbiology'],
+            facets: ['latest updates agricultural microbiology'],
+            answerScope: 'overview',
+            entities: [{ name: 'agricultural microbiology', type: 'topic' }],
+            ambiguous: false
+        }),
+        search: async () => sources,
+        generate: async () => ({ facts: [], gaps: [{ requirementId: 'r1', detail: 'overview' }] }),
+        extract: async (url) => ({ url, bodyText: sources.find(s => s.url === url)?.snippet || '' })
+    });
+    assert.notEqual(result.answerStatus, 'unavailable', `Expected rescued topic updates instead of unavailable:\n${result.content}`);
+    assert.ok(result.content.includes('nitrogen') || result.content.includes('fungal') || result.content.includes('Biofungicides'), `Expected rescued science highlights, got:\n${result.content}`);
+    assert.doesNotMatch(result.content, /I could not verify the background details/i);
+});
