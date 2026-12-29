@@ -81,10 +81,13 @@ function extractSearchTopic(query, stripWords = '') {
 // request time. No city/coordinate table is baked into production code:
 // any place the source knows works, and unknown/ambiguous places fail
 // honestly instead of silently using device coordinates.
-function extractNamedPlacePhrase(query) {
-    const match = String(query || '').match(/\b(?:sunrise|sunset|solar noon|forecast|weather)\b[^?\n]*?\b(?:in|near|at|for)\s+(.+?)\s*[?.!]*$/iu);
-    if (!match) return '';
-    const phrase = match[1]
+function extractNamedPlacePhrase(query, options = {}) {
+    const match = String(query || '').match(/\b(?:sunrise|sunset|solar noon|forecast|weather|aqi|air quality|pm2\.5|pm25|pm10|air pollution)\b[^?\n]*?\b(?:in|near|at|for)\s+(.+?)\s*[?.!]*$/iu);
+    const rawPhrase = match ? match[1] : (options.allowBareTopic
+        ? extractSearchTopic(query, 'air quality aqi pm2.5 pm25 pm10 pollution smog current live today now in near at for')
+        : '');
+    if (!rawPhrase) return '';
+    const phrase = rawPhrase
         .replace(/\b(?:today|tomorrow|tonight|this morning|this evening|this week|right now|now)\b.*$/iu, '')
         .replace(/\s+/g, ' ').trim();
     if (!phrase || /^(?:me|here|my (?:location|area|city)|the (?:area|city))$/iu.test(phrase)) return '';
@@ -99,7 +102,7 @@ function validCoordinateTarget(value) {
 }
 
 async function geocodeNamedPlace(query, options = {}) {
-    const phrase = extractNamedPlacePhrase(query);
+    const phrase = extractNamedPlacePhrase(query, options);
     if (!phrase) return null;
     const head = phrase.split(',')[0].trim();
     const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(head)}&count=10&language=en&format=json`;
@@ -603,7 +606,8 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
         return spec;
     }
     if (entry.id === 'us-epa-water') {
-        const stateCode = q.match(/\b([A-Z]{2})\b/)?.[1] || 'CA';
+        const US_STATE_CODES = new Set(['AL','AK','AZ','AR','CA','CO','CT','DE','DC','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY']);
+        const stateCode = [...q.matchAll(/\b([A-Z]{2})\b/g)].map(m => m[1]).find(c => US_STATE_CODES.has(c)) || 'CA';
         spec.url = `${entry.endpoint}${encodeURIComponent(stateCode)}/ROWS/0:4/JSON`;
         return spec;
     }
@@ -981,7 +985,7 @@ export function normalizeIntegrationResponse(id, data, _options = {}) {
         }));
     } else if (id === 'open-meteo-aqi' && data?.current) {
         const c = data.current;
-        const placeLabel = _options?.resolvedCoordinateTarget?.name || `${data.latitude}, ${data.longitude}`;
+        const placeLabel = _options?.resolvedCoordinateTarget?.label || _options?.resolvedCoordinateTarget?.name || `${data.latitude}, ${data.longitude}`;
         records = [{
             title: clean(`Air Quality (US AQI): ${placeLabel}`),
             url: 'https://open-meteo.com/en/docs/air-quality-api',
@@ -1197,7 +1201,7 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
         }
         let resolvedCoordinateTarget = validCoordinateTarget(options.resolvedCoordinateTarget);
         if (!resolvedCoordinateTarget && ['sunrise-sunset', 'met-norway', 'open-meteo-aqi'].includes(entry.id)) {
-            resolvedCoordinateTarget = await geocodeNamedPlace(query, options).catch(() => null);
+            resolvedCoordinateTarget = await geocodeNamedPlace(query, { ...options, allowBareTopic: entry.id === 'open-meteo-aqi' }).catch(() => null);
         }
         const requestSpec = entry.type === 'public_api' && entry.id !== 'world-bank'
             ? buildIntegrationRequestSpec(entry, query, { ...options, geography, resolvedCoordinateTarget, iso3ByCountry }) : null;

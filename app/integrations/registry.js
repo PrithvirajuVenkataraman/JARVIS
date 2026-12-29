@@ -408,7 +408,7 @@ const providers = [
     provider('us-epa-water', 'US EPA Safe Drinking Water Systems', 'public_api', 'https://data.epa.gov/efservice/WATER_SYSTEM/STATE_CODE/', ['government', 'environment'],
         'epa envirofacts drinking water system pwsid water quality utility united states', 'https://www.epa.gov/enviro/envirofacts-data-service-api',
         'Official US EPA public domain Envirofacts data service API.', {
-            coverage: 'country', countries: ['US'], requiredCountry: 'US',
+            coverage: 'country', countries: ['US'], requiredCountry: 'US', timeoutMs: 12000,
             requiredTerms: ['epa', 'envirofacts', 'drinking water', 'pwsid', 'water system'],
             verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://www.epa.gov/enviro/envirofacts-data-service-api', evidence: 'live-probe-2026-12-29' }
         }),
