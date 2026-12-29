@@ -569,13 +569,12 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const isTransformOrCreative = answerScope === 'creative' || raw.needsWebReason === 'transform';
     const forcePostCutoffWeb = cutoffCheck.postCutoff && cutoffCheck.reason !== 'relative_after_cutoff' && !isWebOff && !hasImages
         && !['document_rag', 'clarify'].includes(finalStrategy) && !isTransformOrCreative;
-    const pureMathText = standaloneQuery || String(options.message || options.query || '').trim();
-    const isPureSelfContainedMath = !isWebForced && !sourceOnly && !historicalAttribution && !businessFactActionable
-        && !forcePostCutoffWeb && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)
-        && raw.userDirective !== 'explicit_search' && raw.needsWebReason !== 'verification'
-        && !['current', 'recent'].includes(raw.freshness)
+    const pureMathText = String(options.message || options.query || message || '').trim();
+    const isPureSelfContainedMath = !isWebForced && !historicalAttribution && !businessFactActionable
+        && !forcePostCutoffWeb && !hasImages && !hasAttachments && !['document_rag', 'clarify'].includes(finalStrategy)
+        && raw.userDirective !== 'explicit_search'
         && isMathematicalOrQuantitativeQuery(pureMathText)
-        && !/\b(?:latest|current|currently|today|recent|recently|news|price|prices|stock|gdp|population|inflation|rate|rates|exchange|weather|score|record|winner|office|president|ceo|202[5-9]|verify|fact[- ]?check|source|sources|citation|citations)\b/i.test(pureMathText);
+        && !/\b(?:latest|current|currently|today|recent|recently|news|price|prices|stock|gdp|population|inflation|rate|rates|exchange|weather|score|record|winner|office|president|ceo|202[5-9]|verify|fact[- ]?check|source|sources|citation|citations|who|when|where)\b/i.test(pureMathText);
 
     if (isWebOff) {
         retrievalRequired = false;

@@ -5,6 +5,7 @@ import { currentRequestSignal } from './request-lifecycle.js';
 import { isStrictSourceOnlyRequest } from './source-policy.js';
 import { validateClaimBindings } from './claim-validator.js';
 import { wantsRecentSearchNews, searchPublicationTime } from './live-search-answer.js';
+import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
 export { isStrictSourceOnlyRequest };
 
 // Select the evidence contract before generation, rather than trusting the
@@ -38,6 +39,23 @@ export function isHybridLiveAndReasoningQuery(message = '', { grounded = false, 
 export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}, webMode = '', grounded = false, internal = false, referenceStatus = '', hybridLiveGrounded = false, precomputedRoute = null, officeCareer = false, strictNoFallback = false, sourceOnly = false } = {}) {
     if (grounded) return { mode: 'supplied_material', required: false };
     if (internal || intent === 'chat_title') return { mode: 'conversation', required: false };
+    // Pure self-contained mathematics should never be pushed through web
+    // scraping by router jitter (freshness/verification/evidence flags) unless
+    // the user explicitly forced search, requested strict sources, or asked a
+    // question involving live/mutable/real-world facts.
+    const isPureMathBypass = webMode !== 'force'
+        && !strictNoFallback
+        && !sourceOnly
+        && !officeCareer
+        && !isStrictSourceOnlyRequest(message, { precomputedRoute })
+        && precomputedRoute?.userDirective !== 'explicit_search'
+        && !precomputedRoute?.businessFactRequest?.isNamedBusinessFactRequest
+        && !precomputedRoute?.historicalAttribution
+        && isMathematicalOrQuantitativeQuery(message)
+        && !/\b(?:latest|current|currently|today|recent|recently|news|price|prices|stock|gdp|population|inflation|rate|rates|exchange|weather|score|record|winner|office|president|ceo|202[5-9]|verify|fact[- ]?check|source|sources|citation|citations|who|when|where)\b/i.test(String(message || ''));
+    if (isPureMathBypass) {
+        return { mode: 'model_knowledge', required: false };
+    }
     // Router-first: with a semantic-router decision, evidence derives
     // solely from that decision plus hard constraints (web toggle/force,
     // explicit strict flags). No keyword pre-check may upgrade or
