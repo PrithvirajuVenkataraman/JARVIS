@@ -689,4 +689,14 @@ test('pure self-contained math stays on direct_chat unless search is forced or v
     }, 'Solve for x: 3x + 7 = 22.', { webMode: 'force', isWebForced: true }).decision;
     assert.equal(forced.retrievalRequired, true);
     assert.ok(forced.requiredTools.includes('web_search'));
+
+    const directWithEvReq = validateRoutingDecision({
+        intent: 'math', strategy: 'direct_chat', retrievalRequired: false,
+        evidence: { required: true, mode: 'retrieved_passages', claim: '', facets: [], sourcePolicy: 'none' },
+        standaloneQuery: 'Compute the derivative of sin(x^2) with respect to x.'
+    }, 'Compute the derivative of sin(x^2) with respect to x.', { webMode: 'auto' }).decision;
+    assert.equal(directWithEvReq.strategy, 'direct_chat');
+    assert.equal(directWithEvReq.retrievalRequired, false);
+    assert.equal(directWithEvReq.evidenceRequired, false);
+    assert.equal(directWithEvReq.evidence.mode, 'model_knowledge');
 });

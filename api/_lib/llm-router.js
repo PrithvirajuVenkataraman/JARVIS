@@ -601,10 +601,12 @@ export function validateRoutingDecision(raw, message, options = {}) {
         }
         if (!requiredTools.includes('web_search')) requiredTools.unshift('web_search');
         if (!searchQueries.length && standaloneQuery) searchQueries.push(standaloneQuery);
-    } else if (isPureSelfContainedMath && retrievalRequired && ['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
+    } else if (isPureSelfContainedMath && (retrievalRequired || evidenceRequired)) {
         retrievalRequired = false;
         evidenceRequired = false;
-        finalStrategy = 'direct_chat';
+        if (['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
+            finalStrategy = 'direct_chat';
+        }
         requiredTools = requiredTools.filter(t => t !== 'web_search');
         searchQueries.length = 0;
     } else if (isWebForced && (hasImages || hasAttachments) && finalStrategy !== 'clarify') {
