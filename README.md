@@ -1,12 +1,12 @@
 # JARVIS
 
-**Answers you have to trust — for students and researchers first.**
+**ChatGPT generates. JARVIS checks. — for students and researchers first.**
 
 Chatbots often sound confident about current facts, dates, places, or what is in a paper, and you still have to double-check them. JARVIS searches live or reads your document, verifies names, dates and figures against the sources, and only tells you what it can prove, with the evidence attached. Free, no account wall, by voice or text.
 
-ChatGPT is for generating. JARVIS is for checking: if it cannot prove something, it says so instead of inventing it.
+Do not use JARVIS instead of ChatGPT. Use JARVIS to check ChatGPT: paste a claim or an AI answer, or attach a paper, and get a claim-by-claim evidence ledger — supported, unsupported or conflicting, exact page/source evidence, and a corrected version. If it cannot prove something, it says so instead of inventing it.
 
-Try the proof-first demos on the first screen: attach a paper and ask who did what (attributed vs unattributed work, with page evidence), ask for the latest AI models in a cited table, or ask a named restaurant's signature dish and hours (searched live, not remembered).
+Try the audit demos on the first screen: paste a claim or AI answer for an evidence ledger, attach a paper and ask who did what (attributed vs unattributed work, with page evidence), or ask for the latest AI models in a cited table. Export the audit as Markdown/PDF from the answer menu to hand in or send a supervisor.
 
 ### Priorities
 

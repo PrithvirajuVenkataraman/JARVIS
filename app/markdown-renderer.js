@@ -553,9 +553,10 @@ export function renderMarkdown(rawText = '', options = {}) {
         const waitingForSeparator = i === lines.length - 1 ||
             (i === lines.length - 2 && !rawText.endsWith('\n') && /^[\s|:-]+$/.test(lines[i + 1]));
         if (isPipeRow && !isSeparator && options.streaming === true && waitingForSeparator && !rawText.endsWith('\n\n')) break;
-        if (isPipeRow && isSeparator) {
+        const inferredTable = isPipeRow && !isSeparator && markdownTableRow.test(lines[i + 1] || '');
+        if (isPipeRow && (isSeparator || inferredTable)) {
             const tableRows = [line];
-            i += 2;
+            i += isSeparator ? 2 : 1;
             while (i < lines.length && markdownTableRow.test(lines[i] || '')) {
                 tableRows.push(String(lines[i]));
                 i += 1;
@@ -563,8 +564,12 @@ export function renderMarkdown(rawText = '', options = {}) {
             // Permit only attribute-free line breaks. Code spans are already protected by tokens.
             const cellMarkup = cell => cell.split(/<br\s*\/?\s*>|&lt;br\s*\/?\s*&gt;/gi).map(escapeHtml).join('<br>');
             const cells = row => row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => cellMarkup(c.trim().replace(/\\\|/g, '|')));
-            const header = cells(tableRows[0]);
-            const body = tableRows.slice(1).map(cells);
+            const rawHeader = cells(tableRows[0]);
+            const rawBody = tableRows.slice(1).map(cells);
+            const width = Math.max(rawHeader.length, ...rawBody.map(r => r.length), 1);
+            const fit = row => row.length > width ? [...row.slice(0, width - 1), row.slice(width - 1).join(' ')] : [...row, ...Array(width - row.length).fill('')];
+            const header = fit(rawHeader);
+            const body = rawBody.map(fit);
             out.push(
                 `<div class="assistant-md-table-wrap">
                     <div class="assistant-table-toolbar">
@@ -605,7 +610,7 @@ export function renderMarkdown(rawText = '', options = {}) {
                 !markdownListItem.test(lines[i]) && !quoteLine.test(lines[i]) &&
                 !markdownHeading.test(lines[i]) && !thematicBreak.test(lines[i]) &&
                 !blockMarker.test(lines[i].trim()) &&
-                !(markdownTableRow.test(lines[i]) && markdownTableSeparator.test(lines[i + 1] || ''))) {
+                !(markdownTableRow.test(lines[i]) && (markdownTableSeparator.test(lines[i + 1] || '') || markdownTableRow.test(lines[i + 1] || '')))) {
                 para.push(lines[i++]);
             }
             let pContent = escapeHtml(para.join('\n')).replace(/\n/g, '<br>');

@@ -478,7 +478,7 @@ test('refresh and reopening start fresh while saved conversations remain availab
     const legacy = await page.evaluate(() => window.loadHistory());
     expect(legacy.some(turn => turn.user === question)).toBe(true);
     await expect(page.locator('.chat-row')).toHaveCount(0);
-    await expect(page.locator('#chat-empty-state')).toContainText('Answers you have to trust.');
+    await expect(page.locator('#chat-empty-state')).toContainText('ChatGPT generates. JARVIS checks.');
     await expect(page.locator('#app-header')).toHaveText('JARVIS');
     expect(await page.evaluate(() => window.JarvisConversation.getState().turns.length)).toBe(0);
     const reopened = await context.newPage();

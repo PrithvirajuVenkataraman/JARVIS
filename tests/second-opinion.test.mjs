@@ -92,6 +92,16 @@ test('runSecondOpinionAudit falls back to alternate provider when opposing provi
 test('buildSecondOpinionPrompt includes question, answer, and no-em-dash instruction', () => {
     const prompt = buildSecondOpinionPrompt({ question: '2+2?', answer: '5', primaryProvider: 'gemini' });
     assert.match(prompt, /2\+2\?/);
-    assert.match(prompt, /\n5$/);
+    assert.match(prompt, /Answer to audit:\n5\n/);
     assert.match(prompt, /Do NOT use em dashes/);
+});
+
+test('buildSecondOpinionPrompt demands evidence ledger and corrected version', () => {
+    const prompt = buildSecondOpinionPrompt({ question: 'When?', answer: 'It launched in 1999.', primaryProvider: 'gemini', sources: [{ title: 'Record', description: 'It launched in 2001.', url: 'https://example.com/a' }] });
+    assert.match(prompt, /Evidence ledger/);
+    assert.match(prompt, /Supported\/Unsupported\/Conflicting/);
+    assert.match(prompt, /Corrected version/);
+    assert.match(prompt, /It launched in 2001/);
+    const bare = buildSecondOpinionPrompt({ answer: 'It launched in 1999.' });
+    assert.match(bare, /evidence: unavailable/);
 });

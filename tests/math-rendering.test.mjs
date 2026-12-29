@@ -181,3 +181,10 @@ test('inline backticks, fenced code delimiters, equation environments, and horiz
     assert.ok(!codeAndMath.includes('katex-error'), 'equation and eqnarray* environments must render without KaTeX errors');
     assert.equal((codeAndMath.match(/class="math-display-block"/g) || []).length, 2, 'Both equation and eqnarray* blocks should render as display math');
 });
+
+test('pipe rows without separator render as a table, not raw pipes', () => {
+    const html = renderMarkdown('| Company | Model | Date | Source |\n| Acme | **One** | Early 2026 | [2] |\n| Beta | Two | Late 2026 |');
+    assert.match(html, /assistant-md-table/);
+    assert.equal((html.match(/<td>/g) || []).length, 8);
+    assert.ok(!html.includes('| Acme |'));
+});

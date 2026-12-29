@@ -1018,6 +1018,7 @@ async function handler(req, res) {
                     question: safeQuestion,
                     answer: safeAnswer,
                     primaryProvider,
+                    sources: Array.isArray(req.body?.sources) ? req.body.sources.slice(0, 8) : [],
                     groqApiKeys: getGroqApiKeys(customGroqKey),
                     geminiApiKey: customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || ''
                 });

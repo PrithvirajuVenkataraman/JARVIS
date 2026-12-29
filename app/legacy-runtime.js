@@ -5713,7 +5713,7 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
                     const kind = button.getAttribute('data-positioning-demo');
                     if (kind === 'document') useStarterPrompt('What did each named person actually contribute to this document? Separate attributed work from project work that is not attributed to them, with page evidence.', 'document_ocr');
                     else if (kind === 'current') useStarterPrompt('What are the latest AI models released by OpenAI, Google and Anthropic in 2026? Give a table with sources.', 'live_search');
-                    else if (kind === 'named') { const input = document.getElementById('text-input'); if (input) { input.value = 'What is the signature dish and opening hours of [restaurant name]? Search live and cite sources.'; autoResizeComposerTextarea(); toggleSendButton(); input.focus(); input.setSelectionRange(input.value.indexOf('['), input.value.indexOf(']') + 1); } }
+                    else if (kind === 'audit') { const input = document.getElementById('text-input'); if (input) { input.value = 'Audit this claim or AI answer claim by claim. Search live, mark each claim Supported, Unsupported or Conflicting with exact source evidence, then give a corrected version with unsupported claims removed:\n\n[paste claim or answer here]'; autoResizeComposerTextarea(); toggleSendButton(); input.focus(); input.setSelectionRange(input.value.indexOf('['), input.value.indexOf(']') + 1); } }
                 });
             });
         }
@@ -10053,7 +10053,9 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             addChatMessage(visible, true, null, { turnId: turn.id });
             const controller = beginAbortableRequest();
             try {
-                showThinkingIndicator('Asking a competing model...');
+                showThinkingIndicator('Gathering evidence...');
+                const evidenceBundle = await buildVerificationEvidenceBundle(originalQuestion || meta.text, meta.text, Array.isArray(meta.sources) ? meta.sources : []);
+                showThinkingIndicator('Auditing claim by claim...');
                 const safePost = window.JarvisApi?.postJson || (async (u, b, o) => {
                     const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal: o?.signal });
                     return r.json();
@@ -10063,7 +10065,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     message: meta.text.slice(0, 24000),
                     question: originalQuestion.slice(0, 12000),
                     answer: meta.text.slice(0, 24000),
-                    primaryProvider
+                    primaryProvider,
+                    sources: evidenceBundle.sources
                 }, { signal: controller.signal });
                 if (!res?.success || !res?.response) {
                     throw new Error(res?.error?.message || 'Second opinion is temporarily unavailable.');
