@@ -1893,7 +1893,15 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         const hasCustomInstructions = Boolean(options.preferences?.customSystemPrompt?.trim());
         const exactDateAnswer = validation.verified && requirements.every(req => req.type === 'date' && req.requiredExplicit && req.eventPattern);
-        const enableFluentPresentation = (!exactDateAnswer || hasCustomInstructions) && (isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && (!plan.historicalAttribution || hasCustomInstructions) && (!plan.officeholder || hasCustomInstructions);
+        const hasVerifiedHeadlineBullets = isNewsRoundupRescue
+            && !hasCustomInstructions
+            && !wantsBrevityFinal
+            && !detectExplicitFormatRequest(plan.query)
+            && !dependencies.synthesizeText
+            && validation.verified === true
+            && validation.facts.length >= 3
+            && validation.facts.every(fact => Boolean(fact?.headline));
+        const enableFluentPresentation = (!exactDateAnswer || hasCustomInstructions) && !hasVerifiedHeadlineBullets && (isProductionRetrieval || options.fluentSynthesis === true) && options.answer !== false && (!plan.historicalAttribution || hasCustomInstructions) && (!plan.officeholder || hasCustomInstructions);
         if (lyricLookup) {
             content = lyricCredit
                 ? `The credited lyricist is **${lyricCredit.value}**. [${lyricCredit.sourceId}]`
