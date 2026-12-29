@@ -37,3 +37,29 @@ export function publicCompletion(payload) {
     }
     return classifyCompletion({ finishReason: payload?.finishReason, requireTerminal: false });
 }
+
+
+
+// Retry only a failed transport that produced no answer. Explicit provider
+// limits, policy errors and user cancellation must remain terminal.
+export function shouldRecoverEmptyStream(error, signal) {
+    if (signal?.aborted) return false;
+    const code = String(error?.code || '').toLowerCase();
+    const status = Number(error?.status) || 0;
+    if (status >= 400 && status < 500) return false;
+    if (['missing_credentials', 'quota_exhausted', 'rate_limited', 'context_exceeded',
+        'service_unavailable', 'dlp_violation', 'safety', 'request_aborted', 'aborted',
+        'cancelled', 'request_too_large'].includes(code)) return false;
+    if (['incomplete_response', 'empty_response', 'stream_error', 'network_error',
+        'invalid_response', 'timeout', 'request_timeout'].includes(code)) return true;
+    if ([500, 502, 503, 504].includes(status)) return true;
+    return ['TypeError', 'NetworkError', 'TimeoutError'].includes(error?.name);
+}
+
+export function streamRecoveryTimeout(payload, elapsedMs = 0, totalMs = 115000) {
+    const complex = payload?.webMode !== 'off' || payload?.forceReasoning ||
+        payload?.tier === 'deep' || Boolean(payload?.grounding || payload?.images?.length);
+    const remaining = Math.max(0, totalMs - Math.max(0, elapsedMs));
+    const timeout = Math.min(complex ? 55000 : 30000, remaining);
+    return timeout >= 5000 ? timeout : 0;
+}

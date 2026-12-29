@@ -3509,7 +3509,7 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
     const canonical = Boolean(options?.messageMeta?.completionStatus);
     const streamedMessageId = String(options?.existingAssistantMessageId || '').trim();
     const rawAnswer = String((canonical && streamedMessageId ? options?.messageMeta?.response : answerText) ?? answerText ?? '');
-    const isStreamed = Boolean(streamedMessageId && rawAnswer);
+    const isStreamed = Boolean(streamedMessageId && rawAnswer && options?.messageMeta?.streamedToChat !== false);
     const fastFinalizeStreamed = options?.fastFinalizeStreamed === true || isStreamed;
     const finalized = canonical || fastFinalizeStreamed
         ? rawAnswer
@@ -3979,6 +3979,9 @@ async function streamChatCompletion(payload, options = {}) {
     } catch (error) {
         clearTimeout(deadlineTimer);
         boundedStream.cleanup();
+        if (!signal?.aborted && (boundedStream.signal.aborted || streamTimedOut)) {
+            throw Object.assign(new Error('Stream timed out.'), { code: 'timeout' });
+        }
         throw error;
     }
 
@@ -3987,13 +3990,16 @@ async function streamChatCompletion(payload, options = {}) {
         const data = await parseJsonResponseSafely(response);
         clearTimeout(deadlineTimer);
         boundedStream.cleanup();
-        if (!response.ok) {
+        if (!response.ok || data?.success === false) {
             const err = new Error(response.status === 413 ? window.JarvisApi.PAYLOAD_TOO_LARGE_MESSAGE : String(data?.error?.message || data?.response || 'AI request failed.'));
             err.status = response.status;
-            err.code = response.status === 413 ? 'request_too_large' : (data?.error?.code || (response.status === 503 ? 'service_unavailable' : 'request_failed'));
+            err.code = response.status === 413 ? 'request_too_large' : (data?.error?.code || data?.code || (response.status === 503 && data ? 'service_unavailable' : 'request_failed'));
             throw err;
         }
         const text = String(data?.response || data?.text || data?.answer || '').trim();
+        if (!data || (!text && !data.needsDeviceLocation && !data.completionStatus && !data.answerStatus)) {
+            throw Object.assign(new Error('The service returned an empty response.'), { code: 'empty_response', assistantMessageId: options?.assistantMessageId || '' });
+        }
         if (text && typeof options?.onToken === 'function') {
             options.onToken(text);
         }
@@ -4503,10 +4509,10 @@ async function streamChatCompletion(payload, options = {}) {
         reader.releaseLock();
     }
 
-    const finalResponse = typeof donePayload?.response === 'string' ? donePayload.response : accumulated;
+    const finalResponse = typeof donePayload?.response === 'string' && donePayload.response.trim() ? donePayload.response : accumulated;
     if (!finalResponse.trim() && window.JarvisResponseProtocol.publicCompletion(donePayload) === 'complete') {
-        // A completed-but-empty stream is terminal: surface it with Retry
-        // instead of silently generating a second answer behind the user.
+        // A malformed empty completion is eligible for a single bounded
+        // recovery; if that fails, publish a single Retry surface.
         throw Object.assign(new Error('The streamed answer was empty.'), {
             code: 'empty_response',
             assistantMessageId
@@ -5058,6 +5064,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         }
 
         if (!String(data.response || data.text || '').trim()) {
+            if (requestOptions?.stream === true && data.completionStatus) return data;
+            if (requestOptions?.stream === true) throw Object.assign(new Error('The streamed answer was empty.'), { code: 'empty_response', assistantMessageId: data.assistantMessageId });
             // No client-initiated search or web-off retry: retrieval is
             // the server router's decision within the toggle.
             return {
@@ -5069,6 +5077,57 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         window.__jarvisServiceUnavailable = false;
         return data;
     } catch (error) {
+        // Recover once using the normal JSON endpoint when the SSE transport
+        // failed before returning an answer. Keep the original prompt, model,
+        // web mode, grounding and message id; no client-side rerouting.
+        const recoveryTimeout = requestOptions?.stream === true && requestPayload && latencyTrace.apiStartedAt
+            && !String(data?.response || data?.text || '').trim()
+            && window.JarvisResponseProtocol.shouldRecoverEmptyStream(error, controller.signal)
+            ? window.JarvisResponseProtocol.streamRecoveryTimeout(requestPayload,
+                Math.max(0, performance.now() - (latencyTrace.apiStartedAt || performance.now())),
+                Number(requestOptions?.timeoutMs) > 0 ? Number(requestOptions.timeoutMs) : undefined)
+            : 0;
+        if (recoveryTimeout > 0) {
+            const recoveryMessageId = String(error?.assistantMessageId || '').trim();
+            const recoveryRow = recoveryMessageId ? findAssistantMessageRow(recoveryMessageId) : null;
+            // Keep Stop available while the non-streaming request is in flight.
+            noteComposerProgress(recoveryTimeout + 6000);
+            showThinkingIndicator('Reconnecting…');
+            const progress = setInterval(() => noteComposerProgress(), 5000);
+            try {
+                const directRes = await window.JarvisApi.postJson(
+                    (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
+                    { ...requestPayload, stream: false },
+                    { signal: controller.signal, timeoutMs: recoveryTimeout }
+                );
+                if (controller.signal.aborted) return { response: '', intent: 'aborted', aborted: true };
+                const directText = String(directRes?.response || directRes?.text || '').trim();
+                const cleanDirect = directText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim();
+                if (cleanDirect) {
+                    if (recoveryRow) {
+                        recoveryRow.__fallbackActive = true;
+                        recoveryRow.__fallbackCompleted = true;
+                    }
+                    window.__jarvisServiceUnavailable = false;
+                    return {
+                        ...directRes, response: cleanDirect, text: cleanDirect,
+                        completionStatus: window.JarvisResponseProtocol.publicCompletion(directRes),
+                        assistantMessageId: recoveryMessageId, streamedToChat: false,
+                        intent: directRes?.intent || requestOptions?.intent || 'chat'
+                    };
+                }
+            } catch (directErr) {
+                if (directErr && typeof directErr === 'object') {
+                    directErr.assistantMessageId = recoveryMessageId;
+                    if (directErr.code === 'request_timeout') directErr.code = 'timeout';
+                    error = directErr;
+                }
+                console.warn('[askGeminiAI] Bounded non-streaming recovery failed:', directErr?.code || directErr?.name);
+            } finally {
+                clearInterval(progress);
+                hideThinkingIndicator(true);
+            }
+        }
         const abortReason = String(controller.jarvisAbortReason || '');
         const isTimeoutAbort = error?.code === 'timeout' || error?.name === 'TimeoutError' || /stream timed out|deadline_timeout|idle_timeout/i.test(String(error?.message || ''));
         if (isTimeoutAbort && abortReason !== 'manual') {
@@ -5147,48 +5206,6 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
 
         if (isServerHandledFailure(error)) {
             window.__jarvisServiceUnavailable = true;
-        }
-
-        // Direct API Fallback: Only for eligible transient errors (never for missing credentials or service unavailable)
-        if (requestOptions?.stream === true && requestPayload && !isAbortError(error) && !isServerHandledFailure(error)) {
-            try {
-                console.warn('[askGeminiAI] Stream failed, attempting direct non-streaming API fetch fallback for transient error:', error?.message || error);
-                const safePostJson = window.JarvisApi?.postJson || (async (url, body, opts) => {
-                    const res = await fetch(url, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', ...(opts?.headers || {}) },
-                        body: JSON.stringify(body),
-                        signal: opts?.signal
-                    });
-                    return res.json();
-                });
-                const directRes = await safePostJson(
-                    (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
-                    { ...requestPayload, stream: false },
-                    {
-                        signal: controller.signal,
-                        timeoutMs: 4000
-                    }
-                );
-                const directText = String(directRes?.response || directRes?.text || '').trim();
-                const cleanDirect = directText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim();
-                if (cleanDirect) {
-                    if (targetRow) {
-                        targetRow.__fallbackActive = true;
-                        targetRow.__fallbackCompleted = true;
-                    }
-                    return {
-                        ...directRes,
-                        response: cleanDirect,
-                        text: cleanDirect,
-                        assistantMessageId: targetMessageId,
-                        intent: directRes?.intent || requestOptions?.intent || 'chat'
-                    };
-                }
-            } catch (directErr) {
-                if (window.JarvisApi.isPayloadTooLarge(directErr)) return payloadFailure();
-                console.warn('[askGeminiAI] Direct non-streaming API fallback failed:', directErr?.message || directErr);
-            }
         }
 
         // Handle missing credentials specifically with clear diagnostic message in assistant bubble
@@ -5331,6 +5348,12 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         const serviceCode = Object.hasOwn(serviceMessages, error?.code) ? error.code
             : ({ 429: 'rate_limited', 502: 'service_unavailable', 503: 'service_unavailable', 504: 'timeout' })[error?.status];
         const completionStatus = window.JarvisResponseProtocol.classifyCompletion({ failure: serviceCode || 'interrupted' });
+        if (requestOptions?.stream === true) {
+            // The terminal error UI renders one status with Retry. Returning a
+            // synthetic assistant answer here duplicated the interruption notice.
+            return { response: '', completionStatus, code: serviceCode || 'interrupted',
+                fallbackReason, intent: serviceCode || 'stream_error', assistantMessageId: targetMessageId };
+        }
         const softFallback = serviceCode ? serviceMessages[serviceCode] : await buildUniversalSoftFallback(normalizedUserMessage || userMessage);
         if (!isStudyCommand(normalizedUserMessage || userMessage) && !/\bstudy\s+plan\b/i.test(String(normalizedUserMessage || userMessage || '')) && isLikelyLocationOrTravelQuery(normalizedUserMessage || userMessage)) { 
             showFailureFallbackCard(normalizedUserMessage || userMessage, { reason: fallbackReason }); 
@@ -11366,6 +11389,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (typeof finishResearchStatus === 'function') finishResearchStatus(id, 'clear', []);
             row.style.display = '';
             row.dataset.terminalError = status;
+            row.querySelector('.assistant-message-interrupted')?.remove();
             const textElement = row.querySelector('.assistant-message-text');
             if (textElement) {
                 textElement.classList.remove('is-streaming');
@@ -30057,6 +30081,7 @@ function resolveThinkingPhase(message = '') {
     if (/\b(web search|search(?:ing)?|sources?|retriev|fetch|look(?:ing)?\s+up|checking verified|checking reliable|checking current|finding|lookup)\b/i.test(lower)) {
         return { key: 'searching', label: 'Searching…' };
     }
+    if (/\breconnecting\b/i.test(lower)) return { key: 'thinking', label: 'Reconnecting…' };
     if (/\brecall/i.test(lower)) {
         return { key: 'recalling', label: 'Recalling what you said…' };
     }

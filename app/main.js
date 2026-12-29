@@ -9,7 +9,7 @@ import * as JarvisChatMotion from './chat-motion.js';
 import * as JarvisClarification from './conversational-clarification.js';
 import { createResponseStream } from './response-stream.js';
 import { createSseDecoder } from './sse-decoder.js';
-import { COMPLETION_NOTICES, classifyCompletion, publicCompletion } from './response-completion.js';
+import { COMPLETION_NOTICES, classifyCompletion, publicCompletion, shouldRecoverEmptyStream, streamRecoveryTimeout } from './response-completion.js';
 import { CATEGORIES, qualityMetadata } from './quality-policy.js';
 import { reportRenderFailure } from './math-renderer.js';
 import * as JarvisPersistence from './persistence-controller.js';
@@ -34,7 +34,7 @@ import { modelLogo } from './model-logo.js';
 window.JarvisModelLogo = modelLogo;
 
 Object.assign(window, { JarvisStreamRenderer, JarvisPersistence, JarvisPerformance, JarvisCodeRunner, JarvisCapabilities, JarvisPermissions, JarvisLocation, JarvisPaste, JarvisSettings, JarvisRecall, JarvisAnswerChecks, JarvisSlashCommands, JarvisComposerTools });
-window.JarvisResponseProtocol = { createSseDecoder, publicCompletion, classifyCompletion, notices: COMPLETION_NOTICES };
+window.JarvisResponseProtocol = { createSseDecoder, publicCompletion, classifyCompletion, shouldRecoverEmptyStream, streamRecoveryTimeout, notices: COMPLETION_NOTICES };
 window.JarvisChatMotion = JarvisChatMotion;
 window.JarvisClarification = JarvisClarification;
 const responseStreams = new WeakMap();
