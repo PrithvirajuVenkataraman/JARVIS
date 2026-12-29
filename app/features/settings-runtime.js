@@ -236,12 +236,7 @@ function showHelpModal() {
                     <div id="settings-view-main" class="settings-view-panel active">
                         <!-- Modal Header -->
                         <div class="help-modal-header">
-                            <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { closeHelpModal() })} class="help-modal-back-btn" aria-label="Close settings">
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <path d="M19 12H5"></path>
-                                    <path d="M12 19l-7-7 7-7"></path>
-                                </svg>
-                            </button>
+                            <div aria-hidden="true"></div>
                             <div class="help-modal-title-block">
                                 <h2 id="help-modal-title" class="settings-modal-heading">Settings</h2>
                             </div>

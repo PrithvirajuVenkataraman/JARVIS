@@ -121,17 +121,14 @@ test('if both transports fail, show one retry surface, not a synthetic answer', 
     await expect(page.locator('.assistant-message-interrupted')).toHaveCount(0);
 });
 
-test('welcome screen keeps a minimal headline, shortcuts and the composer', async ({ page }) => {
-    await expect(page.getByRole('heading', { name: 'What can I help you with?' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Audit an answer', exact: true })).toBeVisible();
+test('welcome screen stays minimal with a bottom-anchored composer', async ({ page }) => {
+    await expect(page.locator('#positioning-title, .positioning-demo, .positioning-eyebrow, .positioning-sub, .positioning-limits')).toHaveCount(0);
     await expect(page.locator('#text-input')).toBeVisible();
-    await expect(page.locator('.positioning-eyebrow, .positioning-sub, .positioning-limits')).toHaveCount(0);
     for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
         await page.setViewportSize(viewport);
-        const heading = await page.locator('#positioning-title').boundingBox();
         const composer = await page.locator('#input-bar-inner').boundingBox();
-        expect(heading.y + heading.height).toBeLessThan(composer.y);
         expect(composer.y + composer.height).toBeLessThanOrEqual(viewport.height);
+        expect(viewport.height - (composer.y + composer.height)).toBeLessThan(120);
     }
 });
 

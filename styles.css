@@ -116,7 +116,7 @@ body {
 }
 
 /* ==========================================================================
-   Cross-Browser Themed Scrollbars (Standard + Legacy WebKit Fallback)
+   Cross-Browser Themed Scrollbars (Arrowless WebKit/Blink + Firefox standard)
    ========================================================================== */
 :root {
     --scrollbar-thumb: rgba(161, 161, 170, 0.58);
@@ -129,44 +129,42 @@ body:not(.dark) {
     --scrollbar-thumb-hover: rgba(51, 65, 85, 0.72);
 }
 
-* {
-    scrollbar-width: auto;
-    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
 }
 
-@supports not (scrollbar-color: auto) {
+::-webkit-scrollbar-button {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+}
+
+::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
     * {
         scrollbar-width: auto;
-    }
-
-    ::-webkit-scrollbar {
-        width: 10px;
-        height: 10px;
-    }
-
-    ::-webkit-scrollbar-button {
-        display: none;
-        width: 0;
-        height: 0;
-    }
-
-    ::-webkit-scrollbar-track {
-        background: var(--scrollbar-track);
-    }
-
-    ::-webkit-scrollbar-thumb {
-        background: var(--scrollbar-thumb);
-        border-radius: 9999px;
-        border: 2px solid transparent;
-        background-clip: content-box;
-    }
-
-    ::-webkit-scrollbar-thumb:hover {
-        background: var(--scrollbar-thumb-hover);
-    }
-
-    ::-webkit-scrollbar-corner {
-        background: transparent;
+        scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
     }
 }
 
@@ -10029,34 +10027,37 @@ body:not(.dark) .jarvis-toast-pill {
     flex-direction: column;
     -webkit-overflow-scrolling: touch;
     scroll-padding-bottom: calc(var(--input-bar-safe-height) + 24px + env(safe-area-inset-bottom));
-    scrollbar-width: auto;
-    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
-@supports not (scrollbar-color: auto) {
-    .chat-main::-webkit-scrollbar {
-        width: 10px;
-    }
+.chat-main::-webkit-scrollbar {
+    width: 10px;
+}
 
-    .chat-main::-webkit-scrollbar-button {
-        display: none;
-        width: 0;
-        height: 0;
-    }
+.chat-main::-webkit-scrollbar-button {
+    display: none !important;
+    width: 0 !important;
+    height: 0 !important;
+}
 
-    .chat-main::-webkit-scrollbar-track {
-        background: var(--scrollbar-track);
-    }
+.chat-main::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+}
 
-    .chat-main::-webkit-scrollbar-thumb {
-        background: var(--scrollbar-thumb);
-        border-radius: 9999px;
-        border: 2px solid transparent;
-        background-clip: content-box;
-    }
+.chat-main::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
 
-    .chat-main::-webkit-scrollbar-thumb:hover {
-        background: var(--scrollbar-thumb-hover);
+.chat-main::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+    .chat-main {
+        scrollbar-width: auto;
+        scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
     }
 }
 

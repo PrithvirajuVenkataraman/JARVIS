@@ -314,15 +314,15 @@ body #help-modal .help-modal-header { flex:none; display:grid; grid-template-col
 body #help-modal .help-modal-title-block { width:100%; min-width:0; }
 body #help-modal .help-modal-header > :first-child { justify-self:start; }
 body #help-modal .help-modal-header > :last-child { justify-self:end; }
-body #help-modal .help-modal-body { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; scroll-padding-block:16px; padding:20px 18px calc(24px + env(safe-area-inset-bottom, 0px)) 20px; gap:12px; will-change:scroll-position; transform:translateZ(0); contain:layout paint style; scrollbar-width:auto; scrollbar-color:var(--scrollbar-thumb) var(--scrollbar-track); }
-@supports not (scrollbar-color: auto) {
-    body #help-modal .help-modal-body { scrollbar-width:auto; }
-    body #help-modal .help-modal-body::-webkit-scrollbar { width:10px; }
-    body #help-modal .help-modal-body::-webkit-scrollbar-button { display:none; width:0; height:0; }
-    body #help-modal .help-modal-body::-webkit-scrollbar-track { background:var(--scrollbar-track); margin-block:8px; }
-    body #help-modal .help-modal-body::-webkit-scrollbar-thumb { background:var(--scrollbar-thumb); border:2px solid transparent; border-radius:9999px; background-clip:content-box; }
-    body #help-modal .help-modal-body::-webkit-scrollbar-thumb:hover { background:rgba(212,212,216,.78); border:2px solid transparent; background-clip:content-box; }
-    body #help-modal .help-modal-body::-webkit-scrollbar-corner { background:transparent; }
+body #help-modal .help-modal-body { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; scroll-padding-block:16px; padding:20px 18px calc(24px + env(safe-area-inset-bottom, 0px)) 20px; gap:12px; will-change:scroll-position; transform:translateZ(0); contain:layout paint style; }
+body #help-modal .help-modal-body::-webkit-scrollbar { width:10px; }
+body #help-modal .help-modal-body::-webkit-scrollbar-button { display:none !important; width:0 !important; height:0 !important; }
+body #help-modal .help-modal-body::-webkit-scrollbar-track { background:var(--scrollbar-track); margin-block:8px; }
+body #help-modal .help-modal-body::-webkit-scrollbar-thumb { background:var(--scrollbar-thumb); border:2px solid transparent; border-radius:9999px; background-clip:content-box; }
+body #help-modal .help-modal-body::-webkit-scrollbar-thumb:hover { background:var(--scrollbar-thumb-hover); border:2px solid transparent; background-clip:content-box; }
+body #help-modal .help-modal-body::-webkit-scrollbar-corner { background:transparent; }
+@supports not selector(::-webkit-scrollbar) {
+    body #help-modal .help-modal-body { scrollbar-width:auto; scrollbar-color:var(--scrollbar-thumb) var(--scrollbar-track); }
 }
 body #help-modal .settings-group-card { padding:4px 14px; border-radius:12px; margin:0; }
 body #help-modal .settings-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; padding:16px 0; gap:12px; }
@@ -859,20 +859,18 @@ body .assistant-action-menu {
     max-height:min(65dvh, 460px);
     overflow-y:auto;
     overscroll-behavior:contain;
-    scrollbar-width:auto;
-    scrollbar-color:var(--scrollbar-thumb) var(--scrollbar-track);
     padding:6px;
     border:1px solid rgba(255, 255, 255, 0.14);
     border-radius:12px;
     background:#16181d;
     box-shadow:0 18px 44px rgba(0, 0, 0, 0.55);
 }
-@supports not (scrollbar-color: auto) {
-    body .assistant-action-menu { scrollbar-width:auto; }
-    body .assistant-action-menu::-webkit-scrollbar { width:10px; }
-    body .assistant-action-menu::-webkit-scrollbar-button { display:none; width:0; height:0; }
-    body .assistant-action-menu::-webkit-scrollbar-track { background:var(--scrollbar-track); margin-block:6px; }
-    body .assistant-action-menu::-webkit-scrollbar-thumb { background:var(--scrollbar-thumb); border:2px solid transparent; border-radius:9999px; background-clip:content-box; }
+body .assistant-action-menu::-webkit-scrollbar { width:10px; }
+body .assistant-action-menu::-webkit-scrollbar-button { display:none !important; width:0 !important; height:0 !important; }
+body .assistant-action-menu::-webkit-scrollbar-track { background:var(--scrollbar-track); margin-block:6px; }
+body .assistant-action-menu::-webkit-scrollbar-thumb { background:var(--scrollbar-thumb); border:2px solid transparent; border-radius:9999px; background-clip:content-box; }
+@supports not selector(::-webkit-scrollbar) {
+    body .assistant-action-menu { scrollbar-width:auto; scrollbar-color:var(--scrollbar-thumb) var(--scrollbar-track); }
 }
 body .assistant-action-menu button {
     width:100%;
@@ -1108,8 +1106,14 @@ body :is(.source-card-pill,.research-source-card) { border-radius:14px; }
    compact action aligned right on the SAME row at every width. This replaces
    the stacked-card mobile layout where chevrons and giant buttons dropped
    below the text. */
-body .chat-sidebar-panel { width:min(320px, calc(100vw - 48px)); padding:calc(10px + env(safe-area-inset-top)) 10px calc(14px + env(safe-area-inset-bottom)); gap:4px; scrollbar-width:auto; scrollbar-color:var(--scrollbar-thumb) var(--scrollbar-track); }
-body .chat-sidebar-list { scrollbar-width:auto; scrollbar-color:var(--scrollbar-thumb) var(--scrollbar-track); }
+body .chat-sidebar-panel { width:min(320px, calc(100vw - 48px)); padding:calc(10px + env(safe-area-inset-top)) 10px calc(14px + env(safe-area-inset-bottom)); gap:4px; }
+body :is(.chat-sidebar-panel,.chat-sidebar-list)::-webkit-scrollbar { width:10px; }
+body :is(.chat-sidebar-panel,.chat-sidebar-list)::-webkit-scrollbar-button { display:none !important; width:0 !important; height:0 !important; }
+body :is(.chat-sidebar-panel,.chat-sidebar-list)::-webkit-scrollbar-track { background:var(--scrollbar-track); margin-block:6px; }
+body :is(.chat-sidebar-panel,.chat-sidebar-list)::-webkit-scrollbar-thumb { background:var(--scrollbar-thumb); border:2px solid transparent; border-radius:9999px; background-clip:content-box; }
+@supports not selector(::-webkit-scrollbar) {
+    body .chat-sidebar-panel, body .chat-sidebar-list { scrollbar-width:auto; scrollbar-color:var(--scrollbar-thumb) var(--scrollbar-track); }
+}
 body .chat-sidebar-header { padding:6px 8px 10px; }
 body .chat-sidebar-brand { width:40px; height:40px; padding:2px; box-sizing:border-box; }
 body .jarvis-sidebar-logo { width:36px; height:36px; border-radius:10px; filter:none; overflow:visible; }
@@ -1165,12 +1169,19 @@ body #help-modal .settings-row:has(.settings-voice-select-wrap) { grid-template-
 body #help-modal .settings-voice-select-wrap { width:100%; display:flex; gap:8px; }
 body #help-modal .settings-voice-select-wrap .settings-select { flex:1 1 auto; width:auto; min-width:0; }
 body #help-modal .settings-export-buttons { position:relative; }
-body #help-modal .recall-cache-actions { padding:0 16px 14px 66px; min-height:0; display:flex; }
+body #help-modal #settings-local-recall-group { margin-top:12px; }
+body #help-modal #settings-local-recall-group .settings-row:first-child { align-items:flex-start; }
+body #help-modal #settings-local-recall-group .settings-row:first-child .settings-row-left { align-items:flex-start; }
+body #help-modal #settings-local-recall-group .settings-row:first-child .settings-icon-badge { margin-top:2px; }
+body #help-modal #settings-local-recall-group .settings-row:first-child .settings-row-right { align-self:center; }
+body #help-modal #local-recall-status:empty { display:none; }
+body #help-modal .recall-cache-actions { padding:2px 16px 16px 66px; min-height:0; display:flex; border-top:0 !important; }
+body #help-modal #recall-clear-cache { margin-inline-start:0; }
 @media (max-width:640px) {
   body #help-modal .settings-row { padding:12px 14px; gap:10px; }
   body #help-modal .settings-row-left { gap:12px; }
   body #help-modal .settings-row:has(.settings-select) .settings-row-right { padding-inline-start:48px; }
-  body #help-modal .recall-cache-actions { padding-inline-start:62px; }
+  body #help-modal .recall-cache-actions { padding:2px 14px 14px 62px; }
   body #help-modal .settings-row-interactive { grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; }
   body #help-modal .settings-row-interactive .settings-row-right { width:auto; justify-self:end; justify-content:flex-end; padding-inline-start:0; }
 }
@@ -1208,6 +1219,7 @@ body .chat-sidebar-search-field svg { width:24px; height:24px; flex:0 0 24px; }
   body #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn,.settings-danger-btn) { padding:0 10px; font-size:13px; }
   body #help-modal .settings-row:has(.settings-select) .settings-row-right { padding-inline-start:38px; }
   body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right { padding-inline-start:38px; }
+  body #help-modal .recall-cache-actions { padding:2px 10px 14px 48px; }
 }
 body .chat-sidebar-search-field input { padding-left:35px; }
 body:not(.dark) .chat-sidebar-panel { background:#ffffff; color:#111318; border-right-color:rgba(15,23,42,.08); }
@@ -1243,14 +1255,9 @@ body #chat-empty-state.positioning-hero.hidden { display:none !important; }
 body:not(.dark) .positioning-title { color:#0f172a; }
 body:not(.dark) .positioning-demo { color:#475569; border-color:rgba(15,23,42,.15); }
 body:not(.dark) .positioning-demo:hover { color:#0f172a; background:#f1f3f5; }
-/* Reserve space for the bottom composer, including expanded attachment/voice trays. */
+/* Reserve space for the bottom composer, anchored at the bottom like Gemini across all devices. */
 body #chat-main:has(#chat-empty-state:not(.hidden)) #chat-center-column { padding-bottom:calc(var(--input-bar-safe-height,120px) + 24px + env(safe-area-inset-bottom)) !important; }
-@media (min-width:768px) and (min-height:650px) {
-    body:not(.is-keyboard-open):has(#chat-empty-state:not(.hidden)):has(#chat-container:empty):not(:has(.composer-attachment-tray:not(.hidden), .composer-selection-tray:not(.hidden), .composer-dlp-tray:not(.hidden), #voice-recording-bar:not([hidden]))) #input-bar-container.floating-input-bar {
-        bottom:clamp(110px,28dvh,300px) !important; background:none;
-    }
-    body #chat-main:has(#chat-empty-state:not(.hidden)):has(#chat-container:empty) #chat-empty-state { margin-top:clamp(55px,18dvh,180px); margin-bottom:auto; }
-}
+body:not(.is-keyboard-open) #input-bar-container.floating-input-bar { padding-bottom:max(14px, env(safe-area-inset-bottom)); }
 @media (max-width:640px) {
     .positioning-demos { gap:6px; }
     .positioning-demo { padding-inline:12px; }
