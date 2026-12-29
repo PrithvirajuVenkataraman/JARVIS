@@ -1204,6 +1204,86 @@ function showErrorToast(message) {
     }
 }
 
+// The legacy primary click handler consumes this flag. Keep it set for the
+// whole gesture, not for a timer measured from the instant voice mode ends.
+export function installConverseLongPress(button, { isActive, endMode }) {
+    if (!button?.addEventListener) return;
+    const holdMs = 650;
+    let gesture = null;
+    let timer = null;
+
+    function clearGesture() {
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+        gesture = null;
+    }
+    function finishHold(current) {
+        if (gesture !== current || current.completed || !isActive()) return;
+        current.completed = true;
+        globalThis.__jarvisConverseLongPressSuppressUntil = Infinity;
+        endMode();
+    }
+    function matches(event) {
+        return gesture !== null && event.pointerId === gesture.pointerId;
+    }
+
+    button.addEventListener('pointerdown', event => {
+        if (event.isPrimary === false || event.button !== 0) return;
+        if (gesture && !matches(event)) return;
+        clearGesture();
+        // A new press is intentional even if the previous release produced
+        // no click (for example, when the UI moved as voice mode ended).
+        globalThis.__jarvisConverseLongPressSuppressUntil = 0;
+        if (!isActive()) return;
+        const current = {
+            pointerId: event.pointerId,
+            x: Number(event.clientX || 0),
+            y: Number(event.clientY || 0),
+            startedAt: event.timeStamp,
+            completed: false
+        };
+        gesture = current;
+        // Real pointer capture keeps this gesture attached to the button
+        // while the composer moves or the reactor changes visual state.
+        // Synthetic events and old browsers may not allow capture.
+        try { button.setPointerCapture?.(event.pointerId); } catch (_) {}
+        timer = setTimeout(() => {
+            timer = null;
+            finishHold(current);
+        }, holdMs);
+        timer?.unref?.();
+    });
+    button.addEventListener('pointermove', event => {
+        if (!matches(event) || gesture.completed) return;
+        if (Math.hypot(Number(event.clientX || 0) - gesture.x, Number(event.clientY || 0) - gesture.y) > 12) {
+            // A drag is not a tap or a long press. Pointer capture can make
+            // the release target the button even when the pointer left it.
+            globalThis.__jarvisConverseLongPressSuppressUntil = Infinity;
+            clearGesture();
+        }
+    });
+    button.addEventListener('pointerup', event => {
+        if (!matches(event)) return;
+        const current = gesture;
+        // If the event loop delayed the timer, honor a completed hold on
+        // release using event timestamps rather than the wall-clock delay.
+        if (!current.completed && event.timeStamp - current.startedAt >= holdMs) finishHold(current);
+        clearGesture();
+    });
+    button.addEventListener('pointerleave', event => {
+        if (matches(event) && !button.hasPointerCapture?.(event.pointerId)) clearGesture();
+    });
+    for (const type of ['pointercancel', 'lostpointercapture']) {
+        button.addEventListener(type, event => { if (matches(event)) clearGesture(); });
+    }
+    button.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') globalThis.__jarvisConverseLongPressSuppressUntil = 0;
+    });
+    button.addEventListener('contextmenu', event => {
+        if (isActive() || gesture?.completed) event.preventDefault?.();
+    });
+}
+
 /**
  * Attaches the speech input controller to DOM UI elements.
  */
@@ -1611,34 +1691,16 @@ export function installSpeechInputUI(options = {}) {
         void sendDictationFromBar();
     }
 
-    // Arc reactor press (rightmost button, handled in legacy primary
-    // click): sends held transcript while listening, stops reply while
-    // thinking/speaking. Long-press exits Converse entirely.
-    {
-        let longPressTimer = null;
-        let longPressStart = null;
-        const cancelLongPress = () => { if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; } longPressStart = null; };
-        sendBtn?.addEventListener?.('pointerdown', event => {
-            if (!controller?.getState?.()?.converseEnabled || event.button > 0) return;
-            cancelLongPress();
-            longPressStart = { x: Number(event.clientX || 0), y: Number(event.clientY || 0) };
-            longPressTimer = setTimeout(() => {
-                longPressTimer = null;
-                if (!controller?.getState?.()?.converseEnabled) return;
-                globalThis.__jarvisConverseLongPressSuppressUntil = Date.now() + 800;
-                if (typeof globalThis.endConverseMode === 'function') globalThis.endConverseMode('manual');
-                else controller.stop({ disableConverse: true, releaseStream: true, cancelled: true });
-            }, 650);
-            longPressTimer?.unref?.();
-        });
-        sendBtn?.addEventListener?.('pointermove', event => { if (longPressTimer && longPressStart && Math.hypot(Number(event.clientX || 0) - longPressStart.x, Number(event.clientY || 0) - longPressStart.y) > 12) cancelLongPress(); });
-        for (const type of ['pointerup', 'pointercancel', 'pointerleave']) {
-            sendBtn?.addEventListener?.(type, cancelLongPress);
+    // A short press still uses the normal composer action. Track the long
+    // press by pointer identity so layout shifts and other pointers cannot
+    // cancel it, and suppress its click until the next independent gesture.
+    installConverseLongPress(sendBtn, {
+        isActive: () => Boolean(controller?.getState?.()?.converseEnabled),
+        endMode: () => {
+            if (typeof globalThis.endConverseMode === 'function') globalThis.endConverseMode('manual');
+            else controller.stop({ disableConverse: true, releaseStream: true, cancelled: true });
         }
-        sendBtn?.addEventListener?.('contextmenu', event => {
-            if (controller?.getState?.()?.converseEnabled) event.preventDefault?.();
-        });
-    }
+    });
 
     const controller = createSpeechInputController({
         Recognition,
