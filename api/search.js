@@ -1714,8 +1714,12 @@ export async function searchPublicSources(query, options = {}) {
         ])).slice(0, 7);
 
     const compEntities = extractComparisonEntities(normalizedQuery);
-    const targetSliceCount = Math.min(querySet.length, Math.max(4, compEntities.length, plannedQueries.length));
-    const targetQueries = querySet.slice(0, targetSliceCount);
+    const multiEntityQueries = buildComparisonSearchQueries(normalizedQuery);
+    const mergedQuerySet = multiEntityQueries.length >= 2
+        ? Array.from(new Set([...multiEntityQueries, ...querySet])).slice(0, 8)
+        : querySet;
+    const targetSliceCount = Math.min(mergedQuerySet.length, Math.max(4, compEntities.length, multiEntityQueries.length, plannedQueries.length));
+    const targetQueries = mergedQuerySet.slice(0, targetSliceCount);
 
     // GDELT is a news index — use the user's original query first so article titles
     // can be matched against original terms (e.g. "government", "news") rather than
@@ -1745,10 +1749,9 @@ export async function searchPublicSources(query, options = {}) {
     let keyedWeb = [];
 
     // Technical documentation & software release queries must NEVER query Google News RSS
-    const newsQueries = Array.from(new Set([
-        normalizedQuery,
-        ...targetQueries
-    ])).slice(0, 2);
+    const newsQueries = Array.from(new Set(
+        multiEntityQueries.length >= 2 ? [...multiEntityQueries, normalizedQuery] : [normalizedQuery, ...targetQueries]
+    )).slice(0, multiEntityQueries.length >= 2 ? Math.min(4, multiEntityQueries.length) : 2);
 
     const isNewsRoundupQuery = /\b(?:news|headlines?|updates?|breaking|latest|today|recent)\b/i.test(normalizedQuery)
         && !/\b(?:stable|lts|version|release|changelog)\b/i.test(normalizedQuery);
@@ -1792,7 +1795,7 @@ export async function searchPublicSources(query, options = {}) {
             });
     
     const webSearchTimeoutMs = boundedTimeoutMs;
-    const webParallelCount = Math.min(targetQueries.length, Math.max(3, compEntities.length, plannedQueries.length));
+    const webParallelCount = Math.min(targetQueries.length, Math.max(3, compEntities.length, multiEntityQueries.length, plannedQueries.length));
     const targetDateMetadata = extractQueryTargetMetadata(normalizedQuery);
     const dateContextText = `${targetDateMetadata?.dateContext || ''} ${options.dateContext || ''} ${normalizedQuery}`.toLowerCase();
     let effectiveDateFilter = options.dateFilter || null;
@@ -1815,13 +1818,12 @@ export async function searchPublicSources(query, options = {}) {
             }
         }
     }
-    const webQueries = Array.from(new Set([
-        normalizedQuery,
-        ...targetQueries
-    ])).slice(0, webParallelCount);
+    const webQueries = Array.from(new Set(
+        multiEntityQueries.length >= 2 ? [...multiEntityQueries, normalizedQuery] : [normalizedQuery, ...targetQueries]
+    )).slice(0, webParallelCount);
 
     if (tracker) tracker.startProvider('duckduckgo');
-    const ddgTasks = webQueries.slice(0, 2).map(candidate =>
+    const ddgTasks = webQueries.slice(0, multiEntityQueries.length >= 2 ? Math.min(4, multiEntityQueries.length) : 2).map(candidate =>
         searchDuckDuckGoHtml(candidate, { limit, timeoutMs: webSearchTimeoutMs, signal: options.signal, dateFilter: effectiveDateFilter, precomputedRoute: routerRoute, onDiagnostic: options.onDiagnostic })
             .then(res => {
                 if (Array.isArray(res) && res.length) {
