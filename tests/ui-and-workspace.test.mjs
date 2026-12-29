@@ -1123,7 +1123,7 @@ test('UI/UX batch 5: swipe, long-press, destructive focus, delete confirm, top-l
     assert.match(legacy, /function openChatSidebar\(\)/);
     assert.match(legacy, /dragMode === 'open'[\s\S]{0,220}openChatSidebar\(\)/, 'swipe-open must not toggle itself closed');
     assert.match(legacy, /function moveChatSessionLongPress[\s\S]{0,260}> 10\) cancelChatSessionLongPress/);
-    assert.match(speech, /pointermove[\s\S]{0,260}> 12\) cancelLongPress/, 'reactor long-press cancels on movement');
+    assert.match(speech, /button\.addEventListener\('pointermove'[\s\S]{0,260}> 12\) \{[\s\S]{0,400}clearGesture\(\);/, 'reactor long-press cancels on movement');
     assert.match(legacy, /\(noButton \|\| yesButton\)\?\.focus/, 'confirm dialog focuses safe No');
     assert.match(dialog, /chat-delete-dialog-btn\.secondary, \.custom-confirm-cancel-btn/);
     assert.match(legacy, /function deleteChatSessionById[\s\S]{0,520}pendingChatDeleteSessionId = session\.id[\s\S]{0,520}classList\.remove\('hidden'\)/, 'chat delete asks first');
