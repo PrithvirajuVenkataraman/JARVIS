@@ -3241,9 +3241,9 @@ console.log('  [PASS] 4.1 Assistant message bubble preserved in DOM upon stream 
 
 // The browser 503 regression verifies that the client does not automatically
 // resend a turn after the server has exhausted its provider fallback.
-assert.ok(indexHtml.includes('timeoutMs: 4000'), 'Eligible transient error retry must be capped at 4000ms (down from 20000ms)');
-assert.ok(!indexHtml.includes('timeoutMs: 20000\n                    }'), 'askGeminiAI unstreamed retry must not use 20000ms timeout');
-console.log('  [PASS] 4.2 Eligible transient retries have a 4s timeout');
+assert.ok(indexHtml.includes('shouldRecoverEmptyStream(error, controller.signal)'), 'Retry must be limited to eligible empty transport failures');
+assert.ok(indexHtml.includes('streamRecoveryTimeout(requestPayload') && indexHtml.includes('timeoutMs: recoveryTimeout'), 'Retry must use a bounded timeout based on the remaining turn budget');
+console.log('  [PASS] 4.2 Eligible transport retries have a bounded, request-aware timeout');
 
 // Batch 3: no client search fallback after a chat failure; retrieval
 // is the server router's decision within the configured toggle.
