@@ -71,6 +71,13 @@ assert.ok(!indexHtml.includes('class="starter-prompt-card"'), 'Starter prompt ca
 assert.ok(indexHtml.includes('id="chat-container"'), 'Chat container element must exist');
 assert.ok(indexHtml.includes('id="drag-drop-overlay"'), 'Drag and drop overlay must exist');
 console.log('  [PASS] 3. Minimal workspace, composer tools, and drag-drop overlay verified');
+const coreUxCss = fs.readFileSync(path.resolve('app/core-ux.css'), 'utf8');
+assert.ok(coreUxCss.includes('body .chat-sidebar-search-field { display:none; }'), 'Search pill must not duplicate the Search nav row');
+assert.ok(coreUxCss.includes('body .chat-sidebar-panel.search-open .chat-sidebar-search-field { display:flex;'), 'Search pill appears only when search is open');
+assert.ok(coreUxCss.includes('grid-template-columns:24px minmax(0,1fr)'), 'Sidebar nav icon/text columns must align');
+assert.ok(coreUxCss.includes('body #help-modal .settings-row.settings-location-block { display:grid; grid-template-columns:minmax(0,1fr);'), 'Location block must not squeeze details into a second column');
+assert.ok(coreUxCss.includes('body .chat-session-menu button { display:flex; align-items:center; width:100%; min-height:44px; height:44px;'), 'Chat menu rows must be compact 44px targets');
+console.log('  [PASS] 3b. Sidebar/settings alignment polish verified');
 
 // JavaScript UI helper functions & safeguards
 assert.ok(indexHtml.includes('function toggleAppTheme('), 'toggleAppTheme must be defined');
