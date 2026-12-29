@@ -16,7 +16,8 @@ import { normalizeUserLocation, applyLocationToSearchQuery } from './user-locati
 import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrationGeography } from './integration-selector.js';
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
-import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews } from './live-search-answer.js';
+import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews, explicitYearScope, latestWindowCutoff } from './live-search-answer.js';
+import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
 import { sourceDateLabel } from './hybrid-reranker.js';
 import { validateClaimBindings } from './claim-validator.js';
 import { requestedResearchSource, matchesRequestedResearchSource, requestedSourceDiscoveryQuery, isPreferredRequestedSource } from './research-source-target.js';
@@ -2033,6 +2034,23 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             } else if (!content.includes('temporarily unavailable')) {
                 content += '\n\nThe answer service is temporarily unavailable; the retrieved source links remain available.';
             }
+        }
+        // Use the same evidence-bound table contract in the direct research
+        // path, before emitting validated stream tokens or the final result.
+        if (wantsModelReleaseTable(query) && !lyricLookup) {
+            const now = Date.now();
+            const yearScope = explicitYearScope(query);
+            const eligible = selectAnswerSources(query, finalSources, { now });
+            const freshIds = eligible.map((source, index) => Number(source.id ?? source.sourceId ?? source.sourceNumber ?? index + 1));
+            const cutoff = latestWindowCutoff(query, finalSources.map(s => searchPublicationTime(s, now)), now)
+                || (!yearScope && wantsRecentSearchNews(query) ? now - 60 * 86400000 : null);
+            const table = buildModelReleaseTable(content, finalSources, { freshIds, yearScope, cutoff, now });
+            content = table.text;
+            // A partial table can prove particular rows, not exhaustive coverage.
+            answerStatus = table.count ? 'partial' : 'unavailable';
+            verified = false;
+            modelKnowledgeFallback = false;
+            provenanceOverride = table.count ? 'web_grounded' : (finalSources.length ? 'synthesis_fallback' : 'no_sources');
         }
         const coverage = validation.coverage || { sufficient: false, gaps };
         if (scope.signal.aborted && !options.signal?.aborted) warnings.add('research_deadline');

@@ -6,6 +6,7 @@ import { isStrictSourceOnlyRequest } from './source-policy.js';
 import { validateClaimBindings } from './claim-validator.js';
 import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope, latestWindowCutoff } from './live-search-answer.js';
 import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
+import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
 export { isStrictSourceOnlyRequest };
 
 // Select the evidence contract before generation, rather than trusting the
@@ -169,7 +170,7 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
     const list = (Array.isArray(sources) ? sources : []).filter(s => s && (s.id ?? s.sourceId) != null);
     const recent = wantsRecentSearchNews(message);
     const hasTableRows = /^\s*\|.*\|\s*$/m.test(body);
-    if (!body.trim() || !list.length) {
+    if ((!body.trim() || !list.length) && !wantsModelReleaseTable(message)) {
         return { text: body, ok: true, removed: 0, labelled: false, reasons: [] };
     }
     const yearScope = recent ? explicitYearScope(message) : null;
@@ -179,6 +180,15 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
             && (yearScope ? new Date(t).getUTCFullYear() === yearScope && (!cutoff || t >= cutoff) : now - t <= 60 * 86400000); })
             .map(s => Number(s.id ?? s.sourceId))
         : null;
+    if (wantsModelReleaseTable(message)) {
+        const modelTable = buildModelReleaseTable(body, list, {
+            freshIds, yearScope, cutoff: cutoff || (recent && !yearScope ? now - 60 * 86400000 : null), now
+        });
+        return {
+            text: modelTable.text, ok: modelTable.count > 0, removed: 0, labelled: !modelTable.count,
+            reasons: modelTable.count ? [] : [{ type: 'missing_model_release_evidence' }]
+        };
+    }
     const facts = list.map(s => ({
         sourceId: Number(s.id ?? s.sourceId),
         value: `${s.title || ''} ${s.extract || s.fullArticleText || s.snippet || s.description || s.text || ''}`,

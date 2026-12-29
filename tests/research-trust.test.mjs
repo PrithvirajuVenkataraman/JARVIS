@@ -236,7 +236,7 @@ test('trust: general sourced prose with invented name is dropped, supported pass
   assert.equal(bad.ok,false); assert.doesNotMatch(bad.text,/Not fully verified/); assert.doesNotMatch(bad.text,/Zylith Labs raised/);
 });
 
-test('hybrid: extractive fallback for table request is a clean formed table, no raw snippet pipes', () => {
+test('hybrid: model-release fallback preserves semantic columns and cites only supported fields', () => {
     const sources = [
         { id: 3, title: 'Model releases tracker', url: 'https://a.example/3', date: '2026-12-22', dateLabel: 'Dec 22, 2026', dateOrigin: 'published',
           description: '| Company | Model | |---|---| | Acme | Zylith | Acme released Zylith in December 2026 for coding tasks. Extra trailing detail here.' }
@@ -244,8 +244,9 @@ test('hybrid: extractive fallback for table request is a clean formed table, no 
     const out = enforceHybridCitationPolicy('| Company | Model |\n|---|---|\n| Beta LLC | Invented 99 |', {
         message: 'latest AI models in 2026, give a table with sources', sources, now: NOW
     });
-    assert.match(out.text, /\| Source \| Date \| What the source reports \|/);
-    assert.match(out.text, /\| Model releases tracker \[3\] \| Dec 22, 2026 \|/);
+    assert.match(out.text, /\| Company \| Model \| Focus \| Release \|/);
+    assert.match(out.text, /\| Acme \| Zylith \| coding tasks \| December 2026 \[3\] \|/);
+    assert.doesNotMatch(out.text, /Dec 22, 2026/);
     assert.doesNotMatch(out.text, /\| Company \| Model \| \|---/);
     assert.doesNotMatch(out.text, /Invented 99/);
 });

@@ -11,7 +11,7 @@ export async function runVerifierDeciderLoop({
     let currentText = String(text || '');
     let currentSources = Array.isArray(sources) ? [...sources] : [];
     let decision = decide(currentText, { message, sources: currentSources });
-    if (decision.ok) return { ...decision, text: currentText, sources: currentSources, rounds: 0, repaired: false, researched: false, claims: [] };
+    if (decision.ok) return { ...decision, text: decision.text ?? currentText, sources: currentSources, rounds: 0, repaired: false, researched: false, claims: [] };
     let claims = [];
     let researched = false;
     for (let round = 1; round <= Math.max(1, Math.min(2, maxRounds)); round += 1) {
@@ -26,7 +26,7 @@ export async function runVerifierDeciderLoop({
                 if (corrected && corrected !== currentText) {
                     const repairedDecision = decide(corrected, { message, sources: currentSources });
                     if (repairedDecision.ok) {
-                        return { ...repairedDecision, text: corrected, sources: currentSources, rounds: round, repaired: true, researched, claims };
+                        return { ...repairedDecision, text: repairedDecision.text ?? corrected, sources: currentSources, rounds: round, repaired: true, researched, claims };
                     }
                     currentText = corrected;
                     decision = repairedDecision;
@@ -42,7 +42,7 @@ export async function runVerifierDeciderLoop({
                     currentSources = [...currentSources, ...extraSources.map((s, i) => ({ ...s, id: offset + i + 1 }))];
                     researched = true;
                     decision = decide(currentText, { message, sources: currentSources });
-                    if (decision.ok) return { ...decision, text: currentText, sources: currentSources, rounds: round, repaired: false, researched, claims };
+                    if (decision.ok) return { ...decision, text: decision.text ?? currentText, sources: currentSources, rounds: round, repaired: false, researched, claims };
                 }
             } catch { /* re-search failure falls through to decider */ }
         }
