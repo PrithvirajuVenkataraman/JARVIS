@@ -433,7 +433,8 @@ test('converse transcript held out of chat, reactor press sends, no auto-send ti
     assert.ok(!bar.includes("mode === 'converse'"), 'bar has no Converse mode');
     const speech = fs.readFileSync('app/speech-input.js', 'utf8');
     assert.match(speech, /hideVoiceBar\(\{ preserveConverse: true \}\)/, 'Converse hides the upper bar');
-    assert.match(speech, /longPressTimer = setTimeout/, 'reactor long-press exit wired');
+    assert.match(speech, /installConverseLongPress\(sendBtn,/, 'reactor long-press exit wired');
+    assert.match(speech, /timer = setTimeout\(\(\) => \{\s*timer = null;\s*finishHold\(current\);\s*\}, holdMs\);/, 'hold timer finishes the initiating gesture');
     assert.ok(!speech.includes('converse-arc-reactor'), 'no floating reactor');
     const controller = fs.readFileSync('app/converse-controller.js', 'utf8');
     assert.match(controller, /awaiting_reactor_press/, 'held state waits for press');
