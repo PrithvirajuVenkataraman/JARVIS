@@ -62,11 +62,13 @@ Authentication: MCP is a developer surface on an otherwise public app. When `JAR
 | `imf-datamapper` | Looks up IMF growth and inflation estimates for supported economies. |
 | `india-post` | Finds Indian post offices by PIN or name. |
 | `razorpay-ifsc` | Looks up Indian bank branch details by IFSC. |
+| `india-mfapi` | Searches Indian mutual fund schemes and AMFI codes via MFAPI. |
 | `tamil-wikisource` | Finds Tamil source texts. |
 | `tamil-wikipedia` | Searches Tamil encyclopedia entries. |
 | `tamil-wiktionary` | Looks up Tamil dictionary entries. |
 | `us-nws` | Retrieves active US alerts for a state abbreviation. |
 | `us-treasury` | Looks up US public debt records. |
+| `usaspending` | Retrieves US federal agency budgetary resources and outlays from USAspending. |
 | `uk-gov-search` | Searches official UK government guidance. |
 | `uk-postcodes` | Resolves UK postcode geography. |
 | `canada-opendata` | Searches Canadian government datasets. |

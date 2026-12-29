@@ -173,6 +173,10 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "status": "verified_enabled",
     "operationPassed": true
   },
+  "india-mfapi": {
+    "status": "verified_enabled",
+    "operationPassed": true
+  },
   "tamil-wikisource": {
     "status": "verified_enabled",
     "operationPassed": true
@@ -196,6 +200,10 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "officialDocs": "https://www.federalregister.gov/developers/documentation/api/v1"
   },
   "us-treasury": {
+    "status": "verified_enabled",
+    "operationPassed": true
+  },
+  "usaspending": {
     "status": "verified_enabled",
     "operationPassed": true
   },

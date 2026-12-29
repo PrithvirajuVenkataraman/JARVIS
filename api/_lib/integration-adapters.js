@@ -553,8 +553,19 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
         const u = new URL(entry.endpoint);
         u.searchParams.set('nom', commune);
         u.searchParams.set('fields', 'nom,code,codesPostaux,population,departement');
-        u.searchParams.set('limit', '4');
+        u.searchParams.set('limit', '10');
         spec.url = u.href;
+        return spec;
+    }
+    if (entry.id === 'india-mfapi') {
+        const term = extractSearchTopic(q, 'india indian mutual fund mf nav scheme code amfi');
+        const u = new URL(entry.endpoint);
+        u.searchParams.set('q', term || 'nifty');
+        spec.url = u.href;
+        return spec;
+    }
+    if (entry.id === 'usaspending') {
+        spec.url = entry.endpoint;
         return spec;
     }
     if (entry.id === 'listenbrainz') {
@@ -838,7 +849,51 @@ export function normalizeIntegrationResponse(id, data, _options = {}) {
         const geoName = Object.values(data.dimension.geo?.category?.label || {})[0] || 'EU';
         records = labels.map(([period, idx]) => ({ title: clean(`Eurostat HICP (${geoName}, ${period})`), url: 'https://ec.europa.eu/eurostat/databrowser/', date: data.updated || null, observationPeriod: period, summary: `Eurostat HICP inflation rate for ${geoName} in ${period}: ${data.value[String(idx)]}%.` })).filter(r => !r.summary.endsWith('undefined%.'));
     } else if (id === 'france-geo' && Array.isArray(data)) {
-        records = data.slice(0, 4).map(c => ({ title: clean(`${c.nom} (${c.departement?.nom || c.code})`), url: 'https://geo.api.gouv.fr/', date: null, summary: `${c.nom} (INSEE ${c.code}, Dept: ${c.departement?.nom || ''}, Postal codes: ${(c.codesPostaux || []).slice(0, 4).join(', ')}, Population: ${c.population || 'n/a'}).` }));
+        const fold = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        const target = fold(extractSearchTopic(_options?.query || '', 'france french commune department postal code'));
+        const ranked = data.slice().sort((a, b) => {
+            const na = fold(a?.nom);
+            const nb = fold(b?.nom);
+            const exactA = target && na === target ? 1 : 0;
+            const exactB = target && nb === target ? 1 : 0;
+            if (exactA !== exactB) return exactB - exactA;
+            const preA = target && na.startsWith(target) ? 1 : 0;
+            const preB = target && nb.startsWith(target) ? 1 : 0;
+            if (preA !== preB) return preB - preA;
+            return (Number(b?.population) || 0) - (Number(a?.population) || 0);
+        });
+        records = ranked.slice(0, 4).map(c => ({ title: clean(`${c.nom} (${c.departement?.nom || c.code})`), url: 'https://geo.api.gouv.fr/', date: null, summary: `${c.nom} (INSEE ${c.code}, Dept: ${c.departement?.nom || ''}, Postal codes: ${(c.codesPostaux || []).slice(0, 4).join(', ')}, Population: ${c.population || 'n/a'}).` }));
+    } else if (id === 'india-mfapi' && Array.isArray(data)) {
+        records = data.slice(0, 5).filter(s => s && s.schemeCode && s.schemeName).map(s => ({
+            title: clean(`${s.schemeName} (AMFI ${s.schemeCode})`),
+            url: `https://api.mfapi.in/mf/${encodeURIComponent(String(s.schemeCode))}`,
+            date: null,
+            summary: clean(`Indian mutual fund scheme ${s.schemeName} (Scheme Code: ${s.schemeCode}).`, 280)
+        }));
+    } else if (id === 'usaspending' && Array.isArray(data?.results)) {
+        const terms = extractSearchTopic(_options?.query || '', 'us usa united states federal agency spending budget outlays government usaspending')
+            .toLowerCase().split(/\s+/).filter(t => t.length >= 2);
+        const rows = data.results.filter(a => a && a.agency_name);
+        const matched = terms.length
+            ? rows.filter(a => {
+                const hay = `${a.agency_name} ${a.abbreviation || ''}`.toLowerCase();
+                return terms.some(t => hay.includes(t));
+            })
+            : [];
+        const picked = (matched.length ? matched : rows)
+            .slice()
+            .sort((a, b) => (Number(b.budget_authority_amount) || 0) - (Number(a.budget_authority_amount) || 0))
+            .slice(0, 5);
+        records = picked.map(a => {
+            const slug = String(a.agency_slug || a.toptier_code || '').trim();
+            const fmtUsd = v => Number.isFinite(Number(v)) ? `$${Math.round(Number(v)).toLocaleString('en-US')}` : 'n/a';
+            return {
+                title: clean(`${a.agency_name}${a.abbreviation ? ` (${a.abbreviation})` : ''}`),
+                url: slug ? `https://www.usaspending.gov/agency/${encodeURIComponent(slug)}` : 'https://www.usaspending.gov/',
+                date: a.active_fy ? String(a.active_fy) : null,
+                summary: clean(`FY ${a.active_fy || 'current'} budgetary resources: ${fmtUsd(a.budget_authority_amount)}; outlays: ${fmtUsd(a.outlay_amount)}.`, 280)
+            };
+        });
     } else if (id === 'germany-nina' && Array.isArray(data)) {
         records = data.slice(0, 4).map(w => ({ title: clean(w.i18nTitle?.en || w.i18nTitle?.de || w.id), url: 'https://warnung.bund.de/', date: w.startDate || null, summary: clean(`${w.severity || ''} alert: ${w.i18nTitle?.en || w.i18nTitle?.de || ''}`, 280) }));
     } else if (id === 'singapore-weather' && Array.isArray(data?.items)) {
@@ -1090,7 +1145,7 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
                         throw new Error(`Provider HTTP ${response.status}`);
                     }
                     records = normalizeIntegrationResponse(entry.id, await response.json(), {
-                        ...options, geography, iso3ByCountry, indicator: /\binflation\b|\bcpi\b/i.test(query) ? 'PCPIPCH' : 'NGDP_RPCH',
+                        ...options, query, geography, iso3ByCountry, indicator: /\binflation\b|\bcpi\b/i.test(query) ? 'PCPIPCH' : 'NGDP_RPCH',
                         years: [...new Set(query.match(/\b(?:20\d\d)\b/g) || [])]
                     });
                     sources = recordSources(entry, records);

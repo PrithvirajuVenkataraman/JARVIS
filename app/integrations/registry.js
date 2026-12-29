@@ -303,6 +303,16 @@ const providers = [
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://github.com/razorpay/ifsc', evidence: 'docs/integrations/regional-api-validation.json' }
         }),
 
+    provider('india-mfapi', 'India Mutual Fund NAV Directory (MFAPI)', 'public_api', 'https://api.mfapi.in/mf/search', ['india_services', 'economics'],
+        'india mutual fund mfapi amfi scheme code nav nifty sensex direct growth equity debt', 'https://www.mfapi.in/',
+        'Free public AMFI-derived Indian mutual fund scheme directory; attribute MFAPI/AMFI.', {
+            coverage: 'country',
+            countries: ['IN'],
+            requiredCountry: 'IN',
+            requiredTerms: ['mutual fund', 'mfapi', 'amfi', 'scheme code', 'nav'],
+            verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://www.mfapi.in/', evidence: 'live-probe-2026-12-29' }
+        }),
+
     provider('tamil-wikisource', 'Tamil Wikisource & Classical Literature', 'public_api', 'https://ta.wikisource.org/w/api.php', ['tamil_culture', 'books_education'],
         'classical literature tamil wikisource tamil literature', 'https://ta.wikisource.org/wiki/',
         'CC BY-SA 4.0 Wikimedia Foundation Tamil Wikisource public corpus.', {
@@ -350,6 +360,14 @@ const providers = [
         'Official US Treasury public domain dataset.', {
             coverage: 'country', countries: ['US'], requiredCountry: 'US',
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://fiscaldata.treasury.gov/api-documentation/', evidence: 'docs/integrations/regional-api-validation.json' }
+        }),
+
+    provider('usaspending', 'USAspending Federal Agency Budgets', 'public_api', 'https://api.usaspending.gov/api/v2/references/toptier_agencies/', ['economics', 'government'],
+        'usaspending federal agency budget outlays spending appropriations united states contracts', 'https://api.usaspending.gov/',
+        'Official US Government public domain USAspending API.', {
+            coverage: 'country', countries: ['US'], requiredCountry: 'US',
+            requiredTerms: ['usaspending', 'agency budget', 'federal spending', 'outlays', 'appropriations', 'toptier'],
+            verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://api.usaspending.gov/', evidence: 'live-probe-2026-12-29' }
         }),
 
     provider('sec-edgar', 'US SEC EDGAR Filings Search', 'public_api', 'https://efts.sec.gov/LATEST/search-index', ['economics', 'government'],

@@ -515,3 +515,29 @@ test('extended remote MCPs, global public APIs, India/Tamil Nadu adapters, count
     assert.ok(Array.isArray(merged));
     assert.equal(calls.length, 0);
 });
+
+test('france-geo ranks exact Paris match first; india-mfapi and usaspending normalize cleanly', () => {
+    const fr = normalizeIntegrationResponse('france-geo', [
+        { nom: 'Parisot', code: '81202', codesPostaux: ['81160'], population: 1033, departement: { nom: 'Tarn' } },
+        { nom: 'Paris', code: '75056', codesPostaux: ['75001', '75002'], population: 2103778, departement: { nom: 'Paris' } }
+    ], { query: 'Paris' });
+    assert.equal(fr[0].title, 'Paris (Paris)');
+    assert.match(fr[0].summary, /75056/);
+
+    assert.equal(getIntegration('india-mfapi').enabled, true);
+    const mf = normalizeIntegrationResponse('india-mfapi', [
+        { schemeCode: 100152, schemeName: 'Nifty 100 Equal Weight Fund' }
+    ]);
+    assert.equal(mf.length, 1);
+    assert.match(mf[0].url, /api\.mfapi\.in\/mf\/100152/);
+
+    assert.equal(getIntegration('usaspending').enabled, true);
+    const us = normalizeIntegrationResponse('usaspending', {
+        results: [
+            { agency_name: 'Department of Defense', abbreviation: 'DOD', agency_slug: 'department-of-defense', active_fy: '2026', budget_authority_amount: 850000000000, outlay_amount: 790000000000 },
+            { agency_name: 'Department of Education', abbreviation: 'ED', agency_slug: 'department-of-education', active_fy: '2026', budget_authority_amount: 80000000000, outlay_amount: 75000000000 }
+        ]
+    }, { query: 'US federal spending defense budget' });
+    assert.equal(us[0].title, 'Department of Defense (DOD)');
+    assert.match(us[0].url, /usaspending\.gov\/agency\/department-of-defense/);
+});
