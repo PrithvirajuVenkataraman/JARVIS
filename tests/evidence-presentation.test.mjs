@@ -88,3 +88,24 @@ test('unavailable audit provider returns explicit inconclusive ledger', async ()
     assert.match(result.response, /\*\*Verdict:\*\* Inconclusive/);
     assert.match(result.response, /\| A claim to check\. \| Unsupported \|/);
 });
+
+test('multi-entity release queries fan out per company and preserve grounded cited drafts', async () => {
+    const { buildComparisonSearchQueries } = await import('../api/_lib/research-retrieval.js');
+    const { enforceHybridCitationPolicy } = await import('../api/_lib/factual-answer.js');
+    const queries = buildComparisonSearchQueries('What are the latest AI models released by OpenAI, Google and Anthropic in 2026? Give a table with sources.');
+    assert.equal(queries.length, 3);
+    assert.match(queries[0], /^OpenAI /);
+    assert.match(queries[1], /^Google /);
+    assert.match(queries[2], /^Anthropic /);
+    assert.ok(queries.every(q => !/table with sources/i.test(q)));
+
+    const draft = '| Company | Summary |\n|---|---|\n| OpenAI & Anthropic | New models launched with stronger coding [1] |';
+    const res = enforceHybridCitationPolicy(draft, {
+        message: 'What are the latest AI models released by OpenAI, Google and Anthropic in 2026? Give a table with sources.',
+        sources: [{ id: 1, title: 'Anthropic and OpenAI Launch New AI Models With Stronger Coding', date: '2026-12-20', url: 'https://example.com/a' }],
+        now: Date.parse('2026-12-30T00:00:00Z')
+    });
+    assert.equal(res.ok, true);
+    assert.match(res.text, /New models launched with stronger coding \[1\]/);
+    assert.doesNotMatch(res.text, /I could not verify a model release/);
+});

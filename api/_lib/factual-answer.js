@@ -184,9 +184,17 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
         const modelTable = buildModelReleaseTable(body, list, {
             freshIds, yearScope, cutoff: cutoff || (recent && !yearScope ? now - 60 * 86400000 : null), now
         });
+        const hasGroundedDraft = list.length > 0 && /\[\d+\]/.test(body) && !/^(?:I could not verify|No qualifying search results|I cannot verify)/i.test(body.trim());
+        if (modelTable.count > 0) {
+            return { text: modelTable.text, ok: true, removed: 0, labelled: false, reasons: [] };
+        }
+        if (hasGroundedDraft) {
+            const note = '\n\n*Exact release dates are shown only where explicitly stated by a cited source.*';
+            return { text: /exact release dates are shown only/i.test(body) ? body : `${body.trim()}${note}`, ok: true, removed: 0, labelled: false, reasons: [] };
+        }
         return {
-            text: modelTable.text, ok: modelTable.count > 0, removed: 0, labelled: !modelTable.count,
-            reasons: modelTable.count ? [] : [{ type: 'missing_model_release_evidence' }]
+            text: modelTable.text, ok: false, removed: 0, labelled: true,
+            reasons: [{ type: 'missing_model_release_evidence' }]
         };
     }
     const facts = list.map(s => ({

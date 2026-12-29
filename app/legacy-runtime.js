@@ -10502,9 +10502,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const isGoogle = prov === 'google' || prov === 'gemini' || /gemini|gemma/.test(raw);
             const isFailover = Boolean(failover);
             const providerLabel = isGoogle ? 'Google AI' : prov === 'groq' ? 'Groq' : '';
-            const failoverTag = isFailover ? ' (Failover)' : providerLabel ? ` (${providerLabel})` : '';
-            const quotaHit = Array.isArray(upstreamAttempts) && upstreamAttempts.some(a => Number(a?.status) === 429 || ['rate_limited','quota_exhausted'].includes(a?.reasonCode));
-            const label = `${name}${failoverTag}${quotaHit ? ' · free-tier limit, fallback used' : ''}`;
+            const label = `${name}${providerLabel ? ` (${providerLabel})` : ''}`;
             return {
                 label,
                 title: isFailover ? formatFailoverAttemptsTooltip(label, upstreamAttempts) : label,

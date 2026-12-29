@@ -553,6 +553,9 @@ export async function searchResearchSources(query, options = {}) {
         }
         const comparisonCandidates = buildComparisonSearchQueries(query); for (const [index, candidate] of comparisonCandidates.entries()) {
             generalProviders.push([`wikipedia_subject_${index + 1}`, (_, config) => searchWikipedia(candidate.replace(/\s+overview\s+features\s+specs$/i, ''), { ...config, limit: 1 })], [`searxng_subject_${index + 1}`, (_, config) => searchSearXNGRacer(candidate, config)]);
+            if (comparisonCandidates.length >= 2 && /\b(?:latest|recent|new|20\d{2}|releases?|released|launch(?:ed|es)?)\b/i.test(options.originalQuery || query)) {
+                generalProviders.push([`google_news_subject_${index + 1}`, (_, config) => searchGoogleNewsRss(candidate, { ...config, decodeUrls: true, limit: 4 })]);
+            }
         }
         const hint = options.precomputedRoute?.verticalHint || '';
         const hintMap = {
@@ -623,10 +626,13 @@ export async function searchResearchSources(query, options = {}) {
         const hasStructuredPublicApi = relevant().some(item => item.qualitySignals?.includes('free_public_api') || ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event'].includes(item.sourceType));
         if (!hasStructuredPublicApi && (direct.length < 2 || (comparisonCandidates.length >= 2 && direct.length < 4) || (docs && !hasPrimary))) {
             if (comparisonCandidates.length >= 2 && !docs) {
-                for (const [index, candidate] of comparisonCandidates.slice(0, 2).entries()) {
+                for (const [index, candidate] of comparisonCandidates.slice(0, 4).entries()) {
                     const leftMs = timeoutMs - (Date.now() - startedAt);
                     if (leftMs < 250 || scope.signal.aborted) break;
-                    await stage([[`duckduckgo_subject_${index + 1}`, (_, config) => searchDuckDuckGoHtml(candidate, config)]], candidate, Math.min(leftMs, Math.floor(remaining * 0.5)), `comparison_subject_${index + 1}`);
+                    await stage([
+                        [`duckduckgo_subject_${index + 1}`, (_, config) => searchDuckDuckGoHtml(candidate, config)],
+                        [`google_news_subject_${index + 1}`, (_, config) => searchGoogleNewsRss(candidate, { ...config, decodeUrls: true, limit: 4 })]
+                    ], candidate, Math.min(leftMs, Math.floor(remaining * 0.45)), `comparison_subject_${index + 1}`);
                 }
             }
             if (docs) {

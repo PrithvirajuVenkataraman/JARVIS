@@ -2045,12 +2045,28 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const cutoff = latestWindowCutoff(query, finalSources.map(s => searchPublicationTime(s, now)), now)
                 || (!yearScope && wantsRecentSearchNews(query) ? now - 60 * 86400000 : null);
             const table = buildModelReleaseTable(content, finalSources, { freshIds, yearScope, cutoff, now });
-            content = table.text;
-            // A partial table can prove particular rows, not exhaustive coverage.
-            answerStatus = table.count ? 'partial' : 'unavailable';
-            verified = false;
-            modelKnowledgeFallback = false;
-            provenanceOverride = table.count ? 'web_grounded' : (finalSources.length ? 'synthesis_fallback' : 'no_sources');
+            const hasGroundedDraft = finalSources.length > 0 && /\[\d+\]/.test(String(content || '')) && !/^(?:I could not verify|No qualifying search results|I cannot verify)/i.test(String(content || '').trim());
+            if (table.count > 0) {
+                content = table.text;
+                // A partial table can prove particular rows, not exhaustive coverage.
+                answerStatus = 'partial';
+                verified = false;
+                modelKnowledgeFallback = false;
+                provenanceOverride = 'web_grounded';
+            } else if (hasGroundedDraft) {
+                const note = '\n\n*Exact release dates are shown only where explicitly stated by a cited source.*';
+                if (!/exact release dates are shown only/i.test(content)) content = `${content.trim()}${note}`;
+                answerStatus = 'partial';
+                verified = false;
+                modelKnowledgeFallback = false;
+                provenanceOverride = 'web_grounded';
+            } else {
+                content = table.text;
+                answerStatus = 'unavailable';
+                verified = false;
+                modelKnowledgeFallback = false;
+                provenanceOverride = finalSources.length ? 'synthesis_fallback' : 'no_sources';
+            }
         }
         const coverage = validation.coverage || { sufficient: false, gaps };
         if (scope.signal.aborted && !options.signal?.aborted) warnings.add('research_deadline');

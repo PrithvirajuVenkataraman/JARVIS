@@ -11,10 +11,11 @@ test('all-quota failure names free-tier', () => {
   const {payload} = chatFailurePayload(true, [{upstream:{status:429,reasonCode:'rate_limited'}}]);
   assert.match(payload.response, /free-tier/);
 });
-test('visible badge + payload wiring', () => {
+test('clean model badge hides failover/free-tier clutter while payload keeps quotaDisclosure', () => {
   const app = readFileSync(new URL('../app/legacy-runtime.js', import.meta.url), 'utf8');
   const api = readFileSync(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
-  assert.match(app, /free-tier limit, fallback used/);
+  assert.doesNotMatch(app, /free-tier limit, fallback used/);
+  assert.doesNotMatch(app, /'\s*\(Failover\)'/);
   assert.match(api, /quotaDisclosure: streamResult\.quotaDisclosure/);
   assert.match(api, /quotaDisclosure: selectedPass\.quotaDisclosure/);
 });
