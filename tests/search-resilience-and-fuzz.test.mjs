@@ -729,6 +729,15 @@ assert.ok(distilledBack2.toLowerCase().includes('james webb space telescope disc
 assert.ok(!distilledBack2.toLowerCase().includes('deep-synthesis reasoning engine'), `Backend distillation failed to strip preamble: ${distilledBack2}`);
 console.log('  [PASS] 1.2 Persona preamble 2 successfully stripped in frontend and backend');
 
+// Format instructions ("give a table ... with sources") are answer
+// shaping, not search terms: leaving them in returned 0 sources live.
+const formatQuery = 'What are the latest models released in 2026? Give a table with model, release date and key details, with sources.';
+for (const distilled of [distillFrontend(formatQuery), distillBackend(formatQuery)]) {
+    assert.ok(distilled.toLowerCase().includes('latest models released in 2026'), `Format distillation missing core query: ${distilled}`);
+    assert.ok(!/table|sources/i.test(distilled), `Format distillation kept shaping words: ${distilled}`);
+}
+console.log('  [PASS] 1.3 Table/sources format instruction stripped in frontend and backend');
+
 // Test 2: BoundedLiveResearchController injects Deep-Synthesis protocol when isWebForced: true
 console.log('\n--- Section 2: BoundedLiveResearchController Protocol Injection ---');
 let capturedPromptForced = '';

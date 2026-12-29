@@ -6398,7 +6398,8 @@ export function distillSearchQuery(rawQuery) {
     // 2. Strip inline formatting and LLM meta-instructions
     text = text
         .replace(/(?:\.|\?|\!|\n|\s)\s*(?:please\s+provide|please\s+include|please\s+format|format\s+as|output\s+as|structure\s+as|requirements?:|instructions?:|columns?:|notes?:|\d+[\.)]\s+).*$/gi, '')
-        .replace(/\b(?:please\s+)?(?:provide|include|format|output|render|display)\s+(?:a|an|the)?\s+(?:markdown\s+)?(?:table|comparison\s+table|bulleted\s+list|summary|checklist|columns|code\s+block).*$/gi, '')
+        .replace(/\b(?:please\s+)?(?:provide|include|format|output|render|display|give|show|list|present|create|make)\s+(?:me\s+)?(?:a|an|the)?\s*(?:markdown\s+)?(?:table|comparison\s+table|bulleted\s+list|list|summary|checklist|columns|code\s+block)\b.*$/gi, '')
+        .replace(/[,;]?\s+(?:with|and)\s+(?:sources|citations|references)\.?$/gi, '')
         .replace(/\b(?:make\s+sure\s+to|be\s+sure\s+to|don't\s+forget\s+to|do\s+not\s+include|ensure\s+that)\b.*$/gi, '')
         .replace(/\b(?:in\s+\d+\s+words|concise\s+summary|step\s+by\s+step|briefly|in\s+detail)\b/gi, '')
         .replace(/\s+/g, ' ')
