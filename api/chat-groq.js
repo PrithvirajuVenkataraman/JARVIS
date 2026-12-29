@@ -1,4 +1,5 @@
 import { answerProviderOrder } from './_lib/answer-provider-order.js';
+import { runSecondOpinionAudit } from './_lib/second-opinion.js';
 import {
     isMathematicalOrQuantitativeQuery,
     classifyVisionLane,
@@ -1005,6 +1006,41 @@ async function handler(req, res) {
                 // Legacy fallback
                 const piiCheck = redactSensitiveData(message);
                 sanitizedMessage = piiCheck.text;
+            }
+
+            if (req.body?.action === 'second_opinion') {
+                const rawQuestion = String(req.body?.question || '').trim().slice(0, 12000);
+                const rawAnswer = String(req.body?.answer || sanitizedMessage || '').trim().slice(0, 24000);
+                const primaryProvider = String(req.body?.primaryProvider || '').trim().slice(0, 64);
+                const safeQuestion = isDlpActive ? scanDlp(rawQuestion, { maskPii, redactCredentials: true }).sanitizedText : redactSensitiveData(rawQuestion).text;
+                const safeAnswer = isDlpActive ? scanDlp(rawAnswer, { maskPii, redactCredentials: true }).sanitizedText : redactSensitiveData(rawAnswer).text;
+                const audit = await runSecondOpinionAudit({
+                    question: safeQuestion,
+                    answer: safeAnswer,
+                    primaryProvider,
+                    groqApiKeys: getGroqApiKeys(customGroqKey),
+                    geminiApiKey: customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || ''
+                });
+                if (!audit.ok) {
+                    return res.status(audit.status || 502).json({
+                        success: false,
+                        requestId,
+                        error: { code: audit.code || 'audit_unavailable', message: audit.error || 'Second opinion failed.' }
+                    });
+                }
+                return res.status(200).json({
+                    success: true,
+                    requestId,
+                    intent: 'second_opinion',
+                    response: audit.response,
+                    provider: audit.provider,
+                    modelUsed: audit.modelUsed,
+                    primaryProvider: audit.primaryProvider,
+                    auditorProvider: audit.auditorProvider,
+                    sameProviderFallback: audit.sameProviderFallback,
+                    verdict: audit.verdict,
+                    routing: { strategy: 'second_opinion', reason: audit.sameProviderFallback ? 'same_provider_fallback' : 'cross_provider_audit' }
+                });
             }
 
             preferences.webMode = preferences.webMode || String(req.body?.webMode || '').trim().toLowerCase();

@@ -8812,6 +8812,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                             <div class="assistant-action-menu-divider"></div>
                             <button type="button" data-assistant-action="ask" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'ask') })} role="menuitem">${getActionIconSvg('ask')}<span>Ask JARVIS</span></button>
                             <button type="button" data-assistant-action="verify" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'verify') })} role="menuitem">${getActionIconSvg('verify')}<span>Verify this</span></button>
+                            <button type="button" data-assistant-action="second_opinion" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'second_opinion') })} role="menuitem">${getActionIconSvg('verify')}<span>Second opinion</span></button>
                             <div class="assistant-action-menu-divider"></div>
                             <button type="button" data-assistant-action="export_pdf" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'export_pdf') })} role="menuitem">${getActionIconSvg('pdf')}<span>Export as PDF</span></button>
                             <button type="button" data-assistant-action="export_docx" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { return handleAssistantActionInline(event, (String(safeId)), 'export_docx') })} role="menuitem">${getActionIconSvg('word')}<span>Export as Word (.docx)</span></button>
@@ -8847,6 +8848,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             regenerate: regenerateAssistantMessage,
             ask: askJarvisAboutMessage,
             verify: verifyAssistantMessage,
+            second_opinion: requestSecondOpinion,
             save_memory: saveAssistantMessageToMemory,
             tts_speak: toggleTtsSpeak,
             copy_clean: copyCleanAssistantMessage,
@@ -9067,7 +9069,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             const handler = assistantActionHandlers[normalizedAction];
             if (!handler) return;
-            const isLongRunning = ['regenerate', 'verify', 'ask'].includes(normalizedAction) || normalizedAction.startsWith('transform_');
+            const isLongRunning = ['regenerate', 'verify', 'second_opinion', 'ask'].includes(normalizedAction) || normalizedAction.startsWith('transform_');
             if (isLongRunning && button) button.disabled = true;
             try {
                 closeAssistantActionMenus();
@@ -9932,6 +9934,61 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 item.date ? `Date: ${item.date}` : '',
                 `URL: ${item.url}`
             ].filter(Boolean).join('\n')).join('\n\n');
+        }
+
+        async function requestSecondOpinion(messageId) {
+            const meta = getAssistantMessageMeta(messageId);
+            if (!meta?.text) return;
+            if (regenerationInProgress || activeRequestController || isProcessing || isAssistantProcessing()) {
+                showTemporaryMessage('Wait for the current response to finish before asking for a second opinion.');
+                return;
+            }
+            const visible = 'Get a second opinion';
+            const originalQuestion = String(meta.priorUserPrompt || '').trim();
+            const primaryProvider = String(meta.provider || meta.modelUsed || '').trim();
+            closeAssistantActionMenus();
+            hideSelectionHelperPopover();
+            const turn = createConversationTurn(visible, meta.text, 'programmatic', {
+                displayProcessingPrompt: 'Asking another AI model to audit this answer...',
+                topicLabel: 'Second opinion',
+                sourceContext: { programmaticAction: 'second_opinion' }
+            });
+            const previousRenderContext = beginResponseRenderContext(turn);
+            addChatMessage(visible, true, null, { turnId: turn.id });
+            const controller = beginAbortableRequest();
+            try {
+                showThinkingIndicator('Asking a competing model...');
+                const safePost = window.JarvisApi?.postJson || (async (u, b, o) => {
+                    const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal: o?.signal });
+                    return r.json();
+                });
+                const res = await safePost((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
+                    action: 'second_opinion',
+                    message: meta.text.slice(0, 24000),
+                    question: originalQuestion.slice(0, 12000),
+                    answer: meta.text.slice(0, 24000),
+                    primaryProvider
+                }, { signal: controller.signal });
+                if (!res?.success || !res?.response) {
+                    throw new Error(res?.error?.message || 'Second opinion is temporarily unavailable.');
+                }
+                removeThinkingIndicator();
+                addChatMessage(res.response, false, null, {
+                    turnId: turn.id,
+                    provider: res.provider,
+                    modelUsed: res.modelUsed
+                });
+                saveChatSessions();
+            } catch (err) {
+                removeThinkingIndicator();
+                if (err?.name !== 'AbortError') {
+                    showTemporaryMessage(err?.message || 'Failed to get a second opinion.');
+                }
+            } finally {
+                if (typeof clearAbortableRequest === 'function') clearAbortableRequest(controller);
+                else if (activeRequestController === controller) activeRequestController = null;
+                if (typeof endResponseRenderContext === 'function') endResponseRenderContext(previousRenderContext);
+            }
         }
 
         async function verifyAssistantMessage(messageId) { 
