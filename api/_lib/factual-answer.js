@@ -4,7 +4,7 @@ import { hasPresupposedPastParticipant } from './llm-router.js';
 import { currentRequestSignal } from './request-lifecycle.js';
 import { isStrictSourceOnlyRequest } from './source-policy.js';
 import { validateClaimBindings } from './claim-validator.js';
-import { wantsRecentSearchNews, searchPublicationTime } from './live-search-answer.js';
+import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope } from './live-search-answer.js';
 import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
 export { isStrictSourceOnlyRequest };
 
@@ -172,8 +172,10 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
     if (!body.trim() || !list.length) {
         return { text: body, ok: true, removed: 0, labelled: false, reasons: [] };
     }
+    const yearScope = recent ? explicitYearScope(message) : null;
     const freshIds = recent
-        ? list.filter(s => { const t = searchPublicationTime(s); return t && t <= now && now - t <= 60 * 86400000; })
+        ? list.filter(s => { const t = searchPublicationTime(s); return t && t <= now
+            && (yearScope ? new Date(t).getUTCFullYear() === yearScope : now - t <= 60 * 86400000); })
             .map(s => Number(s.id ?? s.sourceId))
         : null;
     const facts = list.map(s => ({
@@ -234,7 +236,8 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
     }
     const decided = keptSentences.join('\n').replace(/\n{3,}/g, '\n\n').trim();
     const tokens = [...new Set(initial.reasons.map(r => r.token).filter(Boolean))].slice(0, 4);
-    if (decided && validate(decided).ok && /[\p{L}\d]/u.test(decided.replace(/^#{1,6}.*$/gm, ''))) {
+    const decidedContent = decided.replace(/^#{1,6}.*$/gm, '').replace(/^\|.*\|$/gm, '');
+    if (decided && validate(decided).ok && /[\p{L}\d]/u.test(decidedContent)) {
         return {
             text: `${decided}\n\n*${dropped} claim${dropped === 1 ? '' : 's'} the sources did not support ${dropped === 1 ? 'was' : 'were'} omitted.*`,
             ok: false, removed: dropped, labelled: true, reasons: initial.reasons

@@ -47,6 +47,15 @@ export function sourceDateOrigin(source = {}) {
 
 export { sourceDateLabel };
 
+// An explicit year scopes "latest" to that year: a September release
+// asked about in December is in scope, not stale under a 60-day window.
+export function explicitYearScope(question = '') {
+    const text = String(question || '');
+    if (/\b(?:today|tonight|this week|breaking|headlines)\b/iu.test(text)) return null;
+    const match = text.match(/\b(20\d\d)\b/u);
+    return match ? Number(match[1]) : null;
+}
+
 export function selectAnswerSources(question, sources = [], { now = Date.now(), sourceTarget = requestedResearchSource(question) } = {}) {
     const recent = wantsRecentSearchNews(question);
     return sources.filter(source => {
@@ -69,7 +78,10 @@ export function selectAnswerSources(question, sources = [], { now = Date.now(), 
         if (encyclopediaBio && !/\b(?:who (?:is|was)|biograph(?:y|ies)|life story|tell me about)\b/iu.test(question)) return false;
         if (recent) {
             const published = searchPublicationTime(source, now);
-            if (!published || published > now || now - published > 60 * 86400000) return false;
+            const yearScope = explicitYearScope(question);
+            if (!published || published > now) return false;
+            if (yearScope ? new Date(published).getUTCFullYear() !== yearScope
+                : now - published > 60 * 86400000) return false;
         }
         return true;
     }).sort((a, b) => (searchPublicationTime(b, now) || 0) - (searchPublicationTime(a, now) || 0));

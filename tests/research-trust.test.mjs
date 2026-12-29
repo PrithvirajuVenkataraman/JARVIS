@@ -171,6 +171,28 @@ test('hybrid: latest table stale/uncited rows are filtered, not presented as lat
     assert.match(out.text, /omitted/);
 });
 
+test('hybrid: explicit year scopes latest to that year, not 60 days', () => {
+    const sources = [
+        { id: 1, title: 'Acme September', url: 'https://a.example/sep', date: '2026-09-02', dateOrigin: 'published', description: 'Acme Corp raised 50 million in September 2026.' }
+    ];
+    const table = '| Company | Amount |\n|---|---|\n| Acme Corp | 50 million [1] |';
+    const out = enforceHybridCitationPolicy(table, {
+        message: 'latest Acme Corp funding in 2026, in a table', sources, now: NOW
+    });
+    assert.equal(out.ok, true);
+    assert.equal(out.text, table);
+});
+
+test('hybrid: all rows dropped never ships a header-only table', () => {
+    const table = '| Company | Amount |\n|---|---|\n| Beta LLC | 99 million |';
+    const out = enforceHybridCitationPolicy(table, {
+        message: 'latest funding in a table', sources: hybridSources, now: NOW
+    });
+    assert.equal(out.ok, false);
+    assert.doesNotMatch(out.text, /\| Company \|/);
+    assert.match(out.text, /couldn't verify/);
+});
+
 test('hybrid: uncited stale prose claim is dropped by decider, no blanket label', () => {
     const out = enforceHybridCitationPolicy('Acme Corp raised 10 million [2].', {
         message: 'latest Acme Corp funding', sources: hybridSources, now: NOW
