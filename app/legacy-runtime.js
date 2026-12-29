@@ -4667,6 +4667,42 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
     const hadExistingThinkingIndicator = Boolean(document.getElementById('chat-thinking-indicator'));
     let data = null;
     let requestPayload = null;
+        const retryStreamOnce = async (targetMessageId = '') => {
+            if (requestOptions?.stream !== true || requestOptions?.streamRetryAttempted || !requestPayload) return null;
+            if (controller.signal.aborted && controller.jarvisAbortReason === 'manual') return null;
+            const retryController = new AbortController();
+            const safePost = window.JarvisApi?.postJson || (async (url, body, opts) => {
+                const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: opts?.signal });
+                return res.json();
+            });
+            showThinkingIndicator('Reconnecting...');
+            try {
+                const retryData = await safePost((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
+                    { ...requestPayload, stream: false },
+                    { signal: retryController.signal, timeoutMs: 60000 });
+                const retryText = String(retryData?.response || retryData?.text || '').trim()
+                    .replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+                if (!retryText || (controller.signal.aborted && controller.jarvisAbortReason === 'manual')) return null;
+                const id = targetMessageId || retryData?.assistantMessageId || '';
+                if (id) {
+                    const row = document.getElementById(id);
+                    if (row) { row.__fallbackActive = true; row.__fallbackCompleted = true; }
+                    updateStreamingAssistantMessage(id, retryText, {
+                        userMessage: normalizedUserMessage, streaming: false, canonical: true,
+                        completionStatus: retryData?.completionStatus || 'complete',
+                        sources: Array.isArray(retryData?.sources) ? retryData.sources : undefined,
+                        modelUsed: retryData?.modelUsed || '', provider: retryData?.provider || ''
+                    });
+                }
+                return { ...retryData, response: retryText, text: retryText, assistantMessageId: id, streamRetried: true };
+            } catch (retryError) {
+                if (window.JarvisApi?.isPayloadTooLarge?.(retryError)) throw retryError;
+                console.warn('[askGeminiAI] automatic stream retry failed:', retryError?.message || retryError);
+                return null;
+            } finally {
+                hideThinkingIndicator(true);
+            }
+        };
     const isDeepReasoningRequested = (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ||
         requestOptions?.forceReasoning === true ||
         requestOptions?.intent === 'deep_reasoning' ||
@@ -4958,6 +4994,11 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                     signal: controller.signal
                 }).then(r => r.json()));
         rememberPlacesContext(data);
+        if (data?.partialRecovery && ['interrupted', 'timeout'].includes(data.completionStatus)) {
+            const retried = await retryStreamOnce(data.assistantMessageId || '').catch(() => null);
+            if (retried) return retried;
+            return data;
+        }
         if (requestOptions?.stream !== true && data?.needsDeviceLocation === true) {
             // Non-streaming self-location: fill a blank payload and
             // actually start the device-location request (only the
@@ -5072,9 +5113,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         const abortReason = String(controller.jarvisAbortReason || '');
         const isTimeoutAbort = error?.code === 'timeout' || error?.name === 'TimeoutError' || /stream timed out|deadline_timeout|idle_timeout/i.test(String(error?.message || ''));
         if (isTimeoutAbort && abortReason !== 'manual') {
-            // Deadline/idle timeout is not the user pressing Stop: surface
-            // it so callers disclose + offer retry instead of silently
-            // stopping after e.g. PDF OCR extraction.
+            const retried = await retryStreamOnce(error?.assistantMessageId || '').catch(() => null);
+            if (retried) return retried;
             return { response: '', intent: 'timeout', code: 'timeout', timedOut: true, completionStatus: 'timeout', assistantMessageId: error?.assistantMessageId || '' };
         }
         if (controller.signal.aborted || isAbortError(error)) {
@@ -5149,45 +5189,17 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             window.__jarvisServiceUnavailable = true;
         }
 
-        // Direct API Fallback: Only for eligible transient errors (never for missing credentials or service unavailable)
-        if (requestOptions?.stream === true && requestPayload && !isAbortError(error) && !isServerHandledFailure(error)) {
+        // One automatic retry for transient stream/provider drops,
+        // including 502/503/504. Same payload/model, same assistant
+        // message; terminal error only if this retry also fails.
+        const nonRetryable = ['missing_credentials', 'rate_limited', 'quota_exhausted', 'context_exceeded', 'dlp_violation'].includes(error?.code)
+            || [400, 401, 403, 404, 405, 415, 422].includes(error?.status);
+        if (requestOptions?.stream === true && requestPayload && !nonRetryable && abortReason !== 'manual') {
             try {
-                console.warn('[askGeminiAI] Stream failed, attempting direct non-streaming API fetch fallback for transient error:', error?.message || error);
-                const safePostJson = window.JarvisApi?.postJson || (async (url, body, opts) => {
-                    const res = await fetch(url, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', ...(opts?.headers || {}) },
-                        body: JSON.stringify(body),
-                        signal: opts?.signal
-                    });
-                    return res.json();
-                });
-                const directRes = await safePostJson(
-                    (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
-                    { ...requestPayload, stream: false },
-                    {
-                        signal: controller.signal,
-                        timeoutMs: 4000
-                    }
-                );
-                const directText = String(directRes?.response || directRes?.text || '').trim();
-                const cleanDirect = directText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim();
-                if (cleanDirect) {
-                    if (targetRow) {
-                        targetRow.__fallbackActive = true;
-                        targetRow.__fallbackCompleted = true;
-                    }
-                    return {
-                        ...directRes,
-                        response: cleanDirect,
-                        text: cleanDirect,
-                        assistantMessageId: targetMessageId,
-                        intent: directRes?.intent || requestOptions?.intent || 'chat'
-                    };
-                }
+                const retried = await retryStreamOnce(targetMessageId);
+                if (retried) return retried;
             } catch (directErr) {
                 if (window.JarvisApi.isPayloadTooLarge(directErr)) return payloadFailure();
-                console.warn('[askGeminiAI] Direct non-streaming API fallback failed:', directErr?.message || directErr);
             }
         }
 

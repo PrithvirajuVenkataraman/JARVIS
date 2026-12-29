@@ -1770,8 +1770,12 @@ async function handler(req, res) {
                 creditQuery: explicitLyricist ? sanitizedMessage : `${sanitizedMessage} song credits and lyricist`
             }) : null;
             if (verifySong && explicitLyricist) return await verifySong();
-            const auditClaim = llmRoute?.auditRequest?.isAuditRequest && llmRoute.auditRequest.confidence >= 0.6
-                ? String(llmRoute.auditRequest.claimText || '').trim() : '';
+            const routerAuditIntent = /audit|fact[- ]?check|claim.*verif|verif.*claim/i.test([llmRoute?.intent, ...(llmRoute?.intents || [])].join(' '));
+            const auditClaim = (llmRoute?.auditRequest?.isAuditRequest && llmRoute.auditRequest.confidence >= 0.6)
+                ? String(llmRoute.auditRequest.claimText || '').trim()
+                : routerAuditIntent
+                    ? String(sanitizedMessage.split(/:\s*|\n\s*\n/).slice(1).join(' ').trim() || llmRoute?.evidence?.claim || '').trim()
+                    : '';
             if (auditClaim && preferences.webMode !== 'off' && !isAttachmentGrounding && !hasAttachmentContent) {
                 const evidence = await factualAnswer(auditClaim, {
                     context, preferences: { ...preferences, webMode: 'force', isWebForced: true },

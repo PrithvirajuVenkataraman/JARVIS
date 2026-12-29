@@ -3239,11 +3239,10 @@ assert.ok(indexHtml.includes('targetRow.__streamFailed = true'),
     'Assistant row must be tagged with __streamFailed on stream error');
 console.log('  [PASS] 4.1 Assistant message bubble preserved in DOM upon stream failure (no blank screen)');
 
-// The browser 503 regression verifies that the client does not automatically
-// resend a turn after the server has exhausted its provider fallback.
-assert.ok(indexHtml.includes('timeoutMs: 4000'), 'Eligible transient error retry must be capped at 4000ms (down from 20000ms)');
-assert.ok(!indexHtml.includes('timeoutMs: 20000\n                    }'), 'askGeminiAI unstreamed retry must not use 20000ms timeout');
-console.log('  [PASS] 4.2 Eligible transient retries have a 4s timeout');
+// One automatic retry only, with enough time for live research to finish;
+// terminal error is shown only after that retry also fails.
+assert.ok(indexHtml.includes('retryStreamOnce') && indexHtml.includes('timeoutMs: 60000'), 'Stream retry must run once with research-capable timeout');
+console.log('  [PASS] 4.2 One automatic stream retry with 60s timeout');
 
 // Batch 3: no client search fallback after a chat failure; retrieval
 // is the server router's decision within the configured toggle.

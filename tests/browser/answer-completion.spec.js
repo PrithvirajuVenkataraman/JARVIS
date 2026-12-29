@@ -77,3 +77,29 @@ test('source-only news finishes through research without launching another model
     expect(searches).toBe(0);
     expect(generations).toBe(1);
 });
+
+test('dropped stream with partial answer auto-retries once in same message', async ({ page }) => {
+    await page.evaluate(() => {
+        window.retryRequests = [];
+        const original = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+            if (url.pathname !== '/api/chat-groq') return original(input, init);
+            const payload = JSON.parse(init.body);
+            window.retryRequests.push(payload);
+            if (!payload.stream) return Response.json({ success: true, response: 'Complete recovered answer.', completionStatus: 'complete', modelUsed: 'fixture', sources: [] });
+            return new Response(new ReadableStream({ start(controller) {
+                const send = (event, data) => controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+                send('delta', { text: 'Partial answer' });
+                controller.close();
+            } }), { headers: { 'content-type': 'text/event-stream' } });
+        };
+    });
+    await page.evaluate(() => window.sendTextInput({ text: 'Explain recovery', source: 'text' }));
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Complete recovered answer.');
+    await expect(page.locator('.assistant-message-interrupted')).toHaveCount(0);
+    const requests = await page.evaluate(() => window.retryRequests);
+    expect(requests.filter(item => item.stream)).toHaveLength(1);
+    expect(requests.filter(item => !item.stream)).toHaveLength(1);
+    expect(requests[1].message).toBe(requests[0].message);
+});
