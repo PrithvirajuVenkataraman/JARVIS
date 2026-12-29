@@ -347,8 +347,8 @@ test('a chat 503 displays an honest failure, skips web fallback when off, and al
     await expect(page.locator('#send-message-btn')).not.toHaveClass(/composer-send-stop/);
     expect(attempts).toBe(1);
     expect(searches).toBe(0);
-    await page.getByRole('button', { name: 'More actions', exact: true }).last().click();
-    await page.getByRole('menuitem', { name: 'Regenerate' }).click();
+    await expect(page.locator('.assistant-message-interrupted')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(answer).toHaveText('Recovered answer.');
     expect(attempts).toBe(2);
     expect(searches).toBe(0);

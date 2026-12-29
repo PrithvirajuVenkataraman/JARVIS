@@ -3526,6 +3526,7 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
         if (status !== 'cancelled') {
             renderTerminalResponseError(streamedMessageId, {
                 status,
+                message: meta.terminalMessage,
                 userMessage,
                 turnId: options?.turnId || meta.turnId || ''
             });
@@ -3993,7 +3994,7 @@ async function streamChatCompletion(payload, options = {}) {
         if (!response.ok || data?.success === false) {
             const err = new Error(response.status === 413 ? window.JarvisApi.PAYLOAD_TOO_LARGE_MESSAGE : String(data?.error?.message || data?.response || 'AI request failed.'));
             err.status = response.status;
-            err.code = response.status === 413 ? 'request_too_large' : (data?.error?.code || data?.code || (response.status === 503 && data ? 'service_unavailable' : 'request_failed'));
+            err.code = response.status === 413 ? 'request_too_large' : (data?.error?.code || data?.code || (response.status === 503 && data && Object.keys(data).length ? 'service_unavailable' : 'request_failed'));
             throw err;
         }
         const text = String(data?.response || data?.text || data?.answer || '').trim();
@@ -5352,6 +5353,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             // The terminal error UI renders one status with Retry. Returning a
             // synthetic assistant answer here duplicated the interruption notice.
             return { response: '', completionStatus, code: serviceCode || 'interrupted',
+                terminalMessage: serviceCode ? serviceMessages[serviceCode] : undefined,
                 fallbackReason, intent: serviceCode || 'stream_error', assistantMessageId: targetMessageId };
         }
         const softFallback = serviceCode ? serviceMessages[serviceCode] : await buildUniversalSoftFallback(normalizedUserMessage || userMessage);
@@ -11368,7 +11370,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const status = window.JarvisResponseProtocol?.notices?.[options.status]
                 ? options.status
                 : 'unavailable';
-            const message = window.JarvisResponseProtocol.notices[status];
+            const message = String(options.message || window.JarvisResponseProtocol.notices[status])
+                .replace(/ Use Regenerate to retry\.$/, '');
             let id = String(messageId || '').trim();
             let row = id ? findAssistantMessageRow(id) : null;
             if (!row) {
