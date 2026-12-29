@@ -135,18 +135,37 @@ test('welcome screen keeps a minimal headline, shortcuts and the composer', asyn
     }
 });
 
-test('partial stream remains visible and is never automatically replayed', async ({ page }) => {
+test('partial stream remains visible when the bounded automatic recovery fails', async ({ page }) => {
     let requests = 0;
     await page.route('**/api/chat-groq', route => {
         const payload = route.request().postDataJSON();
         if (payload.message !== 'Explain why leaves change color.') return route.fulfill({ json: { success: true, response: 'A chat title' } });
         requests++;
+        if (!payload.stream) return route.fulfill({ status: 503, json: { error: { code: 'service_unavailable' } } });
         return route.fulfill({ contentType: 'text/event-stream', body: 'event: delta\ndata: {"text":"Leaves contain chlorophyll."}\n\n' });
     });
     await page.evaluate(() => window.setWebSearchMode('off'));
     await page.evaluate(() => { window.recoverySubmission = window.sendTextInput({ text: 'Explain why leaves change color.', source: 'text' }); });
     await expect(page.locator('.assistant-message-text').last()).toContainText('Leaves contain chlorophyll.');
     await page.evaluate(() => window.recoverySubmission);
-    expect(requests).toBe(1);
+    expect(requests).toBe(2);
     await expect(page.locator('.assistant-message-interrupted')).toHaveCount(1);
+});
+
+test('partial stream is replaced in the same row only by a complete recovered answer', async ({ page }) => {
+    let attempts = 0;
+    await page.route('**/api/chat-groq', route => {
+        const payload = route.request().postDataJSON();
+        if (payload.message !== 'Explain why a glass prism bends light.') return route.fulfill({ json: { success: true, response: 'A chat title' } });
+        attempts++;
+        return payload.stream
+            ? route.fulfill({ contentType: 'text/event-stream', body: 'event: delta\ndata: {"text":"A glass prism bends light."}\n\n' })
+            : route.fulfill({ json: { success: true, response: 'Light refracts at the surface of a prism because its speed changes.', completionStatus: 'complete' } });
+    });
+    await page.evaluate(() => window.setWebSearchMode('off'));
+    await page.evaluate(() => { window.recoverySubmission = window.sendTextInput({ text: 'Explain why a glass prism bends light.', source: 'text' }); });
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Light refracts at the surface');
+    await page.evaluate(() => window.recoverySubmission);
+    expect(attempts).toBe(2);
+    await expect(page.locator('.assistant-message-interrupted')).toHaveCount(0);
 });

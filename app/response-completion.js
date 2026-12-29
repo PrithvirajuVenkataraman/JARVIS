@@ -40,7 +40,7 @@ export function publicCompletion(payload) {
 
 
 
-// Retry only a failed transport that produced no answer. Explicit provider
+// Retry only an eligible transport error. Explicit provider
 // limits, policy errors and user cancellation must remain terminal.
 export function shouldRecoverEmptyStream(error, signal) {
     if (signal?.aborted) return false;
@@ -48,10 +48,10 @@ export function shouldRecoverEmptyStream(error, signal) {
     const status = Number(error?.status) || 0;
     if (status >= 400 && status < 500) return false;
     if (['missing_credentials', 'quota_exhausted', 'rate_limited', 'context_exceeded',
-        'service_unavailable', 'dlp_violation', 'safety', 'request_aborted', 'aborted',
+        'dlp_violation', 'safety', 'request_aborted', 'aborted',
         'cancelled', 'request_too_large'].includes(code)) return false;
     if (['incomplete_response', 'empty_response', 'stream_error', 'network_error',
-        'invalid_response', 'timeout', 'request_timeout'].includes(code)) return true;
+        'invalid_response', 'service_unavailable', 'timeout', 'request_timeout'].includes(code)) return true;
     if ([500, 502, 503, 504].includes(status)) return true;
     return ['TypeError', 'NetworkError', 'TimeoutError'].includes(error?.name);
 }

@@ -736,6 +736,19 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
             ].filter(Boolean).join('\n\n'));
         }
     }
+    if (detectExplicitFormatRequest(_question) === 'table' && renderFacts.length) {
+        const cell = v => String(v || '').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+        const rows = renderFacts.slice(0, 15).map(fact => {
+            const source = sourceById.get(Number(fact.sourceId));
+            const date = source ? sourceDateLabel(source) : '';
+            return `| ${cell(fact.label ? `${fact.label}: ${fact.value}` : fact.value)} [${fact.sourceId}] | ${cell(date || 'Not stated')} |`;
+        });
+        const details = formatPublicResearchGaps(gaps);
+        return normalizeReplyText([
+            ['| Verified detail | Source date |', '|---|---|', ...rows].join('\n'),
+            details ? `*Note: Live sources did not confirm ${details}.*` : ''
+        ].filter(Boolean).join('\n\n'));
+    }
     const practicalThinNote = (distinctSources) => PRACTICAL_VENUE_QUERY_RE.test(String(_question || '')) && distinctSources < 2
         ? '*Note: Live coverage for this place was limited; confirm current prices, menus, or hours directly with the venue before visiting.*'
         : '';
@@ -793,7 +806,7 @@ export function detectExplicitBrevityRequest(query = '') {
 export function detectExplicitFormatRequest(query = '') {
     const q = String(query || '');
     if (/\b(?:bullet(?:ed|[\s-]points?)?|as\s+bullets|list\s+(?:of|them|format)|numbered\s+list)\b/i.test(q)) return 'bullets';
-    if (/\b(?:as\s+a\s+table|in\s+(?:a\s+)?table|tabular|comparison\s+table|markdown\s+table)\b/i.test(q)) return 'table';
+    if (/\b(?:table|tabular)\b/i.test(q)) return 'table';
     if (/\b(?:in\s+json|as\s+json|json\s+format|as\s+csv|csv\s+format|yaml\s+format)\b/i.test(q)) return 'structured_data';
     if (/\b(?:step[\s-]by[\s-]step|numbered\s+steps)\b/i.test(q)) return 'steps';
     if (/\b(?:as\s+a\s+poem|haiku|story|dialogue|script|email|letter)\b/i.test(q)) return 'creative';

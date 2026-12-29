@@ -4674,6 +4674,56 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
     const hadExistingThinkingIndicator = Boolean(document.getElementById('chat-thinking-indicator'));
     let data = null;
     let requestPayload = null;
+    let recoveryAttempted = false;
+    // One bounded recovery for an empty stream or an explicitly interrupted
+    // partial answer. Do not replace existing text unless recovery completes.
+    const retryStreamOnce = async (error, partial = null) => {
+        if (recoveryAttempted || requestOptions?.stream !== true || !requestPayload || !latencyTrace.apiStartedAt
+            || (!partial && String(data?.response || data?.text || '').trim())
+            || !window.JarvisResponseProtocol.shouldRecoverEmptyStream(error, controller.signal)) return null;
+        const recoveryTimeout = window.JarvisResponseProtocol.streamRecoveryTimeout(requestPayload,
+            Math.max(0, performance.now() - latencyTrace.apiStartedAt),
+            Number(requestOptions?.timeoutMs) > 0 ? Number(requestOptions.timeoutMs) : undefined);
+        if (!recoveryTimeout) return null;
+        recoveryAttempted = true;
+        const recoveryMessageId = String(partial?.assistantMessageId || error?.assistantMessageId || '').trim();
+        const recoveryRow = recoveryMessageId ? findAssistantMessageRow(recoveryMessageId) : null;
+        noteComposerProgress(recoveryTimeout + 6000);
+        showThinkingIndicator('Reconnecting…');
+        const progress = setInterval(() => noteComposerProgress(), 5000);
+        try {
+            const directRes = await window.JarvisApi.postJson(
+                (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
+                { ...requestPayload, stream: false },
+                { signal: controller.signal, timeoutMs: recoveryTimeout }
+            );
+            if (controller.signal.aborted) return null;
+            const directText = String(directRes?.response || directRes?.text || '').trim();
+            const cleanDirect = directText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim();
+            const completionStatus = window.JarvisResponseProtocol.publicCompletion(directRes);
+            if (!cleanDirect || (partial && completionStatus !== 'complete')) return null;
+            if (recoveryRow) {
+                recoveryRow.__fallbackActive = true;
+                recoveryRow.__fallbackCompleted = true;
+            }
+            window.__jarvisServiceUnavailable = false;
+            return {
+                ...directRes, response: cleanDirect, text: cleanDirect, completionStatus,
+                assistantMessageId: recoveryMessageId, streamedToChat: false,
+                intent: directRes?.intent || requestOptions?.intent || 'chat'
+            };
+        } catch (directErr) {
+            if (directErr && typeof directErr === 'object') {
+                directErr.assistantMessageId = recoveryMessageId;
+                if (directErr.code === 'request_timeout') directErr.code = 'timeout';
+            }
+            console.warn('[askGeminiAI] Bounded non-streaming recovery failed:', directErr?.code || directErr?.name);
+            throw directErr;
+        } finally {
+            clearInterval(progress);
+            hideThinkingIndicator(true);
+        }
+    };
     const isDeepReasoningRequested = (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ||
         requestOptions?.forceReasoning === true ||
         requestOptions?.intent === 'deep_reasoning' ||
@@ -4965,6 +5015,12 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                     signal: controller.signal
                 }).then(r => r.json()));
         rememberPlacesContext(data);
+        if (data?.partialRecovery && ['interrupted', 'timeout'].includes(data.completionStatus)) {
+            const failure = { code: data.completionStatus === 'timeout' ? 'timeout' : 'incomplete_response', assistantMessageId: data.assistantMessageId };
+            const recovered = await retryStreamOnce(failure, data).catch(() => null);
+            if (recovered) return recovered;
+            return data;
+        }
         if (requestOptions?.stream !== true && data?.needsDeviceLocation === true) {
             // Non-streaming self-location: fill a blank payload and
             // actually start the device-location request (only the
@@ -5078,56 +5134,11 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         window.__jarvisServiceUnavailable = false;
         return data;
     } catch (error) {
-        // Recover once using the normal JSON endpoint when the SSE transport
-        // failed before returning an answer. Keep the original prompt, model,
-        // web mode, grounding and message id; no client-side rerouting.
-        const recoveryTimeout = requestOptions?.stream === true && requestPayload && latencyTrace.apiStartedAt
-            && !String(data?.response || data?.text || '').trim()
-            && window.JarvisResponseProtocol.shouldRecoverEmptyStream(error, controller.signal)
-            ? window.JarvisResponseProtocol.streamRecoveryTimeout(requestPayload,
-                Math.max(0, performance.now() - (latencyTrace.apiStartedAt || performance.now())),
-                Number(requestOptions?.timeoutMs) > 0 ? Number(requestOptions.timeoutMs) : undefined)
-            : 0;
-        if (recoveryTimeout > 0) {
-            const recoveryMessageId = String(error?.assistantMessageId || '').trim();
-            const recoveryRow = recoveryMessageId ? findAssistantMessageRow(recoveryMessageId) : null;
-            // Keep Stop available while the non-streaming request is in flight.
-            noteComposerProgress(recoveryTimeout + 6000);
-            showThinkingIndicator('Reconnecting…');
-            const progress = setInterval(() => noteComposerProgress(), 5000);
-            try {
-                const directRes = await window.JarvisApi.postJson(
-                    (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
-                    { ...requestPayload, stream: false },
-                    { signal: controller.signal, timeoutMs: recoveryTimeout }
-                );
-                if (controller.signal.aborted) return { response: '', intent: 'aborted', aborted: true };
-                const directText = String(directRes?.response || directRes?.text || '').trim();
-                const cleanDirect = directText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim();
-                if (cleanDirect) {
-                    if (recoveryRow) {
-                        recoveryRow.__fallbackActive = true;
-                        recoveryRow.__fallbackCompleted = true;
-                    }
-                    window.__jarvisServiceUnavailable = false;
-                    return {
-                        ...directRes, response: cleanDirect, text: cleanDirect,
-                        completionStatus: window.JarvisResponseProtocol.publicCompletion(directRes),
-                        assistantMessageId: recoveryMessageId, streamedToChat: false,
-                        intent: directRes?.intent || requestOptions?.intent || 'chat'
-                    };
-                }
-            } catch (directErr) {
-                if (directErr && typeof directErr === 'object') {
-                    directErr.assistantMessageId = recoveryMessageId;
-                    if (directErr.code === 'request_timeout') directErr.code = 'timeout';
-                    error = directErr;
-                }
-                console.warn('[askGeminiAI] Bounded non-streaming recovery failed:', directErr?.code || directErr?.name);
-            } finally {
-                clearInterval(progress);
-                hideThinkingIndicator(true);
-            }
+        try {
+            const recovered = await retryStreamOnce(error);
+            if (recovered) return recovered;
+        } catch (directErr) {
+            error = directErr;
         }
         const abortReason = String(controller.jarvisAbortReason || '');
         const isTimeoutAbort = error?.code === 'timeout' || error?.name === 'TimeoutError' || /stream timed out|deadline_timeout|idle_timeout/i.test(String(error?.message || ''));
