@@ -8,19 +8,19 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="JARVIS">
-    <title>JARVIS - AI Assistant</title>
-    <meta name="description" content="A browser assistant for chat, writing, research, documents, image understanding, and voice input.">
+    <title>JARVIS - Answers you have to trust</title>
+    <meta name="description" content="For students and researchers: JARVIS searches live or reads your document, verifies names, dates and figures, and only tells you what it can prove, with evidence. Free, no account wall, by voice or text.">
 
     <!-- Open Graph / Social Media -->
     <meta property="og:type" content="website">
-    <meta property="og:title" content="JARVIS - AI Assistant">
-    <meta property="og:description" content="A browser assistant for chat, writing, research, documents, image understanding, and voice input.">
+    <meta property="og:title" content="JARVIS - Answers you have to trust">
+    <meta property="og:description" content="For students and researchers: JARVIS searches live or reads your document, verifies names, dates and figures, and only tells you what it can prove, with evidence. Free, no account wall, by voice or text.">
     <meta property="og:image" content="/icons/og-image.png">
 
     <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="JARVIS - AI Assistant">
-    <meta name="twitter:description" content="A browser assistant for chat, writing, research, documents, image understanding, and voice input.">
+    <meta name="twitter:title" content="JARVIS - Answers you have to trust">
+    <meta name="twitter:description" content="For students and researchers: JARVIS searches live or reads your document, verifies names, dates and figures, and only tells you what it can prove, with evidence. Free, no account wall, by voice or text.">
     <meta name="twitter:image" content="/icons/og-image.png">
 
     <!-- PWA Manifest & App Icons -->
@@ -199,7 +199,17 @@
         <!-- Main Chat Stream Viewport -->
         <main id="chat-main" class="chat-main flex-1 overflow-y-auto custom-scrollbar">
             <div id="chat-center-column" class="chat-center-column max-w-3xl mx-auto w-full px-4 sm:px-6 pt-4 pb-36">
-                <div id="chat-empty-state" class="chat-empty-state" aria-hidden="true"></div>
+                <section id="chat-empty-state" class="chat-empty-state positioning-hero" aria-labelledby="positioning-title">
+                    <p class="positioning-eyebrow">Students &amp; researchers first</p>
+                    <h2 id="positioning-title" class="positioning-title">Answers you have to trust.</h2>
+                    <p class="positioning-sub">JARVIS searches live or reads your document, verifies names, dates and figures against the sources, and only tells you what it can prove — with the evidence attached. Free, no account wall, by voice or text.</p>
+                    <div class="positioning-demos" aria-label="Try a proof-first prompt">
+                        <button type="button" class="positioning-demo" data-positioning-demo="document"><span>Check a paper</span><small>Attach a document and ask who did what</small></button>
+                        <button type="button" class="positioning-demo" data-positioning-demo="current"><span>Current, cited</span><small>Latest AI models in a table with sources</small></button>
+                        <button type="button" class="positioning-demo" data-positioning-demo="named"><span>Named facts, live</span><small>A restaurant&rsquo;s signature, searched not remembered</small></button>
+                    </div>
+                    <p class="positioning-limits">Honest limits: news freshness can still vary, and source snippets are not always pretty. If JARVIS can&rsquo;t verify something, it says so instead of inventing it.</p>
+                </section>
 
                 <!-- Chat History Feed -->
                 <div id="chat-container" class="chat-container space-y-4"></div>

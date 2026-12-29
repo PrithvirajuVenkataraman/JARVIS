@@ -5705,6 +5705,20 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             void sendTextInput({ text, source: 'starter_card' });
         }
 
+        function initPositioningDemos() {
+            document.querySelectorAll('[data-positioning-demo]').forEach(button => {
+                if (button.dataset.positioningBound === 'true') return;
+                button.dataset.positioningBound = 'true';
+                button.addEventListener('click', () => {
+                    const kind = button.getAttribute('data-positioning-demo');
+                    if (kind === 'document') useStarterPrompt('What did each named person actually contribute to this document? Separate attributed work from project work that is not attributed to them, with page evidence.', 'document_ocr');
+                    else if (kind === 'current') useStarterPrompt('What are the latest AI models released by OpenAI, Google and Anthropic in 2026? Give a table with sources.', 'live_search');
+                    else if (kind === 'named') { const input = document.getElementById('text-input'); if (input) { input.value = 'What is the signature dish and opening hours of [restaurant name]? Search live and cite sources.'; autoResizeComposerTextarea(); toggleSendButton(); input.focus(); input.setSelectionRange(input.value.indexOf('['), input.value.indexOf(']') + 1); } }
+                });
+            });
+        }
+        initPositioningDemos();
+
         let _activeCapabilityPill = null; // 'live_search' | 'deep_reasoning' | 'document_ocr' | null
         let _preferredModelTier = 'standard'; // 'standard' | 'deep' | 'instant'
         let _isDeepReasoningEnabled = false;

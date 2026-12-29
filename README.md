@@ -1,5 +1,26 @@
 # JARVIS
 
+**Answers you have to trust — for students and researchers first.**
+
+Chatbots often sound confident about current facts, dates, places, or what is in a paper, and you still have to double-check them. JARVIS searches live or reads your document, verifies names, dates and figures against the sources, and only tells you what it can prove, with the evidence attached. Free, no account wall, by voice or text.
+
+ChatGPT is for generating. JARVIS is for checking: if it cannot prove something, it says so instead of inventing it.
+
+Try the proof-first demos on the first screen: attach a paper and ask who did what (attributed vs unattributed work, with page evidence), ask for the latest AI models in a cited table, or ask a named restaurant's signature dish and hours (searched live, not remembered).
+
+### Priorities
+
+1. Document answer quality with citations and page-level evidence.
+2. Export/share a cited answer a student can hand in or send a supervisor.
+3. Current-affairs accuracy and freshness.
+4. Voice as the easy way to ask, not the headline.
+
+Everyday local/voice users are phase two, once trust is proven and free quotas can handle scale. Professionals come later; they need privacy and support promises free resources cannot honestly make yet. General chatbot features come after the priorities above.
+
+### Honest limits
+
+News freshness can still vary, extractive fallback snippets can be messy, and named-business details such as hours may vary between runs. "Only what it can prove" is the standard the verifier is built to keep; the demos above are how regressions are spotted.
+
 ## Documentation
 
 | Topic | Guides |
