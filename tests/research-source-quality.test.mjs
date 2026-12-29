@@ -251,3 +251,19 @@ test('production research can return the requested mission page dates with no ge
     assert.match(result.content, /Splashdown date/);
     assert.equal(result.research.modelCalls, 0);
 });
+
+test('article extractor strips author-bio/noise-classed blocks and high link-density catalog rows structurally', async () => {
+    const { extractArticleFromHtml } = await import('../api/_lib/article-extractor.js');
+    const html = `<html><head><title>Orbital mission update</title></head><body><article>
+        <p>The orbital mission completed environmental testing in December 2026 ahead of launch integration.</p>
+        <p class="author-bio">Jane Doe covers aerospace and defense with a decade in newsrooms.</p>
+        <p>Pick a date to see whether the launch viewing gallery is open and at what time.</p>
+        <p><a href="/a">Spacecraft News</a> <a href="/b">Launch Archive</a> <a href="/c">Mission Catalog</a></p>
+        <p>Engineers confirmed thermal shielding and avionics passed orbital mission verification checks.</p>
+    </article></body></html>`;
+    const extracted = extractArticleFromHtml(html, 'https://example.test/mission', 'orbital mission update');
+    assert.ok(extracted?.bodyText);
+    assert.match(extracted.bodyText, /completed environmental testing/);
+    assert.match(extracted.bodyText, /thermal shielding/);
+    assert.doesNotMatch(extracted.bodyText, /Jane Doe|Pick a date to see|Launch Archive/);
+});

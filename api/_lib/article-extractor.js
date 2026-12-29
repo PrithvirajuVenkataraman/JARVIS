@@ -370,14 +370,28 @@ function extractJsonLdAndMetaFallback(html) {
     return out;
 }
 
-const ARTICLE_PROMO_BOILERPLATE_RE = /\b(?:all rights reserved|terms of (?:service|use)|privacy policy|cookie (?:settings|policy|preferences)|subscribe to our newsletter|sign up for free|download (?:the|our) [\w\s]{0,24}\bapp\b|get (?:the|our) [\w\s]{0,24}\bapp\b|stay updated!|follow us on (?:facebook|twitter|instagram|whatsapp|telegram|youtube)|it has come to our attention that|soliciting funds on the false promise|assured returns on their investments|representing themselves as affiliates of|obtain personal finance insights|tax queries,?\s+and expert opinions|also read\s*:|recommended stories|copyright\s*(?:©|\(c\)|&copy;|\b(?:19|20)\d{2}\b))|(?:©|&copy;)\s*(?:19|20)\d{2}\b/i;
+const ARTICLE_PROMO_BOILERPLATE_RE = /\b(?:all rights reserved|terms of (?:service|use)|privacy policy|cookie (?:settings|policy|preferences)|subscribe to our newsletter|sign up for free|download (?:the|our) [\w\s]{0,24}\bapp\b|get (?:the|our) [\w\s]{0,24}\bapp\b|stay updated!|follow us on (?:facebook|twitter|instagram|whatsapp|telegram|youtube)|it has come to our attention that|soliciting funds on the false promise|assured returns on their investments|representing themselves as affiliates of|obtain personal finance insights|tax queries,?\s+and expert opinions|also read\s*:|recommended stories|copyright\s*(?:©|\(c\)|&copy;|\b(?:19|20)\d{2}\b))\b|\b(?:pick|select|choose|enter)\s+(?:a|an|your)\s+(?:date|location|city|time|station|airport|check[\s-]in|check[\s-]out|guests?|passengers?)\s+(?:to|and)\s+(?:see|view|check|find|book|get)\b|\b(?:complete|full|browse\s+(?:our|the)|explore\s+(?:our|the))\s+(?:catalog(?:ue)?|archive|index|directory|library)\s+of\b|(?:©|&copy;)\s*(?:19|20)\d{2}\b/i;
+const NOISE_ELEMENT_ATTR_RE = /\b(?:author[\s_-]?bio|byline[\s_-]?bio|about[\s_-]?author|copyright|disclaimer|promo[\s_-]?box|newsletter|cookie[\s_-]?(?:banner|consent)|breadcrumb|pagination|ad[\s_-]?label|sponsored|share[\s_-]?(?:bar|text|links?)|widget)\b/i;
+
+function computeLinkDensity(rawBlock, plainText) {
+    const totalLen = String(plainText || '').length;
+    if (totalLen < 30) return 0;
+    let linkLen = 0;
+    for (const m of String(rawBlock || '').matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)) {
+        linkLen += stripHtmlTags(m[1]).length;
+    }
+    return linkLen / totalLen;
+}
 
 function extractParagraphCandidates(scopedHtml) {
     const rawParagraphMatches = String(scopedHtml || '').match(/<(?:p|li|blockquote|h[2-4]|tr)\b[^>]*>[\s\S]*?<\/(?:p|li|blockquote|h[2-4]|tr)>/gi) || [];
     const candidateParagraphs = [];
     const candidateTags = [];
     for (const p of rawParagraphMatches) {
-        const tag = /^<([a-z0-9]+)/i.exec(p)?.[1]?.toLowerCase() || 'p';
+        const openTag = /^<([a-z0-9]+)([^>]*)>/i.exec(p);
+        const tag = openTag?.[1]?.toLowerCase() || 'p';
+        const attrs = openTag?.[2] || '';
+        if (attrs && /(?:class|id|role)=["'][^"']*/i.test(attrs) && NOISE_ELEMENT_ATTR_RE.test(attrs)) continue;
         let cleanedP = '';
         if (tag === 'tr') {
             const cells = [...p.matchAll(/<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/gi)]
@@ -387,6 +401,12 @@ function extractParagraphCandidates(scopedHtml) {
             if (cells.length < 2 || cleanedP.length < 10) continue;
         } else {
             cleanedP = stripHtmlTags(p);
+        }
+        // Structural link-density gate: skip nav/catalog/link-cloud items with almost no prose.
+        if ((tag === 'p' || tag === 'li') && cleanedP.length >= 30 && computeLinkDensity(p, cleanedP) > 0.65) {
+            const nonLinkText = String(p).replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ' ');
+            const proseWords = stripHtmlTags(nonLinkText).split(/\s+/).filter(Boolean).length;
+            if (proseWords < 6) continue;
         }
         const minLength = /^(?:li|h[2-4]|tr)$/.test(tag) ? 5 : 40;
         if (cleanedP.length >= minLength && !ARTICLE_PROMO_BOILERPLATE_RE.test(cleanedP)) {
