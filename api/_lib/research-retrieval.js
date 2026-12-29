@@ -19,16 +19,23 @@ const COMPARISON_ATTRIBUTE_ALIASES = {
 const MULTI_ENTITY_LIST_RE = /(?:^|[\s(:])([A-Z][\w.&-]*(?:\s+[A-Z][\w.&-]*)?(?:\s*,\s*[A-Z][\w.&-]*(?:\s+[A-Z][\w.&-]*)?)*\s*,?\s+and\s+[A-Z][\w.&-]*(?:\s+[A-Z][\w.&-]*)?)(?=\s|$|[?.!,;:])/;
 const FORMATTING_TAIL_RE = /\b(?:give|show|present|provide|format|make|put|create)\s+(?:me\s+)?(?:a|the|it\s+in\s+a|in\s+a|as\s+a)?\s*(?:markdown\s+)?(?:table|list|chart|summary|bullet\s+points?)(?:\s+with\s+(?:sources?|citations?|links?|references?))?[?.!\s]*$/i;
 
-function buildMultiEntityListQueries(query) {
+export function extractMultiEntityListEntities(query) {
     const cleaned = String(query || '').replace(FORMATTING_TAIL_RE, '').replace(/\s+/g, ' ').trim();
     const match = MULTI_ENTITY_LIST_RE.exec(cleaned);
     if (!match) return [];
-    const listText = match[1].trim();
-    const entities = listText
+    const entities = match[1].trim()
         .split(/\s*,\s*and\s+|\s*,\s*|\s+and\s+/)
         .map(s => s.trim())
         .filter(s => s.length >= 2 && /^[A-Z]/.test(s) && !/^(?:What|Who|When|Where|Why|How|Give|Show|Latest|Recent|New|Compare|The|And|Or|In|On|By|From|With)$/i.test(s));
     const unique = [...new Set(entities)].slice(0, 4);
+    return unique.length >= 2 ? unique : [];
+}
+
+function buildMultiEntityListQueries(query) {
+    const cleaned = String(query || '').replace(FORMATTING_TAIL_RE, '').replace(/\s+/g, ' ').trim();
+    const match = MULTI_ENTITY_LIST_RE.exec(cleaned);
+    if (!match) return [];
+    const unique = extractMultiEntityListEntities(query);
     if (unique.length < 2) return [];
     const before = cleaned.slice(0, match.index).replace(/^(?:what|who|which)\s+(?:are|is|were|was)\s+(?:the\s+)?/i, '').replace(/\b(?:by|from|between|among|for|of)\s*$/i, '').trim();
     const after = cleaned.slice(match.index + match[0].length).replace(/^[?.!,;:\s]+|[?.!,;:\s]+$/g, '').trim();

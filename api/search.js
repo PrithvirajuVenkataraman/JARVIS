@@ -48,7 +48,7 @@ import { resolvePersonPhoto } from './_lib/person-photos.js';
 import { MCP_TOOL_DEFINITIONS, executeMcpToolCall, retrieveIntegrationEvidence } from './_lib/mcp-tools.js';
 import { handleMcpMessage, isMcpProtocolMethod } from './_lib/mcp-server.js';
 import { mcpInputError } from '../app/integrations/tool-definitions.js';
-import { isConceptualSoftwareQuery, buildOfficialDocumentationQuery, isGoogleNewsWrapper, preserveDiscoveryMetadata, buildPublisherRecoveryQuery, isMatchingPublisherArticle, isUnrelatedSoftwareIncident, buildComparisonSearchQueries, matchesComparisonAttribute } from './_lib/research-retrieval.js';
+import { isConceptualSoftwareQuery, buildOfficialDocumentationQuery, isGoogleNewsWrapper, preserveDiscoveryMetadata, buildPublisherRecoveryQuery, isMatchingPublisherArticle, isUnrelatedSoftwareIncident, buildComparisonSearchQueries, extractMultiEntityListEntities, matchesComparisonAttribute } from './_lib/research-retrieval.js';
 export { MCP_TOOL_DEFINITIONS, classifySearchIntent, expandQueryDeterministically, rewriteSearchPrompt, crawlArticleResilient, extractArticleFromHtml, isDomainTemporarilyBlocked, recordDomainFailure, decodeGoogleNewsUrl, searchYahooNewsRss, searchBingNewsRss, searchWorldWireRss, resolveEntityVisuals };
 
 const SERPER_SEARCH_URL = 'https://google.serper.dev/search';
@@ -6259,7 +6259,8 @@ function isRelatedToQuery(query, item) {
     if (!terms.length) return true;
     const hay = `${item?.title || ''} ${item?.description || ''} ${item?.sourceLabel || ''}`.toLowerCase();
     const compEntities = extractComparisonEntities(query);
-    if (compEntities.length >= 2) {
+    const listEntities = compEntities.length >= 2 ? compEntities : extractMultiEntityListEntities(query);
+    if (listEntities.length >= 2) {
         return isStrongGenericQuerySourceMatch(query, hay);
     }
     if (isCurrentTopicSearchQuery(query)) {
@@ -6279,8 +6280,9 @@ function isStrongGenericQuerySourceMatch(query, haystack) {
     const text = String(haystack || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     if (!text) return false;
 
-    // Check multi-entity comparison queries (e.g. Compare Steam, Epic Games, PlayStation)
-    const compEntities = extractComparisonEntities(query);
+    // Check multi-entity comparison/list queries (e.g. OpenAI, Google and Anthropic)
+    const rawCompEntities = extractComparisonEntities(query);
+    const compEntities = rawCompEntities.length >= 2 ? rawCompEntities : extractMultiEntityListEntities(query);
     if (compEntities.length >= 2) {
         const queryTerms = tokenize(query).filter(term => term.length >= 3);
         const compTerms = new Set(compEntities.flatMap(e => tokenize(e).filter(t => t.length >= 2)));
