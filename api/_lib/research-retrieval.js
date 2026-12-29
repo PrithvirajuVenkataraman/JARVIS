@@ -2,6 +2,7 @@
 import { cleanSnippetText } from './snippet-sanitizer.js';
 import { isPublicWebUrl } from './public-web-url.js';
 import { comparisonParts, normalizeResearchAliases } from './research-evidence.js';
+import { modelReleaseSearchQueries } from './evidence-presentation.js';
 
 const COMPARISON_ATTRIBUTE_ALIASES = {
     population: ['population', 'demographic', 'demographics', 'inhabitants'],
@@ -44,6 +45,8 @@ function buildMultiEntityListQueries(query) {
 }
 
 export function buildComparisonSearchQueries(query) {
+    const releaseQueries = modelReleaseSearchQueries(query);
+    if (releaseQueries.length) return releaseQueries;
     const { entities, attributes } = comparisonParts(query);
     if (entities.length >= 2) {
         return entities.slice(0, 5).map(entity => `${entity} ${attributes.length ? attributes.join(' ') : 'overview features specs'}`.trim());

@@ -38,7 +38,7 @@ function sentences(source) {
 }
 function deriveDetails(sentence, endAt, verb) {
     const tail = sentence.slice(endAt);
-    const date = tail.match(new RegExp('^\\s*,?\\s*(?:on|in)\\s+(' + DATE + ')\\b', 'i'))?.[1] || sentence.match(leadingDate)?.[1] || missing;
+    const date = tail.match(new RegExp('\\b(?:on|in)\\s+(' + DATE + ')\\b', 'i'))?.[1] || sentence.match(leadingDate)?.[1] || missing;
     const focus = clean(tail.match(/\b(?:designed for|focused on|optimized for|built for|for)\s+([^.!?;]+?)(?=\s+(?:on|in)\s+(?:[A-Z][a-z]{2,8}\s+\d|\d{4})|[.!?;]|$)/i)?.[1] || '');
     return { date, focus: focus ? (focus.length <= 240 ? focus : 'See cited source') : missing, announcement: /^(?:announc|unveil|introduc)/i.test(verb) };
 }
@@ -104,11 +104,97 @@ export function wantsModelReleaseTable(message = '') {
         /\b(?:latest|recent|new|releases?|released|launch(?:ed|es)?)\b/i.test(text) &&
         /\b(?:AI\s+models?|language\s+models?|LLMs?|foundation\s+models?)\b/i.test(text);
 }
+
+const PROVIDERS = [
+    { name: 'OpenAI', aliases: ['OpenAI'], domains: ['openai.com'], family: /^(?:GPT(?:[-\s]|$)|o\d(?:[-\s]|$)|ChatGPT(?:\s|$)|Sora(?:[-\s]|$)|Codex(?:[-\s]|$)|DALL[- ]?E(?:[-\s]|$))/i },
+    { name: 'Google', aliases: ['Google', 'Google DeepMind', 'DeepMind'], domains: ['blog.google', 'google.com', 'deepmind.google', 'ai.google', 'research.google'], family: /^(?:Gemini|Gemma|Veo|Imagen|Lyria|Nano Banana|Genie|LearnLM)(?:[-\s]|$)/i },
+    { name: 'Anthropic', aliases: ['Anthropic'], domains: ['anthropic.com', 'claude.com'], family: /^Claude(?:[-\s]|$)/i },
+    { name: 'Meta', aliases: ['Meta', 'Meta AI'], domains: ['meta.com', 'ai.meta.com'], family: /^(?:Llama|SAM|Movie Gen)(?:[-\s]|$)/i },
+    { name: 'Microsoft', aliases: ['Microsoft'], domains: ['microsoft.com'], family: /^(?:Phi|MAI)(?:[-\s]|$)/i },
+    { name: 'xAI', aliases: ['xAI'], domains: ['x.ai'], family: /^Grok(?:[-\s]|$)/i },
+    { name: 'Mistral AI', aliases: ['Mistral AI', 'Mistral'], domains: ['mistral.ai'], family: /^(?:Mistral|Mixtral|Codestral|Devstral|Pixtral|Magistral|Ministral)(?:[-\s]|$)/i },
+    { name: 'DeepSeek', aliases: ['DeepSeek'], domains: ['deepseek.com'], family: /^DeepSeek(?:[-\s]|$)/i },
+    { name: 'Alibaba', aliases: ['Alibaba', 'Alibaba Cloud'], domains: ['alibabacloud.com', 'qwen.ai'], family: /^Qwen(?:[-\s\d]|$)/i }
+];
+const providerFor = name => PROVIDERS.find(p => p.aliases.some(a => a.toLowerCase() === clean(name).toLowerCase()));
+const canonicalCompany = name => providerFor(name)?.name || clean(name);
+const companyKey = name => canonicalCompany(name).toLowerCase();
+export function requestedModelCompanies(query) {
+    if (!wantsModelReleaseTable(query)) return [];
+    const text = clean(query);
+    const candidates = [];
+    // The named list is the scope, not a hint to search for only the first result.
+    const list = text.match(/\b(?:released|launched|introduced|announced)?\s*(?:by|from|of)\s+(.+?)(?=\s+(?:in|during|between|since|as of|this year|last month|over the)\b|[?!;.]|$)/i)?.[1];
+    if (list) for (const part of list.split(/\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+/)) {
+        const n = clean(part).replace(/\s+models?$/i, '');
+        if (/^[\p{L}][\p{L}\p{N}.&-]*(?:\s+[\p{L}][\p{L}\p{N}.&-]*){0,3}$/u.test(n) && (providerFor(n) || /^[A-Z]/.test(n))) candidates.push(canonicalCompany(n));
+    }
+    if (!candidates.length) for (const p of PROVIDERS) if (p.aliases.some(a => new RegExp('(?:^|[^\\p{L}\\p{N}])' + escapeRE(a) + '(?=$|[^\\p{L}\\p{N}])', 'iu').test(text))) candidates.push(p.name);
+    return [...new Set(candidates)].slice(0, 8);
+}
+export function modelReleaseSearchQueries(query, now = Date.now()) {
+    const year = clean(query).match(/\b20\d{2}\b/)?.[0] || String(new Date(now).getUTCFullYear());
+    return requestedModelCompanies(query).map(company => {
+        const domain = providerFor(company)?.domains[0];
+        return company + ' AI model releases announcements ' + year + (domain ? ' site:' + domain : '');
+    });
+}
+function officialProvider(source, company) {
+    const p = providerFor(company);
+    if (!p) return false;
+    try {
+        const domain = new URL(source.url).hostname.toLowerCase();
+        return p.domains.some(d => domain === d || domain.endsWith('.' + d));
+    } catch { return false; }
+}
+function sourceMentionsCompany(source, company) {
+    if (officialProvider(source, company)) return true;
+    const aliases = providerFor(company)?.aliases || [company];
+    const text = passages(source).join(' ');
+    return aliases.some(a => new RegExp('(?:^|[^\\p{L}\\p{N}])' + escapeRE(a) + '(?=$|[^\\p{L}\\p{N}])', 'iu').test(text));
+}
+// Give each named provider a fair share of the existing source budget.
+export function balanceModelReleaseSources(query, sources, limit = 18) {
+    const companies = requestedModelCompanies(query);
+    if (!companies.length) return sources.slice(0, limit);
+    const groups = companies.map(c => sources.filter(s => sourceMentionsCompany(s, c))
+        .sort((a,b) => Number(officialProvider(b,c)) - Number(officialProvider(a,c))));
+    const seen = new Set(), selected = [];
+    const take = s => {
+        const key = s?.url || s?.id;
+        if (s && key && !seen.has(key) && selected.length < limit) { seen.add(key); selected.push(s); }
+    };
+    for (let i = 0; i < Math.max(0, ...groups.map(g => g.length)); i++) for (const group of groups) take(group[i]);
+    return selected;
+}
+function plausibleModel(company, model, official = false) {
+    const value = clean(model);
+    if (!isMeaningfulName(value) || value.split(/\s+/).length > 8 || /[!?;:]|\b(?:and|or|each|models?|between|despite|concerns|already|including|nearly|most|fewest|new|released|announced|retired|quarter|available|have|were|the|with)\b/i.test(value)) return false;
+    const p = providerFor(company);
+    return (p?.family.test(value) || (!p || official) && /^[\p{Lu}\d][\p{L}\p{N}.+_-]*(?:\s+[\p{Lu}\d][\p{L}\p{N}.+_-]*){0,5}$/u.test(value));
+}
+function plausibleCompany(company) {
+    return !!providerFor(company) || (/^[\p{Lu}][\p{L}\p{N}.&-]*(?:\s+[\p{Lu}][\p{L}\p{N}.&-]*){0,3}$/u.test(company) && !/\b(?:Models?|Number|Three|Two|Four|It|They|Reportedly|According)\b/i.test(company));
+}
+function officialTitleRow(source, company) {
+    if (!officialProvider(source, company)) return null;
+    const title = clean(source.title).replace(/\s*[-|]\s*(?:OpenAI|Google(?: DeepMind)?|Anthropic|Claude|Meta|Microsoft|xAI|Mistral AI|DeepSeek|Alibaba Cloud)\s*$/i, '');
+    const m = /^(?:introducing|announcing|launching|releasing)\s+(.+?)(?=\s*[:;–—]|\s+(?:for|with|is|our)\b|$)/i.exec(title)
+        || /^(.+?)\s+(?:is now available|is here|now available)(?=$|[.!:])/i.exec(title);
+    if (!m || !plausibleModel(company, m[1], true)) return null;
+    return { company, model: clean(m[1]), date: missing, focus: missing, announcement: true };
+}
+
 export function buildModelReleaseTable(draft, sources, scope = {}) {
     const proposed = draftNames(draft);
     const rows = new Map();
+    const companies = scope.companies || [];
+    const requestedKeys = new Set(companies.map(companyKey));
     const score = x => (x.date !== missing ? 2 : 0) + (x.focus !== missing ? 1 : 0) + (!x.announcement ? 4 : 0);
     const addRow = row => {
+        row = { ...row, company: canonicalCompany(row.company) };
+        if (requestedKeys.size && row.date === missing && (!row.official || !row.inScopePublication)) return;
+        if (!plausibleCompany(row.company) || !plausibleModel(row.company, row.model, row.official) || (requestedKeys.size && !requestedKeys.has(companyKey(row.company)))) return;
         const key = clean(row.company + ' ' + row.model).toLowerCase();
         const old = rows.get(key);
         if (!old) { rows.set(key, row); return; }
@@ -124,8 +210,16 @@ export function buildModelReleaseTable(draft, sources, scope = {}) {
     const direct = new RegExp('^(?:\\s*(?:on|in)\\s+' + DATE + '[, ]+)?([\\p{L}][\\p{L}\\p{N}.&-]*(?:\\s+[\\p{L}][\\p{L}\\p{N}.&-]*){0,3}?)\\s+(?:(?:has|officially|just|recently|today)\\s+)*(' + EVENT + ')\\s+(?:(?:its|the|a|new|latest)\\s+)*(.+?)(?=\\s+(?:on|in|for|with|designed|focused|optimized|built|which|that)\\b|[,;.!?](?=\\s|$)|$)', 'iu');
     for (const [index, source] of (sources || []).entries()) {
         const id = srcId(source, index);
+        const publicationValue = source.publishedAt || source.publishedDate || source.date || source.dateLabel || '';
+        const published = Date.parse(publicationValue);
+        const inScopePublication = Number.isFinite(published) && published <= (scope.now || Date.now()) &&
+            (!scope.yearScope || new Date(published).getUTCFullYear() === scope.yearScope) && (!scope.cutoff || published >= scope.cutoff);
         if (scope.freshIds && !scope.freshIds.includes(id)) continue;
-        for (const row of sourceTableRows(source)) if (knownDateFits(row.date, scope)) addRow({ ...row, id });
+        for (const row of sourceTableRows(source)) if (knownDateFits(row.date, scope)) addRow({ ...row, id, official: officialProvider(source, row.company), inScopePublication });
+        for (const company of companies.length ? companies : PROVIDERS.map(p => p.name)) {
+            const row = officialTitleRow(source, company);
+            if (row && inScopePublication) addRow({ ...row, id, official: true, inScopePublication });
+        }
         for (const sentence of sentences(source)) {
             const candidates = proposed.filter(row => row.ids.includes(id));
             const matched = !staleOrSpeculative.test(sentence) && direct.exec(sentence);
@@ -135,22 +229,32 @@ export function buildModelReleaseTable(draft, sources, scope = {}) {
                 if (!isMeaningfulName(company) || !isMeaningfulName(model)) continue;
                 const details = eventForNames(sentence, company, model);
                 if (!details || !knownDateFits(details.date, scope)) continue;
-                addRow({ company, model, id, ...details });
+                addRow({ company, model, id, ...details, official: officialProvider(source, company), inScopePublication });
             }
         }
     }
-    const items = [...rows.values()].sort((a, b) => (dateRange(b.date)?.start || 0) - (dateRange(a.date)?.start || 0)).slice(0, 10);
-    if (!items.length) return { text: 'I could not verify a model release with the company and model name together in the qualifying sources. I will not invent release dates or model names.', count: 0 };
+    const sorted = [...rows.values()].sort((a, b) => (dateRange(b.date)?.start || 0) - (dateRange(a.date)?.start || 0));
+    const items = [];
+    if (companies.length) {
+        const groups = companies.map(c => sorted.filter(row => companyKey(row.company) === companyKey(c)));
+        for (let i = 0; i < Math.max(0, ...groups.map(g => g.length)) && items.length < 10; i++) {
+            for (const group of groups) if (group[i] && items.length < 10) items.push(group[i]);
+        }
+    } else items.push(...sorted.slice(0, 10));
+    const missingCompanies = companies.filter(c => !items.some(row => companyKey(row.company) === companyKey(c)));
+    if (!items.length && !companies.length) return { text: 'I could not verify a model release with the company and model name together in the qualifying sources. I will not invent release dates or model names.', count: 0 };
     const lines = ['| Company | Model | Focus | Release |', '|---|---|---|---|'];
     for (const row of items) {
         const release = row.conflictIds ? 'Conflicting dates' : row.announcement ? (row.date === missing ? 'Announced; date not stated' : 'Announced ' + row.date) : row.date;
         const citations = (row.conflictIds || [row.id]).map(id => '[' + id + ']').join(' ');
         lines.push('| ' + esc(row.company) + ' | ' + esc(row.model) + ' | ' + esc(row.focus) + ' | ' + esc(release) + ' ' + citations + ' |');
     }
+    for (const company of missingCompanies) lines.push('| ' + esc(company) + ' | No verified model found | Not verified | Not verified |');
+    if (missingCompanies.length) lines.push('', 'No qualifying model announcement was verified for: ' + missingCompanies.map(esc).join(', ') + '. This is an evidence gap, not a claim that these companies released nothing.');
     if (items.some(x => x.date === missing)) lines.push('', '*Not stated* means the source reports the event but does not give its release date. Publication dates are not release dates.');
     if (items.some(x => x.conflictIds)) lines.push('', 'Conflicting dates are shown without picking an unsupported winner.');
     if (items.some(x => x.announcement)) lines.push('', 'An announcement does not establish general availability.');
-    return { text: lines.join('\n'), count: items.length };
+    return { text: lines.join('\n'), count: items.length, missingCompanies };
 }
 
 export function auditSourceRecords(sources = []) {
