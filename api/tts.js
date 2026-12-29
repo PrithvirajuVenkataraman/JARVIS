@@ -19,6 +19,12 @@ const MAX_TTS_TEXT_CHARS = 1200;
 // that fallback is configured so it always has budget left.
 const FETCH_BUDGET_MS = 12000;
 const GROQ_ATTEMPT_CAP_WITH_FALLBACK_MS = 6000;
+const GROQ_TTS_REJECTED_TTL_MS = 5 * 60 * 1000;
+const GROQ_TTS_REJECTED_UNTIL = new Map();
+
+export function resetTtsProviderCooldowns() {
+    GROQ_TTS_REJECTED_UNTIL.clear();
+}
 
 function getGroqApiKeys() {
     const raw = [
@@ -152,6 +158,10 @@ async function synthesizeWithGroq({ text, langPrefix, voice, apiKeys, deadline, 
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9_-]/g, '') || (isArabic ? DEFAULT_GROQ_AR_VOICE : DEFAULT_GROQ_EN_VOICE);
+    const cooldownKey = `${model}:${allowedVoice}`;
+    if (hasFallback && Date.now() < (GROQ_TTS_REJECTED_UNTIL.get(cooldownKey) || 0)) {
+        return { ok: false, provider: 'groq', status: 400, skipped: true };
+    }
 
     let lastStatus = 0;
     let lastRetryAfter = '';
@@ -188,6 +198,7 @@ async function synthesizeWithGroq({ text, langPrefix, voice, apiKeys, deadline, 
             if (response.ok) {
                 const audioBuffer = Buffer.from(await response.arrayBuffer());
                 if (audioBuffer.length > 44) {
+                    GROQ_TTS_REJECTED_UNTIL.delete(cooldownKey);
                     const contentType = String(response.headers?.get?.('content-type') || 'audio/wav').split(';')[0].trim() || 'audio/wav';
                     return { ok: true, provider: 'groq', model, contentType, audioBuffer };
                 }
@@ -197,6 +208,9 @@ async function synthesizeWithGroq({ text, langPrefix, voice, apiKeys, deadline, 
             lastStatus = response.status;
             lastRetryAfter = String(response.headers?.get?.('retry-after') || '').trim();
             await response.body?.cancel?.().catch(() => {});
+            if (hasFallback && [400, 404, 410].includes(response.status)) {
+                GROQ_TTS_REJECTED_UNTIL.set(cooldownKey, Date.now() + GROQ_TTS_REJECTED_TTL_MS);
+            }
             if (![401, 403, 408, 429].includes(response.status) && response.status < 500) break;
         } catch (error) {
             if (requestSignal?.aborted) return { aborted: true };
@@ -217,24 +231,38 @@ async function synthesizeWithGemini({ text, voice, apiKey, deadline, language = 
         .replace(/[^a-zA-Z0-9_-]/g, '') || DEFAULT_GEMINI_VOICE;
 
     const url = `${GEMINI_TTS_BASE_URL}/${encodeURIComponent(model)}:generateContent`;
-    try {
-        const response = await fetch(url, {
-            method: 'POST',
-            signal: AbortSignal.timeout(remaining),
-            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-            body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text }] }],
-                generationConfig: {
-                    responseModalities: ['AUDIO'],
-                    speechConfig: {
-                        languageCode: resolveTtsLanguageCode(text, language),
-                        voiceConfig: {
-                            prebuiltVoiceConfig: { voiceName: chosenVoice }
-                        }
+    const languageCode = resolveTtsLanguageCode(text, language);
+    const sendGeminiRequest = async (promptText, budgetMs) => fetch(url, {
+        method: 'POST',
+        signal: AbortSignal.timeout(budgetMs),
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: promptText }] }],
+            generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                    languageCode,
+                    voiceConfig: {
+                        prebuiltVoiceConfig: { voiceName: chosenVoice }
                     }
                 }
-            })
-        });
+            }
+        })
+    });
+    try {
+        let response = await sendGeminiRequest(text, remaining);
+        // Gemini TTS preview occasionally treats conversational English
+        // sentences as chat prompts and returns HTTP 400 ("Model tried to
+        // generate text"). Retry once with explicit read-verbatim framing.
+        if (response.status === 400) {
+            await response.body?.cancel?.().catch(() => {});
+            const retryRemaining = Math.floor(deadline - performance.now());
+            if (retryRemaining >= 1500) {
+                response = await sendGeminiRequest(`Read aloud verbatim without replying or adding commentary:\n${text}`, retryRemaining);
+            } else {
+                return { ok: false, provider: 'gemini', status: 400, retryAfter: '' };
+            }
+        }
         if (!response.ok) {
             const retryAfter = String(response.headers?.get?.('retry-after') || '').trim();
             await response.body?.cancel?.().catch(() => {});

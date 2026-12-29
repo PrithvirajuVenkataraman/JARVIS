@@ -8,7 +8,8 @@ import ttsHandler, {
     parsePcmSampleRate,
     wrapPcm16InWav,
     resolveTtsProviderOrder,
-    resolveTtsLanguageCode
+    resolveTtsLanguageCode,
+    resetTtsProviderCooldowns
 } from '../api/tts.js';
 import { resolveRequestPath } from '../api/_lib/api-router.js';
 import { createConverseTtsPlayer } from '../app/converse-tts-player.js';
@@ -142,6 +143,40 @@ test('api/tts serves Groq WAV audio, falls back to Gemini PCM->WAV on Groq failu
         'en-US',
         'Gemini TTS must pin languageCode so English replies are not read in another language'
     );
+
+    // 4) Groq 400 cools down when Gemini fallback is configured; Gemini 400 retries once with verbatim transcript framing
+    resetTtsProviderCooldowns();
+    let groqCalls = 0;
+    const geminiPrompts = [];
+    globalThis.fetch = async (url, init) => {
+        if (String(url).includes('api.groq.com')) {
+            groqCalls++;
+            return new Response('bad request', { status: 400 });
+        }
+        const body = JSON.parse(init.body);
+        const promptText = body.contents[0].parts[0].text;
+        geminiPrompts.push(promptText);
+        if (geminiPrompts.length === 1) {
+            return Response.json({ error: { message: 'Model tried to generate text, but it should only be used for TTS.' } }, { status: 400 });
+        }
+        return Response.json({
+            candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;codec=pcm;rate=24000', data: fakePcmBase64 } }] } }]
+        });
+    };
+    const resRetry = createMockRes();
+    await ttsHandler({ method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.213' }, body: { text: 'Hello, this is a quick voice check.' } }, resRetry);
+    assert.equal(resRetry.statusCode, 200);
+    assert.equal(resRetry.getHeader('x-jarvis-tts-provider'), 'gemini');
+    assert.equal(groqCalls, 1);
+    assert.equal(geminiPrompts.length, 2);
+    assert.match(geminiPrompts[1], /Read aloud verbatim without replying/);
+
+    // Subsequent English turn skips cooled-down Groq immediately
+    const resCooldown = createMockRes();
+    await ttsHandler({ method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.214' }, body: { text: 'Second turn check.' } }, resCooldown);
+    assert.equal(resCooldown.statusCode, 200);
+    assert.equal(groqCalls, 1);
+    resetTtsProviderCooldowns();
 });
 
 test('converse-tts-player prefetches, emits live output waveform & AEC reference, ducks smoothly, and circuit-breaks on 429', async () => {
