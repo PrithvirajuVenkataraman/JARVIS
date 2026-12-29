@@ -62,13 +62,18 @@ Authentication: MCP is a developer surface on an otherwise public app. When `JAR
 | `imf-datamapper` | Looks up IMF growth and inflation estimates for supported economies. |
 | `india-post` | Finds Indian post offices by PIN or name. |
 | `razorpay-ifsc` | Looks up Indian bank branch details by IFSC. |
-| `india-mfapi` | Searches Indian mutual fund schemes and AMFI codes via MFAPI. |
+| `india-mfapi` | Searches Indian mutual fund schemes and fetches latest AMFI NAV via MFAPI. |
+| `india-isro` | Lists ISRO spacecraft and launch vehicles. |
+| `open-meteo-aqi` | Retrieves live global air quality (US AQI, PM2.5, PM10) via Open-Meteo. |
 | `tamil-wikisource` | Finds Tamil source texts. |
 | `tamil-wikipedia` | Searches Tamil encyclopedia entries. |
 | `tamil-wiktionary` | Looks up Tamil dictionary entries. |
 | `us-nws` | Retrieves active US alerts for a state abbreviation. |
 | `us-treasury` | Looks up US public debt records. |
 | `usaspending` | Retrieves US federal agency budgetary resources and outlays from USAspending. |
+| `us-nhtsa-recalls` | Looks up official US DOT / NHTSA vehicle safety recalls by year, make, and model. |
+| `us-bls` | Retrieves US Bureau of Labor Statistics CPI, unemployment, and nonfarm payroll series. |
+| `us-epa-water` | Looks up US EPA Safe Drinking Water public water systems by state. |
 | `uk-gov-search` | Searches official UK government guidance. |
 | `uk-postcodes` | Resolves UK postcode geography. |
 | `canada-opendata` | Searches Canadian government datasets. |

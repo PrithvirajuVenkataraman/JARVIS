@@ -540,4 +540,37 @@ test('france-geo ranks exact Paris match first; india-mfapi and usaspending norm
     }, { query: 'US federal spending defense budget' });
     assert.equal(us[0].title, 'Department of Defense (DOD)');
     assert.match(us[0].url, /usaspending\.gov\/agency\/department-of-defense/);
+
+    // New verified India, US, and global AQI providers + MFAPI latest NAV mode
+    const mfNav = normalizeIntegrationResponse('india-mfapi', {
+        meta: { fund_house: 'Axis Mutual Fund', scheme_category: 'Equity', scheme_code: 120503, scheme_name: 'Axis ELSS Tax Saver' },
+        data: [{ date: '29-12-2026', nav: '95.12' }]
+    });
+    assert.match(mfNav[0].summary, /95\.12/);
+
+    const isro = normalizeIntegrationResponse('india-isro', {
+        spacecrafts: [{ id: 1, name: 'Aryabhata' }, { id: 2, name: 'Chandrayaan-3' }]
+    }, { query: 'ISRO Chandrayaan' });
+    assert.match(isro[0].title, /Chandrayaan-3/);
+
+    const nhtsa = normalizeIntegrationResponse('us-nhtsa-recalls', {
+        results: [{ NHTSACampaignNumber: '24V123', Component: 'AIR BAGS', Manufacturer: 'Toyota', ModelYear: '2024', Make: 'TOYOTA', Model: 'CAMRY', Summary: 'Sensor fault' }]
+    });
+    assert.match(nhtsa[0].title, /24V123/);
+
+    const bls = normalizeIntegrationResponse('us-bls', {
+        Results: { series: [{ seriesID: 'LNS14000000', data: [{ year: '2026', period: 'M11', periodName: 'November', value: '4.1' }] }] }
+    });
+    assert.match(bls[0].summary, /4\.1/);
+
+    const epa = normalizeIntegrationResponse('us-epa-water', [
+        { pwsid: 'CA001', pws_name: 'Metro Water', primacy_agency_code: 'CA', population_served_count: 10000, pws_type_code: 'CWS' }
+    ]);
+    assert.match(epa[0].title, /Metro Water/);
+
+    const aqi = normalizeIntegrationResponse('open-meteo-aqi', {
+        latitude: 28.6, longitude: 77.2,
+        current: { time: '2026-12-29T15:00', us_aqi: 185, pm2_5: 92.3, pm10: 140.1 }
+    }, { resolvedCoordinateTarget: { name: 'New Delhi' } });
+    assert.match(aqi[0].summary, /US AQI 185/);
 });

@@ -313,6 +313,25 @@ const providers = [
             verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://www.mfapi.in/', evidence: 'live-probe-2026-12-29' }
         }),
 
+    provider('india-isro', 'ISRO Spacecraft & Launchers Directory', 'public_api', 'https://isro.vercel.app/api/spacecrafts', ['india_services', 'space'],
+        'isro india indian spacecraft satellite launchers pslv gslv lvm3 chandrayaan mangalyaan', 'https://www.isro.gov.in/',
+        'Public community mirror of ISRO spacecraft and launch vehicle catalog; attribute ISRO.', {
+            coverage: 'country',
+            countries: ['IN'],
+            requiredCountry: 'IN',
+            requiredTerms: ['isro', 'pslv', 'gslv', 'lvm3', 'chandrayaan', 'mangalyaan', 'aditya'],
+            verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://www.isro.gov.in/', evidence: 'live-probe-2026-12-29' }
+        }),
+
+    provider('open-meteo-aqi', 'Open-Meteo Global Air Quality (AQI)', 'public_api', 'https://air-quality-api.open-meteo.com/v1/air-quality', ['weather', 'environment'],
+        'air quality aqi pm2.5 pm10 pollution smog index delhi mumbai bengaluru new york global', 'https://open-meteo.com/en/docs/air-quality-api',
+        'Open-Meteo free public non-commercial air quality API (CC BY 4.0).', {
+            coverage: 'global',
+            cacheTtlMs: 600000,
+            requiredTerms: ['aqi', 'air quality', 'pm2.5', 'pm25', 'pm10', 'air pollution'],
+            verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://open-meteo.com/en/docs/air-quality-api', evidence: 'live-probe-2026-12-29' }
+        }),
+
     provider('tamil-wikisource', 'Tamil Wikisource & Classical Literature', 'public_api', 'https://ta.wikisource.org/w/api.php', ['tamil_culture', 'books_education'],
         'classical literature tamil wikisource tamil literature', 'https://ta.wikisource.org/wiki/',
         'CC BY-SA 4.0 Wikimedia Foundation Tamil Wikisource public corpus.', {
@@ -368,6 +387,30 @@ const providers = [
             coverage: 'country', countries: ['US'], requiredCountry: 'US', timeoutMs: 12000,
             requiredTerms: ['usaspending', 'agency budget', 'federal spending', 'outlays', 'appropriations', 'toptier'],
             verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://api.usaspending.gov/', evidence: 'live-probe-2026-12-29' }
+        }),
+
+    provider('us-nhtsa-recalls', 'US NHTSA Vehicle Safety Recalls', 'public_api', 'https://api.nhtsa.gov/recalls/recallsByVehicle', ['government', 'automotive'],
+        'nhtsa vehicle safety recall recalls car defect campaign united states dot', 'https://www.nhtsa.gov/nhtsa-datasets-and-apis',
+        'Official US DOT / NHTSA public domain vehicle safety recalls API.', {
+            coverage: 'country', countries: ['US'], requiredCountry: 'US',
+            requiredTerms: ['nhtsa', 'recall', 'recalls'],
+            verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://www.nhtsa.gov/nhtsa-datasets-and-apis', evidence: 'live-probe-2026-12-29' }
+        }),
+
+    provider('us-bls', 'US Bureau of Labor Statistics (Public v1)', 'public_api', 'https://api.bls.gov/publicAPI/v1/timeseries/data/', ['economics', 'government'],
+        'bls bureau of labor statistics us cpi unemployment rate nonfarm payrolls jobs inflation', 'https://www.bls.gov/developers/',
+        'Official US Bureau of Labor Statistics public domain statistical series API.', {
+            coverage: 'country', countries: ['US'], requiredCountry: 'US',
+            requiredTerms: ['bls', 'labor statistics', 'nonfarm payroll', 'us unemployment', 'us cpi', 'cuur', 'lns140'],
+            verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://www.bls.gov/developers/', evidence: 'live-probe-2026-12-29' }
+        }),
+
+    provider('us-epa-water', 'US EPA Safe Drinking Water Systems', 'public_api', 'https://data.epa.gov/efservice/WATER_SYSTEM/STATE_CODE/', ['government', 'environment'],
+        'epa envirofacts drinking water system pwsid water quality utility united states', 'https://www.epa.gov/enviro/envirofacts-data-service-api',
+        'Official US EPA public domain Envirofacts data service API.', {
+            coverage: 'country', countries: ['US'], requiredCountry: 'US',
+            requiredTerms: ['epa', 'envirofacts', 'drinking water', 'pwsid', 'water system'],
+            verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://www.epa.gov/enviro/envirofacts-data-service-api', evidence: 'live-probe-2026-12-29' }
         }),
 
     provider('sec-edgar', 'US SEC EDGAR Filings Search', 'public_api', 'https://efts.sec.gov/LATEST/search-index', ['economics', 'government'],

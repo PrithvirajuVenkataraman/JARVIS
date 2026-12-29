@@ -558,9 +558,62 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
         return spec;
     }
     if (entry.id === 'india-mfapi') {
+        const code = q.match(/\b(\d{5,7})\b/)?.[1];
+        if (code) {
+            spec.url = `https://api.mfapi.in/mf/${encodeURIComponent(code)}/latest`;
+            return spec;
+        }
         const term = extractSearchTopic(q, 'india indian mutual fund mf nav scheme code amfi');
         const u = new URL(entry.endpoint);
         u.searchParams.set('q', term || 'nifty');
+        spec.url = u.href;
+        return spec;
+    }
+    if (entry.id === 'india-isro') {
+        spec.url = /\blaunch(?:er|ers| vehicle| vehicles)?\b/i.test(q)
+            ? 'https://isro.vercel.app/api/launchers'
+            : entry.endpoint;
+        return spec;
+    }
+    if (entry.id === 'us-nhtsa-recalls') {
+        const yearMatch = q.match(/\b(19\d\d|20\d\d)\b/);
+        const cleaned = extractSearchTopic(q, 'us usa nhtsa recall recalls safety vehicle car defect defects for by')
+            .replace(/\b(?:19\d\d|20\d\d)\b/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        const tokens = cleaned.split(/\s+/).filter(Boolean);
+        const make = tokens[0] || '';
+        const model = tokens.slice(1).join(' ');
+        if (!make || !model || !yearMatch) {
+            throw new Error('Specify vehicle year, make, and model for NHTSA recall lookup.');
+        }
+        const u = new URL(entry.endpoint);
+        u.searchParams.set('make', make);
+        u.searchParams.set('model', model);
+        u.searchParams.set('modelYear', yearMatch[1]);
+        spec.url = u.href;
+        return spec;
+    }
+    if (entry.id === 'us-bls') {
+        const explicitId = q.match(/\b([A-Z]{2,4}\d{8,14})\b/)?.[1];
+        const seriesId = explicitId || (/\bunemployment\b|\bjobless\b/i.test(q)
+            ? 'LNS14000000'
+            : (/\bpayroll\b|\bnonfarm\b|\bemployment\b|\bjobs?\b/i.test(q) ? 'CES0000000001' : 'CUUR0000SA0'));
+        spec.url = `${entry.endpoint}${encodeURIComponent(seriesId)}`;
+        return spec;
+    }
+    if (entry.id === 'us-epa-water') {
+        const stateCode = q.match(/\b([A-Z]{2})\b/)?.[1] || 'CA';
+        spec.url = `${entry.endpoint}${encodeURIComponent(stateCode)}/ROWS/0:4/JSON`;
+        return spec;
+    }
+    if (entry.id === 'open-meteo-aqi') {
+        const coords = resolveCoordinateTarget(q, options);
+        if (!coords) throw new Error('City or authorized coordinates required for air quality lookup.');
+        const u = new URL(entry.endpoint);
+        u.searchParams.set('latitude', String(coords.lat));
+        u.searchParams.set('longitude', String(coords.lon));
+        u.searchParams.set('current', 'pm2_5,pm10,us_aqi');
         spec.url = u.href;
         return spec;
     }
@@ -870,6 +923,71 @@ export function normalizeIntegrationResponse(id, data, _options = {}) {
             date: null,
             summary: clean(`Indian mutual fund scheme ${s.schemeName} (Scheme Code: ${s.schemeCode}).`, 280)
         }));
+    } else if (id === 'india-mfapi' && data?.meta?.scheme_code && Array.isArray(data?.data) && data.data[0]) {
+        const m = data.meta;
+        const latest = data.data[0];
+        records = [{
+            title: clean(`${m.scheme_name || m.scheme_code} (AMFI ${m.scheme_code})`),
+            url: `https://api.mfapi.in/mf/${encodeURIComponent(String(m.scheme_code))}/latest`,
+            date: latest.date || null,
+            summary: clean(`${m.fund_house || ''} — ${m.scheme_category || ''} Latest NAV: ₹${latest.nav} (${latest.date}).`, 280)
+        }];
+    } else if (id === 'india-isro' && (Array.isArray(data?.spacecrafts) || Array.isArray(data?.launchers))) {
+        const isLaunch = Array.isArray(data?.launchers);
+        const list = isLaunch ? data.launchers : data.spacecrafts;
+        const qTerms = extractSearchTopic(_options?.query || '', 'isro india indian spacecraft spacecrafts satellite launch launcher launchers list')
+            .toLowerCase().split(/\s+/).filter(t => t.length >= 2);
+        const matched = qTerms.length
+            ? list.filter(item => qTerms.some(t => String(item?.name || item?.id || '').toLowerCase().includes(t)))
+            : [];
+        const picked = (matched.length ? matched : list.slice(-6)).slice(0, 6);
+        records = picked.map(item => {
+            const label = String(item?.name || item?.id || '').trim();
+            return {
+                title: clean(`ISRO ${isLaunch ? 'Launcher' : 'Spacecraft'}: ${label}`),
+                url: 'https://www.isro.gov.in/',
+                date: null,
+                summary: clean(`ISRO ${isLaunch ? 'launch vehicle' : 'spacecraft'} entry: ${label}.`, 240)
+            };
+        });
+    } else if (id === 'us-nhtsa-recalls' && Array.isArray(data?.results)) {
+        records = data.results.slice(0, 5).map(r => ({
+            title: clean(`NHTSA Recall ${r.NHTSACampaignNumber || ''}: ${r.Component || 'Vehicle Safety'}`),
+            url: 'https://www.nhtsa.gov/recalls',
+            date: r.ReportReceivedDate || null,
+            summary: clean(`${r.Manufacturer || ''} ${r.ModelYear || ''} ${r.Make || ''} ${r.Model || ''} — ${r.Summary || ''}`, 280)
+        }));
+    } else if (id === 'us-bls' && Array.isArray(data?.Results?.series)) {
+        const s = data.Results.series[0];
+        const names = {
+            CUUR0000SA0: 'US CPI-U (All Items, SA/NSA)',
+            LNS14000000: 'US Unemployment Rate (%)',
+            CES0000000001: 'US Total Nonfarm Payrolls (thousands)'
+        };
+        const rows = Array.isArray(s?.data) ? s.data.slice(0, 4) : [];
+        records = rows.map(r => ({
+            title: clean(`${names[s.seriesID] || s.seriesID} — ${r.periodName} ${r.year}`),
+            url: `https://data.bls.gov/timeseries/${encodeURIComponent(String(s.seriesID))}`,
+            date: `${r.year}-${String(r.period || '').replace(/^M/, '')}`,
+            observationPeriod: `${r.periodName} ${r.year}`,
+            summary: clean(`${names[s.seriesID] || s.seriesID} in ${r.periodName} ${r.year}: ${r.value} (BLS series ${s.seriesID}).`, 240)
+        }));
+    } else if (id === 'us-epa-water' && Array.isArray(data)) {
+        records = data.slice(0, 5).filter(w => w && w.pws_name).map(w => ({
+            title: clean(`EPA Water System: ${w.pws_name} (${w.pwsid || ''})`),
+            url: 'https://www.epa.gov/ground-water-and-drinking-water',
+            date: null,
+            summary: clean(`PWSID ${w.pwsid || ''} | Primacy: ${w.primacy_agency_code || ''} | Population served: ${w.population_served_count ?? 'n/a'} | Type: ${w.pws_type_code || ''}.`, 240)
+        }));
+    } else if (id === 'open-meteo-aqi' && data?.current) {
+        const c = data.current;
+        const placeLabel = _options?.resolvedCoordinateTarget?.name || `${data.latitude}, ${data.longitude}`;
+        records = [{
+            title: clean(`Air Quality (US AQI): ${placeLabel}`),
+            url: 'https://open-meteo.com/en/docs/air-quality-api',
+            date: c.time || null,
+            summary: clean(`Current air quality at ${placeLabel}: US AQI ${c.us_aqi ?? 'n/a'}, PM2.5 ${c.pm2_5 ?? 'n/a'} µg/m³, PM10 ${c.pm10 ?? 'n/a'} µg/m³ (as of ${c.time || 'now'} UTC).`, 260)
+        }];
     } else if (id === 'usaspending' && Array.isArray(data?.results)) {
         const terms = extractSearchTopic(_options?.query || '', 'us usa united states federal agency spending budget outlays government usaspending')
             .toLowerCase().split(/\s+/).filter(t => t.length >= 2);
@@ -1078,14 +1196,14 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
             iso3ByCountry = { ...iso3ByCountry, ...await resolveIso3Countries(geography.countries, options).catch(() => ({})) };
         }
         let resolvedCoordinateTarget = validCoordinateTarget(options.resolvedCoordinateTarget);
-        if (!resolvedCoordinateTarget && ['sunrise-sunset', 'met-norway'].includes(entry.id)) {
+        if (!resolvedCoordinateTarget && ['sunrise-sunset', 'met-norway', 'open-meteo-aqi'].includes(entry.id)) {
             resolvedCoordinateTarget = await geocodeNamedPlace(query, options).catch(() => null);
         }
         const requestSpec = entry.type === 'public_api' && entry.id !== 'world-bank'
             ? buildIntegrationRequestSpec(entry, query, { ...options, geography, resolvedCoordinateTarget, iso3ByCountry }) : null;
         const cacheKey = buildCacheKey('integration-v2', query, {
             provider: entry.id, countries: geography.countries, regions: geography.regions,
-            ...(['sunrise-sunset', 'met-norway'].includes(entry.id) ? { coordinateTarget: requestSpec.url } : {})
+            ...(['sunrise-sunset', 'met-norway', 'open-meteo-aqi'].includes(entry.id) ? { coordinateTarget: requestSpec.url } : {})
         });
         const useCache = false; // Realtime policy: integration data fetched live every turn.
         if (useCache && !options.skipCache) {

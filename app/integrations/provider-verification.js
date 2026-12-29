@@ -177,6 +177,14 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "status": "verified_enabled",
     "operationPassed": true
   },
+  "india-isro": {
+    "status": "verified_enabled",
+    "operationPassed": true
+  },
+  "open-meteo-aqi": {
+    "status": "verified_enabled",
+    "operationPassed": true
+  },
   "tamil-wikisource": {
     "status": "verified_enabled",
     "operationPassed": true
@@ -204,6 +212,18 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "operationPassed": true
   },
   "usaspending": {
+    "status": "verified_enabled",
+    "operationPassed": true
+  },
+  "us-nhtsa-recalls": {
+    "status": "verified_enabled",
+    "operationPassed": true
+  },
+  "us-bls": {
+    "status": "verified_enabled",
+    "operationPassed": true
+  },
+  "us-epa-water": {
     "status": "verified_enabled",
     "operationPassed": true
   },
