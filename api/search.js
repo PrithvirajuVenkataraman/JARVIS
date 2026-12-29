@@ -6330,7 +6330,7 @@ function isRelatedCurrentTopicSource(query, haystack) {
     const hasSubjectPhrase = subject && compactText.includes(subject.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim());
     if (hasSubjectPhrase) return true;
     if (subjectTerms.length <= 1) return matchedSubjectTerms.length === subjectTerms.length && matchedQueryTerms.length >= 2;
-    const requiredSubjectMatches = Math.min(subjectTerms.length, Math.max(2, Math.ceil(subjectTerms.length * 0.67)));
+    const requiredSubjectMatches = Math.min(subjectTerms.length, Math.max(2, Math.ceil(subjectTerms.length * (subjectTerms.length >= 4 ? 0.5 : 0.67))));
     return matchedSubjectTerms.length >= requiredSubjectMatches && matchedQueryTerms.length >= requiredSubjectMatches;
 }
 

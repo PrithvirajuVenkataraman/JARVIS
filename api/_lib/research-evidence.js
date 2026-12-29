@@ -252,9 +252,10 @@ function matchesSingleProtectedEntities(query, text, domain = '') {
         return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'u').test(hay)
             || host.split('.').some(label => label === compact);
     };
-    // A comparison is assembled across documents; a document may cover one subject.
+    // A comparison or coordinated multi-entity list is assembled across documents; a document may cover one subject.
     if (!entities.length || entities.every(matches)) return true;
-    if (!isComparison(query)) return false;
+    const isMultiEntityList = entities.length >= 2 && /[A-Z][\w.&-]*(?:\s+[A-Z][\w.&-]*)?(?:\s*,\s*[A-Z][\w.&-]*(?:\s+[A-Z][\w.&-]*)?)*\s*,?\s+and\s+[A-Z][\w.&-]*/.test(String(query || ''));
+    if (!isComparison(query) && !isMultiEntityList) return false;
     return entities.some(matches) || comparisonParts(query).entities.some(entity => {
         if (protectedEntities(entity).length) return false;
         return normalizedText(normalizeResearchAliases(text)).includes(normalizedText(entity));
