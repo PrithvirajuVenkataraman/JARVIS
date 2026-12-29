@@ -6096,6 +6096,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
             const activeTabs = dur.workspaceTabSync?.getActiveTabCount?.() || 1;
             if (tabsEl) tabsEl.textContent = `${activeTabs} ${activeTabs === 1 ? 'tab' : 'tabs'} open`;
+            void renderKnowledgeVaultList();
             let health;
             try { health = await dur.workspaceDb.getStorageHealth(); }
             catch (_) {
@@ -6152,11 +6153,20 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (uStore && !uStore.isInitialized && typeof uStore.init === 'function') uStore.init();
             const memories = uStore ? uStore.getAll() : [];
             const learnedRules = window.JarvisSelfImprovingMemory?.getAllPreferences?.() || [];
+            const vault = window.JarvisKnowledgeVault?.knowledgeVault;
+            let vaultNotes = [];
+            try {
+                if (vault) {
+                    if (!vault.loaded) await vault.load();
+                    vaultNotes = vault.getAll();
+                }
+            } catch (_) {}
             const promptVal = (typeof customSystemPrompt === 'string' ? customSystemPrompt : (window.customSystemPrompt || '')).slice(0, 1200);
             return {
                 sessions: mergedSessions,
                 memories,
                 learnedRules,
+                vaultNotes,
                 customSystemPrompt: promptVal,
                 settings: {
                     personalizedExperience: typeof isPersonalizationEnabled === 'function' ? isPersonalizationEnabled() : true,
@@ -6196,8 +6206,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 a.remove();
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
                 showTemporaryMessage(encryptChecked
-                    ? `Encrypted backup downloaded (${data.sessions.length} chats, ${data.memories.length} memories).`
-                    : `Workspace backup downloaded (${data.sessions.length} chats, ${data.memories.length} memories).`);
+                    ? `Encrypted backup downloaded (${data.sessions.length} chats, ${data.memories.length} memories, ${data.vaultNotes.length} vault notes).`
+                    : `Workspace backup downloaded (${data.sessions.length} chats, ${data.memories.length} memories, ${data.vaultNotes.length} vault notes).`);
             } catch (err) {
                 showTemporaryMessage(err?.message || 'Failed to create workspace backup.');
             }
@@ -6265,6 +6275,16 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 } catch (_) {}
             }
 
+            // 3b. Personal Knowledge Vault (device-only notes)
+            const vault = window.JarvisKnowledgeVault?.knowledgeVault;
+            if (vault && Array.isArray(payload.vaultNotes)) {
+                try {
+                    if (isReplace) await vault.replaceAll(payload.vaultNotes);
+                    else await vault.merge(payload.vaultNotes);
+                    if (typeof renderKnowledgeVaultList === 'function') await renderKnowledgeVaultList();
+                } catch (_) {}
+            }
+
             // 4. Custom Instructions & Safe Settings (never touches BYOK keys)
             if (typeof payload.customSystemPrompt === 'string' && (isReplace || payload.customSystemPrompt.trim())) {
                 if (typeof setCustomSystemPrompt === 'function') {
@@ -6305,7 +6325,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     return;
                 }
                 await applyRestoredWorkspacePayload(parsed.payload, mode);
-                const msg = `Restored (${mode}): ${parsed.summary.sessionCount} chats, ${parsed.summary.memoryCount} memories, ${parsed.summary.ruleCount} learned rules.`;
+                const msg = `Restored (${mode}): ${parsed.summary.sessionCount} chats, ${parsed.summary.memoryCount} memories, ${parsed.summary.ruleCount} learned rules, ${parsed.summary.vaultNoteCount || 0} vault notes.`;
                 if (statusEl) statusEl.textContent = msg;
                 showTemporaryMessage(msg);
             } catch (err) {
@@ -6315,6 +6335,68 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
         }
 
+        async function renderKnowledgeVaultList() {
+            const listEl = document.getElementById('knowledge-vault-list');
+            const countEl = document.getElementById('knowledge-vault-count');
+            const vault = window.JarvisKnowledgeVault?.knowledgeVault;
+            if (!vault) return;
+            if (!vault.loaded) await vault.load();
+            const notes = vault.getAll();
+            if (countEl) countEl.textContent = `${notes.length} note${notes.length === 1 ? '' : 's'} stored on this device`;
+            if (!listEl) return;
+            if (!notes.length) {
+                listEl.innerHTML = '<p class="storage-note">No vault notes saved yet.</p>';
+                return;
+            }
+            listEl.innerHTML = notes.map(note => {
+                const id = escapeHtml(String(note.id || ''));
+                const title = escapeHtml(String(note.title || 'Untitled note'));
+                const preview = escapeHtml(String(note.content || '').slice(0, 120));
+                return `<div class="storage-vault-item" style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid rgba(148,163,184,0.18);">
+                    <div style="min-width:0;">
+                        <div style="font-size:13px;font-weight:600;">${title}</div>
+                        <div class="storage-note" style="margin:2px 0 0;word-break:break-word;">${preview}</div>
+                    </div>
+                    <button type="button" class="settings-chip-btn" data-vault-delete-id="${id}" aria-label="Delete ${title}">Delete</button>
+                </div>`;
+            }).join('');
+            listEl.querySelectorAll('[data-vault-delete-id]').forEach(btn => {
+                btn.addEventListener('click', () => { void deleteKnowledgeVaultNote(btn.getAttribute('data-vault-delete-id')); });
+            });
+        }
+
+        async function addKnowledgeVaultNote() {
+            const titleEl = document.getElementById('vault-note-title');
+            const contentEl = document.getElementById('vault-note-content');
+            const vault = window.JarvisKnowledgeVault?.knowledgeVault;
+            if (!vault || !contentEl) return;
+            const content = String(contentEl.value || '').trim();
+            if (!content) {
+                showTemporaryMessage('Enter note text to save in your private vault.');
+                contentEl.focus();
+                return;
+            }
+            try {
+                await vault.add({ title: String(titleEl?.value || '').trim(), content });
+                if (titleEl) titleEl.value = '';
+                contentEl.value = '';
+                await renderKnowledgeVaultList();
+                showTemporaryMessage('Saved to your on-device vault.');
+            } catch (err) {
+                showTemporaryMessage(err?.message || 'Could not save note.');
+            }
+        }
+
+        async function deleteKnowledgeVaultNote(id) {
+            const vault = window.JarvisKnowledgeVault?.knowledgeVault;
+            if (!vault || !id) return;
+            await vault.remove(id);
+            await renderKnowledgeVaultList();
+        }
+
+        window.renderKnowledgeVaultList = renderKnowledgeVaultList;
+        window.addKnowledgeVaultNote = addKnowledgeVaultNote;
+        window.deleteKnowledgeVaultNote = deleteKnowledgeVaultNote;
         window.renderWorkspaceDurabilityView = renderWorkspaceDurabilityView;
         window.requestWorkspacePersistentStorage = requestWorkspacePersistentStorage;
         window.toggleBackupPassphraseField = toggleBackupPassphraseField;

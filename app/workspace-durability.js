@@ -663,6 +663,7 @@ export async function createWorkspaceBackup(data = {}, options = {}) {
             .map(cloneDurableSession),
         memories: (Array.isArray(data.memories) ? data.memories : []).filter(m => m && m.text),
         learnedRules: (Array.isArray(data.learnedRules) ? data.learnedRules : []).filter(r => r && r.directive),
+        vaultNotes: (Array.isArray(data.vaultNotes) ? data.vaultNotes : []).filter(n => n && typeof n.content === 'string' && n.content.trim()),
         customSystemPrompt: String(data.customSystemPrompt || '').slice(0, 1200),
         settings: sanitizeBackupSettings(data.settings || {})
     };
@@ -671,6 +672,7 @@ export async function createWorkspaceBackup(data = {}, options = {}) {
         sessionCount: sanitizedPayload.sessions.length,
         memoryCount: sanitizedPayload.memories.length,
         ruleCount: sanitizedPayload.learnedRules.length,
+        vaultNoteCount: sanitizedPayload.vaultNotes.length,
         byokExcluded: true
     };
 
@@ -751,6 +753,7 @@ export async function parseWorkspaceBackup(rawJson, passphrase = '') {
         sessions: (Array.isArray(payload.sessions) ? payload.sessions : []).filter(s => s && s.id).map(cloneDurableSession),
         memories: (Array.isArray(payload.memories) ? payload.memories : []).filter(m => m && typeof m.text === 'string' && m.text.trim()),
         learnedRules: (Array.isArray(payload.learnedRules) ? payload.learnedRules : []).filter(r => r && typeof r.directive === 'string' && r.directive.trim()),
+        vaultNotes: (Array.isArray(payload.vaultNotes) ? payload.vaultNotes : []).filter(n => n && typeof n.content === 'string' && n.content.trim()),
         customSystemPrompt: String(payload.customSystemPrompt || '').slice(0, 1200),
         settings: sanitizeBackupSettings(payload.settings || {})
     };
@@ -764,6 +767,7 @@ export async function parseWorkspaceBackup(rawJson, passphrase = '') {
             sessionCount: cleanPayload.sessions.length,
             memoryCount: cleanPayload.memories.length,
             ruleCount: cleanPayload.learnedRules.length,
+            vaultNoteCount: cleanPayload.vaultNotes.length,
             exportedAt: envelope.exportedAt || null
         }
     };

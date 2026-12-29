@@ -1200,6 +1200,24 @@ function showHelpModal() {
                                     <div id="backup-restore-status" class="storage-note" role="status" aria-live="polite"></div>
                                 </section>
                             </div>
+                            <section class="settings-group-card storage-backup-card" aria-labelledby="personal-vault-title" style="margin-top:12px;">
+                                <div class="storage-card-heading"><h3 id="personal-vault-title">Personal vault</h3></div>
+                                <p class="storage-card-description">Save private notes directly on this device. They stay in your browser and are included in encrypted backups.</p>
+                                <div class="storage-field-group">
+                                    <label for="vault-note-title">Title <span>(optional)</span></label>
+                                    <input type="text" id="vault-note-title" class="storage-field" maxlength="160" placeholder="e.g. Project architecture notes">
+                                </div>
+                                <div class="storage-field-group">
+                                    <label for="vault-note-content">Private note</label>
+                                    <textarea id="vault-note-content" class="storage-field" rows="3" maxlength="50000" placeholder="Stored only in this browser until you export a backup"></textarea>
+                                </div>
+                                <div class="storage-summary-actions">
+                                    <button type="button" id="btn-add-vault-note" class="settings-chip-btn storage-primary-action" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { addKnowledgeVaultNote() })}>Save to vault</button>
+                                    <button type="button" class="settings-chip-btn storage-refresh" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { renderKnowledgeVaultList() })}>Refresh</button>
+                                    <span id="knowledge-vault-count" class="storage-tab-count">0 notes</span>
+                                </div>
+                                <div id="knowledge-vault-list" style="margin-top:8px;"></div>
+                            </section>
                         </div>
                     </div>
 

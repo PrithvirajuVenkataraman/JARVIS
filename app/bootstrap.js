@@ -71,6 +71,7 @@ import * as JarvisDlpGateway from './dlp-gateway.js?v=2.4.1';
 import * as JarvisDlpEngine from './dlp-engine.js?v=2.4.1';
 import * as JarvisConversationSearch from './conversation-search.js?v=2.4.1';
 import * as JarvisWorkspaceDurability from './workspace-durability.js?v=2.4.1';
+import * as JarvisKnowledgeVault from './knowledge-vault.js?v=2.4.1';
 import * as JarvisPersonPhotos from './person-photos.js?v=2.4.2';
 
 import { createInteractionStateMachine, InteractionState } from './interaction-state.js?v=2.4.1';
@@ -120,6 +121,7 @@ globalThis.JarvisDocumentExporter = JarvisDocumentExporter;
 globalThis.JarvisDlp = Object.freeze({ ...JarvisDlpGateway, ...JarvisDlpEngine });
 globalThis.JarvisConversationSearch = Object.freeze({ ...JarvisConversationSearch });
 globalThis.JarvisWorkspaceDurability = Object.freeze({ ...JarvisWorkspaceDurability });
+globalThis.JarvisKnowledgeVault = Object.freeze({ ...JarvisKnowledgeVault });
 globalThis.JarvisPersonPhotos = Object.freeze({ ...JarvisPersonPhotos });
 try {
     JarvisWorkspaceDurability.workspaceTabSync?.start();
