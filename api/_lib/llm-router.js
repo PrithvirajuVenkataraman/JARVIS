@@ -6,6 +6,7 @@ import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { getModelKnowledgeCutoff, evaluateKnowledgeCutoff, isValidYearMonth } from '../../app/model-capabilities.js';
 import { sanitizePlaceRequest, sanitizePlacesContext, PLACES_EXECUTE_CONFIDENCE } from './places.js';
 import { groqApiKeys } from './groq-keys.js';
+import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
 
 export const REGISTERED_TOOLS = Object.freeze([
     'web_search',
@@ -568,6 +569,13 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const isTransformOrCreative = answerScope === 'creative' || raw.needsWebReason === 'transform';
     const forcePostCutoffWeb = cutoffCheck.postCutoff && cutoffCheck.reason !== 'relative_after_cutoff' && !isWebOff && !hasImages
         && !['document_rag', 'clarify'].includes(finalStrategy) && !isTransformOrCreative;
+    const pureMathText = standaloneQuery || String(options.message || options.query || '').trim();
+    const isPureSelfContainedMath = !isWebForced && !sourceOnly && !historicalAttribution && !businessFactActionable
+        && !forcePostCutoffWeb && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)
+        && raw.userDirective !== 'explicit_search' && raw.needsWebReason !== 'verification'
+        && !['current', 'recent'].includes(raw.freshness)
+        && isMathematicalOrQuantitativeQuery(pureMathText)
+        && !/\b(?:latest|current|currently|today|recent|recently|news|price|prices|stock|gdp|population|inflation|rate|rates|exchange|weather|score|record|winner|office|president|ceo|202[5-9]|verify|fact[- ]?check|source|sources|citation|citations)\b/i.test(pureMathText);
 
     if (isWebOff) {
         retrievalRequired = false;
@@ -593,6 +601,12 @@ export function validateRoutingDecision(raw, message, options = {}) {
         }
         if (!requiredTools.includes('web_search')) requiredTools.unshift('web_search');
         if (!searchQueries.length && standaloneQuery) searchQueries.push(standaloneQuery);
+    } else if (isPureSelfContainedMath && retrievalRequired && ['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
+        retrievalRequired = false;
+        evidenceRequired = false;
+        finalStrategy = 'direct_chat';
+        requiredTools = requiredTools.filter(t => t !== 'web_search');
+        searchQueries.length = 0;
     } else if (isWebForced && (hasImages || hasAttachments) && finalStrategy !== 'clarify') {
         // When Live Web Search is ON alongside uploaded media/documents, keep media context
         // AND authorize live web search using media + query context.
@@ -783,6 +797,7 @@ export function buildRouterSystemPrompt() {
         '- Universal entity & subject lifecycle (applicable to companies, organizations, products, models, events, policies, places, and any other subject): whenever a query asks about ANY named company, organization, product, software/AI model, event, place, law, or topic — unless purely an immutable historical lookup — extract the primary subject entity FIRST in entities (name + accurate type) and emit searchQueries covering BOTH the user\'s direct question AND its current real-world status & milestones (for a company/organization: what it builds, whether private or publicly traded, whether it recently went public/IPO and when/for how much/valuation, OR whether it raised funding, total funds raised, funding rounds, investors, valuation, or was acquired/closed, plus recent major news/controversies; for products/models/events/topics: current availability/release/version/active-or-discontinued state, major recent figures, and ongoing developments). Never treat a country/location modifier ("in X", "at Y") as the sole primary subject when the user asks about a law, policy, concept, product, or event occurring there.',
         '- Model knowledge cutoff & follow-up routing: ALWAYS compare the query\'s explicit/implied timeframe and entity recency against modelKnowledgeCutoff (YYYY-MM) and currentUtcDate in the user JSON. If the question touches ANY date/event/release/figure at or after modelKnowledgeCutoff, any mutable fact that could have changed since modelKnowledgeCutoff, or a newly introduced topic whose recency is uncertain, set retrievalRequired=true, strategy="live_web" (or "hybrid_live_llm" when also writing/coding/analyzing), and needsWebReason="post_cutoff" or "mutable_fact". For follow-up turns, set topicShift="same"|"subtopic"|"new" and independently decide whether THAT turn needs web search (e.g. "explain that simply" or "write it in Python" stays direct_chat with needsWebReason="static_knowledge" or "transform", whereas "what happened next?" or switching to a recent entity sets retrievalRequired=true). Handle vague 2-3 word queries and spelling errors charitably by inferring intent and producing clean searchQueries.',
         '- Set retrievalRequired=true and strategy="live_web" whenever correctness depends on current/recent/changing facts, latest news, prices, weather, office holders, schedules, obscure current entities, or explicit web/source checks.',
+        '- Pure self-contained mathematics (solving equations, algebra, calculus, geometry, proofs, symbolic or numerical derivations) with no mutable/real-world entity or recency requirement MUST set strategy="direct_chat", retrievalRequired=false, evidence.required=false, and needsWebReason="static_knowledge".',
         '- Never rely on narrow keyword matching: interpret shorthand, blunt words, typos, non-English/code-switched queries, incidents, companies, people, math, coding, documents, and images semantically.',
         '- Allocate responseRequirements from the actual task and requested detail: targetOutputTokens is the visible answer size (usually 128-512 for simple conversation, 1024-3072 for standard explanations, 4096-16384 for complex proofs, scientific derivations or complete programs). Set minOutputTokens to the minimum useful visible answer and reasoningEffort to none|low|medium|high. Complexity must reflect reasoning needs, including visual mathematics and long-context tasks. Do not allocate the model maximum by default.',
         '- Only use strategy="clarify" if essential context is genuinely missing even after inspecting history and attachments. When imageCount > 0 or recent history already discusses a photo, image, or document, resolve pronouns and follow-up requests ("it", "that photo", etc.) against that prior subject in standaloneQuery—never ask the user to upload or provide the image/file again, and route unsupported media edit requests (enhancing, cropping, retouching, etc.) to vision_qa (when imageCount > 0) or direct_chat (when discussed in history) so the assistant can explain what it can and cannot do.',

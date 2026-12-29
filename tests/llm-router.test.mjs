@@ -669,3 +669,24 @@ test('trivial social greetings bypass routeWithLlm only when webMode is explicit
     assert.equal(shouldBypassRouter('where am I', { webMode: 'off' }).bypass, false);
     assert.equal(shouldBypassRouter('latest news', { webMode: 'off' }).bypass, false);
 });
+
+test('pure self-contained math stays on direct_chat unless search is forced or verification is requested', () => {
+    const math = validateRoutingDecision({
+        intent: 'solve equation', strategy: 'live_web', answerScope: 'reasoning',
+        retrievalRequired: true, requiredTools: ['web_search'],
+        standaloneQuery: 'Solve for x: 3x + 7 = 22. Show the steps.',
+        searchQueries: ['3x + 7 = 22']
+    }, 'Solve for x: 3x + 7 = 22. Show the steps.', { webMode: 'auto' }).decision;
+    assert.equal(math.strategy, 'direct_chat');
+    assert.equal(math.retrievalRequired, false);
+    assert.equal(math.evidenceRequired, false);
+    assert.deepEqual(math.requiredTools, []);
+    assert.deepEqual(math.searchQueries, []);
+
+    const forced = validateRoutingDecision({
+        intent: 'solve equation', strategy: 'direct_chat', retrievalRequired: false,
+        standaloneQuery: 'Solve for x: 3x + 7 = 22.'
+    }, 'Solve for x: 3x + 7 = 22.', { webMode: 'force', isWebForced: true }).decision;
+    assert.equal(forced.retrievalRequired, true);
+    assert.ok(forced.requiredTools.includes('web_search'));
+});
