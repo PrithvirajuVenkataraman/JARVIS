@@ -1255,6 +1255,7 @@ body #chat-main:has(#chat-empty-state:not(.hidden)) #chat-center-column { paddin
     .positioning-demos { gap:6px; }
     .positioning-demo { padding-inline:12px; }
     body #chat-main:has(#chat-empty-state:not(.hidden)):has(#chat-container:empty) #chat-center-column { display:flex; flex-direction:column; flex:1 0 auto; justify-content:center; }
+    body #chat-main:has(#chat-empty-state:not(.hidden)):has(#chat-container:empty) #chat-container:empty { flex:0 0 0 !important; min-height:0 !important; height:0 !important; margin:0 !important; padding:0 !important; }
     body #chat-main:has(#chat-empty-state:not(.hidden)):has(#chat-container:empty) #chat-empty-state { margin-top:auto; margin-bottom:auto; padding-block:16px 24px; }
     body #input-bar-container.floating-input-bar { padding-bottom:max(12px, env(safe-area-inset-bottom)); }
 }
