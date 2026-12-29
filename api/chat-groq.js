@@ -5058,6 +5058,17 @@ async function handler(req, res) {
                 intentClassification
             };
         }
+        // Pure self-contained math must bypass weak keyword/centroid checks
+        // (song_lyrics / asks_sources) that otherwise send equations into
+        // live_first web search and citation rejection when the router falls back.
+        if (isMathematicalOrQuantitativeQuery(query)
+            && !/\b(?:latest|current|currently|today|recent|recently|news|price|prices|stock|gdp|population|inflation|rate|rates|exchange|weather|score|record|winner|office|president|ceo|202[5-9]|verify|fact[- ]?check|source|sources|citation|citations|who|when|where|song|lyrics|album|movie|film)\b/i.test(query)) {
+            return {
+                strategy: 'direct',
+                reason: 'static_math_reasoning',
+                webEligible: false
+            };
+        }
         const isMusicAttributionQuery = /\b(?:who\s+(?:composed|sang|wrote|scored)|music\s+director|composed\s+by|soundtrack\s+(?:of|for)|hits?\s+(?:of|by)|(?:[a-zA-Z\s]+)\s+hits?|songs?\s+(?:of|by|from|in)|discography\s+of)\b/i.test(query);
         if (scoreChatIntent(query, 'song_lyrics') >= 0.28 || isMusicAttributionQuery) {
             if (!isFactSearchConfigured()) {
