@@ -49,7 +49,7 @@ test('presentation receives dates, verified passages, source types and saved ins
         }
     });
     assert.match(captured.system, /Answer in Tamil with concise bullet points/);
-    assert.match(captured.system, /last 60 days/);
+    assert.match(captured.system, /newest item per company/);
     assert.match(captured.system, /one-sentence direct answer/);
     assert.match(captured.system, /3 to 5 items, newest first/);
     assert.match(captured.system, /lab study, preprint or company announcement/);
@@ -124,4 +124,13 @@ test('normal and web reply rendering removes literal and encoded em dashes', () 
     assert.equal(normalizeReplyText(input), 'Clear-answer - concise - factual - complete.');
     assert.doesNotMatch(renderMarkdown(input), /\u2014|mdash|8212|2014/);
     assert.doesNotMatch(LIVE_SEARCH_ANSWER_RULES, /\u2014/);
+});
+
+test('latest in explicit year excludes January beside December, keeps September', () => {
+    const decNow = Date.parse('2026-12-29T00:00:00Z');
+    const mk = (id, date) => ({ id, title: 'Release ' + id, url: 'https://example.com/' + id, date, dateOrigin: 'published' });
+    const got = selectAnswerSources('latest AI models in 2026 table', [mk(1,'2026-01-15'), mk(2,'2026-09-02'), mk(3,'2026-12-22')], { now: decNow }).map(s => s.id);
+    assert.deepEqual(got, [3, 2]);
+    const all = selectAnswerSources('all AI model releases in 2026 history', [mk(1,'2026-01-15'), mk(3,'2026-12-22')], { now: decNow }).map(s => s.id);
+    assert.deepEqual(all, [3, 1]);
 });

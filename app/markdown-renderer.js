@@ -557,9 +557,11 @@ export function renderMarkdown(rawText = '', options = {}) {
         if (isPipeRow && (isSeparator || inferredTable)) {
             const tableRows = [line];
             i += isSeparator ? 2 : 1;
-            while (i < lines.length && markdownTableRow.test(lines[i] || '')) {
-                tableRows.push(String(lines[i]));
-                i += 1;
+            while (i < lines.length) {
+                if (markdownTableRow.test(lines[i] || '')) { tableRows.push(String(lines[i])); i += 1; continue; }
+                // Blank lines between rows must not split one table into raw pipes.
+                if (!lines[i].trim() && markdownTableRow.test(lines[i + 1] || '')) { i += 1; continue; }
+                break;
             }
             // Permit only attribute-free line breaks. Code spans are already protected by tokens.
             const cellMarkup = cell => cell.split(/<br\s*\/?\s*>|&lt;br\s*\/?\s*&gt;/gi).map(escapeHtml).join('<br>');

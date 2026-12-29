@@ -4,7 +4,7 @@ import { hasPresupposedPastParticipant } from './llm-router.js';
 import { currentRequestSignal } from './request-lifecycle.js';
 import { isStrictSourceOnlyRequest } from './source-policy.js';
 import { validateClaimBindings } from './claim-validator.js';
-import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope } from './live-search-answer.js';
+import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope, latestWindowCutoff } from './live-search-answer.js';
 import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
 export { isStrictSourceOnlyRequest };
 
@@ -173,9 +173,10 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
         return { text: body, ok: true, removed: 0, labelled: false, reasons: [] };
     }
     const yearScope = recent ? explicitYearScope(message) : null;
+    const cutoff = recent ? latestWindowCutoff(message, list.map(s => searchPublicationTime(s)), now) : null;
     const freshIds = recent
         ? list.filter(s => { const t = searchPublicationTime(s); return t && t <= now
-            && (yearScope ? new Date(t).getUTCFullYear() === yearScope : now - t <= 60 * 86400000); })
+            && (yearScope ? new Date(t).getUTCFullYear() === yearScope && (!cutoff || t >= cutoff) : now - t <= 60 * 86400000); })
             .map(s => Number(s.id ?? s.sourceId))
         : null;
     const facts = list.map(s => ({

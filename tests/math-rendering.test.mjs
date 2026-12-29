@@ -188,3 +188,10 @@ test('pipe rows without separator render as a table, not raw pipes', () => {
     assert.equal((html.match(/<td>/g) || []).length, 8);
     assert.ok(!html.includes('| Acme |'));
 });
+
+test('blank lines between table rows do not split table into raw pipes', () => {
+    const html = renderMarkdown('| Company | Model |\n|---|---|\n| Acme | One |\n\n| Beta | Two |\n\n| Gamma | Three |');
+    assert.equal((html.match(/assistant-md-table-wrap/g) || []).length, 1);
+    assert.equal((html.match(/<td>/g) || []).length, 6);
+    assert.ok(!html.includes('| Beta |'));
+});
