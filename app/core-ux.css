@@ -1243,7 +1243,7 @@ body .chat-sidebar-nav-item { display:grid; grid-template-columns:24px minmax(0,
 body .chat-sidebar-nav-item svg { width:20px; height:20px; justify-self:center; flex:none; }
 body .chat-sidebar-nav-item span { min-width:0; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 body .chat-sidebar-search-field { display:none; }
-body .chat-sidebar-panel.search-open .chat-sidebar-search-field { display:flex; align-items:center; gap:12px; min-height:48px; margin:8px 0 2px; padding:0 12px; border-radius:999px; }
+body .chat-sidebar-panel.search-open .chat-sidebar-search-field { display:flex; align-items:center; gap:15px; min-height:48px; margin:8px 0 2px; padding:0 12px; border-radius:999px; }
 body .chat-sidebar-search-field > svg { position:static; transform:none; width:20px; height:20px; flex:0 0 20px; }
 body .chat-sidebar-search-field input { height:44px; padding:0; min-width:0; }
 body .chat-sidebar-section-title { margin:16px 12px 6px; padding:0; text-align:left; }
@@ -1268,6 +1268,7 @@ body #help-modal .settings-location-manual-check { min-height:44px; flex:none; }
 
 /* Table + first-screen professional polish */
 body .assistant-message-text .assistant-table-scroll-container { overflow-x:auto; -webkit-overflow-scrolling:touch; }
-body .assistant-message-text .assistant-md-table { min-width:560px; border-collapse:separate; border-spacing:0; }
-body .assistant-message-text .assistant-md-table :is(th,td) { padding:10px 12px; text-align:left; }
-@media(max-width:640px){ body .assistant-message-text .assistant-md-table{min-width:520px;} }
+/* Let small tables fit the viewport; intrinsically wide tables scroll inside their own container. */
+body .assistant-message-text .assistant-md-table { min-width:0; border-collapse:separate; border-spacing:0; }
+body .assistant-message-text .assistant-md-table :is(th,td) { padding:10px 12px; text-align:left; overflow-wrap:normal; }
+@media(max-width:640px){ body .assistant-message-text .assistant-md-table :is(th,td){padding:8px 10px;} }
