@@ -235,11 +235,32 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
         if (passing.length) keptSentences.push(passing.join(' '));
     }
     const decided = keptSentences.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-    const tokens = [...new Set(initial.reasons.map(r => r.token).filter(Boolean))].slice(0, 4);
+    const questionTokens = new Set(String(message).toLowerCase().split(/[^\p{L}\d]+/u).filter(Boolean));
+    const tokens = [...new Set(initial.reasons.map(r => r.token).filter(Boolean)
+        .filter(token => !questionTokens.has(String(token).toLowerCase())))].slice(0, 4);
     const decidedContent = decided.replace(/^#{1,6}.*$/gm, '').replace(/^\|.*\|$/gm, '');
     if (decided && validate(decided).ok && /[\p{L}\d]/u.test(decidedContent)) {
         return {
             text: `${decided}\n\n*${dropped} claim${dropped === 1 ? '' : 's'} the sources did not support ${dropped === 1 ? 'was' : 'were'} omitted.*`,
+            ok: false, removed: dropped, labelled: true, reasons: initial.reasons
+        };
+    }
+    // Nothing in the draft survived: fall back to extractive,
+    // source-backed lines rather than a bare refusal when qualifying
+    // sources exist. Each line must pass the same validation.
+    const extractive = list
+        .filter(s => !freshIds || freshIds.includes(Number(s.id ?? s.sourceId)))
+        .map(s => {
+            const id = Number(s.id ?? s.sourceId);
+            const detail = String(s.snippet || s.description || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+            const title = String(s.title || '').replace(/\s+/g, ' ').trim();
+            return title ? `- **${title}**${detail ? ` ${detail}` : ''} [${id}]` : '';
+        })
+        .filter(line => line && validate(line).ok)
+        .slice(0, 6);
+    if (extractive.length) {
+        return {
+            text: `The draft claims could not be verified against the sources, so here is what the qualifying sources themselves report:\n\n${extractive.join('\n')}`,
             ok: false, removed: dropped, labelled: true, reasons: initial.reasons
         };
     }

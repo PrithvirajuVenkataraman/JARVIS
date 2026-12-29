@@ -190,7 +190,7 @@ test('hybrid: all rows dropped never ships a header-only table', () => {
     });
     assert.equal(out.ok, false);
     assert.doesNotMatch(out.text, /\| Company \|/);
-    assert.match(out.text, /couldn't verify/);
+    assert.match(out.text, /couldn't verify|qualifying sources themselves report/);
 });
 
 test('hybrid: uncited stale prose claim is dropped by decider, no blanket label', () => {
@@ -199,7 +199,7 @@ test('hybrid: uncited stale prose claim is dropped by decider, no blanket label'
     });
     assert.equal(out.ok, false);
     assert.doesNotMatch(out.text, /Not fully verified/);
-    assert.match(out.text, /couldn't verify/);
+    assert.match(out.text, /couldn't verify|qualifying sources themselves report/);
 });
 
 test('hybrid: source-only phrasing is strict, never hybrid', () => {

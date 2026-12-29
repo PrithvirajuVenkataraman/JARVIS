@@ -49,6 +49,6 @@ test('verifier failure falls back to narrow decider note', async () => {
         verifyAndRepair: async () => { throw new Error('down'); }
     });
     assert.equal(out.ok, false);
-    assert.match(out.text, /couldn't verify/);
+    assert.match(out.text, /couldn't verify|qualifying sources themselves report/);
     assert.doesNotMatch(out.text, /Not fully verified/);
 });
