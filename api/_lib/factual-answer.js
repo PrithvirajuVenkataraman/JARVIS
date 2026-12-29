@@ -250,19 +250,36 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
     // Nothing in the draft survived: fall back to extractive,
     // source-backed lines rather than a bare refusal when qualifying
     // sources exist. Each line must pass the same validation.
-    const extractive = list
+    const cleanExtractive = value => String(value || '')
+        .replace(/\|[^\n]*\|/g, ' ')
+        .replace(/\|/g, ' ')
+        .replace(/\[[^\]]+\]\([^)]+\)/g, ' ')
+        .replace(/[#*_`>]/g, '')
+        .replace(/\s+/g, ' ').trim();
+    const firstSentence = value => {
+        const clean = cleanExtractive(value);
+        const sentence = clean.match(/^.{40,220}?[.!?](?=\s|$)/)?.[0] || clean.slice(0, 200).replace(/\s+\S*$/, '');
+        return sentence.trim();
+    };
+    const extractiveRows = list
         .filter(s => !freshIds || freshIds.includes(Number(s.id ?? s.sourceId)))
         .map(s => {
             const id = Number(s.id ?? s.sourceId);
-            const detail = String(s.snippet || s.description || '').replace(/\s+/g, ' ').trim().slice(0, 240);
-            const title = String(s.title || '').replace(/\s+/g, ' ').trim();
-            return title ? `- **${title}**${detail ? ` ${detail}` : ''} [${id}]` : '';
+            const title = cleanExtractive(s.title).slice(0, 140);
+            const detail = firstSentence(s.snippet || s.description || '');
+            const date = cleanExtractive(s.dateLabel || s.date || '').slice(0, 40);
+            return { id, title, detail, date };
         })
-        .filter(line => line && validate(line).ok)
+        .filter(row => row.title && validate(`- **${row.title}** ${row.detail} [${row.id}]`).ok)
         .slice(0, 6);
-    if (extractive.length) {
+    if (extractiveRows.length) {
+        const wantsTable = /\b(?:table|tabular|columns?)\b/iu.test(message) || hasTableRows;
+        const body = wantsTable
+            ? ['| Source | Date | What the source reports |', '|---|---|---|',
+                ...extractiveRows.map(row => `| ${row.title} [${row.id}] | ${row.date || 'Not stated'} | ${row.detail || row.title} |`)].join('\n')
+            : extractiveRows.map(row => `- **${row.title}**${row.detail ? ` ${row.detail}` : ''} [${row.id}]`).join('\n');
         return {
-            text: `The draft claims could not be verified against the sources, so here is what the qualifying sources themselves report:\n\n${extractive.join('\n')}`,
+            text: `I could not verify a clean answer table from the draft, so here is what the qualifying sources themselves report:\n\n${body}`,
             ok: false, removed: dropped, labelled: true, reasons: initial.reasons
         };
     }

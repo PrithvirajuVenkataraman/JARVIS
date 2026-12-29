@@ -1770,6 +1770,43 @@ async function handler(req, res) {
                 creditQuery: explicitLyricist ? sanitizedMessage : `${sanitizedMessage} song credits and lyricist`
             }) : null;
             if (verifySong && explicitLyricist) return await verifySong();
+            const auditClaim = llmRoute?.auditRequest?.isAuditRequest && llmRoute.auditRequest.confidence >= 0.6
+                ? String(llmRoute.auditRequest.claimText || '').trim() : '';
+            if (auditClaim && preferences.webMode !== 'off' && !isAttachmentGrounding && !hasAttachmentContent) {
+                const evidence = await factualAnswer(auditClaim, {
+                    context, preferences: { ...preferences, webMode: 'force', isWebForced: true },
+                    customGroqKey, customGeminiKey, userLocation, precomputedRoute: llmRoute,
+                    timeZone: req.body?.timeZone, skipCache: true, forceLive: true
+                }).catch(() => null);
+                const auditSources = (evidence?.sources || []).slice(0, 8).map((source, index) => ({
+                    title: source.title, description: source.snippet || source.description,
+                    text: String(source.fullArticleText || source.extract || '').slice(0, 1200),
+                    date: source.dateLabel || source.date, url: source.url, id: index + 1
+                }));
+                const audit = await runSecondOpinionAudit({
+                    question: auditClaim, answer: auditClaim, primaryProvider: '',
+                    sources: auditSources, groqApiKeys: getGroqApiKeys(customGroqKey),
+                    geminiApiKey: customGeminiKey || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || ''
+                });
+                if (audit.ok) {
+                    const payload = {
+                        success: true, requestId, intent: 'second_opinion', response: audit.response,
+                        sources: evidence?.sources || [], provider: audit.provider, modelUsed: audit.modelUsed,
+                        verdict: audit.verdict, routing: { strategy: 'claim_audit', reason: 'semantic_audit_request' }
+                    };
+                    if (req.body?.stream === true) {
+                        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                        res.setHeader('Cache-Control', 'no-cache, no-transform');
+                        res.setHeader('Connection', 'keep-alive');
+                        writeSse(res, 'meta', { requestId });
+                        writeSse(res, 'sources', { sources: payload.sources });
+                        writeSse(res, 'delta', { text: payload.response });
+                        writeSse(res, 'done', payload);
+                        return res.end();
+                    }
+                    return res.status(200).json(payload);
+                }
+            }
             if (evidencePolicy.required) return await deliverFactualResponse();
             if (workAttribution && routeDecision.strategy === 'direct' && evidencePolicy.mode === 'model_knowledge'
                 && !mcpToolPlan?.sources?.length && !mcpToolPlan?.contextNote && !req.body?.ragText) {
@@ -6759,7 +6796,7 @@ async function handler(req, res) {
                     preferences: { webMode: 'force', isWebForced: true },
                     customGroqKey, customGeminiKey, forceLive: true, skipCache: true
                 }).catch(() => null);
-                return result?.sources || [];
+                return selectAnswerSources(message, result?.sources || []);
             }
         });
     }

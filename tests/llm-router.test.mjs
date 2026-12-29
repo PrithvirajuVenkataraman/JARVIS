@@ -700,3 +700,21 @@ test('pure self-contained math stays on direct_chat unless search is forced or v
     assert.equal(directWithEvReq.evidenceRequired, false);
     assert.equal(directWithEvReq.evidence.mode, 'model_knowledge');
 });
+
+
+test('claim audit request is a semantic router decision with exact claim text', () => {
+    const prompt = buildRouterSystemPrompt();
+    assert.match(prompt, /auditRequest/);
+    assert.match(prompt, /claim by claim against evidence/);
+    const checked = validateRoutingDecision({
+        intent: 'claim audit', intents: ['claim audit'], strategy: 'live_web', answerScope: 'analytical',
+        entities: [], requiredTools: ['web_search', 'verify'], retrievalRequired: true,
+        evidence: { required: true, mode: 'retrieved_passages', claim: 'Tower height', facets: [], sourcePolicy: 'general' },
+        freshness: 'none', verticalHint: 'general', slots: { location: '' },
+        standaloneQuery: 'Tower completed height', searchQueries: ['Tower completed height'],
+        auditRequest: { isAuditRequest: true, confidence: 0.95, claimText: 'The tower was completed in 1889 and is 450 metres tall.' }
+    }, 'Check this claim by claim: The tower was completed in 1889 and is 450 metres tall.', {});
+    assert.equal(checked.valid, true);
+    assert.equal(checked.decision.auditRequest.isAuditRequest, true);
+    assert.match(checked.decision.auditRequest.claimText, /450 metres/);
+});

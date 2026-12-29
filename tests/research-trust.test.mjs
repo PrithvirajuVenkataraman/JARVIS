@@ -235,3 +235,17 @@ test('trust: general sourced prose with invented name is dropped, supported pass
   const bad=enforceHybridCitationPolicy('Zylith Labs raised 99 million [1].',{message:'Acme funding',sources});
   assert.equal(bad.ok,false); assert.doesNotMatch(bad.text,/Not fully verified/); assert.doesNotMatch(bad.text,/Zylith Labs raised/);
 });
+
+test('hybrid: extractive fallback for table request is a clean formed table, no raw snippet pipes', () => {
+    const sources = [
+        { id: 3, title: 'Model releases tracker', url: 'https://a.example/3', date: '2026-12-22', dateLabel: 'Dec 22, 2026', dateOrigin: 'published',
+          description: '| Company | Model | |---|---| | Acme | Zylith | Acme released Zylith in December 2026 for coding tasks. Extra trailing detail here.' }
+    ];
+    const out = enforceHybridCitationPolicy('| Company | Model |\n|---|---|\n| Beta LLC | Invented 99 |', {
+        message: 'latest AI models in 2026, give a table with sources', sources, now: NOW
+    });
+    assert.match(out.text, /\| Source \| Date \| What the source reports \|/);
+    assert.match(out.text, /\| Model releases tracker \[3\] \| Dec 22, 2026 \|/);
+    assert.doesNotMatch(out.text, /\| Company \| Model \| \|---/);
+    assert.doesNotMatch(out.text, /Invented 99/);
+});

@@ -105,3 +105,10 @@ test('buildSecondOpinionPrompt demands evidence ledger and corrected version', (
     const bare = buildSecondOpinionPrompt({ answer: 'It launched in 1999.' });
     assert.match(bare, /evidence: unavailable/);
 });
+
+test('buildSecondOpinionPrompt marks different values conflicting and corrects with replacement', () => {
+    const prompt = buildSecondOpinionPrompt({ answer: 'It is 450 metres tall.', sources: [{ title: 'Record', description: 'It is 330 metres tall.', url: 'https://example.com/a' }] });
+    assert.match(prompt, /different value, date, name or fact/);
+    assert.match(prompt, /corrected value with its citation/);
+    assert.match(prompt, /citation format \[n\] only/);
+});
