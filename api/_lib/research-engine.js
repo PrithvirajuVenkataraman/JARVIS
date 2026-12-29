@@ -17,7 +17,7 @@ import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrat
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
 import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews, explicitYearScope, latestWindowCutoff } from './live-search-answer.js';
-import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
+import { wantsModelReleaseTable, buildModelReleaseTable, requestedModelCompanies, modelReleaseSearchQueries, balanceModelReleaseSources } from './evidence-presentation.js';
 import { sourceDateLabel } from './hybrid-reranker.js';
 import { validateClaimBindings } from './claim-validator.js';
 import { requestedResearchSource, matchesRequestedResearchSource, requestedSourceDiscoveryQuery, isPreferredRequestedSource } from './research-source-target.js';
@@ -1283,8 +1283,12 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const old = sources.get(dedupKey);
         if (!old || record.pageFetched || !old.pageFetched) sources.set(dedupKey, record);
     };
+    const modelCompanies = requestedModelCompanies(query);
+    const targetedModelQueries = modelReleaseSearchQueries(query, start);
     const rankedSources = () => {
-        const eligible = selectAnswerSources(plan.query, [...sources.values()], { now: start, sourceTarget });
+        const eligible = modelCompanies.length && explicitYearScope(query)
+            ? [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source))
+            : selectAnswerSources(plan.query, [...sources.values()], { now: start, sourceTarget });
         const isNewsRoundup = wantsRecentSearchNews(plan.query)
             && !focusedLookup
             && plan.answerScope !== 'narrow_fact'
@@ -1292,8 +1296,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !plan.historicalAttribution
             && !plan.narrowDate;
         const maxEvidenceSources = isNewsRoundup ? Math.min(18, RESEARCH_LIMITS.MAX_ANSWER_SOURCES) : RESEARCH_LIMITS.MAX_SOURCES;
-        const ranked = rankResearchEvidence(plan, eligible, maxEvidenceSources);
+        const ranked = modelCompanies.length ? balanceModelReleaseSources(query, eligible, maxEvidenceSources) : rankResearchEvidence(plan, eligible, maxEvidenceSources);
         const selected = ranked.map(source => ({ ...source, id: sourceIds.get(researchUrlDedupKey(source.url) || source.url) }));
+        if (modelCompanies.length) return selected;
         // Cited sources first, then ranked fill, under the same
         // MAX_ANSWER_SOURCES cap the client persists (P1-06): a citation
         // in the answer always resolves to its own source after
@@ -1380,9 +1385,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         } catch { warnings.add('provider_unavailable'); }
     };
     const readPages = async () => {
-        const candidates = rankResearchEvidence(plan, [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source)), 16).filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url))
+        const candidatePool = [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source));
+        const candidates = (modelCompanies.length ? balanceModelReleaseSources(query, candidatePool, 16) : rankResearchEvidence(plan, candidatePool, 16)).filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url))
             .sort((a, b) => Number(isPreferredRequestedSource(sourceTarget, b, plan.entities)) - Number(isPreferredRequestedSource(sourceTarget, a, plan.entities)));
-        const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(depthLimits.pagesPerRead, RESEARCH_LIMITS.MAX_PAGES + (depthLimits.deep ? 4 : 0) - fetched.size));
+        const readLimit = Math.min(depthLimits.pagesPerRead, RESEARCH_LIMITS.MAX_PAGES + (depthLimits.deep ? 4 : 0) - fetched.size);
+        const finalCandidates = modelCompanies.length ? balanceModelReleaseSources(query, candidates, readLimit) : selectReadPageCandidates(candidates, plan.query, readLimit);
         if (!finalCandidates.length) return;
         const remainingReading = new Map(finalCandidates.map(c => [researchUrlDedupKey(c.url) || c.url, c]));
         status('reading', 'Reading relevant source pages…', {
@@ -1598,7 +1605,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 : !/\b(19\d{2}|20\d{2})\b/.test(plan.query)
                     && /\b(?:ceo|founder|president|prime\s+minister|leader|version|pricing|cost|release|changelog|documentation|status|valuation|ipo|market|funding|funds?\s+raised|raised|investors?|controvers(?:y|ies)|scandals?)\b/i.test(plan.query));
         const yearBiasQuery = needsCurrentYearBias ? clean(`${researchTerms(plan.query).slice(0, 5).join(' ')} ${new Date().getUTCFullYear()}`) : '';
-        const seedQueries = plan.historicalAttribution
+        const seedQueries = targetedModelQueries.length ? targetedModelQueries : plan.historicalAttribution
             ? unique([plan.query, ...(plan.queries || []).slice(0, 2), ...reqQueries])
             : subQuestions.length >= 2
             ? unique([...subQuestions, ...reqQueries, ...(plan.queries || [])])
@@ -1607,7 +1614,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 : hasNamedEntityPlan && reqQueries.length
                     ? unique([...(plan.queries?.length ? plan.queries : [plan.query]).slice(0, 2), ...reqQueries, ...(plan.queries || []), yearBiasQuery])
                     : unique([...(plan.queries?.length ? plan.queries : [plan.query]), yearBiasQuery]);
-        const initialRoundLimit = isFastVertical
+        const initialRoundLimit = targetedModelQueries.length ? Math.min(targetedModelQueries.length, depthLimits.maxQueries) : isFastVertical
             ? 1
             : (plan.historicalAttribution || subQuestions.length >= 2
                 ? Math.min(depthLimits.initialQueries, depthLimits.maxQueries)
@@ -1639,7 +1646,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const exactSourcesRead = sourceTarget?.kind === 'url' && sourceTarget.urls.every(url =>
             [...sources.values()].some(source => source.pageFetched && researchUrlDedupKey(source.url) === researchUrlDedupKey(url)));
         const sourceDiscoveryQuery = requestedSourceDiscoveryQuery(sourceTarget, query, plan.entities);
-        let pending = exactSourcesRead ? [] : unsearchedQueries(sourceTarget?.kind === 'url' ? sourceTarget.urls : [sourceDiscoveryQuery, ...seedQueries]).slice(0, initialRoundLimit);
+        let pending = exactSourcesRead ? [] : unsearchedQueries(sourceTarget?.kind === 'url' ? sourceTarget.urls : [...(targetedModelQueries.length ? seedQueries : [sourceDiscoveryQuery, ...seedQueries])]).slice(0, initialRoundLimit);
         for (let round = 0; round < RESEARCH_LIMITS.MAX_ROUNDS && pending.length && retrievalLeft() > 200 && !scope.signal.aborted; round++) {
             rounds = round + 1;
             status(round ? 'researching' : 'searching', round ? 'Searching for the missing names, values or details…' : 'Finding relevant sources…', {
@@ -1648,7 +1655,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 tier: isFastVertical ? 'fast_vertical' : (pending.length > 2 || rounds > 1 ? 'deep_multi_query' : 'standard')
             });
             const tasks = pending.map(candidate => () => gather(candidate));
-            if (round === 0 && dependencies.integrations && options.preferences?.webMode !== 'off') {
+            if (round === 0 && !modelCompanies.length && dependencies.integrations && options.preferences?.webMode !== 'off') {
                 tasks.splice(1, 0, async () => {
                     const results = await bounded(signal => dependencies.integrations(focusedLookup || regionLabel ? plan.query : integrationQuery, {
                         context, userLocation: options.userLocation, preferences: options.preferences, precomputedRoute: options.precomputedRoute || null,
@@ -1684,6 +1691,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 && retrievalLeft() > 6000
                 && timeLeft() > 22000
                 && sources.size > 0;
+            const missingCompanies = modelCompanies.length ? buildModelReleaseTable('', rankedSources(), { companies: modelCompanies, now: start, yearScope: explicitYearScope(query) }).missingCompanies || [] : [];
+            if (missingCompanies.length && round === 0 && retrievalLeft() > 400) {
+                pending = unsearchedQueries(missingCompanies.map(company => company + ' latest AI model release ' + (explicitYearScope(query) || new Date(start).getUTCFullYear()))).slice(0, Math.max(0, depthLimits.maxQueries - searchedKeys.size));
+                if (pending.length) continue;
+            }
             if (initialDone && !shallowOverview) break;
             if (validation.answerStatus === 'complete' && !shallowOverview) break;
             if (options.answer === false && sources.size >= 2) break;
@@ -2044,29 +2056,15 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const freshIds = eligible.map((source, index) => Number(source.id ?? source.sourceId ?? source.sourceNumber ?? index + 1));
             const cutoff = latestWindowCutoff(query, finalSources.map(s => searchPublicationTime(s, now)), now)
                 || (!yearScope && wantsRecentSearchNews(query) ? now - 60 * 86400000 : null);
-            const table = buildModelReleaseTable(content, finalSources, { freshIds, yearScope, cutoff, now });
-            const hasGroundedDraft = finalSources.length > 0 && /\[\d+\]/.test(String(content || '')) && !/^(?:I could not verify|No qualifying search results|I cannot verify)/i.test(String(content || '').trim());
-            if (table.count > 0) {
-                content = table.text;
-                // A partial table can prove particular rows, not exhaustive coverage.
-                answerStatus = 'partial';
-                verified = false;
-                modelKnowledgeFallback = false;
-                provenanceOverride = 'web_grounded';
-            } else if (hasGroundedDraft) {
-                const note = '\n\n*Exact release dates are shown only where explicitly stated by a cited source.*';
-                if (!/exact release dates are shown only/i.test(content)) content = `${content.trim()}${note}`;
-                answerStatus = 'partial';
-                verified = false;
-                modelKnowledgeFallback = false;
-                provenanceOverride = 'web_grounded';
-            } else {
-                content = table.text;
-                answerStatus = 'unavailable';
-                verified = false;
-                modelKnowledgeFallback = false;
-                provenanceOverride = finalSources.length ? 'synthesis_fallback' : 'no_sources';
-            }
+            const table = buildModelReleaseTable(content, finalSources, {
+                companies: modelCompanies, freshIds: modelCompanies.length && yearScope ? null : freshIds, yearScope,
+                cutoff: modelCompanies.length && yearScope ? null : cutoff, now
+            });
+            content = table.text;
+            answerStatus = table.count ? 'partial' : 'unavailable';
+            verified = false;
+            modelKnowledgeFallback = false;
+            provenanceOverride = table.count ? 'web_grounded' : (finalSources.length ? 'synthesis_fallback' : 'no_sources');
         }
         const coverage = validation.coverage || { sufficient: false, gaps };
         if (scope.signal.aborted && !options.signal?.aborted) warnings.add('research_deadline');

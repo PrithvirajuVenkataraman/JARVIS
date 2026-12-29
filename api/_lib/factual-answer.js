@@ -6,7 +6,7 @@ import { isStrictSourceOnlyRequest } from './source-policy.js';
 import { validateClaimBindings } from './claim-validator.js';
 import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope, latestWindowCutoff } from './live-search-answer.js';
 import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
-import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
+import { wantsModelReleaseTable, buildModelReleaseTable, requestedModelCompanies } from './evidence-presentation.js';
 export { isStrictSourceOnlyRequest };
 
 // Select the evidence contract before generation, rather than trusting the
@@ -181,21 +181,15 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
             .map(s => Number(s.id ?? s.sourceId))
         : null;
     if (wantsModelReleaseTable(message)) {
+        const companies = requestedModelCompanies(message);
         const modelTable = buildModelReleaseTable(body, list, {
-            freshIds, yearScope, cutoff: cutoff || (recent && !yearScope ? now - 60 * 86400000 : null), now
+            companies, freshIds: companies.length && yearScope ? null : freshIds, yearScope,
+            cutoff: companies.length && yearScope ? null : cutoff || (recent && !yearScope ? now - 60 * 86400000 : null), now
         });
-        const hasGroundedDraft = list.length > 0 && /\[\d+\]/.test(body) && !/^(?:I could not verify|No qualifying search results|I cannot verify)/i.test(body.trim());
-        if (modelTable.count > 0) {
-            return { text: modelTable.text, ok: true, removed: 0, labelled: false, reasons: [] };
-        }
-        if (hasGroundedDraft) {
-            const note = '\n\n*Exact release dates are shown only where explicitly stated by a cited source.*';
-            return { text: /exact release dates are shown only/i.test(body) ? body : `${body.trim()}${note}`, ok: true, removed: 0, labelled: false, reasons: [] };
-        }
-        return {
-            text: modelTable.text, ok: false, removed: 0, labelled: true,
-            reasons: [{ type: 'missing_model_release_evidence' }]
-        };
+        // A citation alone is not proof that a draft covers the requested entities.
+        return { text: modelTable.text, ok: modelTable.count > 0 && !modelTable.missingCompanies?.length,
+            removed: 0, labelled: !modelTable.count || !!modelTable.missingCompanies?.length,
+            reasons: modelTable.missingCompanies?.length ? [{ type: 'missing_model_release_evidence', companies: modelTable.missingCompanies }] : modelTable.count ? [] : [{ type: 'missing_model_release_evidence' }] };
     }
     const facts = list.map(s => ({
         sourceId: Number(s.id ?? s.sourceId),
