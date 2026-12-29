@@ -23,7 +23,6 @@ export function buildCacheKey(namespace, query, options = {}) {
 export function getKvConfig() {
     const url = String(
         process.env.UPSTASH_REDIS_REST_URL ||
-        process.env.UPSTASH_REDIS_REST_UR ||
         process.env.KV_REST_API_URL ||
         process.env.REDIS_REST_URL ||
         ''
