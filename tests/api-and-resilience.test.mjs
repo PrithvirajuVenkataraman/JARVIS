@@ -3239,10 +3239,11 @@ assert.ok(indexHtml.includes('targetRow.__streamFailed = true'),
     'Assistant row must be tagged with __streamFailed on stream error');
 console.log('  [PASS] 4.1 Assistant message bubble preserved in DOM upon stream failure (no blank screen)');
 
-// One automatic retry only, with enough time for live research to finish;
-// terminal error is shown only after that retry also fails.
-assert.ok(indexHtml.includes('retryStreamOnce') && indexHtml.includes('timeoutMs: 60000'), 'Stream retry must run once with research-capable timeout');
-console.log('  [PASS] 4.2 One automatic stream retry with 60s timeout');
+// The browser 503 regression verifies that the client does not automatically
+// resend a turn after the server has exhausted its provider fallback.
+assert.ok(indexHtml.includes('shouldRecoverEmptyStream(error, controller.signal)'), 'Retry must be limited to eligible empty transport failures');
+assert.ok(indexHtml.includes('streamRecoveryTimeout(requestPayload') && indexHtml.includes('timeoutMs: recoveryTimeout'), 'Retry must use a bounded timeout based on the remaining turn budget');
+console.log('  [PASS] 4.2 Eligible transport retries have a bounded, request-aware timeout');
 
 // Batch 3: no client search fallback after a chat failure; retrieval
 // is the server router's decision within the configured toggle.

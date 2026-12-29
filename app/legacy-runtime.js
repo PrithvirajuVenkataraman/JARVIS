@@ -3509,7 +3509,7 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
     const canonical = Boolean(options?.messageMeta?.completionStatus);
     const streamedMessageId = String(options?.existingAssistantMessageId || '').trim();
     const rawAnswer = String((canonical && streamedMessageId ? options?.messageMeta?.response : answerText) ?? answerText ?? '');
-    const isStreamed = Boolean(streamedMessageId && rawAnswer);
+    const isStreamed = Boolean(streamedMessageId && rawAnswer && options?.messageMeta?.streamedToChat !== false);
     const fastFinalizeStreamed = options?.fastFinalizeStreamed === true || isStreamed;
     const finalized = canonical || fastFinalizeStreamed
         ? rawAnswer
@@ -3526,6 +3526,7 @@ async function publishResolvedModelMessage(userMessage, answerText, options = {}
         if (status !== 'cancelled') {
             renderTerminalResponseError(streamedMessageId, {
                 status,
+                message: meta.terminalMessage,
                 userMessage,
                 turnId: options?.turnId || meta.turnId || ''
             });
@@ -3979,6 +3980,9 @@ async function streamChatCompletion(payload, options = {}) {
     } catch (error) {
         clearTimeout(deadlineTimer);
         boundedStream.cleanup();
+        if (!signal?.aborted && (boundedStream.signal.aborted || streamTimedOut)) {
+            throw Object.assign(new Error('Stream timed out.'), { code: 'timeout' });
+        }
         throw error;
     }
 
@@ -3987,13 +3991,16 @@ async function streamChatCompletion(payload, options = {}) {
         const data = await parseJsonResponseSafely(response);
         clearTimeout(deadlineTimer);
         boundedStream.cleanup();
-        if (!response.ok) {
+        if (!response.ok || data?.success === false) {
             const err = new Error(response.status === 413 ? window.JarvisApi.PAYLOAD_TOO_LARGE_MESSAGE : String(data?.error?.message || data?.response || 'AI request failed.'));
             err.status = response.status;
-            err.code = response.status === 413 ? 'request_too_large' : (data?.error?.code || (response.status === 503 ? 'service_unavailable' : 'request_failed'));
+            err.code = response.status === 413 ? 'request_too_large' : (data?.error?.code || data?.code || (response.status === 503 && data && Object.keys(data).length ? 'service_unavailable' : 'request_failed'));
             throw err;
         }
         const text = String(data?.response || data?.text || data?.answer || '').trim();
+        if (!data || (!text && !data.needsDeviceLocation && !data.completionStatus && !data.answerStatus)) {
+            throw Object.assign(new Error('The service returned an empty response.'), { code: 'empty_response', assistantMessageId: options?.assistantMessageId || '' });
+        }
         if (text && typeof options?.onToken === 'function') {
             options.onToken(text);
         }
@@ -4503,10 +4510,10 @@ async function streamChatCompletion(payload, options = {}) {
         reader.releaseLock();
     }
 
-    const finalResponse = typeof donePayload?.response === 'string' ? donePayload.response : accumulated;
+    const finalResponse = typeof donePayload?.response === 'string' && donePayload.response.trim() ? donePayload.response : accumulated;
     if (!finalResponse.trim() && window.JarvisResponseProtocol.publicCompletion(donePayload) === 'complete') {
-        // A completed-but-empty stream is terminal: surface it with Retry
-        // instead of silently generating a second answer behind the user.
+        // A malformed empty completion is eligible for a single bounded
+        // recovery; if that fails, publish a single Retry surface.
         throw Object.assign(new Error('The streamed answer was empty.'), {
             code: 'empty_response',
             assistantMessageId
@@ -4667,42 +4674,56 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
     const hadExistingThinkingIndicator = Boolean(document.getElementById('chat-thinking-indicator'));
     let data = null;
     let requestPayload = null;
-        const retryStreamOnce = async (targetMessageId = '') => {
-            if (requestOptions?.stream !== true || requestOptions?.streamRetryAttempted || !requestPayload) return null;
-            if (controller.signal.aborted && controller.jarvisAbortReason === 'manual') return null;
-            const retryController = new AbortController();
-            const safePost = window.JarvisApi?.postJson || (async (url, body, opts) => {
-                const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: opts?.signal });
-                return res.json();
-            });
-            showThinkingIndicator('Reconnecting...');
-            try {
-                const retryData = await safePost((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
-                    { ...requestPayload, stream: false },
-                    { signal: retryController.signal, timeoutMs: 60000 });
-                const retryText = String(retryData?.response || retryData?.text || '').trim()
-                    .replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-                if (!retryText || (controller.signal.aborted && controller.jarvisAbortReason === 'manual')) return null;
-                const id = targetMessageId || retryData?.assistantMessageId || '';
-                if (id) {
-                    const row = document.getElementById(id);
-                    if (row) { row.__fallbackActive = true; row.__fallbackCompleted = true; }
-                    updateStreamingAssistantMessage(id, retryText, {
-                        userMessage: normalizedUserMessage, streaming: false, canonical: true,
-                        completionStatus: retryData?.completionStatus || 'complete',
-                        sources: Array.isArray(retryData?.sources) ? retryData.sources : undefined,
-                        modelUsed: retryData?.modelUsed || '', provider: retryData?.provider || ''
-                    });
-                }
-                return { ...retryData, response: retryText, text: retryText, assistantMessageId: id, streamRetried: true };
-            } catch (retryError) {
-                if (window.JarvisApi?.isPayloadTooLarge?.(retryError)) throw retryError;
-                console.warn('[askGeminiAI] automatic stream retry failed:', retryError?.message || retryError);
-                return null;
-            } finally {
-                hideThinkingIndicator(true);
+    let recoveryAttempted = false;
+    // One bounded recovery for an empty stream or an explicitly interrupted
+    // partial answer. Do not replace existing text unless recovery completes.
+    const retryStreamOnce = async (error, partial = null) => {
+        if (recoveryAttempted || requestOptions?.stream !== true || !requestPayload || !latencyTrace.apiStartedAt
+            || (!partial && String(data?.response || data?.text || '').trim())
+            || !window.JarvisResponseProtocol.shouldRecoverEmptyStream(error, controller.signal)) return null;
+        const recoveryTimeout = window.JarvisResponseProtocol.streamRecoveryTimeout(requestPayload,
+            Math.max(0, performance.now() - latencyTrace.apiStartedAt),
+            Number(requestOptions?.timeoutMs) > 0 ? Number(requestOptions.timeoutMs) : undefined);
+        if (!recoveryTimeout) return null;
+        recoveryAttempted = true;
+        const recoveryMessageId = String(partial?.assistantMessageId || error?.assistantMessageId || '').trim();
+        const recoveryRow = recoveryMessageId ? findAssistantMessageRow(recoveryMessageId) : null;
+        noteComposerProgress(recoveryTimeout + 6000);
+        showThinkingIndicator('Reconnecting…');
+        const progress = setInterval(() => noteComposerProgress(), 5000);
+        try {
+            const directRes = await window.JarvisApi.postJson(
+                (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
+                { ...requestPayload, stream: false },
+                { signal: controller.signal, timeoutMs: recoveryTimeout }
+            );
+            if (controller.signal.aborted) return null;
+            const directText = String(directRes?.response || directRes?.text || '').trim();
+            const cleanDirect = directText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim();
+            const completionStatus = window.JarvisResponseProtocol.publicCompletion(directRes);
+            if (!cleanDirect || (partial && completionStatus !== 'complete')) return null;
+            if (recoveryRow) {
+                recoveryRow.__fallbackActive = true;
+                recoveryRow.__fallbackCompleted = true;
             }
-        };
+            window.__jarvisServiceUnavailable = false;
+            return {
+                ...directRes, response: cleanDirect, text: cleanDirect, completionStatus,
+                assistantMessageId: recoveryMessageId, streamedToChat: false,
+                intent: directRes?.intent || requestOptions?.intent || 'chat'
+            };
+        } catch (directErr) {
+            if (directErr && typeof directErr === 'object') {
+                directErr.assistantMessageId = recoveryMessageId;
+                if (directErr.code === 'request_timeout') directErr.code = 'timeout';
+            }
+            console.warn('[askGeminiAI] Bounded non-streaming recovery failed:', directErr?.code || directErr?.name);
+            throw directErr;
+        } finally {
+            clearInterval(progress);
+            hideThinkingIndicator(true);
+        }
+    };
     const isDeepReasoningRequested = (typeof isDeepReasoningActive === 'function' && isDeepReasoningActive()) ||
         requestOptions?.forceReasoning === true ||
         requestOptions?.intent === 'deep_reasoning' ||
@@ -4995,8 +5016,9 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
                 }).then(r => r.json()));
         rememberPlacesContext(data);
         if (data?.partialRecovery && ['interrupted', 'timeout'].includes(data.completionStatus)) {
-            const retried = await retryStreamOnce(data.assistantMessageId || '').catch(() => null);
-            if (retried) return retried;
+            const failure = { code: data.completionStatus === 'timeout' ? 'timeout' : 'incomplete_response', assistantMessageId: data.assistantMessageId };
+            const recovered = await retryStreamOnce(failure, data).catch(() => null);
+            if (recovered) return recovered;
             return data;
         }
         if (requestOptions?.stream !== true && data?.needsDeviceLocation === true) {
@@ -5099,6 +5121,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         }
 
         if (!String(data.response || data.text || '').trim()) {
+            if (requestOptions?.stream === true && data.completionStatus) return data;
+            if (requestOptions?.stream === true) throw Object.assign(new Error('The streamed answer was empty.'), { code: 'empty_response', assistantMessageId: data.assistantMessageId });
             // No client-initiated search or web-off retry: retrieval is
             // the server router's decision within the toggle.
             return {
@@ -5110,11 +5134,18 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         window.__jarvisServiceUnavailable = false;
         return data;
     } catch (error) {
+        try {
+            const recovered = await retryStreamOnce(error);
+            if (recovered) return recovered;
+        } catch (directErr) {
+            error = directErr;
+        }
         const abortReason = String(controller.jarvisAbortReason || '');
         const isTimeoutAbort = error?.code === 'timeout' || error?.name === 'TimeoutError' || /stream timed out|deadline_timeout|idle_timeout/i.test(String(error?.message || ''));
         if (isTimeoutAbort && abortReason !== 'manual') {
-            const retried = await retryStreamOnce(error?.assistantMessageId || '').catch(() => null);
-            if (retried) return retried;
+            // Deadline/idle timeout is not the user pressing Stop: surface
+            // it so callers disclose + offer retry instead of silently
+            // stopping after e.g. PDF OCR extraction.
             return { response: '', intent: 'timeout', code: 'timeout', timedOut: true, completionStatus: 'timeout', assistantMessageId: error?.assistantMessageId || '' };
         }
         if (controller.signal.aborted || isAbortError(error)) {
@@ -5187,20 +5218,6 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
 
         if (isServerHandledFailure(error)) {
             window.__jarvisServiceUnavailable = true;
-        }
-
-        // One automatic retry for transient stream/provider drops,
-        // including 502/503/504. Same payload/model, same assistant
-        // message; terminal error only if this retry also fails.
-        const nonRetryable = ['missing_credentials', 'rate_limited', 'quota_exhausted', 'context_exceeded', 'dlp_violation'].includes(error?.code)
-            || [400, 401, 403, 404, 405, 415, 422].includes(error?.status);
-        if (requestOptions?.stream === true && requestPayload && !nonRetryable && abortReason !== 'manual') {
-            try {
-                const retried = await retryStreamOnce(targetMessageId);
-                if (retried) return retried;
-            } catch (directErr) {
-                if (window.JarvisApi.isPayloadTooLarge(directErr)) return payloadFailure();
-            }
         }
 
         // Handle missing credentials specifically with clear diagnostic message in assistant bubble
@@ -5343,6 +5360,13 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         const serviceCode = Object.hasOwn(serviceMessages, error?.code) ? error.code
             : ({ 429: 'rate_limited', 502: 'service_unavailable', 503: 'service_unavailable', 504: 'timeout' })[error?.status];
         const completionStatus = window.JarvisResponseProtocol.classifyCompletion({ failure: serviceCode || 'interrupted' });
+        if (requestOptions?.stream === true) {
+            // The terminal error UI renders one status with Retry. Returning a
+            // synthetic assistant answer here duplicated the interruption notice.
+            return { response: '', completionStatus, code: serviceCode || 'interrupted',
+                terminalMessage: serviceCode ? serviceMessages[serviceCode] : undefined,
+                fallbackReason, intent: serviceCode || 'stream_error', assistantMessageId: targetMessageId };
+        }
         const softFallback = serviceCode ? serviceMessages[serviceCode] : await buildUniversalSoftFallback(normalizedUserMessage || userMessage);
         if (!isStudyCommand(normalizedUserMessage || userMessage) && !/\bstudy\s+plan\b/i.test(String(normalizedUserMessage || userMessage || '')) && isLikelyLocationOrTravelQuery(normalizedUserMessage || userMessage)) { 
             showFailureFallbackCard(normalizedUserMessage || userMessage, { reason: fallbackReason }); 
@@ -11357,7 +11381,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const status = window.JarvisResponseProtocol?.notices?.[options.status]
                 ? options.status
                 : 'unavailable';
-            const message = window.JarvisResponseProtocol.notices[status];
+            const message = String(options.message || window.JarvisResponseProtocol.notices[status])
+                .replace(/ Use Regenerate to retry\.$/, '');
             let id = String(messageId || '').trim();
             let row = id ? findAssistantMessageRow(id) : null;
             if (!row) {
@@ -11378,6 +11403,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (typeof finishResearchStatus === 'function') finishResearchStatus(id, 'clear', []);
             row.style.display = '';
             row.dataset.terminalError = status;
+            row.querySelector('.assistant-message-interrupted')?.remove();
             const textElement = row.querySelector('.assistant-message-text');
             if (textElement) {
                 textElement.classList.remove('is-streaming');
@@ -30069,6 +30095,7 @@ function resolveThinkingPhase(message = '') {
     if (/\b(web search|search(?:ing)?|sources?|retriev|fetch|look(?:ing)?\s+up|checking verified|checking reliable|checking current|finding|lookup)\b/i.test(lower)) {
         return { key: 'searching', label: 'Searching…' };
     }
+    if (/\breconnecting\b/i.test(lower)) return { key: 'thinking', label: 'Reconnecting…' };
     if (/\brecall/i.test(lower)) {
         return { key: 'recalling', label: 'Recalling what you said…' };
     }

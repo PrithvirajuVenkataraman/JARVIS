@@ -191,20 +191,27 @@ async function setupBrowserConverseFixture(page, { disableWorklet = false, useAv
 }
 
 // Transcript is held out of chat until the centre arc reactor is pressed.
-async function longPressArcReactor(page) {
-    await page.evaluate(() => {
+async function longPressArcReactor(page, { extraHoldMs = 0, unrelatedPointerLeave = false } = {}) {
+    await page.evaluate(({ unrelatedPointerLeave }) => {
         const btn = document.getElementById('send-message-btn');
-        btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
-    });
-    // Wait for the long-press hold timer to exit Converse on slow WebKit CI
-    // before dispatching pointerup/click so the trailing click never restarts Converse.
-    await page.waitForFunction(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false, null, { timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(200);
-    await page.evaluate(() => {
-        const btn = document.getElementById('send-message-btn');
-        btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
-        btn.click();
-    });
+        const point = { bubbles: true, isPrimary: true, button: 0, pointerId: 7 };
+        btn.dispatchEvent(new PointerEvent('pointerdown', point));
+        if (unrelatedPointerLeave) {
+            btn.dispatchEvent(new PointerEvent('pointerleave', { pointerId: 1, pointerType: 'mouse' }));
+        }
+    }, { unrelatedPointerLeave });
+    try {
+        // Fail at the actual hold if it never exits, rather than suppressing
+        // the timeout and discovering an ambiguous state after the click.
+        await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled), { timeout: 5000 }).toBe(false);
+        if (extraHoldMs) await page.waitForTimeout(extraHoldMs);
+    } finally {
+        await page.evaluate(() => {
+            const btn = document.getElementById('send-message-btn');
+            btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, button: 0, pointerId: 7 }));
+            btn.click();
+        });
+    }
 }
 
 async function pressArcReactor(page) {
@@ -565,7 +572,9 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
     await pressArcReactor(page);
     await chatReq;
     await expect(sendBtn).toHaveClass(/is-converse-active/);
-    await longPressArcReactor(page);
+    // An unrelated pointer leaving must not cancel the hold. A release
+    // after the old 800ms suppression window must not restart voice mode.
+    await longPressArcReactor(page, { extraHoldMs: 1100, unrelatedPointerLeave: true });
     await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled === false), { timeout: 12000 }).toBe(true);
     await expect(page.locator('#input-bar-inner')).not.toHaveClass(/is-converse-mode/);
     await expect(micBtn).toHaveAttribute('aria-label', 'Voice typing (Dictation)');
@@ -605,6 +614,31 @@ test('Converse handles mute gating, mid-TTS interruption, VTT switching, and Tap
         return s?.mode === 'dictation' && s?.converseEnabled === false;
     }), { timeout: 12000 }).toBe(true);
     await page.getByRole('button', { name: 'Delete recording' }).click();
+});
+
+test('Converse real pointer long hold exits and the next independent click restarts voice mode', async ({ page }) => {
+    test.setTimeout(45000);
+    await setupBrowserConverseFixture(page);
+    const reactor = page.locator('#send-message-btn');
+    const enabled = () => page.evaluate(() => window.JarvisSpeechInput?.getState?.().converseEnabled);
+    await reactor.click();
+    await expect.poll(() => page.evaluate(() => window.JarvisSpeechInput?.getState?.().listening)).toBe(true);
+    // Native mouse input exercises pointer capture and the actual generated
+    // click. Deliberately keep holding after voice mode exits.
+    await reactor.hover();
+    await page.mouse.down();
+    try {
+        await expect.poll(enabled, { timeout: 12000 }).toBe(false);
+        await page.waitForTimeout(1100);
+    } finally {
+        await page.mouse.up();
+    }
+    await expect(reactor).not.toHaveClass(/is-converse-active/);
+    expect(await enabled()).toBe(false);
+    await reactor.click();
+    await expect.poll(enabled, { timeout: 12000 }).toBe(true);
+    await longPressArcReactor(page);
+    await expect.poll(enabled).toBe(false);
 });
 
 test('Converse without AudioWorklet uses MediaRecorder or releases the mic when encoding is unavailable', async ({ page }, info) => {

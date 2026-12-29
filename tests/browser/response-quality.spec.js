@@ -252,9 +252,18 @@ for (const [name, status] of [['clean EOF', 'interrupted'], ['output limit', 'ou
             'The calculation uses $x^2$.\n\nThere, it sank the Russian cruiser Zhemchug and a  '];
         const response = chunks.join('');
         const encode = (event, payload) => `event: ${event}\r\ndata: ${JSON.stringify(payload)}\r\n\r\n`;
-        let sends = 0;
+        const prompt = 'Explain the story of Emden ship.';
+        let sends = 0, recoveries = 0;
+        await page.evaluate(() => window.setWebSearchMode('off'));
         await page.route('**/api/chat-groq', route => {
-            if (!route.request().postDataJSON()?.stream) return route.fulfill({ json: { response: 'History fixture' } });
+            const payload = route.request().postDataJSON();
+            if (!payload?.stream) {
+                if (payload?.message === prompt && payload?.intent !== 'chat_title') {
+                    recoveries++;
+                    return route.fulfill({ status: 503, json: { error: { code: 'service_unavailable' } } });
+                }
+                return route.fulfill({ json: { response: 'History fixture' } });
+            }
             sends++;
             if (sends > 1) {
                 const replacement = 'A complete replacement answer.';
@@ -266,7 +275,7 @@ for (const [name, status] of [['clean EOF', 'interrupted'], ['output limit', 'ou
             return route.fulfill({ contentType: 'text/event-stream', body: chunks.map(text => encode('delta', { text })).join('') + terminal });
         });
         const input = page.locator('#text-input');
-        await input.fill('Explain the story of Emden ship.');
+        await input.fill(prompt);
         await input.press('Enter');
         const answer = page.locator('.assistant-message-text').last();
         await expect(answer.locator('h3')).toHaveText('Early War');
@@ -285,6 +294,7 @@ for (const [name, status] of [['clean EOF', 'interrupted'], ['output limit', 'ou
         await expect(answer).toContainText('World War I: commerce raider.');
         await expect(notice).toBeVisible();
         expect(sends).toBe(1);
+        expect(recoveries).toBe(status === 'interrupted' ? 1 : 0);
         await page.getByRole('button', { name: 'More actions', exact: true }).last().click();
         await page.getByRole('menuitem', { name: 'Regenerate' }).click();
         await expect(answer).toHaveText('A complete replacement answer.');
@@ -336,7 +346,7 @@ test('a chat 503 displays an honest failure, skips web fallback when off, and al
     await page.route('**/api/search', route => { searches++; return route.fulfill({ status: 503 }); });
     await page.route('**/api/chat-groq', route => {
         if (route.request().postDataJSON()?.intent === 'chat_title') return route.fulfill({ json: { response: 'History' } });
-        if (++attempts === 1) return route.fulfill({ status: 503, json: { success: false, error: { code: 'service_unavailable' } } });
+        if (++attempts <= 2) return route.fulfill({ status: 503, json: { success: false, error: { code: 'service_unavailable' } } });
         return route.fulfill({ json: { response: 'Recovered answer.', provider: 'groq', completionStatus: 'complete' } });
     });
     const composer = page.locator('#text-input');
@@ -345,12 +355,12 @@ test('a chat 503 displays an honest failure, skips web fallback when off, and al
     const answer = page.locator('.assistant-message-text').last();
     await expect(answer).toContainText('The AI service is temporarily unavailable.');
     await expect(page.locator('#send-message-btn')).not.toHaveClass(/composer-send-stop/);
-    expect(attempts).toBe(1);
-    expect(searches).toBe(0);
-    await page.getByRole('button', { name: 'More actions', exact: true }).last().click();
-    await page.getByRole('menuitem', { name: 'Regenerate' }).click();
-    await expect(answer).toHaveText('Recovered answer.');
     expect(attempts).toBe(2);
+    expect(searches).toBe(0);
+    await expect(page.locator('.assistant-message-interrupted')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(answer).toHaveText('Recovered answer.');
+    expect(attempts).toBe(3);
     expect(searches).toBe(0);
 });
 

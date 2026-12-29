@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createVoiceRecordingBar, formatRecordingTime } from '../app/voice-recording-bar.js';
 import { createWaveformPath, createDictationWaveform } from '../app/dictation-waveform.js';
-import { installSpeechInputUI } from '../app/speech-input.js';
+import { installSpeechInputUI, installConverseLongPress } from '../app/speech-input.js';
 import { createInteractionStateMachine } from '../app/interaction-state.js';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -1010,7 +1010,8 @@ test('converse composer controls: reactor tap send/stop, long-press exit, no tra
     const speech = fs.readFileSync('app/speech-input.js', 'utf8');
     const legacy = fs.readFileSync('app/legacy-runtime.js', 'utf8');
     assert.ok(!speech.includes('isConverseCenterTap'), 'no invisible tap-centre send');
-    assert.match(speech, /sendBtn\?\.addEventListener\?\.\('pointerdown'/, 'long-press wired on reactor button');
+    assert.match(speech, /installConverseLongPress\(sendBtn,/, 'long-press wired on reactor button');
+    assert.match(speech, /button\.addEventListener\('pointerdown'/, 'gesture starts on pointerdown');
     assert.match(speech, /__jarvisConverseLongPressSuppressUntil/, 'long-press click suppressed');
     assert.match(speech, /endConverseMode\('manual'\)/, 'long-press exits Converse');
     assert.match(legacy, /replyBusy\) \{ stopActiveGeneration\('manual'\); return; \}/, 'tap while speaking/thinking stops reply');
@@ -1019,4 +1020,51 @@ test('converse composer controls: reactor tap send/stop, long-press exit, no tra
     assert.match(speech, /hideVoiceBar\(\{ preserveConverse: true \}\)/, 'Converse hides the upper bar');
     assert.match(speech, /controller\.getState\(\)\.converseEnabled\) \{[\s\S]*?return toggleConverseMic\(\);/,
         'mic is mute toggle in Converse, dictation otherwise');
+});
+
+test('Converse hold ignores unrelated pointer events and suppresses its release click until a fresh gesture', async () => {
+    const button = new MockElement('send-message-btn');
+    const suppression = '__jarvisConverseLongPressSuppressUntil';
+    const original = globalThis[suppression];
+    let active = true;
+    let exits = 0;
+    const dispatch = (type, extra = {}) => button.dispatchEvent({
+        type, isPrimary: true, button: 0, pointerId: 7,
+        clientX: 10, clientY: 10, timeStamp: performance.now(), ...extra
+    });
+    try {
+        installConverseLongPress(button, {
+            isActive: () => active,
+            endMode: () => { active = false; exits++; }
+        });
+
+        dispatch('pointerdown');
+        dispatch('pointerleave', { pointerId: 1 });
+        dispatch('pointerup', { pointerId: 1 });
+        await wait(750);
+        assert.equal(exits, 1, 'the original hold exits even when another pointer leaves');
+        await wait(1000);
+        dispatch('pointerup');
+        assert.ok(Date.now() < globalThis[suppression], 'release remains suppressed past the old expiry');
+        dispatch('pointerdown', { pointerId: 8 });
+        assert.equal(globalThis[suppression], 0, 'the next independent press is allowed');
+
+        active = true;
+        dispatch('pointerdown', { timeStamp: 1000 });
+        dispatch('pointerup', { timeStamp: 1651 });
+        assert.equal(exits, 2, 'a completed hold survives a delayed timer');
+        dispatch('keydown', { key: 'Enter' });
+        assert.equal(globalThis[suppression], 0, 'keyboard activation is not suppressed');
+
+        active = true;
+        dispatch('pointerdown');
+        dispatch('pointermove', { clientX: 30 });
+        dispatch('pointerup');
+        await wait(700);
+        assert.equal(exits, 2, 'dragging does not exit voice mode');
+        assert.ok(Date.now() < globalThis[suppression], 'a drag cannot submit as a tap');
+    } finally {
+        if (original === undefined) delete globalThis[suppression];
+        else globalThis[suppression] = original;
+    }
 });

@@ -78,28 +78,94 @@ test('source-only news finishes through research without launching another model
     expect(generations).toBe(1);
 });
 
-test('dropped stream with partial answer auto-retries once in same message', async ({ page }) => {
-    await page.evaluate(() => {
-        window.retryRequests = [];
-        const original = window.fetch.bind(window);
-        window.fetch = async (input, init) => {
-            const url = new URL(typeof input === 'string' ? input : input.url, location.href);
-            if (url.pathname !== '/api/chat-groq') return original(input, init);
-            const payload = JSON.parse(init.body);
-            window.retryRequests.push(payload);
-            if (!payload.stream) return Response.json({ success: true, response: 'Complete recovered answer.', completionStatus: 'complete', modelUsed: 'fixture', sources: [] });
-            return new Response(new ReadableStream({ start(controller) {
-                const send = (event, data) => controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-                send('delta', { text: 'Partial answer' });
-                controller.close();
-            } }), { headers: { 'content-type': 'text/event-stream' } });
-        };
+test('empty stream automatically recovers once using the same request', async ({ page }) => {
+    let streamed = 0, recovered = 0, original;
+    await page.route('**/api/chat-groq', async route => {
+        const payload = route.request().postDataJSON();
+        if (payload.message !== 'Explain why the sky looks blue.') {
+            return route.fulfill({ json: { success: true, response: 'A chat title' } });
+        }
+        if (payload.stream) {
+            streamed++; original = payload;
+            return route.fulfill({ contentType: 'text/event-stream', body: 'event: ping\ndata: {}\n\n' });
+        }
+        recovered++;
+        expect(payload.webMode).toBe(original.webMode);
+        expect(payload.preferences.selectedModel).toBe(original.preferences.selectedModel);
+        return route.fulfill({ json: { success: true, response: 'Air molecules scatter blue light more than red light.', completionStatus: 'complete' } });
     });
-    await page.evaluate(() => window.sendTextInput({ text: 'Explain recovery', source: 'text' }));
-    await expect(page.locator('.assistant-message-text').last()).toContainText('Complete recovered answer.');
+    await page.evaluate(() => window.setWebSearchMode('off'));
+    await page.evaluate(() => { window.recoverySubmission = window.sendTextInput({ text: 'Explain why the sky looks blue.', source: 'text' }); });
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Air molecules scatter blue light');
+    await page.evaluate(() => window.recoverySubmission);
+    expect(streamed).toBe(1);
+    expect(recovered).toBe(1);
+    await expect(page.locator('.assistant-message-interrupted, .response-terminal-error')).toHaveCount(0);
+});
+
+test('if both transports fail, show one retry surface, not a synthetic answer', async ({ page }) => {
+    let attempts = 0;
+    await page.route('**/api/chat-groq', route => {
+        const payload = route.request().postDataJSON();
+        if (payload.message !== 'Explain why the sky looks blue.') return route.fulfill({ json: { success: true, response: 'A chat title' } });
+        attempts++;
+        return payload.stream
+            ? route.fulfill({ contentType: 'text/event-stream', body: 'event: ping\ndata: {}\n\n' })
+            : route.fulfill({ status: 503, json: { error: { code: 'service_unavailable', message: 'Service unavailable' } } });
+    });
+    await page.evaluate(() => window.setWebSearchMode('off'));
+    await page.evaluate(() => { window.recoverySubmission = window.sendTextInput({ text: 'Explain why the sky looks blue.', source: 'text' }); });
+    await expect(page.locator('.response-terminal-retry')).toHaveCount(1);
+    await page.evaluate(() => window.recoverySubmission);
+    expect(attempts).toBe(2);
     await expect(page.locator('.assistant-message-interrupted')).toHaveCount(0);
-    const requests = await page.evaluate(() => window.retryRequests);
-    expect(requests.filter(item => item.stream)).toHaveLength(1);
-    expect(requests.filter(item => !item.stream)).toHaveLength(1);
-    expect(requests[1].message).toBe(requests[0].message);
+});
+
+test('welcome screen keeps a minimal headline, shortcuts and the composer', async ({ page }) => {
+    await expect(page.getByRole('heading', { name: 'What can I help you with?' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Audit an answer', exact: true })).toBeVisible();
+    await expect(page.locator('#text-input')).toBeVisible();
+    await expect(page.locator('.positioning-eyebrow, .positioning-sub, .positioning-limits')).toHaveCount(0);
+    for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+        await page.setViewportSize(viewport);
+        const heading = await page.locator('#positioning-title').boundingBox();
+        const composer = await page.locator('#input-bar-inner').boundingBox();
+        expect(heading.y + heading.height).toBeLessThan(composer.y);
+        expect(composer.y + composer.height).toBeLessThanOrEqual(viewport.height);
+    }
+});
+
+test('partial stream remains visible when the bounded automatic recovery fails', async ({ page }) => {
+    let requests = 0;
+    await page.route('**/api/chat-groq', route => {
+        const payload = route.request().postDataJSON();
+        if (payload.message !== 'Explain why leaves change color.') return route.fulfill({ json: { success: true, response: 'A chat title' } });
+        requests++;
+        if (!payload.stream) return route.fulfill({ status: 503, json: { error: { code: 'service_unavailable' } } });
+        return route.fulfill({ contentType: 'text/event-stream', body: 'event: delta\ndata: {"text":"Leaves contain chlorophyll."}\n\n' });
+    });
+    await page.evaluate(() => window.setWebSearchMode('off'));
+    await page.evaluate(() => { window.recoverySubmission = window.sendTextInput({ text: 'Explain why leaves change color.', source: 'text' }); });
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Leaves contain chlorophyll.');
+    await page.evaluate(() => window.recoverySubmission);
+    expect(requests).toBe(2);
+    await expect(page.locator('.assistant-message-interrupted')).toHaveCount(1);
+});
+
+test('partial stream is replaced in the same row only by a complete recovered answer', async ({ page }) => {
+    let attempts = 0;
+    await page.route('**/api/chat-groq', route => {
+        const payload = route.request().postDataJSON();
+        if (payload.message !== 'Explain why a glass prism bends light.') return route.fulfill({ json: { success: true, response: 'A chat title' } });
+        attempts++;
+        return payload.stream
+            ? route.fulfill({ contentType: 'text/event-stream', body: 'event: delta\ndata: {"text":"A glass prism bends light."}\n\n' })
+            : route.fulfill({ json: { success: true, response: 'Light refracts at the surface of a prism because its speed changes.', completionStatus: 'complete' } });
+    });
+    await page.evaluate(() => window.setWebSearchMode('off'));
+    await page.evaluate(() => { window.recoverySubmission = window.sendTextInput({ text: 'Explain why a glass prism bends light.', source: 'text' }); });
+    await expect(page.locator('.assistant-message-text').last()).toContainText('Light refracts at the surface');
+    await page.evaluate(() => window.recoverySubmission);
+    expect(attempts).toBe(2);
+    await expect(page.locator('.assistant-message-interrupted')).toHaveCount(0);
 });
