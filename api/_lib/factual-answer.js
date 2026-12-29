@@ -239,7 +239,8 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
     const tokens = [...new Set(initial.reasons.map(r => r.token).filter(Boolean)
         .filter(token => !questionTokens.has(String(token).toLowerCase())))].slice(0, 4);
     const decidedContent = decided.replace(/^#{1,6}.*$/gm, '').replace(/^\|.*\|$/gm, '');
-    if (decided && validate(decided).ok && /[\p{L}\d]/u.test(decidedContent)) {
+    const decidedDataRows = decided.split('\n').filter(line => /^\s*\|.*\|\s*$/.test(line)).length > 2;
+    if (decided && validate(decided).ok && /[\p{L}\d]/u.test(decidedContent) && (!hasTableRows || decidedDataRows)) {
         return {
             text: `${decided}\n\n*${dropped} claim${dropped === 1 ? '' : 's'} the sources did not support ${dropped === 1 ? 'was' : 'were'} omitted.*`,
             ok: false, removed: dropped, labelled: true, reasons: initial.reasons

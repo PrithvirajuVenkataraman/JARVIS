@@ -184,7 +184,7 @@ test('hybrid: explicit year scopes latest to that year, not 60 days', () => {
 });
 
 test('hybrid: all rows dropped never ships a header-only table', () => {
-    const table = '| Company | Amount |\n|---|---|\n| Beta LLC | 99 million |';
+    const table = '| Company | Amount |\n|---|---|\n| Beta LLC | 99 million |\n\n*The table includes only supported rows.*';
     const out = enforceHybridCitationPolicy(table, {
         message: 'latest funding in a table', sources: hybridSources, now: NOW
     });
