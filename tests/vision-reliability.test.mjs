@@ -418,3 +418,27 @@ test('vision cascades past preview Gemini 503 to healthy flash fallback instead 
     assert.equal(models[1], 'gemini-3.5-flash-lite');
     assert.match(res.data.response, /Invoice #42/);
 }));
+
+test('ocr task cascades to alternate Gemini vision model after initial Gemini 429 and Groq failure', async () => environment(async () => {
+    const calls = [];
+    globalThis.fetch = async (input) => {
+        const url = String(input);
+        calls.push(url);
+        if (url.includes('gemini-4-hydrogen')) {
+            return Response.json({ error: { message: 'Quota exceeded' } }, { status: 429 });
+        }
+        if (url.includes('groq.com')) {
+            return Response.json({ error: { message: 'Rate limited' } }, { status: 429 });
+        }
+        return Response.json({
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ fullText: 'HELLO 2026\nTOTAL 42' }) }] } }]
+        });
+    };
+    const res = response();
+    await visionHandler(request({ task: 'ocr', prompt: 'Extract all text.', imageBase64: png, mimeType: 'image/png' }), res);
+    assert.equal(res.statusCode, 200);
+    assert.match(calls[0], /gemini-4-hydrogen/);
+    assert.match(calls[1], /groq\.com/);
+    assert.match(calls.at(-1), /gemini-3\.5-flash-lite/);
+    assert.match(res.data.response, /HELLO 2026/);
+}));

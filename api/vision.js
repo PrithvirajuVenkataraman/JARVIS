@@ -400,6 +400,8 @@ function getVisionProviders(req = null) {
 }
 
 async function callVisionText({ providers, systemPrompt, mimeType, imageBase64 }) {
+    const attemptedGeminiModels = new Set();
+    let sawGeminiRateLimit = false;
     if (providers?.geminiApiKey) {
         try {
             const payload = await callGeminiVision({
@@ -408,11 +410,15 @@ async function callVisionText({ providers, systemPrompt, mimeType, imageBase64 }
                 systemPrompt,
                 mimeType,
                 imageBase64,
-                allowCompatibilityRetry: !providers.groqApiKey
+                allowCompatibilityRetry: !providers.groqApiKey,
+                attemptedModels: attemptedGeminiModels
             });
             const text = extractGeminiText(payload);
             if (text) return text;
-        } catch (error) { providers.failures.push({ status: error.status, name: error.name }); }
+        } catch (error) {
+            if (error?.status === 429) sawGeminiRateLimit = true;
+            providers.failures.push({ status: error.status, name: error.name });
+        }
     }
 
     if (providers?.groqApiKey) {
@@ -425,6 +431,28 @@ async function callVisionText({ providers, systemPrompt, mimeType, imageBase64 }
                 imageBase64,
                 failures: providers.failures
             });
+            if (text) return text;
+        } catch (error) { providers.failures.push({ status: error.status, name: error.name }); }
+    }
+
+    // Alternate Gemini vision models carry separate quota buckets. After a fast
+    // failover to Groq also fails, try up to 2 remaining Gemini models before
+    // returning vision_rate_limited.
+    if (providers?.geminiApiKey && sawGeminiRateLimit && attemptedGeminiModels.size > 0) {
+        try {
+            allowGenerationAttempts(6);
+            const payload = await callGeminiVision({
+                apiKey: providers.geminiApiKey,
+                configuredModel: providers.geminiModel,
+                systemPrompt,
+                mimeType,
+                imageBase64,
+                allowCompatibilityRetry: true,
+                skipModels: attemptedGeminiModels,
+                retryOnRateLimit: true,
+                maxModels: 2
+            });
+            const text = extractGeminiText(payload);
             if (text) return text;
         } catch (error) { providers.failures.push({ status: error.status, name: error.name }); }
     }
@@ -477,17 +505,20 @@ async function callGroqVisionText({ apiKey, configuredModel, systemPrompt, mimeT
     return '';
 }
 
-async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mimeType, imageBase64, allowCompatibilityRetry = false }) {
+async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mimeType, imageBase64, allowCompatibilityRetry = false, attemptedModels = null, skipModels = null, retryOnRateLimit = false, maxModels = undefined }) {
     let lastError = null;
     let transientModelMisses = 0;
-    const modelFallbacks = filterVisionCandidates('gemini-vision', [
+    let rateLimitMisses = 0;
+    const rawFallbacks = filterVisionCandidates('gemini-vision', [
         String(configuredModel || '').trim(),
         ...GEMINI_MODEL_FALLBACKS
-    ]);
+    ]).filter(m => !skipModels || !skipModels.has(m));
+    const modelFallbacks = Number.isFinite(maxModels) ? rawFallbacks.slice(0, maxModels) : rawFallbacks;
 
     for (const apiVersion of GEMINI_API_VERSIONS.slice(0, 2)) {
         for (const model of modelFallbacks) {
             if (apiVersion === 'v1' && /^gemini-(?:4|3\.|2\.5)/i.test(model)) continue;
+            if (attemptedModels) attemptedModels.add(model);
             try {
                 const baseGenConfig = {
                     temperature: 0.12,
@@ -551,6 +582,11 @@ async function callGeminiVision({ apiKey, configuredModel = '', systemPrompt, mi
                         continue;
                     }
                     const isIncomplete = response.headers?.get('x-jarvis-error-category') === 'incomplete_response';
+                    if (!isIncomplete && response.status === 429 && retryOnRateLimit && rateLimitMisses < 2) {
+                        rateLimitMisses++;
+                        allowGenerationAttempts(5 + rateLimitMisses);
+                        continue;
+                    }
                     if (!isIncomplete && [502, 503, 504].includes(response.status) && transientModelMisses < 2) {
                         transientModelMisses++;
                         allowGenerationAttempts(3 + transientModelMisses);
