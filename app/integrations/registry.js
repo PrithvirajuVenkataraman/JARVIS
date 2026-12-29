@@ -365,7 +365,7 @@ const providers = [
     provider('usaspending', 'USAspending Federal Agency Budgets', 'public_api', 'https://api.usaspending.gov/api/v2/references/toptier_agencies/', ['economics', 'government'],
         'usaspending federal agency budget outlays spending appropriations united states contracts', 'https://api.usaspending.gov/',
         'Official US Government public domain USAspending API.', {
-            coverage: 'country', countries: ['US'], requiredCountry: 'US',
+            coverage: 'country', countries: ['US'], requiredCountry: 'US', timeoutMs: 12000,
             requiredTerms: ['usaspending', 'agency budget', 'federal spending', 'outlays', 'appropriations', 'toptier'],
             verification: { status: 'verified_enabled', checkedAt: '2026-12-29', officialDocs: 'https://api.usaspending.gov/', evidence: 'live-probe-2026-12-29' }
         }),
