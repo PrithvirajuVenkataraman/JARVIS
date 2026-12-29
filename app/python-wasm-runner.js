@@ -34,11 +34,32 @@ export function extractPythonCodeBlocks(markdownText = '') {
     return blocks;
 }
 
+const BOILERPLATE_TAIL_RE = /^(?:running\s+this(?:\s+(?:python\s+)?(?:code|script|snippet))?\s+(?:gives|returns|outputs|prints|produces)\s+(?:the\s+)?(?:answer|result|output)|the\s+(?:final\s+)?(?:answer|result)\s+is\s+(?:shown|printed)\s+(?:above|below))\.?$/i;
+
+function hasSubstantiveNonCodeAnswer(prose = '') {
+    const cleaned = String(prose || '')
+        .split('\n')
+        .map(line => line.trim())
+        .filter(line => line && !BOILERPLATE_TAIL_RE.test(line))
+        .join('\n')
+        .trim();
+    if (!cleaned) return false;
+    if (cleaned.length >= 80) return true;
+    const hasMathOrSteps = /(?:\$\$|\$|\\frac|\\sqrt|\\int|\\sum|\bstep\s*\d+\b|\b(?:therefore|thus|hence|subtract|divide|multiply|add\s+\d|solve\s+for|derivative|integral|solution\s*(?:is|:))\b|[a-z]\s*=\s*-?\d+)/i.test(cleaned);
+    return cleaned.length >= 40 && hasMathOrSteps;
+}
+
 export function shouldAutoExecutePythonResponse(userPrompt = '', responseText = '', options = {}) {
     if (options?.streaming === true) return false;
     const blocks = extractPythonCodeBlocks(responseText);
     if (!blocks.length) return false;
     if (isExplicitCodeAuthoringRequest(userPrompt)) return false;
+    // Never overwrite a complete prose/math derivation with bare stdout (e.g. "[5]")
+    // unless the user explicitly asked to run Python or show only the final answer.
+    if (!RUN_OVERRIDE_RE.test(String(userPrompt || ''))) {
+        const prose = stripPythonCodeAndBoilerplate(responseText);
+        if (hasSubstantiveNonCodeAnswer(prose)) return false;
+    }
     return true;
 }
 

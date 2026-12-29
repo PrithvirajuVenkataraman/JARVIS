@@ -318,11 +318,11 @@ function showHelpModal() {
                                             <p class="settings-row-desc">Pick the voice used for Read Aloud and Voice mode</p>
                                         </div>
                                     </div>
-                                    <div class="settings-row-right flex items-center gap-2">
+                                    <div class="settings-row-right settings-voice-select-wrap">
                                         <select id="settings-voice-select" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { window.setVoicePreference?.('voiceURI', this.value) })} aria-labelledby="settings-voice-label">
                                             <option value="">Auto (Recommended)</option>
                                         </select>
-                                        <button type="button" id="btn-preview-voice" class="settings-chip-btn" style="min-width: auto; height: 34px; padding: 0 10px;" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { window.previewSelectedVoice?.() })}>Preview</button>
+                                        <button type="button" id="btn-preview-voice" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { window.previewSelectedVoice?.() })}>Preview</button>
                                     </div>
                                 </div>
 
@@ -826,7 +826,7 @@ function showHelpModal() {
                             <div class="help-modal-title-block">
                                 <h2 class="settings-modal-heading">Privacy &amp; Safety</h2>
                             </div>
-                            <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('main') })} class="help-modal-ok-btn" aria-label="Done" style="background:#ffffff!important;color:#000000!important;-webkit-text-fill-color:#000000!important;font-weight:750!important;">
+                            <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { closeHelpModal() })} class="help-modal-ok-btn" aria-label="Close settings" style="background:#ffffff!important;color:#000000!important;-webkit-text-fill-color:#000000!important;font-weight:750!important;">
                                 Done
                             </button>
                         </div>
@@ -1138,11 +1138,12 @@ function showHelpModal() {
                                     <path d="M19 12H5"></path>
                                     <path d="M12 19l-7-7 7-7"></path>
                                 </svg>
+                                <span class="settings-back-label">Settings</span>
                             </button>
                             <div class="help-modal-title-block">
                                 <h2 class="settings-modal-heading">Storage &amp; Backups</h2>
                             </div>
-                            <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('main') })} class="help-modal-ok-btn" aria-label="Done" style="background:#ffffff!important;color:#000000!important;-webkit-text-fill-color:#000000!important;font-weight:750!important;">
+                            <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { closeHelpModal() })} class="help-modal-ok-btn" aria-label="Close settings" style="background:#ffffff!important;color:#000000!important;-webkit-text-fill-color:#000000!important;font-weight:750!important;">
                                 Done
                             </button>
                         </div>

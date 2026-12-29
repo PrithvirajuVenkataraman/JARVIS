@@ -116,37 +116,58 @@ body {
 }
 
 /* ==========================================================================
-   Aesthetic Floating Glassmorphism Scrollbar
+   Cross-Browser Themed Scrollbars (Standard + Legacy WebKit Fallback)
    ========================================================================== */
+:root {
+    --scrollbar-thumb: rgba(161, 161, 170, 0.58);
+    --scrollbar-thumb-hover: rgba(212, 212, 216, 0.78);
+    --scrollbar-track: transparent;
+}
+
+body:not(.dark) {
+    --scrollbar-thumb: rgba(71, 85, 105, 0.48);
+    --scrollbar-thumb-hover: rgba(51, 65, 85, 0.72);
+}
+
 * {
-    scrollbar-width: thin;
-    scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+    scrollbar-width: auto;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
-::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-}
+@supports not (scrollbar-color: auto) {
+    * {
+        scrollbar-width: auto;
+    }
 
-::-webkit-scrollbar-track {
-    background: transparent;
-}
+    ::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+    }
 
-::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.45);
-    border-radius: 9999px;
-    border: 1px solid transparent;
-    background-clip: padding-box;
-    transition: background 0.2s ease, box-shadow 0.2s ease;
-}
+    ::-webkit-scrollbar-button {
+        display: none;
+        width: 0;
+        height: 0;
+    }
 
-::-webkit-scrollbar-thumb:hover {
-    background: rgba(56, 189, 248, 0.75);
-    box-shadow: 0 0 8px rgba(56, 189, 248, 0.5);
-}
+    ::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+    }
 
-::-webkit-scrollbar-corner {
-    background: transparent;
+    ::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border-radius: 9999px;
+        border: 2px solid transparent;
+        background-clip: content-box;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+        background: var(--scrollbar-thumb-hover);
+    }
+
+    ::-webkit-scrollbar-corner {
+        background: transparent;
+    }
 }
 
 body,

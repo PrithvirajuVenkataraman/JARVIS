@@ -1028,7 +1028,7 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     assert.ok(coreUxCss.includes(':has(.settings-export-buttons)'), 'Mobile settings rows with export buttons must stack below 640px');
     assert.ok(coreUxCss.includes('.compliance-badge') && coreUxCss.includes('white-space:nowrap'), 'Compliance policy badge must stay single-line');
     assert.ok(coreUxCss.includes('.compliance-policy-row') && coreUxCss.includes('.compliance-diagnostics-header'), 'Compliance header and diagnostics rows must stack cleanly on narrow viewports');
-    assert.ok(coreUxCss.includes('44px minmax(0,1fr) 68px'), 'Preserve the existing mobile settings header geometry');
+    assert.ok(coreUxCss.includes('68px minmax(0,1fr) 68px'), 'Mobile settings header columns must stay symmetric so the title is centered');
     assert.ok(coreUxCss.includes('.settings-row-title') && coreUxCss.includes('word-break:normal'), 'Settings row titles must never break mid-word');
     assert.ok(coreUxCss.includes('Production grouped-list design for sidebar + settings'), 'Sidebar/settings must keep the production grouped-list design');
     assert.ok(coreUxCss.includes('.settings-row-interactive { grid-template-columns:minmax(0,1fr) auto;'), 'Settings chevron must stay on the same row as its title at phone width');

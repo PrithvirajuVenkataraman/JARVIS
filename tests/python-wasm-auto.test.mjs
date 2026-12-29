@@ -23,6 +23,19 @@ test('auto-execution classifier distinguishes computation prompts from explicit 
     assert.equal(shouldAutoExecutePythonResponse('Compute 6!', responseWithCode, { streaming: true }), false);
     assert.equal(shouldAutoExecutePythonResponse('Write a Python script to compute 6!', responseWithCode), false);
     assert.equal(extractPythonCodeBlocks(responseWithCode).length, 1);
+
+    const derivationWithVerificationCode = [
+        'To solve $3x + 7 = 22$:',
+        '1. Subtract 7 from both sides: $3x = 15$.',
+        '2. Divide both sides by 3: $x = 5$.',
+        '```python',
+        'import sympy as sp',
+        'x = sp.Symbol("x")',
+        'print(sp.solve(3*x + 7 - 22, x))',
+        '```'
+    ].join('\n');
+    assert.equal(shouldAutoExecutePythonResponse('Solve for x: 3x + 7 = 22', derivationWithVerificationCode), false);
+    assert.equal(shouldAutoExecutePythonResponse('Solve this equation using Python and show only the final answer', derivationWithVerificationCode), true);
 });
 
 test('python script attachment detection auto-runs scripts unless user asks to review or explain', () => {
