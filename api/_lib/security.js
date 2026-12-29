@@ -481,9 +481,18 @@ function sendSecurityError(res, status, code, message, extra = {}) {
 
 const SEALED_SECRET_PREFIX = 'jarvis_sealed_v1:';
 
+function normalizePemEnv(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return '';
+    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+        s = s.slice(1, -1).trim();
+    }
+    return s.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n').trim();
+}
+
 function getSealedSecretsKeyPair() {
-    const privateKeyPem = String(process.env.JARVIS_BYOK_PRIVATE_KEY || '').trim();
-    const publicKeyPem = String(process.env.JARVIS_BYOK_PUBLIC_KEY || '').trim();
+    const privateKeyPem = normalizePemEnv(process.env.JARVIS_BYOK_PRIVATE_KEY);
+    const publicKeyPem = normalizePemEnv(process.env.JARVIS_BYOK_PUBLIC_KEY);
     if (!privateKeyPem || !publicKeyPem) return null;
     const fingerprint = crypto.createHash('sha256').update(publicKeyPem).update(privateKeyPem).digest('hex');
     if (globalThis.__jarvisSealedSecretsKeyPair?.fingerprint === fingerprint) return globalThis.__jarvisSealedSecretsKeyPair;
@@ -530,6 +539,7 @@ export function unsealSecret(sealedOrRaw) {
         const [encAesKeyB64, ivB64, ciphertextB64] = parts;
 
         const pair = getSealedSecretsKeyPair();
+        if (!pair) return '';
         const encryptedAesKey = Buffer.from(encAesKeyB64, 'base64');
         const iv = Buffer.from(ivB64, 'base64');
         const cipherWithTag = Buffer.from(ciphertextB64, 'base64');

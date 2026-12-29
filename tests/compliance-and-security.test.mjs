@@ -2039,3 +2039,27 @@ test('Suite I: Storage updates reload when storage key is updated', () => {
 
 });
 
+test('BYOK keypair loader accepts single-line escaped \\n and quoted PEM env values', async t => {
+    const prev = [process.env.JARVIS_BYOK_PRIVATE_KEY, process.env.JARVIS_BYOK_PUBLIC_KEY];
+    t.after(() => {
+        if (prev[0] === undefined) delete process.env.JARVIS_BYOK_PRIVATE_KEY; else process.env.JARVIS_BYOK_PRIVATE_KEY = prev[0];
+        if (prev[1] === undefined) delete process.env.JARVIS_BYOK_PUBLIC_KEY; else process.env.JARVIS_BYOK_PUBLIC_KEY = prev[1];
+        delete globalThis.__jarvisSealedSecretsKeyPair;
+    });
+    const cryptoMod = await import('node:crypto');
+    const pair = cryptoMod.generateKeyPairSync('rsa', {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: 'spki', format: 'pem' },
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' }
+    });
+    process.env.JARVIS_BYOK_PUBLIC_KEY = `"${pair.publicKey.trim().replace(/\n/g, '\\n')}"`;
+    process.env.JARVIS_BYOK_PRIVATE_KEY = `'${pair.privateKey.trim().replace(/\n/g, '\\n')}'`;
+    delete globalThis.__jarvisSealedSecretsKeyPair;
+
+    const pub = getSealedSecretsPublicKey();
+    assert.ok(pub && pub.keyId && pub.jwk);
+    const sealed = sealSecret('test-user-api-key-123');
+    assert.match(sealed, /^jarvis_sealed_v1:/);
+    assert.equal(unsealSecret(sealed), 'test-user-api-key-123');
+});
+
