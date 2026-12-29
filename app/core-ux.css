@@ -1139,6 +1139,9 @@ body #help-modal .settings-permissions-row > button { justify-self:end; margin:0
 body #help-modal .settings-row:has(.settings-select) { grid-template-columns:minmax(0,1fr); gap:10px; padding-block:14px; }
 body #help-modal .settings-row:has(.settings-select) .settings-row-right { justify-self:stretch; justify-content:flex-start; width:100%; padding-inline-start:50px; box-sizing:border-box; }
 body #help-modal .settings-select { width:100%; min-width:0; max-width:100%; min-height:48px; padding:0 40px 0 16px; border-radius:14px; border:0; background-color:var(--core-raised); text-align:left; text-align-last:left; }
+/* The model picker is the one centred dropdown: symmetric padding keeps
+   "Automatic (…)" optically centred despite the chevron on the right. */
+body #help-modal #model-selector.settings-select { padding:0 40px; text-align:center; text-align-last:center; }
 body #help-modal .settings-row:has(.settings-voice-select-wrap) { grid-template-columns:minmax(0,1fr); }
 body #help-modal .settings-voice-select-wrap { width:100%; display:flex; gap:8px; }
 body #help-modal .settings-voice-select-wrap .settings-select { flex:1 1 auto; width:auto; min-width:0; }
@@ -1173,14 +1176,19 @@ body #help-modal .settings-danger-btn { background:transparent; padding:0 6px; m
 body .chat-sidebar-search-field { padding:0 14px; gap:14px; }
 body .chat-sidebar-search-field svg { width:24px; height:24px; flex:0 0 24px; }
 @media (max-width:400px) {
-  body #help-modal .settings-row { padding:12px; gap:8px; }
-  body #help-modal .settings-row-left { gap:10px; }
-  body #help-modal .settings-icon-badge { width:32px; height:32px; flex-basis:32px; border-radius:10px; }
-  body #help-modal .settings-row-title { font-size:14.5px; }
-  body #help-modal .settings-row-desc { font-size:12.5px; }
-  body #help-modal :is(.settings-action-btn,.settings-danger-btn) { padding:0 12px; font-size:13.5px; }
-  body #help-modal .settings-row:has(.settings-select) .settings-row-right { padding-inline-start:42px; }
-  body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right { padding-inline-start:42px; }
+  /* Give the text column room at 320px: tighter gaps/padding everywhere so
+     long titles ("Export Conversation") never split mid-word beside their
+     same-row action. Tap height stays 44px. */
+  body #help-modal .help-modal-body { padding-inline:12px; }
+  body #help-modal .settings-row { padding:12px 10px; gap:6px; }
+  body #help-modal .settings-row-left { gap:8px; }
+  body #help-modal .settings-icon-badge { width:30px; height:30px; flex-basis:30px; border-radius:10px; }
+  body #help-modal .settings-row-title { font-size:14px; }
+  body #help-modal .settings-row-desc { font-size:12px; }
+  body #help-modal .settings-row-right { gap:6px; }
+  body #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn,.settings-danger-btn) { padding:0 10px; font-size:13px; }
+  body #help-modal .settings-row:has(.settings-select) .settings-row-right { padding-inline-start:38px; }
+  body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right { padding-inline-start:38px; }
 }
 body .chat-sidebar-search-field input { padding-left:35px; }
 body:not(.dark) .chat-sidebar-panel { background:#ffffff; color:#111318; border-right-color:rgba(15,23,42,.08); }
