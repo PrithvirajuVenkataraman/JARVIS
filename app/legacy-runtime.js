@@ -13907,10 +13907,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     : phaseName
                         ? phaseLabel
                         : 'Reading live sources…';
-                const logoSignature = visibleSources.map((s) => String(s?.domain || '').trim().toLowerCase() + '@' + String(s?.url || '').trim().toLowerCase()).join('|') + ':' + sources.length;
+                const logoSignature = visibleSources.map((s) => String(s?.domain || '').trim().toLowerCase() + '@' + String(s?.url || '').trim().toLowerCase()).join('|');
                 const signature = consultedLogos
-                    ? 'consulted:' + logoSignature
-                    : 'logos:' + phaseName + ':' + logoSignature;
+                    ? 'consulted:' + logoSignature + ':' + sources.length
+                    : 'logos:' + phaseName + ':' + headerLabel + ':' + logoSignature;
                 bar.classList.add('is-logos-only');
                 if (bar.dataset.renderSignature === signature) return;
                 if (updateLogosHeaderInPlace(logoSignature, signature, headerLabel, consultedLogos)) return;
@@ -13920,7 +13920,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     ${consultedLogos
                         ? `<div class="research-status-header" aria-live="polite"><span class="research-phase-active">${headerLabel}</span></div>`
                         : phaseHeaderHtml(headerLabel)}
-                    <div class="research-source-logos-strip is-animating${consultedLogos ? '' : ' is-orbiting'}" role="list" aria-label="Consulted source logos" style="--logo-count:${visibleSources.length}">
+                    <div class="research-source-logos-strip is-animating${consultedLogos ? '' : ' is-orbiting'}" role="list" aria-label="${consultedLogos ? 'Consulted source logos' : 'Source logos'}">
                         ${visibleSources.map((s, i) => {
                             const sourceId = Number.isInteger(s.id) ? s.id : i + 1;
                             let rawDomain = s.domain || '';
@@ -13934,7 +13934,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                             const url = escapeHtml(/^https?:\/\//i.test(String(s.url || '')) ? s.url : '#');
                             const fallbackSvg = globalThis.JarvisMarkdownRenderer?.getDomainMonogramSvg ? globalThis.JarvisMarkdownRenderer.getDomainMonogramSvg(rawDomain || 'web') : '';
                             return `
-                                <a href="${url}" target="_blank" rel="noopener noreferrer" class="research-source-logo-orb" style="--logo-index:${i}" data-source-id="${sourceId}" data-domain="${domain}" title="${domain}: ${title}" role="listitem">
+                                <a href="${url}" target="_blank" rel="noopener noreferrer" class="research-source-logo-orb" style="--logo-index:${i};--orbit-delay:${-6400 * i / Math.max(1, visibleSources.length)}ms" data-source-id="${sourceId}" data-domain="${domain}" title="${domain}: ${title}" role="listitem">
                                     <img class="research-source-logo-img" data-domain="${domain}" width="20" height="20" src="${favicon}" alt="${domain}" ${window.JarvisTrustedUI.bindUiEvent("error", function(event) { if (fallbackSvg && this.getAttribute('data-fallback-applied') !== '1') { this.setAttribute('data-fallback-applied', '1'); this.src=(String(fallbackSvg)); } })} />
                                 </a>
                             `;

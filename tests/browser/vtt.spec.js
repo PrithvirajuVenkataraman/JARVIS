@@ -1288,3 +1288,67 @@ test('Think mode streams Chain of Thought card for explainer queries and keeps i
     expect(reqBody?.minimalThinking).toBe(false);
     expect(reqBody?.stream).toBe(true);
 });
+
+test('research publisher orbit keeps eight logos in bounds on desktop and mobile, with a reduced-motion layout', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await page.evaluate(() => {
+        const row = document.createElement('div');
+        row.className = 'chat-row';
+        row.id = 'orbit-layout-fixture';
+        row.dataset.messageId = 'orbit-layout-fixture';
+        row.dataset.responseState = 'pending';
+        Object.assign(row.style, { position: 'fixed', top: '10px', left: '10px', width: '500px', zIndex: '2000', display: 'block' });
+        const bubble = document.createElement('div');
+        bubble.className = 'chat-bubble-assistant';
+        Object.assign(bubble.style, { width: '100%', maxWidth: 'none' });
+        row.append(bubble);
+        document.body.append(row);
+        const sources = Array.from({ length: 8 }, (_, i) => ({
+            id: i + 1, title: 'Publisher ' + (i + 1),
+            domain: 'publisher-' + (i + 1) + '.example.org',
+            url: 'https://publisher-' + (i + 1) + '.example.org/article'
+        }));
+        window.renderResearchSourcesBar(row.id, sources, true, { logosOnly: true, phase: 'synthesizing' });
+    });
+    const strip = page.locator('#orbit-layout-fixture .research-source-logos-strip');
+    const logos = strip.locator('.research-source-logo-orb');
+    await expect(logos).toHaveCount(8);
+    expect(await logos.evaluateAll(nodes => new Set(nodes.map(node => getComputedStyle(node).animationDelay)).size)).toBe(8);
+    for (const width of [500, 220, 160]) {
+        if (width < 500) await page.setViewportSize({ width: 390, height: 844 });
+        const geometry = await strip.evaluate((el, w) => {
+            el.closest('.chat-row').style.width = w + 'px';
+            const bar = el.closest('.research-dossier-bar');
+            const header = bar.querySelector('.research-status-header');
+            const nodes = [...el.querySelectorAll('.research-source-logo-orb')];
+            const animations = nodes.flatMap(node => node.getAnimations());
+            animations.forEach(a => a.pause());
+            const overlaps = [];
+            let outside = 0;
+            let distinct = true;
+            for (let i = 0; i < 16; i++) {
+                animations.forEach(a => { a.currentTime = 400 * i; });
+                const bounds = el.getBoundingClientRect();
+                const boxes = nodes.map(node => node.getBoundingClientRect());
+                if (new Set(boxes.map(box => Math.round(box.x) + ':' + Math.round(box.y))).size !== 8) distinct = false;
+                outside += boxes.filter(box => box.left < bounds.left - 1 || box.right > bounds.right + 1
+                    || box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1).length;
+                const h = header.getBoundingClientRect();
+                overlaps.push(h.right > bounds.left + 1 && h.bottom > bounds.top + 1 && bounds.bottom > h.top + 1);
+            }
+            return { outside, distinct, overlap: overlaps.some(Boolean), animationCount: animations.length };
+        }, width);
+        expect(geometry.animationCount).toBe(8);
+        expect(geometry.outside, 'orbit overflow at width ' + width).toBe(0);
+        expect(geometry.distinct).toBe(true);
+        expect(geometry.overlap).toBe(false);
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect.poll(() => logos.evaluateAll(nodes => nodes.every(node => getComputedStyle(node).animationName === 'none'))).toBe(true);
+    const reduced = await logos.evaluateAll(nodes => nodes.map(node => {
+        const r = node.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    }));
+    expect(reduced.every((a, i) => reduced.every((b, j) => i === j || a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top))).toBe(true);
+});

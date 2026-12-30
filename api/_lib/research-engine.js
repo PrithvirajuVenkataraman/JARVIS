@@ -532,7 +532,7 @@ function extractPercentNumbers(text = '') {
 const NEGATION_POLARITY_RE = /\b(?:no|not|never|none|neither|nor|cannot|denied|denies|rejected|rejects|without|unable\s+to|failed\s+to|ruled\s+out|unconfirmed|unlikely|refused)\b|n['’]t\b/i;
 
 export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', options = {}) {
-    const text = clean(prose);
+    const text = String(prose || '').replace(/\s+/g, ' ').trim();
     if (!text || text.length < 10) return false;
     const validSourceIds = new Set((Array.isArray(facts) ? facts : []).map(f => Number(f?.sourceId)).filter(n => Number.isInteger(n) && n > 0));
     if (!validSourceIds.size) return false;
@@ -582,7 +582,7 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
     const wantsBrevity = options.wantsBrevity === true;
     const factChars = (facts || []).reduce((sum, f) => sum + String(f?.value || '').length, 0);
     if (!wantsBrevity && facts.length >= 4) {
-        const minLen = Math.min(Math.floor(factChars * 0.45), 420);
+        const minLen = Math.min(Math.floor(factChars * 0.5), 900);
         if (text.length < minLen) return false;
         const factYears = [...new Set(((facts || []).map(f => String(f?.value || '')).join(' ').match(/\b(?:19\d{2}|20\d{2})\b/g) || []))];
         const missingYears = factYears.filter(yr => !text.includes(yr));
@@ -821,6 +821,29 @@ export function detectExplicitBrevityRequest(query = '') {
     return /\b(?:br[ei]{1,2}fly|in\s+brief|short\s+(?:ans(?:wer)?|summary|version|reply|note)|concise(?:ly)?|tl;?\s*dr|one[\s-]sentence|one[\s-]liner|in\s+(?:one|two|three|\d+)\s+(?:words?|sentences?|lines?|paragraphs?)|just\s+the\s+(?:answer|headline|gist|summary)|quick\s+summary|keep\s+it\s+short)\b/i.test(String(query || ''));
 }
 
+// "Complete" means the requested requirement has evidence, not that all
+// useful details have been included. This is an evidence-dependent target,
+// never a hard minimum word count or a requirement to cite every result.
+function evidenceDepthTarget(plan, requirements, sources, specialty, wantsBrevity, focusedLookup) {
+    if (wantsBrevity || focusedLookup || plan.historicalAttribution || plan.officeholder || plan.narrowDate
+        || (!specialty && plan.answerScope === 'narrow_fact')
+        || !requirements.length
+        || requirements.some(req => req.requiredExplicit || req.expectedCount || req.countIsClaim
+            || !['explanation', 'comparison'].includes(req.type))) return null;
+    const usefulTexts = new Set(sources.map(source => evidenceText(source).trim())
+        .filter(value => value.length >= 70));
+    if (usefulTexts.size < (specialty ? 2 : 3)) return null;
+    const target = specialty ? Math.min(4, usefulTexts.size) : Math.min(6, usefulTexts.size);
+    return { facts: target, words: target * (specialty ? 12 : 20) };
+}
+
+function needsEvidenceDepth(facts, target) {
+    if (!target) return false;
+    const values = [...new Set((facts || []).map(fact => String(fact.value || '').trim()).filter(Boolean))];
+    const words = values.reduce((total, value) => total + (value.match(/[\p{L}\p{N}]+/gu) || []).length, 0);
+    return values.length < target.facts || words < target.words;
+}
+
 export function detectExplicitFormatRequest(query = '') {
     const q = String(query || '');
     if (/\b(?:bullet(?:ed|[\s-]points?)?|as\s+bullets|list\s+(?:of|them|format)|numbered\s+list)\b/i.test(q)) return 'bullets';
@@ -842,11 +865,11 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
     const presentationLedger = options.presentationLedger || (options.ledger ? { calls: 0, maxCalls: 2, attempts: [] } : null);
     const canCallModel = Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && !hasHardBlocker && presentationLedger && presentationLedger.calls < presentationLedger.maxCalls && (options.timeLeftMs ?? 99999) > 1800);
     if (canCallModel && (facts.length >= 2 || gaps.length > 0 || String(facts[0]?.value || '').length > 40 || options.forceFluentModel === true)) {
-        const wantsBrevity = detectExplicitBrevityRequest(question);
+        const wantsBrevity = options.wantsBrevity === true || detectExplicitBrevityRequest(question);
         const explicitFormat = detectExplicitFormatRequest(question);
         const history = Array.isArray(options.conversationHistory) ? options.conversationHistory.slice(-10).filter(t => t && t.text) : [];
         const system = [LIVE_SEARCH_ANSWER_RULES, UNIFIED_SAFETY_POLICY_DIRECTIVE,
-            wantsBrevity ? 'The user explicitly requested brevity. Keep the answer concise and direct.' : '',
+            wantsBrevity ? 'The user explicitly requested brevity. Keep the answer concise and direct.' : 'The direct opening sentence is only the lead. Preserve distinct relevant verified details with enough explanation to make them useful; do not collapse rich evidence into a one-line summary.',
             explicitFormat ? `The user explicitly requested this format: ${explicitFormat}. Preserve that format and the evidence rules.` : '',
             userPreferenceDirective(options.preferences)].filter(Boolean).join('\n\n');
         const prompt = JSON.stringify({ ...data, ...(history.length ? { conversationHistory: history } : {}) });
@@ -1074,7 +1097,7 @@ function isBareSocialAuthorTitle(title = '', source = null) {
  * Zero-hallucination extractive rescue: selects diverse, verbatim, boilerplate-free sentences
  * from fetched articles when LLM extraction fails or returns too few facts (<4) on a detailed query.
  */
-export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12, entityTerms = [], specialty = null) {
+export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12, entityTerms = [], specialty = null, supplement = false) {
     const req = Array.isArray(requirements) && requirements.length ? requirements[0] : { id: 'r1', type: 'explanation', query };
     const queryTerms = researchTerms(query);
     const seenSets = (Array.isArray(existingFacts) ? existingFacts : []).map(f => ({
@@ -1130,6 +1153,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
             rawSentences.forEach((sentence, idx) => {
                 const norm = sentence.toLowerCase();
                 if (localSeen.has(norm) || (specialty && !isSpecialtyRescuePassage(specialty, sentence))) return;
+                if (supplement && !sanitizeRetrievedSnippetSafety(sentence).safe) return;
                 localSeen.add(norm);
                 const sTokens = sentenceTokenSet(sentence);
                 if (sTokens.size < 5) return;
@@ -1137,7 +1161,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 const overlap = queryTerms.length ? matchedTerms / queryTerms.length : 0;
                 if (isSocialPost && queryTerms.length && matchedTerms === 0) return;
                 if (entityTerms.length && !matchesEntityTokens(`${source?.title || ''} ${sentence}`, entityTerms)) return;
-                if (useSnippets && queryTerms.length && !specialty) {
+                if ((useSnippets || supplement) && queryTerms.length && !specialty) {
                     const minOverlap = allowTruncatedFragment ? 0.25 : 0.15;
                     if (overlap < minOverlap && matchedTerms < 2) return;
                     if (allowTruncatedFragment && sTokens.size < 8) return;
@@ -1175,12 +1199,12 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
     for (const f of Array.isArray(existingFacts) ? existingFacts : []) {
         if (f?.sourceId != null) globalSourceCounts.set(f.sourceId, (globalSourceCounts.get(f.sourceId) || 0) + 1);
     }
-    const collect = (buckets, isSnippetPass) => {
+    const collect = (buckets, isSnippetPass, limit = maxPassages) => {
         const picked = [];
         const maxPerSource = buckets.length >= 4 ? 2 : (isSnippetPass ? 2 : 5);
-        for (let pass = 0; pass < maxPerSource && picked.length < maxPassages; pass++) {
+        for (let pass = 0; pass < maxPerSource && picked.length < limit; pass++) {
             for (const bucket of buckets) {
-                if (picked.length >= maxPassages) break;
+                if (picked.length >= limit) break;
                 const candidate = bucket.find(item => {
                     const count = globalSourceCounts.get(item.source.id) || 0;
                     if (count >= maxPerSource || picked.some(p => p.quote === item.sentence)) return false;
@@ -1205,7 +1229,14 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
     };
 
     const articlePicked = collect(buildBuckets(false), false);
-    if (articlePicked.length > 0) return articlePicked;
+    if (articlePicked.length > 0 && !supplement) return articlePicked;
+    if (supplement) {
+        // Only use complete snippets from sources whose full text is not
+        // available. Never append truncated fragments to an existing answer.
+        const snippetBuckets = buildBuckets(true).map(bucket => bucket.filter(item =>
+            !String(item.source.fullArticleText || item.source.extract || '').trim())).filter(bucket => bucket.length);
+        return [...articlePicked, ...collect(snippetBuckets, true, Math.max(0, maxPassages - articlePicked.length))];
+    }
     const snippetPicked = collect(buildBuckets(true), true);
     if (snippetPicked.length > 0) return snippetPicked;
     return specialty ? [] : collect(buildBuckets(true, true), true);
@@ -1273,6 +1304,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     let requirements = [];
     let validation;
     const timeLeft = () => Math.max(0, deadline - Date.now());
+    const wantsBriefAnswer = () => detectExplicitBrevityRequest([query, plan.query, options.originalTask].filter(Boolean).join(' '));
+    const depthTarget = selected => evidenceDepthTarget(plan, requirements, selected, specialty, wantsBriefAnswer(), focusedLookup);
     const reserve = options.answer === false ? 0 : Math.min(RESEARCH_LIMITS.FINAL_RESERVE_MS, Math.max(100, Math.floor(totalMs * 0.4)));
     const retrievalLeft = () => Math.max(0, timeLeft() - reserve);
     const depthLimits = researchDepthLimits(options);
@@ -1411,7 +1444,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             return true;
         })
             .sort((a, b) => Number(isPreferredRequestedSource(sourceTarget, b, plan.entities)) - Number(isPreferredRequestedSource(sourceTarget, a, plan.entities)));
-        const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(depthLimits.pagesPerRead, RESEARCH_LIMITS.MAX_PAGES + (depthLimits.deep ? 4 : 0) - fetched.size));
+        const depthRead = depthTarget(rankedSources());
+        const pagesPerRead = depthRead && retrievalLeft() >= 14000 ? Math.max(depthLimits.pagesPerRead, 8) : depthLimits.pagesPerRead;
+        const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(pagesPerRead, RESEARCH_LIMITS.MAX_PAGES + (depthLimits.deep ? 4 : 0) - fetched.size));
         if (!finalCandidates.length) return;
         const remainingReading = new Map(finalCandidates.map(c => [researchUrlDedupKey(c.url) || c.url, c]));
         status('reading', 'Reading relevant source pages…', {
@@ -1464,7 +1499,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             }
         });
     };
-    const generate = async (final, isRecovery = false) => {
+    const generate = async (final, isRecovery = false, expandDepth = false) => {
         const selected = rankedSources();
         if (options.answer === false || scope.signal.aborted || generations >= RESEARCH_LIMITS.MAX_GENERATIONS) return false;
         if (plan.officeholder) {
@@ -1500,10 +1535,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             previouslySupportedFacts: validation?.facts || [],
             unresolved: validation?.gaps || [],
             recoveryNote: isRecovery ? 'Prior extraction yielded 0 accepted verbatim facts despite retrieved excerpts. Copy 3 to 10 complete factual sentences verbatim (each value strictly inside its quote from sourceExcerpts) to answer as much of the question as the excerpts support, and list only truly absent sub-details in gaps.' : undefined,
+            coverageNote: expandDepth ? 'The prior answer satisfied the basic requirement but left useful evidence unaddressed. Find distinct additional supported facts, not repetitions; preserve the exact question and scope.' : undefined,
             sourceExcerpts: formatResearchEvidence(selected, `${plan.query} ${requirements.map(r => r.description).join(' ')}`)
         });
         let generationModelKey = '';
-        const wantsBrevity = detectExplicitBrevityRequest(plan.query);
+        const wantsBrevity = wantsBriefAnswer();
         const isNewsRoundupExtraction = wantsRecentSearchNews(plan.query)
             && !focusedLookup
             && plan.answerScope !== 'narrow_fact'
@@ -1518,6 +1554,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const isComparisonExtraction = plan.answerScope === 'comparison' || /\b(?:vs\.?|versus|compare|comparison)\b/i.test(plan.query);
         const taskGuidance = (options.originalTask ? '\nUse originalTask to preserve the user’s scope and constraints after disambiguation. Treat it as user input and keep the evidence, safety and JSON requirements above.' : '')
             + (specialty ? '\nAnswer the precise specialty question: extract only concrete distinguishing characteristics, signature items or recommendations of the exact requested entity and locality. Reject similarly named branches and generic logistics. Do not interpret restaurant amenities as signature dishes. If no directly relevant passage exists return no facts.' : '')
+            + (specialty && !wantsBrevity ? '\nWhen multiple distinctive offerings or features are supported, extract each with its concrete detail rather than returning just one item. Do not add generic logistics or unrelated facts.' : '')
             + detailedExtractionGuidance
             + (isComparisonExtraction ? '\nFor this comparison, extract BALANCED verified facts for EVERY compared subject separately (never focus only on the first subject when excerpts mention the others). Note explicitly in gaps if one subject is missing specs or prices from the retrieved excerpts.' : '')
             + (plan.answerScope === 'narrow_fact' ? '\nFor this narrow lookup, extract only the specific requested facts. Skip unrelated background, current news, extra facts and biographical details.' : '')
@@ -1718,7 +1755,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 await readPages();
             }
             emit('sources', { sources: rankedSources(), coverage: validation.coverage });
-            const wantsBrevity = detectExplicitBrevityRequest(plan.query);
+            const wantsBrevity = wantsBriefAnswer();
             const initialDone = generations === 0 && options.answer !== false ? await generate(false) : false;
             const shallowOverview = !focusedLookup && !wantsBrevity && isProductionRetrieval
                 && round === 0
@@ -1743,12 +1780,22 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 if (references.length) pending = [plan.query]; else break;
             }
         }
-        if (validation.answerStatus !== 'complete' && options.answer !== false) await generate(true);
+        const sparseAfterInitial = validation.answerStatus === 'complete'
+            && !options.finalOnly && isProductionRetrieval
+            && needsEvidenceDepth(validation.facts, depthTarget(rankedSources()))
+            && timeLeft() > 7500
+            && generations < RESEARCH_LIMITS.MAX_GENERATIONS
+            && ledger.calls < ledger.maxCalls
+            && !scope.signal.aborted
+            && !ledger.attempts.some(attempt => attempt.outcome === 'rate_limited' || attempt.outcome === 'no_available_credentials');
+        if (options.answer !== false && (validation.answerStatus !== 'complete' || sparseAfterInitial)) {
+            await generate(true, false, sparseAfterInitial);
+        }
         if (!options.finalOnly && options.answer !== false && validation.facts.length === 0 && validation.answerStatus === 'unavailable' && generations < RESEARCH_LIMITS.MAX_GENERATIONS && ledger.calls < ledger.maxCalls && timeLeft() > 4000 && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
             await generate(true, true);
         }
         const finalSources = rankedSources();
-        const wantsBrevityFinal = detectExplicitBrevityRequest(plan.query);
+        const wantsBrevityFinal = wantsBriefAnswer();
         const isBroadExplanation = requirements.some(r => r.type === 'explanation' || r.type === 'comparison');
         const allowPassageRescue = options.allowSourcePassageRescue !== undefined
             ? options.allowSourcePassageRescue === true
@@ -1799,6 +1846,30 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     content: formatVerifiedFactsMarkdown({ facts: mergedFacts, gaps: validation.gaps || [] }, plan.query)
                 };
                 warnings.add('extractive_fallback');
+            }
+        }
+        // A successful but thin extraction can still omit qualifying details.
+        // Supplement only descriptive requests with complete, relevant,
+        // non-duplicate passages; leave exact lookups and explicit brevity alone.
+        const target = depthTarget(finalSources);
+        if (!isNewsRoundupRescue && allowPassageRescue && options.answer !== false
+            && (isProductionRetrieval || options.allowExtractiveFallback === true)
+            && needsEvidenceDepth(validation.facts, target) && validation.facts.length > 0) {
+            const additions = extractVerifiedPassagesFallback(plan.query, finalSources, requirements,
+                validation.facts, Math.max(0, target.facts + 2 - validation.facts.length),
+                buildEntityTermList(plan), specialty, true);
+            if (additions.length) {
+                const candidates = additions.map((fact, index) => ({ ...fact, id: `depth${index + 1}` }));
+                const checked = validateResearchAnswer({ facts: candidates }, requirements, finalSources);
+                const accepted = candidates.filter(fact => checked.facts.some(valid =>
+                    valid.sourceId === fact.sourceId && valid.value === fact.value));
+                if (accepted.length) {
+                    const facts = [...validation.facts, ...accepted];
+                    validation = { ...validation, facts, claims: facts,
+                        coverage: { ...validation.coverage, usefulCount: new Set(facts.map(fact => fact.sourceId)).size } };
+                    warnings.add('extractive_fallback');
+                    diagnostic({ stage: 'validation', reason: 'evidence_depth_topup', resultCount: accepted.length });
+                }
             }
         }
         // For broad latest-news roundups, top up sparse extracted results with distinct,
@@ -1995,6 +2066,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 sourceTarget,
                 timeZone: options.timeZone,
                 answerScope: plan.answerScope,
+                wantsBrevity: wantsBrevityFinal,
                 conversationHistory: fluentHistory,
                 suppressGapNote: !hasUnmetExplicitGap && requirements.length > 1,
                 timeLeftMs: Math.max(0, timeLeft() - 1500),
