@@ -323,6 +323,14 @@ export function sanitizeBusinessFactRequest(raw) {
     };
 }
 
+export function sanitizeSpecialtyRequest(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const subject = cleanText(raw.subject, 200);
+    const focus = cleanText(raw.focus, 200);
+    if (raw.isSpecialtyRequest !== true || !subject || !focus || Number(raw.confidence) < 0.6 || !Number.isFinite(Number(raw.confidence))) return null;
+    return { subject, focus, food: raw.food === true };
+}
+
 function cleanStringList(value, maxItems, maxLen) {
     if (!Array.isArray(value)) return [];
     return [...new Set(value.map(v => cleanText(v, maxLen)).filter(Boolean))].slice(0, maxItems);
@@ -428,7 +436,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
         return { valid: false, reason: 'invalid_strategy', decision: null };
     }
 
-    const answerScope = VALID_SCOPES.has(raw.answerScope) ? raw.answerScope : 'overview';
+    let answerScope = VALID_SCOPES.has(raw.answerScope) ? raw.answerScope : 'overview';
     const freshness = VALID_FRESHNESS.has(raw.freshness) ? raw.freshness : 'none';
     const temporalWindow = VALID_WINDOWS.has(raw.temporalWindow) ? raw.temporalWindow : 'none';
     const documentScope = VALID_DOC_SCOPES.has(raw.documentScope) ? raw.documentScope : 'none';
@@ -515,6 +523,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
 
     const placeRequest = sanitizePlaceRequest(raw.placeRequest);
     const businessFactRequest = sanitizeBusinessFactRequest(raw.businessFactRequest);
+    const specialtyRequest = sanitizeSpecialtyRequest(raw.specialtyRequest);
     const auditRequest = sanitizeAuditRequest(raw.auditRequest);
     const selfLocationRequest = {
         isSelfLocationRequest: raw.selfLocationRequest?.isSelfLocationRequest === true,
@@ -526,6 +535,8 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const selfLocationWins = Boolean(selfLocationRequest.isSelfLocationRequest
         && selfLocationRequest.confidence >= 0.7
         && selfLocationRequest.confidence > (placeRequest?.confidence || 0));
+    const specialtyActionable = Boolean(specialtyRequest && !hasImages && !hasAttachments && finalStrategy !== 'clarify' && answerScope !== 'creative');
+    if (specialtyActionable) answerScope = 'narrow_fact';
     const businessFactActionable = Boolean(businessFactRequest?.isNamedBusinessFactRequest
         && businessFactRequest.confidence >= BUSINESS_FACT_CONFIDENCE
         && !hasImages && !hasAttachments && finalStrategy !== 'clarify');
@@ -580,7 +591,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const forcePostCutoffWeb = cutoffCheck.postCutoff && cutoffCheck.reason !== 'relative_after_cutoff' && !isWebOff && !hasImages
         && !['document_rag', 'clarify'].includes(finalStrategy) && !isTransformOrCreative;
     const pureMathText = String(options.message || options.query || message || '').trim();
-    const isPureSelfContainedMath = !isWebForced && !historicalAttribution && !businessFactActionable
+    const isPureSelfContainedMath = !isWebForced && !historicalAttribution && !businessFactActionable && !specialtyActionable
         && !forcePostCutoffWeb && !hasImages && !hasAttachments && !['document_rag', 'clarify'].includes(finalStrategy)
         && raw.userDirective !== 'explicit_search'
         && isMathematicalOrQuantitativeQuery(pureMathText)
@@ -597,9 +608,9 @@ export function validateRoutingDecision(raw, message, options = {}) {
         if (['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
             finalStrategy = 'direct_chat';
         }
-    } else if ((isWebForced || historicalAttribution || businessFactActionable || forcePostCutoffWeb || sourceOnly) && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)) {
+    } else if ((isWebForced || historicalAttribution || businessFactActionable || specialtyActionable || forcePostCutoffWeb || sourceOnly) && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)) {
         retrievalRequired = true;
-        if (businessFactActionable) {
+        if (businessFactActionable || specialtyActionable) {
             evidenceRequired = true;
             if (businessFactWinsOverPlaces) requiredTools = requiredTools.filter(t => t !== 'nearby_places');
         }
@@ -636,7 +647,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
         : null;
 
     const topicShift = ['same', 'subtopic', 'new'].includes(raw.topicShift) ? raw.topicShift : (Array.isArray(options.context) && options.context.length ? 'same' : 'new');
-    const needsWebReason = businessFactActionable && !isWebOff
+    const needsWebReason = (businessFactActionable || specialtyActionable) && !isWebOff
         ? 'mutable_fact'
         : forcePostCutoffWeb
         ? 'post_cutoff'
@@ -692,6 +703,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
             verticalHint: placesActionable ? 'places' : businessFactActionable ? 'places' : verticalHint,
             placeRequest,
             businessFactRequest,
+            specialtyRequest,
             auditRequest,
             selfLocationRequest,
             slots,
@@ -780,6 +792,7 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         verticalHint: 'general',
         placeRequest: null,
         businessFactRequest: null,
+        specialtyRequest: null,
         auditRequest: null,
         selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 },
         slots: { location: '', assetOrTicker: '', league: '', make: '', model: '', office: { role: '', jurisdiction: '' }, work: { kind: '', facet: '' } },
@@ -822,7 +835,7 @@ export function buildRouterSystemPrompt() {
         '- When images are attached, set visionLane ("math_diagram" for equations/geometry/plots, "fast_ocr_scene" for reading/text/scenes, "fine_grained_id" for identifying objects/species/flags/logos/landmarks).',
         '- When documents/attachments are present, set documentScope ("exhaustive" for summaries/comparisons/full reviews across files, "pinpoint" for targeted lookup).',
         '- Self-location vs nearby places: emit selfLocationRequest {isSelfLocationRequest, confidence 0..1} ONLY when the user semantically asks where THEY themselves are / their own current location or coordinates, however phrased. If they want places near them (restaurants, hotels, anything to eat/stay/visit/do nearby, even "show me ... nearby"), that is nearby_places, NOT self-location: set isSelfLocationRequest=false. Judge meaning, not wording; this distinction must never be keyword-based.',
-        '- Specialty and distinction questions (what is special about/in X, what makes X unique, what is X known for) ask for concrete distinguishing facts, not an overview. Preserve the exact entity and every stated locality in standaloneQuery and searchQueries. For eateries, search the named branch and city for signature dishes, menu and customer recommendations, not address, banquet or booking details. Do not replace an explicit locality with the device location or a better-known namesake.',
+        '- Infer the actual information goal from the wording, conversation, entity type, regional usage and qualifiers, in any language. For a single specialty, distinction or recommendation question, emit specialtyRequest {isSpecialtyRequest:true, confidence, subject (exact entity including stated locality), focus (specific information the user wants, in natural language), food (true only when the requested distinction concerns food or drink)}. Use narrow_fact and focused evidence facets and search queries to answer that goal, not a generic overview. In regional usage hotel can refer to an eatery; infer whether food or lodging is intended from context, and use food-focused queries for an eatery, menu, or signature dish. For a destination focus on attractions, activities and distinctive experiences; for a landmark on significance or distinctive features; for a product on differentiating capabilities. These are intent principles, not exhaustive categories. Honor explicit lodging, pricing, hours or other requests instead. Preserve every stated locality; never substitute a namesake or device location. A genuine distinction lookup requires live evidence; use retrieval and web_search unless the user opts out.',
         '- Named-business facts ALWAYS live-search first: whenever the user semantically asks about a specific named restaurant, cafe, shop, hotel, venue or other business and a fact only that business/sources can settle — what it serves or sells, menu, signature/famous/best-known item, special, prices, opening hours, reviews/ratings, offers, booking/contact details — however phrased, in any language or code-switched mix, including paraphrases sharing no keyword with these examples (e.g. "what is <named business> known for?", "what should I order there?", "is it worth going, what do people say?", "when does it shut?", "how much is a meal there?") — emit businessFactRequest {isNamedBusinessFactRequest:true, confidence, businessName (resolved from context/corrections), factType (menu|signature|special|price|hours|reviews|offerings|other)}, set strategy="live_web", retrievalRequired=true, needsWebReason="mutable_fact", answerScope="narrow_fact", include "web_search" in requiredTools, and emit focused searchQueries naming the business (plus area/city when known from context) and the fact asked. Never answer such facts from model memory and never say not familiar before searching; only after live search may the answer say sources do not state it. This is NOT a nearby-places list: set placeRequest.isLocalPlaceRequest=false unless the user ALSO semantically asks to find/list places near them or in an area. Follow-ups about the same named business ("and their prices?", "what about reviews?") keep businessFactRequest with the resolved businessName.',
         '- Claim/answer audit: whenever the user semantically asks to audit, fact-check, verify or check a supplied claim, statement, AI answer or pasted text claim by claim against evidence (however phrased), emit auditRequest {isAuditRequest:true, confidence, claimText: the exact supplied claim/answer text without the audit instruction}, set strategy="live_web", retrievalRequired=true, evidence.required=true, needsWebReason="verification", include "web_search" and "verify" in requiredTools, and emit focused searchQueries for the checkable facts in claimText. A general question with no supplied claim to check is not an audit request.',
         '- Nearby places tool "nearby_places": choose it whenever the user semantically wants real-world places to eat, drink, visit, stay, shop, exercise, or do something, anchored to where they are or to a named area - however it is phrased, in any language or code-switched mix, including implied needs with no explicit place noun (feeling hungry or thirsty, boredom, planning a date night or an outing, needing a haircut, a dentist, groceries, a pharmacy run, a library or bookstore, a vet, parking, somewhere quiet to work) and follow-up refinements of a previous places answer (cheaper, closer, open later, a different cuisine, only vegetarian). Judge meaning, not wording. Emit placeRequest {isLocalPlaceRequest, confidence 0..1, category (restaurant|cafe|coffee|bar|bakery|park|attraction|sightseeing|museum|shopping|hotel|gym|pharmacy|hospital|atm|fuel|cinema|place_of_worship|haircut|dentist|grocery|library|veterinary|police|school|university|parking|bookstore|post_office|bank|transit|airport|playground|swimming_pool|spa|laundry|car_repair|pet_store|florist|optician|childcare|fire_station|government|doctor|generic), constraints (short strings such as a cuisine, dietary need, vibe, budget, or refinement), area (named area/city only, empty when the user means around themselves), radiusMeters (only when the user implies a distance), openNow, followUpOfPreviousPlaces}. Set isLocalPlaceRequest=false with low confidence for metaphors, recipes or cooking at home, history or facts about a place, a named-business fact (see businessFactRequest above), code, and general knowledge - those are not requests for nearby real places. When previousPlaces is present in the input and the turn refines that list, set followUpOfPreviousPlaces=true and carry the refined category/constraints. For a genuine places request set verticalHint="places", strategy="live_web", retrievalRequired=true and include "nearby_places" in requiredTools. If the turn ALSO asks something else distinct (multi-intent), list every intent in intents and emit searchQueries for the non-places part too - never drop the other question. If they ask both where they are AND for nearby places, emit both selfLocationRequest and placeRequest with their own confidences.',
@@ -838,7 +851,7 @@ export function buildRouterSystemPrompt() {
         '- locationDependent=true only when the correct answer depends on where the user currently is (not merely a named place); slots.location holds a named place, placeRequest/selfLocationRequest carry places/self meaning.',
         '- escalationAllowed=true only when a direct model answer that turns out insufficient may then escalate to live search; false for conversation, creative/transform, clarify, opt_out, source-only, and turns already retrieving.',
         '- slots.office {role,jurisdiction} for any current/former holder-of-a-position meaning (resolve jurisdiction from context; empty jurisdiction when genuinely ambiguous, with clarify only if essential); slots.work {kind (song|poem|quote|novel|film|album|book|other|empty), facet (identity|credit|lyricist|composer|singer|author|speaker|title|other|empty)} for creative-work identity/credit meaning. personProfile=true only for a broad profile/biography of a named person suitable for a reference-profile answer; workAttribution=true only for identifying a creative work/fragment or its credit from clues. Both false otherwise, however the wording looks.',
-        '{"intent":"","intents":[],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":[],"toolRequests":[{"name":"","args":{},"terminal":false}],"retrievalRequired":false,"evidence":{"required":false,"mode":"model_knowledge","claim":"","facets":[],"sourcePolicy":"none"},"structuredVerticals":[],"integration":{"categories":[],"providerHint":"","geography":{"countries":[],"regions":[],"source":"none"}},"temporal":{"anchorDate":"","anchorYear":null,"rangeStart":"","rangeEnd":"","timeZone":""},"userDirective":"none|explicit_search|opt_out","sourceOnly":false,"locationDependent":false,"escalationAllowed":false,"personProfile":false,"workAttribution":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":"","office":{"role":"","jurisdiction":""},"work":{"kind":"","facet":""}},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":[],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"businessFactRequest":{"isNamedBusinessFactRequest":false,"confidence":0,"businessName":"","factType":"other"},"auditRequest":{"isAuditRequest":false,"confidence":0,"claimText":""},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false}}'
+        '{"intent":"","intents":[],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":[],"toolRequests":[{"name":"","args":{},"terminal":false}],"retrievalRequired":false,"evidence":{"required":false,"mode":"model_knowledge","claim":"","facets":[],"sourcePolicy":"none"},"structuredVerticals":[],"integration":{"categories":[],"providerHint":"","geography":{"countries":[],"regions":[],"source":"none"}},"temporal":{"anchorDate":"","anchorYear":null,"rangeStart":"","rangeEnd":"","timeZone":""},"userDirective":"none|explicit_search|opt_out","sourceOnly":false,"locationDependent":false,"escalationAllowed":false,"personProfile":false,"workAttribution":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":"","office":{"role":"","jurisdiction":""},"work":{"kind":"","facet":""}},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":[],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"specialtyRequest":{"isSpecialtyRequest":false,"confidence":0,"subject":"","focus":"","food":false},"businessFactRequest":{"isNamedBusinessFactRequest":false,"confidence":0,"businessName":"","factType":"other"},"auditRequest":{"isAuditRequest":false,"confidence":0,"claimText":""},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false}}'
     ].join('\n');
 }
 

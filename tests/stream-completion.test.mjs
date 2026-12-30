@@ -73,3 +73,21 @@ test('remote completion tolerates malformed source records and late source-readi
     emit('status', { status: 'reading' });
     assert.equal(phases.at(-1), 'COMPLETE');
 });
+
+test('explicit incomplete research completion retains source evidence and settles once', async () => {
+    const controller = new BoundedLiveResearchController();
+    let completions = 0;
+    const sources = [{ id: 1, title: 'Telescope research findings', url: 'https://science.example.org/research', snippet: 'Telescope research findings describe improved measurement techniques.' }];
+    const final = await within(controller.execute({ query: 'Telescope research findings',
+        researchStreamFn: async ({ onEvent }) => {
+            onEvent('sources', { sources });
+            onEvent('token', { token: 'A cited but incomplete finding. [1]' });
+            onEvent('done', { content: 'A cited but incomplete finding. [1]', sources, answerStatus: 'partial', verified: false, provenance: 'synthesis_fallback', error: { code: 'timeout' } });
+            return new Promise(() => {});
+        }, uiCallbacks: { onComplete() { completions++; } } }));
+    assert.equal(completions, 1);
+    assert.equal(final.answerStatus, 'partial');
+    assert.equal(final.verified, false);
+    assert.equal(final.sources.length, 1);
+    assert.match(final.content, /incomplete finding/);
+});

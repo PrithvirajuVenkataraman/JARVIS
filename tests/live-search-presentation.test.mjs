@@ -168,3 +168,51 @@ test('research never promotes a namesake or venue logistics into a specialty ans
     assert.doesNotMatch(result.content, /seats 150|signature menu and coffee/i);
     assert.equal(result.verified, false);
 });
+
+test('semantic specialty routing understands regional hotel usage and destination intent without entity rules', async () => {
+    const { validateRoutingDecision } = await import('../api/_lib/llm-router.js');
+    const { specialtyIntent } = await import('../api/_lib/specialty-intent.js');
+    for (const fixture of [
+        { question: 'Why do people go to Nila Hotel in Madurai?', subject: 'Nila Hotel Madurai', focus: 'popular dishes and food reviews', food: true },
+        { question: 'What is worth seeing in Munnar?', subject: 'Munnar', focus: 'distinctive attractions and experiences', food: false },
+        { question: 'Why stay at Nila Hotel in Madurai?', subject: 'Nila Hotel Madurai', focus: 'lodging experience and distinctive amenities', food: false }
+    ]) {
+        const decision = validateRoutingDecision({
+            intent: 'specialty lookup', strategy: 'direct_chat', answerScope: 'overview',
+            standaloneQuery: fixture.question, searchQueries: [fixture.subject + ' ' + fixture.focus],
+            specialtyRequest: { isSpecialtyRequest: true, confidence: 0.96, ...fixture }
+        }, fixture.question).decision;
+        assert.equal(decision.source, 'llm_router');
+        assert.equal(decision.retrievalRequired, true);
+        assert.equal(decision.answerScope, 'narrow_fact');
+        assert.ok(decision.requiredTools.includes('web_search'));
+        const specialty = specialtyIntent(fixture.question, null, decision.specialtyRequest);
+        assert.equal(specialty.food, fixture.food);
+        assert.equal(specialty.focus, fixture.focus);
+    }
+});
+
+test('a failed synthesis still answers with exact-entity specialty excerpts, never venue details or namesakes', async () => {
+    const question = 'What is special in Chidambaram Moorthy Cafe?';
+    const quote = 'Moorthy Cafe in Chidambaram is known for its signature spiced coffee and freshly prepared breakfast dishes.';
+    const logistics = 'Moorthy Cafe in Chidambaram offers ample parking and banquet hall seating for functions.';
+    const wrong = 'Moorthy Cafe in Chennai is famous for its signature desserts and evening snacks.';
+    const relevant = record(1, '', { title: 'Moorthy Cafe Chidambaram food reviews', url: 'https://example.com/chidambaram/reviews', snippet: quote });
+    const result = await runResearch(question, { finalOnly: true, allowExtractiveFallback: true, allowModelKnowledgeFallback: true }, {
+        plan: async query => ({ query, queries: [query], ambiguous: false }),
+        search: async () => [
+            relevant,
+            record(2, '', { title: 'Moorthy Cafe Chidambaram venue', url: 'https://example.org/chidambaram/venue', snippet: logistics }),
+            record(3, '', { title: 'Moorthy Cafe Chennai food reviews', url: 'https://example.net/chennai/reviews', snippet: wrong })
+        ],
+        extract: async () => null,
+        generate: async () => null
+    });
+    assert.equal(result.answerStatus, 'partial');
+    assert.equal(result.verified, false);
+    assert.match(result.content, /spiced coffee/);
+    assert.match(result.content, /source excerpts/);
+    assert.doesNotMatch(result.content, /ample parking|signature desserts/);
+    assert.ok(result.facts.every(fact => fact.sourceUrl === relevant.url && fact.snippetFallback));
+    assert.ok(result.research.warnings.includes('extractive_fallback'));
+});

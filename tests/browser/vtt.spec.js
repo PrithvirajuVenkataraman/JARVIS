@@ -867,18 +867,16 @@ test('live web search renders animated circular source logos continuously and ho
     await page.locator('#text-input').fill('Explain JavaScript async generators');
     await page.locator('#text-input').press('Enter');
 
-    // Stage 1a: Initial animated placeholder circles must render crisp inline SVG icons (never blank circles)
-    const logosStrip = page.locator('.research-source-logos-strip.is-animating').first();
-    await expect(logosStrip).toBeVisible();
+    // Stage 1a: no invented source icons before discovery
     await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
-    await expect(page.locator('.research-source-logo-orb.is-placeholder svg.research-source-logo-svg')).toHaveCount(5);
-    await expect(page.locator('.research-source-logo-orb').first()).toBeVisible();
-    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoPopIn');
+    await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
     await expect(page.locator('.research-source-card')).toHaveCount(0);
 
-    // Stage 1b: As soon as readingUrls stream in during SEARCHING, real domain favicon logos replace placeholder icons before sources/done arrive
+    // Stage 1b: As soon as readingUrls stream in during SEARCHING, real domain favicon logos appear before sources/done arrive
     await page.evaluate(() => window.dispatchEvent(new Event('test:chat-reading'))); await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=reuters.com"]').first()).toBeVisible({ timeout: 2000 });
     await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=bbc.com"]').first()).toBeVisible();
+    await expect(page.locator('.research-source-logos-strip.is-orbiting')).toBeVisible();
+    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoOrbit');
     await expect(page.locator('.research-source-card')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:chat-sources')));
     await expect(page.locator('.research-source-card')).toHaveCount(0);
@@ -985,10 +983,8 @@ test('bounded live research renders animated circular source logos through SEARC
     await page.locator('#text-input').press('Enter');
 
     await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
-    await expect(page.locator('.research-source-logos-strip.is-animating').first()).toBeVisible();
     await expect(page.locator('.research-status-header').first()).toContainText('Searching…');
-    await expect(page.locator('.research-source-logo-orb.is-placeholder svg.research-source-logo-svg')).toHaveCount(5);
-    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoPopIn');
+    await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-reading')));
     await expect(page.locator('.research-status-header').first()).toContainText('Reading live sources…');
     await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=developer.mozilla.org"]').first()).toBeVisible({ timeout: 2000 });
