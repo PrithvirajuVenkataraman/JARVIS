@@ -528,10 +528,27 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
         spec.url = u.href;
         return spec;
     }
+    if (entry.id === 'nz-geonet') {
+        // The feed is nationwide and recent, not a historical or city-specific search.
+        const u = new URL(entry.endpoint);
+        u.searchParams.set('MMI', '3');
+        spec.headers.Accept = 'application/vnd.geo+json;version=2';
+        spec.url = u.href;
+        return spec;
+    }
     if (entry.id === 'canada-opendata') {
         const u = new URL(entry.endpoint);
         u.searchParams.set('q', extractSearchTopic(q, 'canada open data government datasets'));
         u.searchParams.set('rows', '4');
+        spec.url = u.href;
+        return spec;
+    }
+    if (entry.adapter === 'ckan-catalog' || entry.adapter === 'data-gov-catalog') {
+        const u = new URL(entry.endpoint);
+        const countryNames = entry.countries.map(code => new Intl.DisplayNames(['en'], { type: 'region' }).of(code));
+        const topic = extractSearchTopic(q, `open government datasets dataset catalogue catalog ${countryNames.join(' ')}`.toLowerCase());
+        u.searchParams.set('q', topic);
+        u.searchParams.set(entry.adapter === 'ckan-catalog' ? 'rows' : 'per_page', '4');
         spec.url = u.href;
         return spec;
     }
@@ -896,8 +913,35 @@ export function normalizeIntegrationResponse(id, data, _options = {}) {
         records = [{ title: clean(`UK Postcode ${p.postcode}`), url: 'https://postcodes.io/', date: null, summary: `${p.postcode}: ${p.admin_district || ''}, ${p.region || ''}, ${p.country || ''} (Constituency: ${p.parliamentary_constituency || 'n/a'}).` }];
     } else if (id === 'uk-floods' && Array.isArray(data?.items)) {
         records = data.items.slice(0, 4).map(item => ({ title: clean(item.description || item.eaAreaName || 'UK Flood Warning'), url: 'https://check-for-flooding.service.gov.uk/', date: item.timeRaised || item.timeSeverityChanged || null, summary: clean(`${item.severity || ''} — ${item.eaAreaName || ''}: ${item.message || item.description || ''}`, 360) }));
+    } else if (id === 'nz-geonet' && data?.type === 'FeatureCollection' && Array.isArray(data.features)) {
+        records = data.features.map(f => f?.properties).filter(p => p && typeof p.publicID === 'string'
+            && /^[a-z0-9]{1,40}$/i.test(p.publicID) && Number.isFinite(p.magnitude) && Number.isFinite(p.depth)
+            && Number.isFinite(Date.parse(p.time)) && p.quality !== 'deleted')
+            .sort((a, b) => Date.parse(b.time) - Date.parse(a.time)).slice(0, 4).map(p => ({
+                title: clean(`Magnitude ${p.magnitude.toFixed(1)} earthquake: ${p.locality || 'New Zealand region'}`),
+                url: `https://www.geonet.org.nz/earthquake/${encodeURIComponent(p.publicID)}`, date: p.time,
+                summary: clean(`GeoNet nationwide recent earthquake feed (MMI 3 or greater). Depth ${p.depth.toFixed(1)} km; quality ${p.quality || 'unknown'}.`, 320)
+            }));
     } else if (id === 'canada-opendata' && Array.isArray(data?.result?.results)) {
         records = data.result.results.slice(0, 4).map(r => ({ title: clean(r.title), url: `https://open.canada.ca/data/en/dataset/${encodeURIComponent(r.id || '')}`, date: r.metadata_modified || null, summary: clean(r.notes || r.title, 320) }));
+    } else if (getIntegration(id)?.adapter === 'ckan-catalog') {
+        const entry = getIntegration(id);
+        records = data?.success === true && Array.isArray(data?.result?.results)
+            ? data.result.results.slice(0, 4).filter(r => typeof r?.id === 'string' && /^[a-z0-9_-]{1,128}$/i.test(r.id)).map(r => {
+                const url = new URL(entry.catalogRecordBase);
+                if (url.pathname.endsWith('/package_show')) url.searchParams.set('id', r.id);
+                else url.pathname += encodeURIComponent(r.id);
+                return { title: clean(r.title), url: url.href, date: null, metadataModified: r.metadata_modified || null,
+                    summary: clean(r.notes || r.title, 320), type: 'dataset metadata', license: clean(r.license_title || r.license_id || 'Not specified', 160) };
+            }) : [];
+    } else if (getIntegration(id)?.adapter === 'data-gov-catalog') {
+        const entry = getIntegration(id);
+        const selected = Array.isArray(data?.results) ? data.results : [];
+        records = selected.slice(0, 4).filter(r => r?.type === 'dataset' && r.access_level === 'public'
+            && typeof r.slug === 'string' && /^[a-z0-9-]{1,200}$/i.test(r.slug)).map(r => ({
+            title: clean(r.title), url: new URL(encodeURIComponent(r.slug), entry.catalogRecordBase).href, date: null, metadataModified: r.last_harvested_date || null,
+            summary: clean(r.description || r.title, 320), type: 'dataset metadata', license: clean(r.dcat?.license || 'Not specified', 160)
+        }));
     } else if (id === 'bank-of-canada' && Array.isArray(data?.observations)) {
         const seriesKey = Object.keys(data.seriesDetail || {})[0] || 'Series';
         records = data.observations.slice(-4).map(o => ({ title: clean(`Bank of Canada ${seriesKey} (${o.d})`), url: 'https://www.bankofcanada.ca/rates/exchange/', date: o.d || null, summary: `Bank of Canada ${seriesKey} on ${o.d}: ${o[seriesKey]?.v ?? 'n/a'}.` }));

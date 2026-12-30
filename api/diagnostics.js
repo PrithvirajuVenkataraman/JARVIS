@@ -108,6 +108,7 @@ export function buildDiagnosticsStatus(access = getGateStatus(null, 'admin')) {
         integrations: {
             enabled: process.env.JARVIS_INTEGRATIONS_ENABLED !== 'false',
             counts: inventory.counts,
+            countryCoverage: inventory.countryCoverage,
             providers: inventory.integrations.map(({ id, enabled, health }) => ({ id, enabled, health }))
         },
         costControls

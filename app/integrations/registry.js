@@ -449,6 +449,30 @@ const providers = [
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://open.canada.ca/en/access-our-application-programming-interface-api', evidence: 'docs/integrations/regional-api-validation.json' }
         }),
 
+    provider('uk-open-data', 'UK National Data Library', 'public_api', 'https://ckan.publishing.service.gov.uk/api/3/action/package_search', ['government'],
+        'uk national data library open government dataset catalogue statistics research metadata', 'https://guidance.data.gov.uk/get_data/api_documentation/',
+        'Dataset metadata only; underlying data licence varies by record.', {
+            coverage: 'country', countries: ['GB'], requiredCountry: 'GB', adapter: 'ckan-catalog',
+            catalogRecordBase: 'https://ckan.publishing.service.gov.uk/api/3/action/package_show',
+            requiredTerms: ['dataset', 'catalogue', 'catalog', 'open data']
+        }),
+
+    provider('germany-govdata', 'Germany GovData', 'public_api', 'https://ckan.govdata.de/api/3/action/package_search', ['government'],
+        'germany deutschland govdata open data dataset catalogue metadata statistik daten datensatz', 'https://www.govdata.de/sparql-assistent',
+        'Dataset metadata only; underlying data licence varies by record.', {
+            coverage: 'country', countries: ['DE'], requiredCountry: 'DE', languages: ['de', 'en'], adapter: 'ckan-catalog',
+            catalogRecordBase: 'https://ckan.govdata.de/api/3/action/package_show',
+            requiredTerms: ['dataset', 'catalogue', 'catalog', 'open data', 'daten', 'datensatz', 'govdata']
+        }),
+
+    provider('us-data-gov', 'US Data.gov Catalog', 'public_api', 'https://catalog.data.gov/search', ['government'],
+        'united states usa federal open government data dataset catalog catalogue metadata statistics', 'https://data.gov/user-guide/',
+        'Public dataset metadata only; underlying data licence varies by record.', {
+            coverage: 'country', countries: ['US'], requiredCountry: 'US', adapter: 'data-gov-catalog',
+            catalogRecordBase: 'https://catalog.data.gov/dataset/',
+            requiredTerms: ['dataset', 'catalogue', 'catalog', 'open data']
+        }),
+
     provider('bank-of-canada', 'Bank of Canada Valet API', 'public_api', 'https://www.bankofcanada.ca/valet/observations/', ['economics'],
         'bank of canada cad exchange rate policy rate interest yield monetary statistics', 'https://www.bankofcanada.ca/valet/docs',
         'Bank of Canada open official market/FX series.', {
@@ -476,6 +500,14 @@ const providers = [
         'German Federal Office of Civil Protection (DL-DE-BY-2.0).', {
             coverage: 'country', countries: ['DE'], requiredCountry: 'DE', cacheTtlMs: 300000,
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://nina.api.bund.dev/', evidence: 'docs/integrations/regional-api-validation.json' }
+        }),
+
+    provider('nz-geonet', 'New Zealand GeoNet', 'public_api', 'https://api.geonet.org.nz/quake', ['earthquakes'],
+        'new zealand geonet recent nationwide earthquakes quake magnitude seismic observations', 'https://api.geonet.org.nz/',
+        'GeoNet publicly available data; attribute Earth Sciences New Zealand and GeoNet.', {
+            coverage: 'country', countries: ['NZ'], requiredCountry: 'NZ',
+            requiredTerms: ['geonet', 'earthquake', 'quake', 'seismic'],
+            cacheTtlMs: 300000
         }),
 
     provider('singapore-weather', 'Singapore NEA Weather Forecast', 'public_api', 'https://api.data.gov.sg/v1/environment/2-hour-weather-forecast', ['weather'],
@@ -631,13 +663,13 @@ const reviewedProviders = providers.map(entry => {
     return {
         ...entry,
         enabled,
-        lastSuccessfulValidation: review?.operationPassed ? checkedAt : null,
+        lastSuccessfulValidation: review?.operationPassed ? (review.checkedAt || checkedAt) : null,
         verification: {
             status: review?.status || 'pending_validation',
             reason: review?.reason || null,
-            checkedAt: review ? checkedAt : null,
+            checkedAt: review ? (review.checkedAt || checkedAt) : null,
             officialDocs: review?.officialDocs || entry.verification.officialDocs,
-            evidence: review ? 'docs/integrations/expansion-validation.json' : null
+            evidence: review ? (review.evidence || 'docs/integrations/expansion-validation.json') : null
         }
     };
 });
