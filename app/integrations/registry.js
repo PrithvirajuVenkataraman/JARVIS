@@ -1,3 +1,4 @@
+import { batchTwoProviders } from './batch-two.js';
 import { REMOTE_INPUT_SCHEMAS } from './remote-schemas.js';
 import { PROVIDER_VERIFICATION } from './provider-verification.js';
 // Owned configuration only. Remote discovery never grants execution permission.
@@ -73,6 +74,7 @@ function remote(id, name, endpoint, categories, keywords, officialDocs, tool, pa
 }
 
 const providers = [
+    ...batchTwoProviders(provider),
     // ==================== VERIFIED REMOTE MCP SERVERS (9 new; +2 legacy = 11 total) ====================
     remote('microsoft-learn', 'Microsoft Learn', 'https://learn.microsoft.com/api/mcp', ['programming'],
         'microsoft azure dotnet .net csharp typescript documentation reference learn sdk functions', 'https://learn.microsoft.com/en-us/training/support/mcp',

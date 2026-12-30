@@ -637,7 +637,7 @@ test('country coverage is derived from the enabled registry, not discovery or gl
     assert.equal(report.configuredExternalProviders,
         INTEGRATIONS.filter(p => p.enabled && p.type !== 'local_compute').length + inventory.existingRemoteMcp.length);
     for (const row of report.countries) {
-        assert.deepEqual(row.regionalProviderIds, INTEGRATIONS.filter(p => p.enabled && p.coverage !== 'global' && p.countries.includes(row.country)).map(p => p.id));
+        assert.deepEqual(row.regionalProviderIds, INTEGRATIONS.filter(p => p.enabled && p.coverage === 'country' && p.countries.includes(row.country)).map(p => p.id));
         assert.equal(row.gapToRegionalTarget, Math.max(0, report.targets.countryProviders - row.regionalProviders));
     }
 });
@@ -669,4 +669,48 @@ test('regional catalog and quake function calls execute through the MCP gateway'
     assert.deepEqual(resolveIntegrationGeography('Find government datasets about transport', geo).countries, ['DE']);
     assert.deepEqual(resolveIntegrationGeography('Find UK government datasets about transport', geo).countries, ['GB']);
     assert.deepEqual(resolveIntegrationGeography('Find worldwide government datasets', geo).countries, []);
+});
+
+test('batch two public search operations make attributable MCP calls and maintain region boundaries', async () => {
+    resetIntegrationHealth();
+    const ckan = { success: true, result: { results: [{ id: 'test-dataset', title: 'Transport metadata', notes: 'Catalog record' }] } };
+    const fixtures = [
+        ['rubygems', 'RubyGems Rails', [{ name: 'rails', info: 'Package' }]],
+        ['packagist', 'Packagist Symfony', { results: [{ name: 'symfony/console', description: 'Package' }] }],
+        ['open-vsx', 'Open VSX Python', { extensions: [{ namespace: 'example', name: 'python', description: 'Extension' }] }],
+        ['gitlab-public', 'GitLab public project example', [{ id: 42, name: 'Example', visibility: 'public' }]],
+        ['hal', 'HAL research climate', { response: { docs: [{ title_s: ['Climate paper'], uri_s: 'https://hal.science/hal-123', producedDateY_i: 2024 }] } }],
+        ['inaturalist', 'iNaturalist oak', { results: [{ id: 42, name: 'Quercus', is_active: true }] }],
+        ['uk-parliament-bills', 'UK parliament education bill', { items: [{ billId: 42, shortTitle: 'Education bill', currentHouse: 'Commons' }] }],
+        ['uk-food-hygiene', 'UK food hygiene rating Test Cafe', { establishments: [{ FHRSID: 42, BusinessName: 'Test Cafe', RatingValue: '5', RatingDate: '2026-01-01', PostCode: 'AB1 2CD' }] }],
+        ['au-qld-opendata', 'Queensland open data transport dataset', ckan],
+        ['au-nsw-opendata', 'New South Wales open data transport dataset', ckan],
+        ['au-vic-opendata', 'Victoria Australia open data transport dataset', ckan]
+    ];
+    for (const [id, query, body] of fixtures) {
+        let calls = 0;
+        const result = await executeMcpToolCall('integration_lookup', { provider: id, query }, {
+            fetchFn: async url => {
+                calls++;
+                assert.equal(new URL(url).hostname, new URL(getIntegration(id).endpoint).hostname);
+                return json(body);
+            }
+        });
+        assert.equal(result.isError, false, `${id}: ${result.text}`);
+        assert.equal(calls, 1);
+        assert.equal(result.structuredContent.provider, id);
+        assert.equal(result.sources.length, 1);
+    }
+    const result = await executeIntegrationLookup({ provider: 'au-qld-opendata', query: 'Australia transport dataset' }, { fetchFn: () => { throw Error('Unexpected call'); } });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /requested region/);
+    assert.equal(selectIntegrations('Australia open data transport dataset', {}, { limit: 20 }).some(p => p.id === 'au-qld-opendata'), false);
+    assert.equal(selectIntegrations('Queensland open data transport dataset', {}, { limit: 10 }).some(p => p.id === 'au-qld-opendata'), true);
+    assert.equal(normalizeIntegrationResponse('gitlab-public', [{ id: 7, visibility: 'private', name: 'Private' }]).length, 0);
+    assert.equal(normalizeIntegrationResponse('packagist', { results: [{ name: '../invalid' }] }).length, 0);
+    assert.equal(normalizeIntegrationResponse('hal', { response: { docs: [{ title_s: ['Fake'], uri_s: 'https://hal.science.evil.example/hal-123' }] } }).length, 0);
+    const { getUnifiedIntegrationInventory } = await import('../api/_lib/integration-inventory.js');
+    const australia = getUnifiedIntegrationInventory().countryCoverage.countries.find(r => r.country === 'AU');
+    assert.equal(australia.subnationalProviders, 3);
+    assert.ok(!australia.regionalProviderIds.includes('au-qld-opendata'));
 });

@@ -24,6 +24,7 @@ for (const [alias, code] of Object.entries({
 })) countryAliases.set(alias, code);
 
 const regionAliases = new Map([
+    ['queensland', 'AU-QLD'], ['new south wales', 'AU-NSW'], ['victoria australia', 'AU-VIC'], ['australian victoria', 'AU-VIC'], ['datavic', 'AU-VIC'],
     ['tamil nadu', 'IN-TN'], ['tamilnadu', 'IN-TN'], ['தமிழ்நாடு', 'IN-TN'], ['தமிழகம்', 'IN-TN'],
     ['chennai', 'IN-TN'], ['சென்னை', 'IN-TN'],
     ['madurai', 'IN-TN'], ['மதுரை', 'IN-TN'],
@@ -86,6 +87,7 @@ export function extractIntegrationGeography(text = '') {
             countries.add(region.slice(0, 2));
         }
     }
+    if (countries.has('AU') && includesName(query, 'victoria')) regions.add('AU-VIC');
     return { countries: [...countries], regions: [...regions] };
 }
 
@@ -130,12 +132,12 @@ export function integrationGeographyLabel(geography) {
 
 // Semantic category detectors (lightweight regex + domain cues)
 const categories = {
-    programming: /\b(?:docs?|documentation|api|sdk|reference|timeout|library|framework|wrangler|durable\s+objects|runes|\$state|\$derived|islands|package|dependencies|repo|repository|open\s*source|github|stack\s*(?:overflow|exchange)|error|exception|crate|rust|crates\.io|svelte|astro|azure|aws|cloudflare|openai)\b/i,
+    programming: /\b(?:docs?|documentation|api|sdk|reference|timeout|library|framework|wrangler|durable\s+objects|runes|\$state|\$derived|islands|package|dependencies|repo|repository|open\s*source|github|gitlab|rubygems|packagist|open[-\s]vsx|stack\s*(?:overflow|exchange)|error|exception|crate|rust|crates\.io|svelte|astro|azure|aws|cloudflare|openai)\b/i,
     ai_ml: /\b(?:hugging\s*face|huggingface|open\s*weights|model\s*card|llm|transformer|embedding|codex|openai)\b/i,
     security: /\b(?:cve|vulnerability|vulnerabilities|advisory|osv|security\s+audit|deps\.dev|scorecard)\b/i,
-    academic: /\b(?:datacite|openalex|doaj|zenodo|opencitations|datasets?|doi|academic\s+(?:papers?|publications?|research)|peer[\s-]reviewed|open\s+access\s+journal|citation\s+count|research\s+papers?|europe\s*pmc)\b|ஆய்வுக் கட்டுரை|ஆய்வு/i,
+    academic: /\b(?:hal\s+(?:research|archive|open\s+science)|datacite|openalex|doaj|zenodo|opencitations|datasets?|doi|academic\s+(?:papers?|publications?|research)|peer[\s-]reviewed|open\s+access\s+journal|citation\s+count|research\s+papers?|europe\s*pmc)\b|ஆய்வுக் கட்டுரை|ஆய்வு/i,
     medical: /\b(?:clinical\s+(?:trials?|studies)|clinicaltrials|recruiting\s+trials?|openfda|fda|rxnorm|rxcui|drug\s+label|medication|pharmacology|side\s+effects|dosage|indications|ontology|mondo|doid|who\s+health|health\s+indicator|public\s+health|europe\s*pmc)\b|மருத்துவ.*ஆய்வு|maruthuva.*aaivu/i,
-    biology: /\b(?:uniprot|protein|rcsb|pdb|crystal\s+structure|gene|ontology|species|taxonomy|organism)\b/i,
+    biology: /\b(?:inaturalist|uniprot|protein|rcsb|pdb|crystal\s+structure|gene|ontology|species|taxonomy|organism)\b/i,
     chemistry: /\b(?:pubchem|chemical|compound|molecular\s+formula|molecular\s+weight|smiles)\b/i,
     earthquakes: /\b(?:earthquakes?|usgs|seismic|tremor|aftershock|magnitude)\b|நிலநடுக்கம்|nilana[dt]ukkam/i,
     astronomy: /\b(?:nasa|space|astronomy|spaceflight|launch|rocket|satellite|asteroid|comet|neo|jpl|sbdb|images?|footage|nebula|galaxy|moon|mars|sunrise|sunset|twilight|solar\s+noon)\b/i,
@@ -152,7 +154,7 @@ const categories = {
     biodiversity: /\b(?:gbif|taxonomy|taxonomic|scientific\s+name|species|biodiversity|flora|fauna)\b/i,
     books_education: /\b(?:books?|author|isbn|open\s+library|literature|poems?|poetry|verses?|stanza|novels?|sonnet|encyclopedia|thirukkural|wikidata|wikimedia\s+commons)\b|புத்தகம்|நூல்|கவிதை/i,
     entertainment: /\b(?:tvmaze|tv\s+show|television\s+(?:show|series)|episodes?|anime|manga|anilist)\b/i,
-    food_nutrition: /\b(?:nutrition|calories|protein|ingredients?|food\s+product|barcode|open\s+food\s+facts|recipe|recipes|dish|cooking|dish|cuisine)\b|உணவு|சமையல்/i
+    food_nutrition: /\b(?:food\s+hygiene|hygiene\s+rating|nutrition|calories|protein|ingredients?|food\s+product|barcode|open\s+food\s+facts|recipe|recipes|dish|cooking|dish|cuisine)\b|உணவு|சமையல்/i
 };
 
 // Multilingual & Tanglish gloss expansion (helps local lexical retrieval without paid translation)
@@ -256,6 +258,7 @@ export function selectIntegrations(query, context = {}, options = {}) {
         // Declarative geographic & required-country filtering
         if (entry.coverage !== 'global' && geo.countries.length && !geo.countries.every(c => entry.countries.includes(c))) continue;
         if (entry.requiredCountry && !geo.countries.includes(entry.requiredCountry)) continue;
+        if (entry.requiredRegion && (!geo.regions.includes(entry.requiredRegion) || geo.regions.some(region => !entry.regions.includes(region)))) continue;
         if (entry.coverage === 'country' && !entry.countries.length) continue;
         if (entry.id === 'eurostat' && geo.countries.length !== 1) continue;
 
@@ -263,7 +266,7 @@ export function selectIntegrations(query, context = {}, options = {}) {
         if (entry.id === 'world-bank' && !geo.countries.length) continue;
 
         // Declarative brand/keyword gate (prevents Azure queries hitting AWS MCP, etc.)
-        if (!hinted && !routerCategories.length && Array.isArray(entry.requiredTerms) && entry.requiredTerms.length) {
+        if (!hinted && (!routerCategories.length || entry.strictRequiredTerms) && Array.isArray(entry.requiredTerms) && entry.requiredTerms.length) {
             const hasTerm = entry.requiredTerms.some(term => textLower.includes(term.toLowerCase()))
                 || (entry.id === 'razorpay-ifsc' && /\b[A-Z]{4}0[A-Z0-9]{6}\b/.test(text));
             if (!hasTerm) continue;
