@@ -42,7 +42,9 @@ async function cachedBytes(url, {file, allowDownload, progress}) {
 }
 const modelBytes=async(file,options)=>gzip(await cachedBytes(assetUrl(file),{...options,file}));
 async function init(options) {
-    if(!runtime)runtime=await TinyASRRuntime.create(await cachedBytes(new URL(wasmUrl,self.location.origin).href, options));
+    const url=new URL(wasmUrl,self.location.origin).href;
+    if(!runtime)runtime=await TinyASRRuntime.create(await cachedBytes(url, options));
+    else if(options.prepare)await cachedBytes(url, options);
 }
 async function loadForLanguage(language,options) {
     const pack=modelForLanguage(language);

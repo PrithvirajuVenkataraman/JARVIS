@@ -1250,7 +1250,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const pre = options.precomputedRoute;
     let plan = routerResearchPlan(query, pre)
         || deterministicResearchPlan(query, context, userLocation || region);
-    let specialty = specialtyIntent(query, pre?.businessFactRequest);
+    let specialty = specialtyIntent(options.originalTask) || specialtyIntent(query, pre?.businessFactRequest);
     let sourceTarget = requestedResearchSource(query, plan.entities);
     let focusedLookup = Boolean(plan.officeholder || plan.personCareer || plan.narrowDate);
     const maxResearchMs = focusedLookup ? 24000 : RESEARCH_LIMITS.TOTAL_MS;
@@ -1614,7 +1614,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const contextualQuery = deterministicResearchPlan(query, context).query;
             plan = { ...plan, historicalAttribution: true, query: contextualQuery, queries: [contextualQuery], entities: [], facets: [] };
         }
-        specialty = specialtyIntent(query, routerRoute?.businessFactRequest) || specialtyIntent(plan.query, routerRoute?.businessFactRequest);
+        specialty = specialtyIntent(options.originalTask) || specialtyIntent(query, routerRoute?.businessFactRequest) || specialtyIntent(plan.query, routerRoute?.businessFactRequest);
         if (specialty && !routerRoute) plan = { ...plan, answerScope: 'narrow_fact', queries: [...specialtyQueries(specialty), ...(plan.queries || [])] };
         sourceTarget = requestedResearchSource(query, plan.entities) || sourceTarget;
         requirements = buildResearchRequirements(plan.query, context, { originalQuery: plan.originalQuery, answerScope: plan.answerScope, entities: plan.entities,
