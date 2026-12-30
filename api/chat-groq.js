@@ -3203,7 +3203,7 @@ async function handler(req, res) {
                         customGroqKey,
                         customGeminiKey,
                         userLocation,
-                        precomputedRoute: options?.routeDecision?.llmRoute || null,
+                        precomputedRoute: options?.llmRoute || options?.routeDecision?.llmRoute || null,
                         timeZone: req?.body?.timeZone,
                         skipCache: req?.body?.skipCache === true || req?.body?.forceLive === true,
                         forceLive: req?.body?.forceLive === true,
@@ -3232,6 +3232,18 @@ async function handler(req, res) {
                         finalText = factualResult.response;
                         streamedText = finalText;
                         if (Array.isArray(factualResult.sources) && factualResult.sources.length > 0) {
+                            liveRag = { sources: factualResult.sources, ragText: 'verified' };
+                            writeSse(res, 'sources', { sources: factualResult.sources });
+                        }
+                        writeSse(res, 'delta', { text: finalText });
+                    } else if (streamEsc.trigger === 'explicit_insufficiency') {
+                        // Never leak a stale "not in my training data" reply after live web search was attempted.
+                        writeSse(res, 'reset', { reason: 'auto_web_escalation_empty' });
+                        finalText = (Array.isArray(factualResult?.sources) && factualResult.sources.length > 0)
+                            ? 'I checked live web sources for this, and the retrieved links are shown below, but I could not synthesize a verified answer right now. Please try again in a moment.'
+                            : 'I tried checking live web sources for this, but could not retrieve verifiable results right now. Please try again in a moment.';
+                        streamedText = finalText;
+                        if (Array.isArray(factualResult?.sources) && factualResult.sources.length > 0) {
                             liveRag = { sources: factualResult.sources, ragText: 'verified' };
                             writeSse(res, 'sources', { sources: factualResult.sources });
                         }
@@ -5306,7 +5318,7 @@ async function handler(req, res) {
             return { escalate: true, reason: 'unknown_general_knowledge_answer', trigger: 'generic_advice_answer' };
         }
 
-        const explicitInsufficiency = answer.length <= 700 && !answer.includes('```') && /\b(?:i\s+(?:do\s+not|don['’]t|lack)\s+(?:know|have\s+(?:enough|sufficient|any|reliable|verified|up-to-date|current|real-time)\s+(?:information|details|data)|access\s+to\s+(?:real-time|live|current|up-to-date|the\s+web|internet|recent))|i\s+have\s+no\s+(?:verified\s+|reliable\s+)?(?:information|details|data)\s+(?:about|on|regarding)|my\s+knowledge\s+cutoff|as\s+of\s+my\s+last\s+(?:update|training|knowledge)|i['’]?m\s+not\s+(?:sure|certain)|i\s+am\s+not\s+(?:sure|certain)|(?:i\s+)?(?:can['’]?t|cannot|am\s+unable\s+to)\s+(?:verify|confirm|identify|determine|find\s+(?:enough|verified|reliable)))\b/i.test(answer);
+        const explicitInsufficiency = answer.length <= 700 && !answer.includes('```') && /\b(?:i\s+(?:do\s+not|don['’]t|lack)\s+(?:know|have\s+(?:enough|sufficient|any|reliable|verified|up-to-date|current|real-time)\s+(?:information|details|data)|access\s+to\s+(?:real-time|live|current|up-to-date|the\s+web|internet|recent))|i\s+have\s+no\s+(?:verified\s+|reliable\s+)?(?:information|details|data)\s+(?:about|on|regarding)|(?:not|isn['’]?t|aren['’]?t)\s+available\s+in\s+my\s+training\s+data|beyond\s+my\s+training\s+data|my\s+knowledge\s+cutoff|as\s+of\s+my\s+last\s+(?:update|training|knowledge)|i['’]?m\s+not\s+(?:sure|certain)|i\s+am\s+not\s+(?:sure|certain)|(?:i\s+)?(?:can['’]?t|cannot|am\s+unable\s+to)\s+(?:verify|confirm|identify|determine|find\s+(?:enough|verified|reliable)))\b/i.test(answer);
         if (explicitInsufficiency) {
             return { escalate: true, reason: 'unknown_general_knowledge_answer', trigger: 'explicit_insufficiency' };
         }

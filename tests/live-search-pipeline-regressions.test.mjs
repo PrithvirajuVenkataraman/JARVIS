@@ -1440,3 +1440,40 @@ test('person_bio does not return false partial when dated recent-news facts land
     }, awardsReqs, sources);
     assert.equal(awardsRes.answerStatus, 'partial', 'Explicit awards query must still report partial when r3 is missing');
 });
+
+test('SearXNG pool excludes dead 429/HTML-challenge nodes and providers.js loads 1+ verified node', () => {
+    const pool = JSON.parse(fs.readFileSync(new URL('../app/search/searxng-pool.json', import.meta.url), 'utf8'));
+    const providersSrc = fs.readFileSync(new URL('../api/_lib/free-live/providers.js', import.meta.url), 'utf8');
+    const deadHosts = ['etsi.me', 'priv.au', 'baresearch.org', 'searx.be', 'searx.tiekoetter.com', 'search.disroot.org', 'paulgo.io', 'search.ononoki.org', 'searx.work'];
+    assert.ok(Array.isArray(pool.instances) && pool.instances.length >= 1, 'Expected at least 1 verified SearXNG node');
+    assert.equal(pool.minInstancesRequired, 1);
+    for (const host of deadHosts) {
+        assert.ok(!pool.instances.some(inst => String(inst.url || '').includes(host)), `Dead host ${host} should be pruned from searxng-pool.json`);
+        assert.ok(!providersSrc.includes(host), `Dead host ${host} should be pruned from providers.js fallback pool`);
+    }
+    assert.ok(providersSrc.includes('parsed.instances.length >= 1'), 'providers.js must accept pruned 1+ node searxng-pool.json');
+});
+
+test('auto-escalation detects training-data refusals, forwards llmRoute, and blocks stale draft leaks', async () => {
+    const chatGroqMod = await import('../api/chat-groq.js');
+    const decide = chatGroqMod.__test?.getUnknownGeneralKnowledgeEscalationDecision;
+    assert.equal(typeof decide, 'function', 'Expected getUnknownGeneralKnowledgeEscalationDecision helper');
+    for (const msg of [
+        "That information isn't available in my training data.",
+        'Details about that launch are not available in my training data.',
+        'Those 2026 announcements are beyond my training data.'
+    ]) {
+        const d = decide(msg);
+        assert.equal(d.escalate, true, `Expected escalation for: ${msg}`);
+        assert.equal(d.trigger, 'explicit_insufficiency', `Expected explicit_insufficiency trigger for: ${msg}`);
+    }
+    const chatSrc = fs.readFileSync(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
+    assert.ok(
+        chatSrc.includes('precomputedRoute: options?.llmRoute || options?.routeDecision?.llmRoute || null'),
+        'Stream auto-escalation must forward options.llmRoute as precomputedRoute'
+    );
+    assert.ok(
+        chatSrc.includes("writeSse(res, 'reset', { reason: 'auto_web_escalation_empty' })"),
+        'Empty explicit_insufficiency auto-escalation must reset stale training-data draft'
+    );
+});

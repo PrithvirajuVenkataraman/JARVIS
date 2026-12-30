@@ -15,23 +15,14 @@ import {
 } from '../../../app/search/circuitBreaker.mjs';
 
 let VERIFIED_SEARXNG_POOL = [
-    'https://searxng.world/search',
-    'https://etsi.me/search',
-    'https://priv.au/search',
-    'https://baresearch.org/search',
-    'https://searx.be/search',
-    'https://searx.tiekoetter.com/search',
-    'https://search.disroot.org/search',
-    'https://paulgo.io/search',
-    'https://search.ononoki.org/search',
-    'https://searx.work/search'
+    'https://searxng.world/search'
 ];
 
 try {
     const poolPath = fileURLToPath(new URL('../../../app/search/searxng-pool.json', import.meta.url));
     const poolRaw = readFileSync(poolPath, 'utf8');
     const parsed = JSON.parse(poolRaw);
-    if (Array.isArray(parsed?.instances) && parsed.instances.length >= 8) {
+    if (Array.isArray(parsed?.instances) && parsed.instances.length >= 1) {
         VERIFIED_SEARXNG_POOL = parsed.instances.map(inst => inst.url).filter(Boolean);
     }
 } catch (_) {}

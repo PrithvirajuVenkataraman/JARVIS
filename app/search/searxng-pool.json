@@ -1,88 +1,16 @@
 {
-  "auditDate": "2026-12-27",
-  "status": "probed_public_pool_degraded",
-  "note": "Probed 96 public SearXNG instances on 2026-12-27. Only searxng.world returned unblocked JSON reliably; most public instances enforce 429/Anubis/HTML-only. Set SEARXNG_URL for reliable self-hosted metasearch.",
-  "minInstancesRequired": 8,
+  "auditDate": "2026-12-30",
+  "status": "probed_single_verified_node",
+  "note": "Re-probed all 10 public SearXNG nodes on 2026-12-30. Only searxng.world returned HTTP 200 valid JSON (20 results, 2.1s); the other 9 returned HTTP 429 or HTML bot challenges and were pruned to stop wasted latency and circuit-breaker storms. Set SEARXNG_URL for self-hosted metasearch.",
+  "minInstancesRequired": 1,
   "instances": [
     {
       "url": "https://searxng.world/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 3894,
+      "verifiedAt": "2026-12-30T05:30:00Z",
+      "medianLatencyMs": 2110,
       "region": "Global",
       "operator": "SearXNG World",
-      "notes": "Verified JSON API response on 2026-12-27 (20 results: yandex, wikipedia, mwmbl)"
-    },
-    {
-      "url": "https://etsi.me/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 1106,
-      "region": "EU-Central",
-      "operator": "ETSI Hosting",
-      "notes": "Fallback node (HTTP 429 under burst probe on 2026-12-27)"
-    },
-    {
-      "url": "https://priv.au/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 1219,
-      "region": "OC-Australia",
-      "operator": "PrivAU Privacy Org",
-      "notes": "Fallback node (HTTP 429 under burst probe on 2026-12-27)"
-    },
-    {
-      "url": "https://baresearch.org/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 1236,
-      "region": "NA-East",
-      "operator": "BareSearch Foundation",
-      "notes": "Fallback node (HTML challenge under burst probe on 2026-12-27)"
-    },
-    {
-      "url": "https://searx.be/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 2137,
-      "region": "EU-West",
-      "operator": "Searx.be",
-      "notes": "Fallback node (HTML challenge on 2026-12-27)"
-    },
-    {
-      "url": "https://searx.tiekoetter.com/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 2529,
-      "region": "EU-Central",
-      "operator": "Tiekoetter IT",
-      "notes": "Fallback node (HTTP 429 under burst probe on 2026-12-27)"
-    },
-    {
-      "url": "https://paulgo.io/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 2959,
-      "region": "NA-Central",
-      "operator": "PaulGo Network",
-      "notes": "Fallback node (HTTP 429 under burst probe on 2026-12-27)"
-    },
-    {
-      "url": "https://searx.work/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 3450,
-      "region": "EU-Central",
-      "operator": "SearxWork",
-      "notes": "Fallback node (HTML challenge on 2026-12-27)"
-    },
-    {
-      "url": "https://search.disroot.org/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 3486,
-      "region": "EU-West",
-      "operator": "Disroot Foundation",
-      "notes": "Fallback node (HTML challenge on 2026-12-27)"
-    },
-    {
-      "url": "https://search.ononoki.org/search",
-      "verifiedAt": "2026-12-27T14:52:00Z",
-      "medianLatencyMs": 2566,
-      "region": "EU-North",
-      "operator": "Ononoki Privacy",
-      "notes": "Fallback node (connection error on 2026-12-27)"
+      "notes": "Verified HTTP 200 JSON API response on 2026-12-30 (20 results)"
     }
   ]
 }
