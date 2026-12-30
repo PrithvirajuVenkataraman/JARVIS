@@ -216,3 +216,91 @@ test('a failed synthesis still answers with exact-entity specialty excerpts, nev
     assert.ok(result.facts.every(fact => fact.sourceUrl === relevant.url && fact.snippetFallback));
     assert.ok(result.research.warnings.includes('extractive_fallback'));
 });
+
+const depthPassages = [
+    'Orbital telescope calibration uses reference stars to check detector sensitivity before scientific observations begin.',
+    'Orbital telescope calibration uses dark exposures to measure thermal noise without admitting light from the sky.',
+    'Orbital telescope calibration uses flat-field images to correct uneven response across individual detector pixels.',
+    'Orbital telescope calibration measures optical distortion to improve the accuracy of mapped positions in astronomical images.',
+    'Orbital telescope calibration monitors changes in detector gain to maintain consistent brightness measurements over successive observations.',
+    'Orbital telescope calibration compares repeated exposures to detect fluctuations that could bias observations of faint objects.',
+    'Orbital telescope calibration records instrument temperature because thermal changes can affect the detector response during long exposures.',
+    'Orbital telescope calibration stores reference files with observation records so scientific teams can reproduce the processing steps independently.'
+];
+
+const depthSources = depthPassages.map((passage, i) => record(i + 1, '', {
+    url: `https://observatory-${i + 1}.example.org/calibration`,
+    title: 'Orbital telescope calibration techniques',
+    snippet: passage,
+    ...(i < 2 ? { fullArticleText: passage + ' ' + passage, pageFetched: true } : {})
+}));
+
+test('eight eligible sources can enrich a one-fact extraction with distinct cited evidence', async () => {
+    const question = 'Explain orbital telescope calibration techniques';
+    const result = await runResearch(question, { finalOnly: true, allowExtractiveFallback: true, fluentSynthesis: true }, {
+        plan: async query => ({ query, queries: [query], answerScope: 'overview', ambiguous: false }),
+        search: async () => depthSources,
+        extract: async () => null,
+        generate: async ({ requirements, sources }) => {
+            const source = sources.find(s => s.snippet === depthPassages[0]) || sources[0];
+            return { facts: [{ requirementId: requirements[0].id, sourceId: source.id, value: source.snippet, quote: source.snippet }], gaps: [] };
+        },
+        synthesizeText: async ({ prompt }) => {
+            const fact = JSON.parse(prompt).verifiedFacts[0];
+            // A fluent rewrite attempts to collapse the evidence to a single fact.
+            return fact.value + ' [' + fact.sourceId + ']';
+        }
+    });
+    assert.ok(result.sources.length >= 6);
+    assert.ok(result.facts.length >= 5, JSON.stringify(result.facts));
+    assert.ok(result.content.split(/\s+/).length >= 85, result.content);
+    assert.ok(new Set(result.facts.map(fact => fact.sourceId)).size >= 5);
+    assert.ok(result.facts.every(fact => depthPassages.includes(fact.quote)));
+    assert.ok(result.facts.every(fact => result.content.includes('[' + fact.sourceId + ']')));
+});
+
+test('explicit brevity keeps the same eight-source lookup focused', async () => {
+    const query = 'Explain orbital telescope calibration techniques in one sentence';
+    const result = await runResearch(query, { originalTask: query, finalOnly: true, allowExtractiveFallback: true }, {
+        plan: async question => ({ query: question, queries: [question], answerScope: 'overview', ambiguous: false }),
+        search: async () => depthSources,
+        extract: async () => null,
+        generate: async ({ requirements, sources }) => {
+            const source = sources[0];
+            return { facts: [{ requirementId: requirements[0].id, sourceId: source.id, value: source.snippet, quote: source.snippet }], gaps: [] };
+        }
+    });
+    assert.equal(result.facts.length, 1);
+    assert.ok(result.content.split(/\s+/).length < 40, result.content);
+});
+
+test('a broad fluent rewrite must not discard rich verified details', async () => {
+    const facts = depthPassages.map((value, i) => ({ sourceId: i + 1, value, quote: value }));
+    const question = 'Explain orbital telescope calibration techniques';
+    const response = await composeFluentGroundedResponse(question, { facts, gaps: [] }, depthSources, {
+        answerScope: 'overview',
+        synthesizeText: async () => depthPassages[0] + ' [1]'
+    });
+    assert.ok(response.includes('[8]'), response);
+    assert.ok(response.split(/\s+/).length > 100);
+});
+
+test('production-style extraction makes a bounded second pass when a complete broad answer is sparse', async () => {
+    const question = 'Explain orbital telescope calibration techniques';
+    const attempts = [];
+    const result = await runResearch(question, { productionMode: true, timeoutMs: 45000, allowSourcePassageRescue: false }, {
+        plan: async query => ({ query, queries: [query], answerScope: 'overview', ambiguous: false }),
+        search: async () => depthSources,
+        extract: async () => null,
+        generate: async ({ stage, prompt, requirements, sources }) => {
+            attempts.push({ stage, prompt: JSON.parse(prompt) });
+            return { facts: sources.slice(0, stage === 'initial_answer' ? 1 : 6).map(source => ({
+                requirementId: requirements[0].id, sourceId: source.id, value: source.snippet, quote: source.snippet
+            })), gaps: [] };
+        }
+    });
+    assert.deepEqual(attempts.map(attempt => attempt.stage), ['initial_answer', 'final_answer']);
+    assert.match(attempts[1].prompt.coverageNote, /left useful evidence unaddressed/);
+    assert.ok(result.facts.length >= 6);
+    assert.ok(result.content.split(/\s+/).length >= 85);
+});

@@ -7867,49 +7867,97 @@ body:not(.dark) .research-source-logo-orb {
     }
 }
 
-/* Perspective orbit: separate, face-on publisher logos move around a
-   tilted ellipse. Negative delays distribute the actual sources evenly. */
+/* A compact publisher carousel. Keep the status and the animation on the
+   same baseline, but permit a clean wrap when the message is narrow. */
+.research-dossier-bar.is-logos-only:has(.research-source-logos-strip) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 0.75rem;
+    row-gap: 0.15rem;
+}
+.research-dossier-bar.is-logos-only .research-status-header {
+    min-width: 0;
+    white-space: normal;
+    flex: 0 1 auto;
+}
+.research-dossier-bar.is-logos-only .research-source-logos-strip {
+    max-width: 100%;
+    flex-wrap: wrap;
+}
+
+/* Face-on badges follow a shallow elliptical circuit with perspective.
+   Percentage positions adapt to the actual message width; the entire
+   orbit, including the enlarged foreground badge, fits in the strip. */
 .research-source-logos-strip.is-orbiting {
     position: relative;
     display: block;
-    width: min(100%, 280px);
-    height: 88px;
+    box-sizing: border-box;
+    flex: 0 1 224px;
+    width: min(100%, 224px);
+    min-width: min(100%, 160px);
+    height: 58px;
+    min-height: 58px;
     padding: 0;
-    perspective: 340px;
-    perspective-origin: 50% 50%;
-    overflow: visible;
+    perspective: 360px;
+    perspective-origin: center;
+    isolation: isolate;
+}
+.research-source-logos-strip.is-orbiting::before {
+    content: "";
+    position: absolute;
+    inset: 15px 19px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    opacity: 0.13;
+    pointer-events: none;
 }
 .research-source-logos-strip.is-orbiting .research-source-logo-orb {
     position: absolute;
-    left: calc(50% - 13px);
-    top: calc(50% - 13px);
+    box-sizing: border-box;
+    left: 50%;
+    top: 50%;
     margin: 0;
-    animation: researchLogoOrbit 8s linear infinite;
-    animation-delay: calc(-8s * var(--logo-index, 0) / max(1, var(--logo-count, 1)));
-    will-change: transform;
+    transition: border-color 0.2s ease;
+    box-shadow: 0 2px 5px rgba(15, 23, 42, 0.18);
+    animation: researchLogoOrbit 6.4s linear infinite;
+    animation-delay: var(--orbit-delay, 0ms);
+    will-change: transform, left;
 }
 .research-source-logos-strip.is-orbiting:focus-within .research-source-logo-orb,
 .research-source-logos-strip.is-orbiting:hover .research-source-logo-orb {
     animation-play-state: paused;
 }
 @keyframes researchLogoOrbit {
-    0%, 100% { transform: translate3d(0, 21px, 40px); z-index: 8; opacity: 1; }
-    12.5% { transform: translate3d(58px, 15px, 28px); z-index: 7; opacity: 1; }
-    25% { transform: translate3d(82px, 0, 0); z-index: 5; opacity: 0.95; }
-    37.5% { transform: translate3d(58px, -15px, -28px); z-index: 3; opacity: 0.8; }
-    50% { transform: translate3d(0, -21px, -40px); z-index: 1; opacity: 0.72; }
-    62.5% { transform: translate3d(-58px, -15px, -28px); z-index: 3; opacity: 0.8; }
-    75% { transform: translate3d(-82px, 0, 0); z-index: 5; opacity: 0.95; }
-    87.5% { transform: translate3d(-58px, 15px, 28px); z-index: 7; opacity: 1; }
+    0%, 100% { left: 50%; transform: translate(-50%, -50%) translate3d(0, 12px, 32px); z-index: 9; opacity: 1; }
+    6.25% { left: 64%; transform: translate(-50%, -50%) translate3d(0, 11px, 30px); z-index: 9; opacity: 1; }
+    12.5% { left: 76%; transform: translate(-50%, -50%) translate3d(0, 8.5px, 23px); z-index: 8; opacity: 0.98; }
+    18.75% { left: 84%; transform: translate(-50%, -50%) translate3d(0, 4.5px, 12px); z-index: 7; opacity: 0.94; }
+    25% { left: 87%; transform: translate(-50%, -50%) translate3d(0, 0, 0); z-index: 5; opacity: 0.9; }
+    31.25% { left: 84%; transform: translate(-50%, -50%) translate3d(0, -4.5px, -12px); z-index: 3; opacity: 0.85; }
+    37.5% { left: 76%; transform: translate(-50%, -50%) translate3d(0, -8.5px, -23px); z-index: 2; opacity: 0.8; }
+    43.75% { left: 64%; transform: translate(-50%, -50%) translate3d(0, -11px, -30px); z-index: 1; opacity: 0.76; }
+    50% { left: 50%; transform: translate(-50%, -50%) translate3d(0, -12px, -32px); z-index: 1; opacity: 0.74; }
+    56.25% { left: 36%; transform: translate(-50%, -50%) translate3d(0, -11px, -30px); z-index: 1; opacity: 0.76; }
+    62.5% { left: 24%; transform: translate(-50%, -50%) translate3d(0, -8.5px, -23px); z-index: 2; opacity: 0.8; }
+    68.75% { left: 16%; transform: translate(-50%, -50%) translate3d(0, -4.5px, -12px); z-index: 3; opacity: 0.85; }
+    75% { left: 13%; transform: translate(-50%, -50%) translate3d(0, 0, 0); z-index: 5; opacity: 0.9; }
+    81.25% { left: 16%; transform: translate(-50%, -50%) translate3d(0, 4.5px, 12px); z-index: 7; opacity: 0.94; }
+    87.5% { left: 24%; transform: translate(-50%, -50%) translate3d(0, 8.5px, 23px); z-index: 8; opacity: 0.98; }
+    93.75% { left: 36%; transform: translate(-50%, -50%) translate3d(0, 11px, 30px); z-index: 9; opacity: 1; }
 }
-@media (prefers-reduced-motion: reduce) {
+@media (prefers-reduced-motion: reduce), (max-width: 300px) {
     .research-source-logos-strip.is-orbiting {
         display: flex;
+        flex: 0 1 auto;
         flex-wrap: wrap;
         gap: 5px;
         height: auto;
+        min-height: 34px;
+        min-width: 0;
         width: auto;
     }
+    .research-source-logos-strip.is-orbiting::before { display: none; }
     .research-source-logos-strip.is-orbiting .research-source-logo-orb {
         position: relative;
         left: auto;
