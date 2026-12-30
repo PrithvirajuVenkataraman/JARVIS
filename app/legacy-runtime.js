@@ -3963,20 +3963,37 @@ async function streamChatCompletion(payload, options = {}) {
         streamTimedOut = true;
         try { reader?.cancel('deadline_timeout'); } catch (_) {}
     }, overallDeadlineMs);
+    const isTransientNetDrop = err => {
+        if (!err || signal?.aborted || boundedStream.signal.aborted || streamTimedOut || isAbortError(err)) return false;
+        return err instanceof TypeError || /failed to fetch|network\s*error|connection\s*reset|load failed|err_connection_reset/i.test(String(err?.message || ''));
+    };
+    const serializedBody = window.JarvisApi.serializeRequestPayload({
+        ...payload,
+        webMode: payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto'),
+        isWebForced: Boolean(payload?.isWebForced ?? ((payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto')) === 'force')),
+        voiceMode: Boolean(payload?.voiceMode),
+        stream: true
+    });
     let response;
     try {
-        response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: boundedStream.signal,
-            body: window.JarvisApi.serializeRequestPayload({
-                ...payload,
-                webMode: payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto'),
-                isWebForced: Boolean(payload?.isWebForced ?? ((payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto')) === 'force')),
-                voiceMode: Boolean(payload?.voiceMode),
-                stream: true
-            })
-        });
+        try {
+            response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: boundedStream.signal,
+                body: serializedBody
+            });
+        } catch (fetchErr) {
+            if (!isTransientNetDrop(fetchErr) || options?._streamNetRetried === true) throw fetchErr;
+            await new Promise(resolve => setTimeout(resolve, 600));
+            if (signal?.aborted || boundedStream.signal.aborted || streamTimedOut) throw fetchErr;
+            response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: boundedStream.signal,
+                body: serializedBody
+            });
+        }
     } catch (error) {
         clearTimeout(deadlineTimer);
         boundedStream.cleanup();
@@ -4317,6 +4334,18 @@ async function streamChatCompletion(payload, options = {}) {
         }
         if (event.event === 'done') {
             donePayload = event.data || {};
+            if (Array.isArray(donePayload.research?.diagnostics)) {
+                const ggDiag = donePayload.research.diagnostics.findLast(d => d?.provider === 'gemini_grounding');
+                if (ggDiag && ['quota_exhausted', 'quota_cooldown', 'search_grounding_disabled'].includes(ggDiag.reason)) {
+                    window.__jarvisGoogleGroundingUnavailable = true;
+                    if (typeof updateWebSearchToggleUi === 'function') updateWebSearchToggleUi();
+                    window.JarvisComposerTools?.syncSearchState();
+                } else if (ggDiag && ggDiag.reason === 'ok') {
+                    window.__jarvisGoogleGroundingUnavailable = false;
+                    if (typeof updateWebSearchToggleUi === 'function') updateWebSearchToggleUi();
+                    window.JarvisComposerTools?.syncSearchState();
+                }
+            }
             if (requestSessionId === activeChatSessionId && donePayload.clarification?.retainAttachments && (payload.grounding || payload.images?.length)) {
                 rememberClarificationFiles(requestSessionId, donePayload.clarification.id, payload);
             }
@@ -4480,6 +4509,14 @@ async function streamChatCompletion(payload, options = {}) {
         }
         if (accumulated.trim()) return preservePartial(streamTimedOut || error?.name === 'TimeoutError' ? 'timeout'
             : signal?.aborted || isAbortError(error) ? 'cancelled' : 'interrupted');
+        if (isTransientNetDrop(error) && !donePayload && options?._streamNetRetried !== true) {
+            clearTimeout(deadlineTimer);
+            boundedStream.cleanup();
+            await new Promise(resolve => setTimeout(resolve, 600));
+            if (!signal?.aborted) {
+                return streamChatCompletion(payload, { ...options, assistantMessageId, _streamNetRetried: true });
+            }
+        }
         if (signal?.aborted && assistantMessageId && options?.preserveMessageOnAbort !== true) {
             discardStreamingAssistantMessage(assistantMessageId);
         } else if (assistantMessageId && options?.preserveMessageOnAbort !== true
@@ -14585,15 +14622,24 @@ function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLaz
             const btn = document.getElementById('web-search-toggle-btn');
             if (!btn) return;
             const label = btn.querySelector('.web-search-mode-label');
+            const googleUnavailable = Boolean(window.__jarvisGoogleGroundingUnavailable);
+            const showGoogle = _composerWebMode === 'force' && !googleUnavailable;
             btn.dataset.webMode = _composerWebMode;
-            btn.classList.remove('is-web-forced', 'is-web-disabled');
+            btn.dataset.googleGrounding = googleUnavailable ? 'fallback' : 'available';
+            btn.classList.remove('is-web-forced', 'is-web-disabled', 'is-google-active');
 
             if (_composerWebMode === 'force') {
                 btn.classList.add('is-web-forced');
+                if (showGoogle) btn.classList.add('is-google-active');
                 btn.setAttribute('aria-pressed', 'true');
                 if (label) label.textContent = 'ON';
-                btn.title = 'Google Search: ON (falls back to built-in web search if quota is reached — click to turn off)';
-                btn.setAttribute('aria-label', 'Google Search ON — click to turn off');
+                if (showGoogle) {
+                    btn.title = 'Google Search: ON (falls back to built-in web search if quota is reached — click to turn off)';
+                    btn.setAttribute('aria-label', 'Google Search ON — click to turn off');
+                } else {
+                    btn.title = 'Google Search quota reached — using built-in web search (click to turn off)';
+                    btn.setAttribute('aria-label', 'Built-in Web Search ON (Google quota reached) — click to turn off');
+                }
             } else if (_composerWebMode === 'off') {
                 btn.classList.add('is-web-disabled');
                 btn.setAttribute('aria-pressed', 'false');
@@ -14604,8 +14650,10 @@ function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLaz
                 btn.classList.add('is-web-disabled');
                 btn.setAttribute('aria-pressed', 'false');
                 if (label) label.textContent = 'AUTO';
-                btn.title = 'Web search — click to search with Google';
-                btn.setAttribute('aria-label', 'Search with Google');
+                btn.title = googleUnavailable
+                    ? 'Built-in web search (click to turn on live web search)'
+                    : 'Web search — click to search with Google';
+                btn.setAttribute('aria-label', googleUnavailable ? 'Turn on live web search' : 'Search with Google');
             }
             if (typeof updateComposerModeIndicatorUi === 'function') {
                 updateComposerModeIndicatorUi();

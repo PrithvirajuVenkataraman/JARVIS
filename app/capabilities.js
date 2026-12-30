@@ -67,6 +67,10 @@ export async function refreshCapabilities() {
     lastRefreshAt = Date.now();
     try {
         const data = await fetchDiagnosticsCached({ timeoutMs: 8000 });
+        if (typeof data?.diagnostics?.retrieval?.googleGroundingAvailable === 'boolean') {
+            window.__jarvisGoogleGroundingUnavailable = !data.diagnostics.retrieval.googleGroundingAvailable;
+            window.JarvisComposerTools?.syncSearchState();
+        }
         applyCapabilities(data.diagnostics?.capabilities);
     } catch {
         if (!capabilities) {

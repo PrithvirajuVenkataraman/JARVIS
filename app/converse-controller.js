@@ -319,8 +319,13 @@ export function createConverseController(options = {}) {
         const timer = setTimeout(() => reqController.abort('candidate_partial_timeout'), previewConfig.fetchTimeoutMs);
         try {
             const encoded = encodePcm16ToWav(snapshot.pcm16, snapshot.sampleRate || 16000);
+            // Keep the interruption deadline bounded, but leave most of it for
+            // Whisper if an Automatic-mode local attempt is too slow.
+            const localBudgetMs = speechPrefs.mode === 'local'
+                ? Math.max(1, previewConfig.fetchTimeoutMs - 10)
+                : Math.min(2000, Math.max(1, Math.floor(previewConfig.fetchTimeoutMs * 0.4)));
             const local = await tryLocalSpeech(encoded.blob, {prefs:speechPrefs, signal:reqController.signal,
-                timeoutMs:Math.max(1,previewConfig.fetchTimeoutMs-100), transcribe:options.localTranscriber});
+                timeoutMs:localBudgetMs, transcribe:options.localTranscriber});
             if (reqController.signal.aborted || candidate !== held || held.confirmedPending) return;
             let rawText = '';
             if (local) {

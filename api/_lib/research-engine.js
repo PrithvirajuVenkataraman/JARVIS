@@ -1277,7 +1277,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const emit = (event, data) => { if (!options.signal?.aborted) options.onEvent?.(event, data); };
     const status = (stage, message, extra = {}) => { events.push({ stage, elapsedMs: Date.now() - start, ...extra }); emit('status', { status: stage, message, ...extra }); };
     const diagnostic = record => {
-        const safe = { stage: String(record.stage || 'retrieval'), provider: String(record.provider || ''), reason: String(record.reason || ''), resultCount: Number(record.resultCount) || 0, durationMs: Number(record.durationMs) || 0 };
+        const safe = { stage: String(record.stage || 'retrieval'), provider: String(record.provider || ''), ...(record.model ? { model: String(record.model) } : {}), reason: String(record.reason || ''), resultCount: Number(record.resultCount) || 0, durationMs: Number(record.durationMs) || 0 };
         if (diagnostics.length < 80) diagnostics.push(safe);
     };
     const retain = item => {

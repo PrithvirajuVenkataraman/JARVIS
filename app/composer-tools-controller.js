@@ -29,9 +29,11 @@ export function syncSearchState() {
     }
     const toggleBtn = document.getElementById('web-search-toggle-btn');
     if (toggleBtn) {
+        const showGoogle = active && !window.__jarvisGoogleGroundingUnavailable;
         toggleBtn.setAttribute('aria-pressed', String(active));
         toggleBtn.dataset.webMode = window.getWebSearchMode?.() || (active ? 'force' : 'auto');
         toggleBtn.classList.toggle('is-web-forced', active);
+        toggleBtn.classList.toggle('is-google-active', showGoogle);
     }
 }
 

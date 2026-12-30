@@ -970,7 +970,7 @@ test('markup and styles: dictation bar contract, arc reactor, no upper Converse 
         'composer is no longer hidden while dictating');
     assert.ok(!css.includes('data-mode="converse"'), 'no Converse bar styling remains');
     assert.ok(!css.includes('body:not(.dark) body'), 'no mangled selector from removed orb rules');
-    assert.match(css, /^body #input-bar-inner :is\(\.composer-plus-btn,\.composer-think-btn,\.speech-input-btn,\.composer-send-btn\) \{ position:relative; min-width:44px;/m,
+    assert.match(css, /^body #input-bar-inner :is\(\.composer-plus-btn,\.composer-web-btn,\.composer-think-btn,\.speech-input-btn,\.composer-send-btn\) \{ position:relative; min-width:44px; min-height:44px; width:44px; height:44px;/m,
         'composer button sizing rule intact, not trapped in a media query');
     // Transformed composer + red muted mic + blink through mute.
     assert.match(css, /#input-bar-inner\.is-converse-mode \{[^}]*border-color:rgba\(56,189,248/,
