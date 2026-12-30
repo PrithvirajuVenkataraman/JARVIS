@@ -135,11 +135,13 @@ body:not(.dark) #input-bar-inner :is(.composer-plus-btn,.composer-web-btn,.compo
 body #input-bar-inner #web-search-toggle-btn.is-web-disabled { opacity:1; background:transparent; border-color:transparent; color:#d4d4d8; }
 body:not(.dark) #input-bar-inner #web-search-toggle-btn.is-web-disabled { opacity:1; background:transparent; border-color:transparent; color:#475569; }
 body #input-bar-inner #web-search-toggle-btn .web-search-icon-google { display:none; stroke:none; }
-body #input-bar-inner #web-search-toggle-btn.is-web-forced { opacity:1; background:rgba(66,133,244,0.14); border:1px solid rgba(66,133,244,0.38); box-shadow:none; }
-body #input-bar-inner #web-search-toggle-btn.is-web-forced:hover { background:rgba(66,133,244,0.22); }
+body #input-bar-inner #web-search-toggle-btn.is-web-forced { opacity:1; background:transparent !important; border:0 !important; box-shadow:none !important; }
+body #input-bar-inner #web-search-toggle-btn.is-web-forced:hover { background:rgba(255,255,255,0.08) !important; }
 body #input-bar-inner #web-search-toggle-btn.is-web-forced .web-search-icon-globe { display:none; }
-body #input-bar-inner #web-search-toggle-btn.is-web-forced .web-search-icon-google { display:block; stroke:none; }
-body:not(.dark) #input-bar-inner #web-search-toggle-btn.is-web-forced { background:rgba(66,133,244,0.1); border-color:rgba(66,133,244,0.35); }
+body #input-bar-inner #web-search-toggle-btn.is-web-forced .web-search-icon-google { display:block; stroke:none !important; filter:drop-shadow(0 0 6px rgba(66,133,244,0.35)); }
+body #input-bar-inner #web-search-toggle-btn .web-search-icon-google * { stroke:none !important; }
+body:not(.dark) #input-bar-inner #web-search-toggle-btn.is-web-forced { background:transparent !important; border:0 !important; box-shadow:none !important; }
+body:not(.dark) #input-bar-inner #web-search-toggle-btn.is-web-forced:hover { background:rgba(15,23,42,0.06) !important; }
 body #input-bar-inner #web-search-toggle-btn[data-capability-unavailable="true"] { display:none !important; }
 body #input-bar-inner #web-search-toggle-btn:focus-visible { outline:2px solid #e4e4e7; outline-offset:-2px; }
 body #input-bar-inner #composer-think-btn { position:relative; z-index:3; touch-action:manipulation; pointer-events:auto; }

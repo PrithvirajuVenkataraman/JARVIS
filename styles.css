@@ -4228,7 +4228,7 @@ svg *,
     stroke: currentColor;
 }
 
-svg [fill]:not([fill="none"]) {
+svg:not(.web-search-icon-google) [fill]:not([fill="none"]) {
     fill: currentColor !important;
 }
 
