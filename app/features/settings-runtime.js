@@ -1,3 +1,30 @@
+// TinyASR stays opt-in; model download is triggered only by this button or a local recording.
+async function prepareTinyASRFromSettings() {
+    const api = window.JarvisSpeechEngine;
+    const status = document.getElementById('settings-stt-status');
+    const button = document.getElementById('settings-stt-prepare');
+    if (!status || !button || !api) return;
+    const language = api.getSpeechRecognitionPreferences().language;
+    button.disabled = true;
+    status.textContent = 'Preparing TinyASR. First download is about 32 to 40 MB per language pack.';
+    try {
+        const result = await api.prepareTinyASR(language, {onProgress(asset) {
+            status.textContent = asset === 'runtime' ? 'Loading the local runtime…' : 'Downloading local speech assets…';
+        }});
+        status.textContent = result.cached ? 'Local pack prepared on this device. Automatic mode can now use it.' : 'Model loaded, but this browser could not save it for offline use.';
+    } catch (err) {
+        status.textContent = 'Could not prepare TinyASR. Check your connection or try a different browser.';
+    } finally {
+        button.disabled = false;
+    }
+}
+function updateSpeechRecognitionSettings(name,value) {
+    const api = window.JarvisSpeechEngine;
+    if (!api) return;
+    const prefs = api.setSpeechRecognitionPreference(name,value);
+    const status = document.getElementById('settings-stt-status');
+    if (status) status.textContent = prefs.prepared ? 'This language pack was previously prepared.' : 'Prepare a language pack to use local speech recognition.';
+}
 function automaticRegionLabel() {
     const region = window.JarvisLocation?.getRoutingRegion?.();
     return [region?.state, region?.country].filter(Boolean).join(', ');
@@ -229,6 +256,8 @@ function showHelpModal() {
                 (localStorage.getItem('jarvis_byok_gemini_sealed') || localStorage.getItem('jarvis_byok_gemini') || localStorage.getItem('gemini_api_key'))
             );
 
+            const sttPrefs = window.JarvisSpeechEngine?.getSpeechRecognitionPreferences?.() || {mode:'auto',language:'auto',prepared:false};
+            const sttLanguages = window.JarvisSpeechEngine?.getSpeechRecognitionLanguages?.() || [{code:'auto',label:'Auto-detect'}];
             const voicePrefs = (typeof getVoicePreferences === 'function' ? getVoicePreferences() : { voiceURI: '', rate: 1.0, pauseSensitivity: 'balanced', soundEffects: true, nearFieldMode: 'balanced' });
             modal.innerHTML = `
                 <div class="help-modal-enhanced">
@@ -318,6 +347,41 @@ function showHelpModal() {
                                             <option value="">Auto (Recommended)</option>
                                         </select>
                                         <button type="button" id="btn-preview-voice" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { window.previewSelectedVoice?.() })}>Preview</button>
+                                    </div>
+                                </div>
+
+                                <div class="settings-row">
+                                    <div class="settings-row-left">
+                                        <div class="settings-icon-badge settings-icon-emerald" aria-hidden="true">
+                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"></path></svg>
+                                        </div>
+                                        <div class="settings-row-text">
+                                            <label for="settings-stt-engine" class="settings-row-title cursor-pointer">Speech Recognition</label>
+                                            <p class="settings-row-desc">Automatic uses prepared local models when available. TinyASR never uploads audio. Browser recognition applies to dictation; Converse uses Whisper unless TinyASR is selected or prepared in Automatic.</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <select id="settings-stt-engine" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { updateSpeechRecognitionSettings('mode', this.value); })}>
+                                            <option value="auto" ${sttPrefs.mode === 'auto' ? 'selected' : ''}>Automatic (Recommended)</option>
+                                            <option value="local" ${sttPrefs.mode === 'local' ? 'selected' : ''}>TinyASR (Local only)</option>
+                                            <option value="whisper" ${sttPrefs.mode === 'whisper' ? 'selected' : ''}>Groq Whisper</option>
+                                            <option value="browser" ${sttPrefs.mode === 'browser' ? 'selected' : ''}>Browser recognition</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="settings-row">
+                                    <div class="settings-row-left">
+                                        <div class="settings-row-text">
+                                            <label for="settings-stt-language" class="settings-row-title cursor-pointer">Speech Language</label>
+                                            <p class="settings-row-desc">Choose a language or let TinyLID detect it. Auto-detect prepares English first; prepare other language packs individually before using them offline. Changes apply to the next recording.</p>
+                                            <p id="settings-stt-status" class="settings-row-desc" role="status" aria-live="polite">${sttPrefs.prepared ? 'This language pack was previously prepared.' : 'Prepare a language pack to use local speech recognition.'}</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-row-right settings-voice-select-wrap">
+                                        <select id="settings-stt-language" class="settings-select" ${window.JarvisTrustedUI.bindUiEvent("change", function(event) { updateSpeechRecognitionSettings('language', this.value); })}>
+                                            ${sttLanguages.map(({code,label}) => `<option value="${code}" ${sttPrefs.language === code ? 'selected' : ''}>${label}</option>`).join('')}
+                                        </select>
+                                        <button type="button" id="settings-stt-prepare" class="settings-chip-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { void prepareTinyASRFromSettings(); })}>Prepare local pack</button>
                                     </div>
                                 </div>
 

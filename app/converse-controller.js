@@ -1,4 +1,5 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
+import { getSpeechRecognitionPreferences, tryLocalSpeech, cloudSpeechLanguage } from './tinyasr-client.js';
 import {
     blobToBase64, encodePcm16ToWav, CONVERSE_VAD_DEFAULTS,
     normalizeNearFieldMode, nearFieldGateForState, updateLearnedUserLevel,
@@ -55,6 +56,7 @@ export function createConverseController(options = {}) {
 
     const normalizeLanguage = typeof options.normalizeLanguage === 'function' ? options.normalizeLanguage : (lang => String(lang || 'en-US').trim() || 'en-US');
     let language = normalizeLanguage(options.language || 'en-US');
+    let speechPrefs = options.speechPrefs || getSpeechRecognitionPreferences();
     let converseEnabled = false;
     let muted = false;
     let recovering = false;
@@ -317,23 +319,32 @@ export function createConverseController(options = {}) {
         const timer = setTimeout(() => reqController.abort('candidate_partial_timeout'), previewConfig.fetchTimeoutMs);
         try {
             const encoded = encodePcm16ToWav(snapshot.pcm16, snapshot.sampleRate || 16000);
-            const base64Audio = await blobToBase64(encoded.blob);
-            if (!base64Audio || reqController.signal.aborted || candidate !== held) return;
-            const res = await fetchImpl('/api/stt', {
-                method: 'POST',
-                signal: reqController.signal,
-                headers: { 'Content-Type': 'application/json' },
-                body: serializeRequestPayload({
-                    audioBase64: base64Audio, mimeType: 'audio/wav', language,
-                    filterHallucinations: true, partial: 'candidate',
-                    model: options.model || 'whisper-large-v3-turbo'
-                })
-            });
-            if (res.status === 429) { notePreview429(res); return; }
-            if (candidate !== held || held.confirmedPending) return;
-            const data = await res.json().catch(() => ({}));
-            if (candidate !== held || held.confirmedPending || !res.ok || !data?.success) return;
-            const rawText = String(data.text || '');
+            const local = await tryLocalSpeech(encoded.blob, {prefs:speechPrefs, signal:reqController.signal,
+                timeoutMs:Math.max(1,previewConfig.fetchTimeoutMs-100), transcribe:options.localTranscriber});
+            if (reqController.signal.aborted || candidate !== held || held.confirmedPending) return;
+            let rawText = '';
+            if (local) {
+                if(!local.ok)return;
+                rawText=local.text;
+            } else {
+                const base64Audio = await blobToBase64(encoded.blob);
+                if (!base64Audio || reqController.signal.aborted || candidate !== held) return;
+                const res = await fetchImpl('/api/stt', {
+                    method: 'POST',
+                    signal: reqController.signal,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: serializeRequestPayload({
+                        audioBase64: base64Audio, mimeType: 'audio/wav', language: cloudSpeechLanguage(speechPrefs,language),
+                        filterHallucinations: true, partial: 'candidate',
+                        model: options.model || 'whisper-large-v3-turbo'
+                    })
+                });
+                if (res.status === 429) { notePreview429(res); return; }
+                if (candidate !== held || held.confirmedPending) return;
+                const data = await res.json().catch(() => ({}));
+                if (candidate !== held || held.confirmedPending || !res.ok || !data?.success) return;
+                rawText = String(data.text || '');
+            }
             // Backchannel check on the RAW transcript, before filler
             // stripping removes mhm/hmm and hides it.
             const cleaned = cleanTranscript(rawText);
@@ -763,6 +774,26 @@ export function createConverseController(options = {}) {
     }
 
     async function transcribeSegment(wavBlob, mimeType, mySession, myTurn) {
+        if (speechPrefs.mode === 'local' || (speechPrefs.mode === 'auto' && speechPrefs.prepared)) {
+            const localController = new AbortController();
+            sttAbortController = localController;
+            const unregister = getStateMachine()?.registerTurnController?.(localController);
+            let local;
+            try {
+                local = await tryLocalSpeech(wavBlob, {prefs:speechPrefs,signal:localController.signal,
+                    timeoutMs:Math.min(speechPrefs.mode === 'local' ? 16000 : 5000, Math.max(1, Number(options.transcriptionTimeoutMs) || DEFAULT_STT_TIMEOUT_MS) - 1),
+                    transcribe:options.localTranscriber});
+            } finally {
+                unregister?.();
+                if(sttAbortController === localController)sttAbortController=null;
+            }
+            if (!converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq || localController.signal.aborted) return {aborted:true};
+            if(local) {
+                lastSttLatencyMs = local.latencyMs || 0;
+                callbacks.onTelemetry({event:'stt_engine',engine:'tinyasr',success:local.ok});
+                return local;
+            }
+        }
         const base64Audio = await blobToBase64(wavBlob);
         if (!base64Audio || !converseEnabled || mySession !== localSessionSeq || myTurn !== localTurnSeq) {
             return { aborted: true };
@@ -771,7 +802,7 @@ export function createConverseController(options = {}) {
         const payload = serializeRequestPayload({
             audioBase64: base64Audio,
             mimeType,
-            language,
+            language: cloudSpeechLanguage(speechPrefs,language),
             filterHallucinations: true,
             model: options.model || 'whisper-large-v3-turbo'
         });
@@ -1154,6 +1185,7 @@ export function createConverseController(options = {}) {
         }
 
         const mySession = ++localSessionSeq;
+        speechPrefs = options.speechPrefs || getSpeechRecognitionPreferences();
         clearPendingFragment();
         forceSubmitNext = false;
         resetUtteranceClock();

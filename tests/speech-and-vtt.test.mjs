@@ -383,6 +383,31 @@ await globalThis.toggleVoiceToText(); // stop
     assert.equal(netErrors[0].code, 'stt_network_error');
     assert.equal(netStates.at(-1).processing, false);
 
+    // The real recorder boundary must never invoke its cloud transport when
+    // TinyASR is explicitly selected, including a local inference failure.
+    for (const fail of [false, true]) {
+        let cloudCalls = 0, localCalls = 0;
+        const texts = [], errors = [];
+        const localRecorder = createWhisperRecorder({
+            speechPrefs: { mode:'local', language:'en', configured:true, prepared:true },
+            localTranscriber: async () => {
+                localCalls++;
+                if (fail) throw new Error('Local model unavailable');
+                return { text:'local voice result', language:'en' };
+            },
+            fetch: async () => { cloudCalls++; throw new Error('Unexpected cloud request'); },
+            onTranscribed: text => texts.push(text),
+            onError: err => errors.push(err)
+        });
+        await localRecorder.start();
+        localRecorder.stop();
+        await new Promise(r => setTimeout(r, 50));
+        assert.equal(localCalls, 1);
+        assert.equal(cloudCalls, 0);
+        if (fail) assert.equal(errors[0]?.code, 'local_stt_unavailable');
+        else assert.deepEqual(texts, ['local voice result']);
+    }
+
     globalThis.fetch = origFetch;
 }
 

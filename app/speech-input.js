@@ -1,4 +1,5 @@
 import { serializeRequestPayload, isPayloadTooLarge } from './request-payload.js';
+import { getSpeechRecognitionPreferences, tryLocalSpeech, cloudSpeechLanguage } from './tinyasr-client.js';
 import { createDictationController, createDictationDraft } from './dictation-session.js?v=2.5.0';
 import { createDictationWaveform } from './dictation-waveform.js?v=2.5.0';
 import { createVoiceRecordingBar } from './voice-recording-bar.js?v=2.5.0';
@@ -444,6 +445,7 @@ export function createWhisperRecorder(options = {}) {
     let rolloverPending = false;
     let finalDeliveryStarted = false;
     let captureLanguage = 'en-US';
+    let speechPrefs = options.speechPrefs || getSpeechRecognitionPreferences();
     let sizeCapWarned = false;
 
     const onTranscribed = options.onTranscribed || (() => {});
@@ -630,6 +632,21 @@ export function createWhisperRecorder(options = {}) {
     }
 
     async function transcribeSegment(blob, mime, id) {
+        if (speechPrefs.mode === 'local' || (speechPrefs.mode === 'auto' && speechPrefs.prepared)) {
+            const localController = new AbortController();
+            transcription = localController;
+            const budget = Math.max(1, Number(options.transcriptionTimeoutMs) || 20000);
+            let local;
+            try {
+                local = await tryLocalSpeech(blob, {prefs: speechPrefs, signal: localController.signal,
+                    timeoutMs: Math.min(speechPrefs.mode === 'local' ? 16000 : 5000, Math.max(1, budget - 100)),
+                    transcribe: options.localTranscriber});
+            } finally {
+                if (transcription === localController) transcription = null;
+            }
+            if (id !== captureId || localController.signal.aborted) return {ok:false,code:'cancelled'};
+            if (local) return local;
+        }
         let base64Audio = '';
         try {
             base64Audio = await readBlobBase64(blob);
@@ -644,7 +661,7 @@ export function createWhisperRecorder(options = {}) {
             body = serializeRequestPayload({
                 audioBase64: base64Audio,
                 mimeType: mime,
-                language: captureLanguage || options.language || 'en-US',
+                language: cloudSpeechLanguage(speechPrefs, captureLanguage || options.language || 'en-US'),
                 model: options.model || 'whisper-large-v3-turbo',
                 filterHallucinations: true
             });
@@ -925,6 +942,7 @@ export function createWhisperRecorder(options = {}) {
         segmentQueue = Promise.resolve();
         sizeCapWarned = false;
         captureLanguage = language || options.language || 'en-US';
+        speechPrefs = options.speechPrefs || getSpeechRecognitionPreferences();
         try {
             if (options.monitorConverse !== false) ensureAudioContext();
             if (existingStream) mediaStream = existingStream;
