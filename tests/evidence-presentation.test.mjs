@@ -90,7 +90,7 @@ test('unavailable audit provider returns explicit inconclusive ledger', async ()
 });
 
 test('multi-entity release queries fan out per company and preserve grounded cited drafts', async () => {
-    const { buildComparisonSearchQueries } = await import('../api/_lib/research-retrieval.js');
+    const { buildComparisonSearchQueries, extractMultiEntityListEntities } = await import('../api/_lib/research-retrieval.js');
     const { enforceHybridCitationPolicy } = await import('../api/_lib/factual-answer.js');
     const queries = buildComparisonSearchQueries('What are the latest AI models released by OpenAI, Google and Anthropic in 2026? Give a table with sources.');
     assert.equal(queries.length, 3);
@@ -98,6 +98,26 @@ test('multi-entity release queries fan out per company and preserve grounded cit
     assert.match(queries[1], /^Google /);
     assert.match(queries[2], /^Anthropic /);
     assert.ok(queries.every(q => !/table with sources/i.test(q)));
+
+    // Diverse non-AI domains, conjunctions ("or", "&"), and lowercase lists all generalize cleanly.
+    assert.deepEqual(extractMultiEntityListEntities('What are the latest EVs released by Tesla, BYD and Rivian in 2026? Give a table with sources.'), ['Tesla', 'BYD', 'Rivian']);
+    assert.deepEqual(extractMultiEntityListEntities('Latest flagship phones from Apple, Samsung or Google in 2026'), ['Apple', 'Samsung', 'Google']);
+    assert.deepEqual(extractMultiEntityListEntities('Latest announcements by NASA, ISRO & SpaceX in 2026'), ['NASA', 'ISRO', 'SpaceX']);
+    assert.deepEqual(extractMultiEntityListEntities('latest bikes by yamaha, honda and suzuki in 2026'), ['yamaha', 'honda', 'suzuki']);
+    const sonyQueries = buildComparisonSearchQueries('What did Sony, Nintendo, and Microsoft announce in 2026? Give a bullet list with citations.');
+    assert.deepEqual(sonyQueries, ['Sony announce in 2026', 'Nintendo announce in 2026', 'Microsoft announce in 2026']);
+
+    // Idioms, compound nouns, and single-entity "X and Y" names must never falsely split.
+    for (const idiom of [
+        'What is Johnson and Johnson stock price today?',
+        'Explain Research and Development tax credit in the US',
+        'What is the story of Tom and Jerry?',
+        'Salt and Pepper health benefits',
+        'Supply and Demand curve explanation',
+        'How does Bread and Butter pricing work in SaaS?'
+    ]) {
+        assert.deepEqual(extractMultiEntityListEntities(idiom), [], `Should not split: ${idiom}`);
+    }
 
     const draft = '| Company | Summary |\n|---|---|\n| OpenAI & Anthropic | New models launched with stronger coding [1] |';
     const res = enforceHybridCitationPolicy(draft, {
@@ -108,4 +128,12 @@ test('multi-entity release queries fan out per company and preserve grounded cit
     assert.equal(res.ok, true);
     assert.match(res.text, /New models launched with stronger coding \[1\]/);
     assert.doesNotMatch(res.text, /I could not verify a model release/);
+
+    // Explicit refusals that cite a source without tabular content must still be rejected as ungrounded.
+    const refusalRes = enforceHybridCitationPolicy('Based on the provided sources [1], there is no information about releases.', {
+        message: 'What are the latest AI models released by OpenAI, Google and Anthropic in 2026? Give a table with sources.',
+        sources: [{ id: 1, title: 'Unrelated post', date: '2026-12-20', url: 'https://example.com/b' }],
+        now: Date.parse('2026-12-30T00:00:00Z')
+    });
+    assert.equal(refusalRes.ok, false);
 });

@@ -184,7 +184,10 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
         const modelTable = buildModelReleaseTable(body, list, {
             freshIds, yearScope, cutoff: cutoff || (recent && !yearScope ? now - 60 * 86400000 : null), now
         });
-        const hasGroundedDraft = list.length > 0 && /\[\d+\]/.test(body) && !/^(?:I could not verify|No qualifying search results|I cannot verify)/i.test(body.trim());
+        const trimmedBody = body.trim();
+        const isDraftRefusal = /^(?:I could not verify|No qualifying search results|I cannot verify|Based on the (?:provided |retrieved |available )?sources?(?:\s*\[\d+(?:,\s*\d+)*\])?,?\s+(?:there is no|no (?:information|evidence|data)))/i.test(trimmedBody)
+            || (!/\|.+\|/.test(trimmedBody) && /\b(?:no (?:verifiable|qualifying) (?:information|sources|evidence)|could not find any (?:information|sources|evidence))\b/i.test(trimmedBody));
+        const hasGroundedDraft = list.length > 0 && /\[\d+\]/.test(trimmedBody) && !isDraftRefusal;
         if (modelTable.count > 0) {
             return { text: modelTable.text, ok: true, removed: 0, labelled: false, reasons: [] };
         }

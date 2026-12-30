@@ -2045,7 +2045,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const cutoff = latestWindowCutoff(query, finalSources.map(s => searchPublicationTime(s, now)), now)
                 || (!yearScope && wantsRecentSearchNews(query) ? now - 60 * 86400000 : null);
             const table = buildModelReleaseTable(content, finalSources, { freshIds, yearScope, cutoff, now });
-            const hasGroundedDraft = finalSources.length > 0 && /\[\d+\]/.test(String(content || '')) && !/^(?:I could not verify|No qualifying search results|I cannot verify)/i.test(String(content || '').trim());
+            const trimmedDraft = String(content || '').trim();
+            const isDraftRefusal = /^(?:I could not verify|No qualifying search results|I cannot verify|Based on the (?:provided |retrieved |available )?sources?(?:\s*\[\d+(?:,\s*\d+)*\])?,?\s+(?:there is no|no (?:information|evidence|data)))/i.test(trimmedDraft)
+                || (!/\|.+\|/.test(trimmedDraft) && /\b(?:no (?:verifiable|qualifying) (?:information|sources|evidence)|could not find any (?:information|sources|evidence))\b/i.test(trimmedDraft));
+            const hasGroundedDraft = finalSources.length > 0 && /\[\d+\]/.test(trimmedDraft) && !isDraftRefusal;
             if (table.count > 0) {
                 content = table.text;
                 // A partial table can prove particular rows, not exhaustive coverage.
