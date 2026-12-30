@@ -76,6 +76,10 @@ Authentication: MCP is a developer surface on an otherwise public app. When `JAR
 | `us-epa-water` | Looks up US EPA Safe Drinking Water public water systems by state. |
 | `uk-gov-search` | Searches official UK government guidance. |
 | `uk-postcodes` | Resolves UK postcode geography. |
+| `uk-open-data` | Searches UK National Data Library dataset metadata. |
+| `germany-govdata` | Searches official German GovData dataset metadata. |
+| `us-data-gov` | Searches current US Data.gov public dataset metadata. |
+| `nz-geonet` | Lists recent national earthquake observations from GeoNet. |
 | `canada-opendata` | Searches Canadian government datasets. |
 | `bank-of-canada` | Retrieves selected Canadian financial time series. |
 | `eurostat` | Looks up recent harmonized inflation figures for one covered country. |
@@ -99,3 +103,5 @@ Authentication: MCP is a developer surface on an otherwise public app. When `JAR
 Run `npm run test:integrations` for offline checks and `npm run eval:integrations` for provider selection. Run `npm run test:mcp:live` for read-only public samples through the local search handler. To repeat selected probes, use `npm run test:mcp:live -- context7_docs mospi`. A live pass confirms a usable response for the sample at that time. Geographic coverage, supported fields and provider availability vary.
 
 See [operations](docs/integrations/operations.md) for regional limits and [the full inventory](docs/integrations/provider-inventory.md) for disabled candidates.
+
+For country coverage, rollout targets and validation evidence see [Regional integration rollout](docs/integrations/regional-rollout.md). Admin diagnostics calculates country coverage from the enabled registry. Worldwide access does not imply local data availability.

@@ -574,3 +574,99 @@ test('france-geo ranks exact Paris match first; india-mfapi and usaspending norm
     }, { resolvedCoordinateTarget: { name: 'New Delhi' } });
     assert.match(aqi[0].summary, /US AQI 185/);
 });
+
+test('regional expansion selects matching enabled providers and rejects wrong-country calls', async () => {
+    const rows = [
+        ['uk-open-data', 'UK open data population dataset', 'GB'],
+        ['germany-govdata', 'Germany GovData population dataset', 'DE'],
+        ['us-data-gov', 'US open data population dataset', 'US'],
+        ['nz-geonet', 'New Zealand latest earthquakes', 'NZ']
+    ];
+    for (const [id, query, country] of rows) {
+        const provider = getIntegration(id);
+        assert.equal(provider.enabled, true);
+        const categories = provider.categories;
+        const selected = selectIntegrations(query, { routerIntegration: { categories, providerHint: id, geography: { countries: [country], regions: [] } } }, { limit: 5 });
+        assert.ok(selected.some(p => p.id === id), id);
+        const mismatch = await executeIntegrationLookup({ provider: id, query: 'Canada dataset' }, {
+            geography: { countries: ['CA'], regions: [] }, fetchFn: () => { throw Error('Unexpected outbound call'); }
+        });
+        assert.equal(mismatch.isError, true);
+        assert.match(mismatch.text, /does not cover/);
+    }
+});
+
+test('regional catalogs emit attributable metadata, reject untrusted paths and preserve unknown observation dates', () => {
+    const input = { success: true, result: { results: [
+        { id: 'dataset-1', title: 'Population dataset', notes: 'Catalog record', metadata_modified: '2026-01-01' },
+        { id: '../private', title: 'Invalid path' }
+    ] } };
+    for (const id of ['uk-open-data', 'germany-govdata']) {
+        const rows = normalizeIntegrationResponse(id, input);
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].date, null);
+        assert.equal(rows[0].metadataModified, '2026-01-01');
+        assert.equal(rows[0].type, 'dataset metadata');
+        assert.equal(new URL(rows[0].url).searchParams.get('id'), 'dataset-1');
+        assert.deepEqual(normalizeIntegrationResponse(id, { ...input, success: false }), []);
+    }
+    const rows = normalizeIntegrationResponse('us-data-gov', { results: [
+        { type: 'dataset', access_level: 'public', slug: 'population-data', title: 'Population' },
+        { type: 'dataset', access_level: 'private', slug: 'private-data', title: 'Private' },
+        { type: 'dataset', access_level: 'public', slug: '../invalid', title: 'Invalid' }
+    ] });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].url, 'https://catalog.data.gov/dataset/population-data');
+    assert.equal(rows[0].date, null);
+    const spec = buildIntegrationRequestSpec(getIntegration('nz-geonet'), 'New Zealand recent earthquake');
+    assert.equal(new URL(spec.url).searchParams.get('MMI'), '3');
+    const quakes = normalizeIntegrationResponse('nz-geonet', { type: 'FeatureCollection', features: [
+        { properties: { publicID: '2026p123456', time: '2026-01-01T01:00:00Z', depth: 12, magnitude: 4, locality: 'Near a locality', quality: 'best' } },
+        { properties: { publicID: '2026p999999', time: '2026-01-01T02:00:00Z', depth: 13, magnitude: 5, quality: 'deleted' } }
+    ] });
+    assert.equal(quakes.length, 1);
+    assert.match(quakes[0].summary, /nationwide recent/);
+});
+
+test('country coverage is derived from the enabled registry, not discovery or global reach', async () => {
+    const { getUnifiedIntegrationInventory } = await import('../api/_lib/integration-inventory.js');
+    const { INTEGRATION_COUNTRY_CODES } = await import('../api/_lib/integration-selector.js');
+    const inventory = getUnifiedIntegrationInventory();
+    const report = inventory.countryCoverage;
+    assert.equal(report.countries.length, INTEGRATION_COUNTRY_CODES.length);
+    assert.equal(report.configuredExternalProviders,
+        INTEGRATIONS.filter(p => p.enabled && p.type !== 'local_compute').length + inventory.existingRemoteMcp.length);
+    for (const row of report.countries) {
+        assert.deepEqual(row.regionalProviderIds, INTEGRATIONS.filter(p => p.enabled && p.coverage !== 'global' && p.countries.includes(row.country)).map(p => p.id));
+        assert.equal(row.gapToRegionalTarget, Math.max(0, report.targets.countryProviders - row.regionalProviders));
+    }
+});
+
+test('regional catalog and quake function calls execute through the MCP gateway', async () => {
+    resetIntegrationHealth();
+    const ckan = { success: true, result: { results: [{ id: 'dataset-1', title: 'Population dataset', notes: 'Metadata only' }] } };
+    const fixtures = [
+        ['uk-open-data', 'UK government dataset population', ckan],
+        ['germany-govdata', 'Germany government dataset population', ckan],
+        ['us-data-gov', 'US government dataset population', { results: [{ type: 'dataset', access_level: 'public', slug: 'population-data', title: 'Population' }] }],
+        ['nz-geonet', 'New Zealand recent earthquakes', { type: 'FeatureCollection', features: [{ properties: { publicID: '2026p123456', time: '2026-01-01T01:00:00Z', depth: 12, magnitude: 4, locality: 'Test locality', quality: 'best' } }] }]
+    ];
+    for (const [id, query, body] of fixtures) {
+        let calls = 0;
+        const result = await executeMcpToolCall('integration_lookup', { provider: id, query }, {
+            fetchFn: async url => {
+                calls++;
+                assert.equal(new URL(url).hostname, new URL(getIntegration(id).endpoint).hostname);
+                return json(body);
+            }
+        });
+        assert.equal(result.isError, false, result.text);
+        assert.equal(calls, 1, id);
+        assert.equal(result.structuredContent.provider, id);
+        assert.equal(result.sources.length, 1);
+    }
+    const geo = { deviceRegion: { country: 'Germany' } };
+    assert.deepEqual(resolveIntegrationGeography('Find government datasets about transport', geo).countries, ['DE']);
+    assert.deepEqual(resolveIntegrationGeography('Find UK government datasets about transport', geo).countries, ['GB']);
+    assert.deepEqual(resolveIntegrationGeography('Find worldwide government datasets', geo).countries, []);
+});

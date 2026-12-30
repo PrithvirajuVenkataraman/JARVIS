@@ -326,5 +326,29 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "operationPassed": true,
     "reason": "Key 1 is for development and educational use. The published app terms require supporter access.",
     "officialDocs": "https://www.themealdb.com/api.php"
+  },
+  "uk-open-data": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout.md"
+  },
+  "germany-govdata": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout.md"
+  },
+  "us-data-gov": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout.md"
+  },
+  "nz-geonet": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout.md"
   }
 });

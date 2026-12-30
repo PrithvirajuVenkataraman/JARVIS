@@ -72,3 +72,7 @@ The table includes each reviewed external candidate in the registry. Providers r
 | AniList Anime & Manga Database | API | Global | restricted access | [Provider documentation](https://docs.anilist.co/guide/terms-of-use) |
 | Open Food Facts Nutrition | API | Global | Enabled | [Provider documentation](https://openfoodfacts.github.io/openfoodfacts-server/api/) |
 | TheMealDB Culinary Recipes | API | Global | restricted access | [Provider documentation](https://www.themealdb.com/api.php) |
+| UK National Data Library | API | GB | Enabled | [Provider documentation](https://guidance.data.gov.uk/get_data/api_documentation/) |
+| Germany GovData | API | DE | Enabled | [Provider documentation](https://www.govdata.de/sparql-assistent) |
+| US Data.gov Catalog | API | US | Enabled | [Provider documentation](https://data.gov/user-guide/) |
+| New Zealand GeoNet | API | NZ | Enabled | [Provider documentation](https://api.geonet.org.nz/) |
