@@ -16,7 +16,7 @@ import { resolveRegionFromTimeZone } from './temporal-query-planner.js';
 
 const TINYFISH_SEARCH_URL = 'https://api.search.tinyfish.ai';
 const TINYFISH_FETCH_URL = 'https://api.fetch.tinyfish.ai';
-const MAX_RESPONSE_BYTES = 512_000;
+const MAX_RESPONSE_BYTES = 2_000_000;
 const MAX_CACHE_ENTRIES = 200;
 const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000;
 const FRESH_CACHE_TTL_MS = 60 * 1000;
@@ -282,7 +282,13 @@ export async function extractWithTinyFish(options = {}) {
             options.onDiagnostic?.({ reason: scope.signal.aborted ? 'timeout' : 'empty_response' });
             return null;
         }
-        const data = JSON.parse(raw);
+        let data;
+        try {
+            data = JSON.parse(raw);
+        } catch {
+            options.onDiagnostic?.({ reason: raw.length >= MAX_RESPONSE_BYTES ? 'response_truncated' : 'invalid_json' });
+            return null;
+        }
         const item = Array.isArray(data?.results) ? data.results[0] : null;
         if (!item) {
             options.onDiagnostic?.({ reason: 'empty_response' });
@@ -319,7 +325,7 @@ export async function extractWithTinyFish(options = {}) {
         }
         return result;
     } catch (err) {
-        options.onDiagnostic?.({ reason: scope.signal.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError' ? 'timeout' : 'provider_error' });
+        options.onDiagnostic?.({ reason: scope.signal.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError' ? 'timeout' : 'network_error' });
         return null;
     } finally {
         scope.dispose();

@@ -343,12 +343,32 @@ export function researchUrlDedupKey(value) {
 
 const CONVERSATIONAL_FRAMING_TERMS = new Set('mean means meaning simple simply terms brief briefly concise explain explanation understand basically passed enacted happened become became recent recently final outcome'.split(' '));
 
+function lightMorphRoot(word) {
+    const w = String(word || '');
+    if (w.length < 4) return w;
+    if (w.length >= 5 && w.endsWith('ies')) return `${w.slice(0, -3)}y`;
+    if (w.length >= 6 && w.endsWith('ing')) return w.slice(0, -3).replace(/e$/, '');
+    if (w.length >= 5 && w.endsWith('ed')) return w.slice(0, -2).replace(/e$/, '');
+    if (w.length >= 5 && w.endsWith('es')) return w.slice(0, -2).replace(/e$/, '');
+    if (w.length >= 4 && w.endsWith('s') && !w.endsWith('ss')) return w.slice(0, -1).replace(/e$/, '');
+    if (w.endsWith('e') && w.length >= 5) return w.slice(0, -1);
+    return w;
+}
+
 function hasTokenOrStem(words, token) {
     if (words.has(token)) return true;
     if (token.length >= 4 && token.endsWith('s') && words.has(token.slice(0, -1))) return true;
     if (token.length >= 5 && token.endsWith('es') && words.has(token.slice(0, -2))) return true;
     if (token.length >= 3 && words.has(`${token}s`)) return true;
-    if (token.length >= 5 && fuzzyTokenMatch(token, words)) return true;
+    if (token.length >= 5) {
+        const root = lightMorphRoot(token);
+        if (root.length >= 4) {
+            for (const w of words) {
+                if (w.length >= 4 && lightMorphRoot(w) === root) return true;
+            }
+        }
+        if (fuzzyTokenMatch(token, words)) return true;
+    }
     return false;
 }
 
@@ -901,7 +921,7 @@ function sourceQuote(source, quote) {
     // Headlines and title echoes are discovery clues, not evidence of an answer.
     if (text.length <= cleanText(source.title).length + 12 && normText.includes(normTitle)) return '';
     if (normText.includes(normValue)) return value;
-    const stripMd = s => normalizedText(String(s || '').replace(/(\*{1,3}|_{1,3}|`)/g, '')).replace(/\u00a0/g, ' ').replace(/\s*([,.;:!?])\s*/g, '$1 ').replace(/\s+/g, ' ').trim();
+    const stripMd = s => normalizedText(String(s || '').replace(/\|/g, ' ').replace(/(\*{1,3}|_{1,3}|`)/g, '')).replace(/\u00a0/g, ' ').replace(/\s*([,.;:!?])\s*/g, '$1 ').replace(/\s+/g, ' ').trim();
     if (stripMd(text).includes(stripMd(value))) return value;
     return '';
 }
@@ -912,11 +932,13 @@ function valueFitsExplanationEvidence(val, quote, source = {}) {
     const quoteNorm = normalizedText(quote);
     if (quoteNorm.includes(normalizedText(val))) return true;
     const quoteAndTitle = `${source.title || ''} ${quote}`;
-    const quoteTerms = new Set(researchTerms(quoteAndTitle));
-    const valTerms = researchTerms(val).filter(t => !CONNECTIVE_GLUE.has(t));
-    if (!valTerms.length || valTerms.some(t => !quoteTerms.has(t))) return false;
-    const sourceNums = new Set(cleanText(quoteAndTitle).match(/\d+/g) || []);
-    const valNums = val.match(/\d+/g) || [];
+    const stripNumCommas = text => cleanText(text).replace(/(\d),(\d)/g, '$1$2');
+    const quoteTerms = new Set(researchTerms(stripNumCommas(quoteAndTitle)));
+    const valTerms = researchTerms(stripNumCommas(val)).filter(t => !CONNECTIVE_GLUE.has(t));
+    if (!valTerms.length || valTerms.some(t => !hasTokenOrStem(quoteTerms, t))) return false;
+    const normNums = text => stripNumCommas(text).match(/\d+/g) || [];
+    const sourceNums = new Set(normNums(quoteAndTitle));
+    const valNums = normNums(val);
     if (valNums.some(n => !sourceNums.has(n))) return false;
     return true;
 }

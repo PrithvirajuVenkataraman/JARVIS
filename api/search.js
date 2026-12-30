@@ -12,6 +12,7 @@ import { runFreeLiveSearch, searchDuckDuckGoHtml, searchSearXNGRacer, searchYaho
 import { extractWithCrawl4Ai } from './_lib/crawl4ai-client.js';
 import { extractWithJinaReader, getJinaApiKey, isJinaReaderEnabled, searchJina } from './_lib/jina-reader.js';
 import { extractWithTinyFish, getTinyFishApiKey, isTinyFishEnabled, searchTinyFish } from './_lib/tinyfish-client.js';
+import { getTavilyApiKey, isTavilyEnabled, searchTavily } from './_lib/tavily-client.js';
 import { isBlueskyConfigured, searchBlueskyPosts } from './_lib/bluesky-client.js';
 import { searchStructuredVerticals } from './_lib/structured-verticals.js';
 import { rankTextsByEmbedding, chunkTextForEmbedding, hasNvidiaEmbeddingKey, rerankTexts, getNvidiaRerankModel } from './_lib/embeddings.js';
@@ -519,6 +520,9 @@ export async function searchResearchSources(query, options = {}) {
         }
         if (!options.disablePaidSearch && shouldIncludeExaProvider()) {
             generalProviders.push(['exa', searchExa]);
+        }
+        if (!options.disablePaidSearch && isTavilyEnabled() && getTavilyApiKey()) {
+            generalProviders.push(['tavily', searchTavily]);
         }
         if (!options.disablePaidSearch && isJinaReaderEnabled() && getJinaApiKey()) {
             generalProviders.push(['jina_search', searchJina]);
@@ -1960,6 +1964,7 @@ export async function searchPublicSources(query, options = {}) {
     const keyedProviders = [];
     if (!options.disablePaidSearch && getSerperApiKey()) keyedProviders.push(['serper', searchSerper]);
     if (!options.disablePaidSearch && shouldIncludeExaProvider()) keyedProviders.push(['exa', searchExa]);
+    if (!options.disablePaidSearch && isTavilyEnabled() && getTavilyApiKey()) keyedProviders.push(['tavily', searchTavily]);
     if (!options.disablePaidSearch && isJinaReaderEnabled() && getJinaApiKey()) keyedProviders.push(['jina_search', searchJina]);
     if (!options.disablePaidSearch && isTinyFishEnabled() && getTinyFishApiKey()) keyedProviders.push(['tinyfish_search', searchTinyFish]);
     if (!isTechDocs && isBlueskyConfigured()) keyedProviders.push(['bluesky', searchBlueskyPosts]);
@@ -2388,7 +2393,7 @@ export async function crawlArticleBody(url, options = {}) {
     const defaultPageTimeout = crawl4AiEnabled
         ? Math.max(RESEARCH_LIMITS.PAGE_MS, (tinyFishEnabled || jinaEnabled) ? 10000 : 8000)
         : (tinyFishEnabled && jinaEnabled
-            ? Math.max(RESEARCH_LIMITS.PAGE_MS, 7000)
+            ? Math.max(RESEARCH_LIMITS.PAGE_MS, 7500)
             : (hasRemoteFallback ? Math.max(RESEARCH_LIMITS.PAGE_MS, 5500) : RESEARCH_LIMITS.PAGE_MS));
     const timeoutMs = Math.min(Number(options.timeoutMs) || defaultPageTimeout, 10000);
     const scope = researchTimeoutSignal(timeoutMs, options.signal);
@@ -2415,7 +2420,7 @@ export async function crawlArticleBody(url, options = {}) {
         const htmlTimeout = crawl4AiEnabled
             ? Math.min(1200, remaining())
             : (tinyFishEnabled && jinaEnabled
-                ? Math.min(1500, remaining())
+                ? Math.min(1200, remaining())
                 : (hasRemoteFallback ? Math.min(2000, remaining()) : remaining()));
         const html = await crawlArticleResilient(url, options.query || '', { ...options, signal: scope.signal, timeoutMs: htmlTimeout });
         if (html) return { ...html, ...metadata() };
@@ -2441,7 +2446,7 @@ export async function crawlArticleBody(url, options = {}) {
         }
         if (tinyFishEnabled) {
             let tfDiagSent = false;
-            const tfTimeout = jinaEnabled ? Math.min(2800, Math.max(800, remaining() - 1800)) : Math.min(3800, remaining());
+            const tfTimeout = jinaEnabled ? Math.min(2600, Math.max(800, remaining() - 2800)) : Math.min(3800, remaining());
             const tf = await extractWithTinyFish({ url, query: options.query || '', textLimit: 12000, timeoutMs: tfTimeout, skipCache: options.skipCache === true, signal: scope.signal, onDiagnostic: diag => { tfDiagSent = true; options.onDiagnostic?.({ stage: 'page_reading', provider: 'tinyfish_fetch', reason: diag?.reason || 'provider_error', durationMs: Date.now() - start }); } }).catch(() => null);
             const tfText = String(tf?.text || '').trim();
             if (!scope.signal.aborted && tfText.length >= 100 && assessSourceRelevance(options.query || '', { title: tf?.title, text: tfText }).relevant) {

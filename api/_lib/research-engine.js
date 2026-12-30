@@ -1430,7 +1430,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 );
                 const pageBudgetMs = (process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED === 'true' && String(process.env.CRAWL4AI_URL || process.env.CRAWL4AI_ENDPOINT || '').trim())
                     ? Math.min(8500, retrievalLeft())
-                    : (hasRemoteReader ? Math.min(5800, retrievalLeft()) : Math.min(RESEARCH_LIMITS.PAGE_MS, retrievalLeft()));
+                    : (hasRemoteReader ? Math.min(7200, retrievalLeft()) : Math.min(RESEARCH_LIMITS.PAGE_MS, retrievalLeft()));
                 const article = await bounded(signal => dependencies.extract(source.url, { query: plan.query, source, skipCache: options.skipCache === true, signal, timeoutMs: pageBudgetMs, onDiagnostic: diagnostic }), Math.min(pageBudgetMs + 100, retrievalLeft()), scope.signal).catch(() => null);
                 if (!article?.bodyText) { if (sources.has(sourceKey)) sources.set(sourceKey, { ...sources.get(sourceKey), extractionStatus: 'unavailable', accessible: false }); warnings.add('page_unavailable'); return; }
                 if (scope.signal.aborted) return;

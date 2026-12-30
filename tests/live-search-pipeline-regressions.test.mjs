@@ -1547,3 +1547,85 @@ test('readPages preserves rich Exa text and never downgrades existing body with 
     assert.ok(searchSrc.includes('error?.upstreamStatus || error?.httpStatus'), 'stage diagnostics must surface HTTP error status from provider errors');
     assert.ok(searchSrc.includes("stage: 'keyed_search', provider, reason:"), 'taskKeyed must emit diagnostics for rejected keyed providers');
 });
+
+test('Tavily client sends Bearer auth, uses basic search_depth, filters private URLs, and handles cooldown/JSON errors', async () => {
+    const { searchTavily, clearTavilyState, isTavilyCoolingDown, normalizeTavilyResults } = await import('../api/_lib/tavily-client.js');
+    clearTavilyState();
+    const prevKey = process.env.TAVILY_API_KEY;
+    delete process.env.TAVILY_API_KEY;
+    try {
+        assert.deepEqual(await searchTavily('latest EVs 2026'), []);
+        const normalized = normalizeTavilyResults({
+            results: [
+                { title: 'Good result', url: 'https://example.org/ev-2026', content: 'New EV details for 2026.', published_date: '2026-12-20T00:00:00Z' },
+                { title: 'Private blocked', url: 'http://127.0.0.1:8080/secret', content: 'nope' }
+            ]
+        }, 'latest EVs 2026', 8);
+        assert.equal(normalized.length, 1);
+        assert.equal(normalized[0].sourceType, 'tavily_web');
+        assert.equal(normalized[0].dateOrigin, 'published');
+
+        let seenUrl = '', seenAuth = '', seenBody = null;
+        const hits = await searchTavily('latest EVs 2026', {
+            apiKey: 'tvly-test-key',
+            dateFilter: 'w',
+            fetchFn: async (url, init) => {
+                seenUrl = String(url);
+                seenAuth = init.headers.Authorization;
+                seenBody = JSON.parse(init.body);
+                return Response.json({ results: [{ title: 'EV Launch', url: 'https://news.example.org/ev', content: 'BYD launched a new electric SUV in 2026.' }] });
+            }
+        });
+        assert.equal(hits.length, 1);
+        assert.ok(!seenUrl.includes('tvly-test-key'), 'Tavily API key must never be placed in query string');
+        assert.equal(seenAuth, 'Bearer tvly-test-key');
+        assert.equal(seenBody.search_depth, 'basic');
+        assert.equal(seenBody.time_range, 'week');
+
+        const diags = [];
+        await searchTavily('rate limit check', {
+            apiKey: 'tvly-test-key',
+            onDiagnostic: d => diags.push(d.reason),
+            fetchFn: async () => new Response('too many requests', { status: 429 })
+        });
+        assert.equal(isTavilyCoolingDown(), true);
+        assert.deepEqual(diags, ['rate_limited']);
+
+        clearTavilyState();
+        const jsonDiags = [];
+        const badJson = await searchTavily('bad json check', {
+            apiKey: 'tvly-test-key',
+            onDiagnostic: d => jsonDiags.push(d.reason),
+            fetchFn: async () => new Response('{"results":[', { status: 200, headers: { 'Content-Type': 'application/json' } })
+        });
+        assert.deepEqual(badJson, []);
+        assert.deepEqual(jsonDiags, ['invalid_json']);
+    } finally {
+        clearTavilyState();
+        if (prevKey !== undefined) process.env.TAVILY_API_KEY = prevKey;
+        else delete process.env.TAVILY_API_KEY;
+    }
+});
+
+test('validator accepts stemmed paraphrases, comma-normalized numbers, and table-pipe quotes while rejecting invented numbers', async () => {
+    const { validateResearchAnswer } = await import('../api/_lib/research-evidence.js');
+    const sources = [
+        { id: 1, url: 'https://auto.example.com/r2', title: 'Rivian Introduces R2 EV', snippet: 'Rivian introduces R2 vehicles starting at $45,000 in 2026.' },
+        { id: 2, url: 'https://ai.example.com/table', title: 'AI Model Updates', snippet: 'Acme | Zylith 4 | December 2026 release for coding' }
+    ];
+    const reqs = [{ id: 'r1', type: 'explanation', description: 'EV launches', query: 'What EVs did Rivian launch in 2026?' }];
+    const ok = validateResearchAnswer({
+        facts: [
+            { id: 'f1', requirementId: 'r1', sourceId: 1, value: 'Rivian introduced the R2 vehicle starting at $45000 in 2026.', quote: sources[0].snippet },
+            { id: 'f2', requirementId: 'r1', sourceId: 1, value: 'Rivian introduced the R2 vehicle starting at $99000 in 2026.', quote: sources[0].snippet }
+        ]
+    }, reqs, sources);
+    assert.equal(ok.facts.length, 1, 'Stemmed paraphrase + comma-normalized number must pass, invented $99000 must fail');
+    assert.equal(ok.rejectedFacts.length, 1);
+
+    const pipeReq = [{ id: 'r2', type: 'explanation', description: 'AI models', query: 'Acme Zylith 4 release' }];
+    const pipeRes = validateResearchAnswer({
+        facts: [{ id: 'f3', requirementId: 'r2', sourceId: 2, value: 'Acme Zylith 4 December 2026 release for coding', quote: 'Acme Zylith 4 December 2026 release for coding' }]
+    }, pipeReq, sources);
+    assert.equal(pipeRes.facts.length, 1, 'Quotes spanning Markdown table pipes must validate cleanly');
+});

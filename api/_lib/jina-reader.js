@@ -16,7 +16,7 @@ import { resolveRegionFromTimeZone } from './temporal-query-planner.js';
 
 const JINA_READER_BASE_URL = 'https://r.jina.ai/';
 const JINA_SEARCH_BASE_URL = 'https://s.jina.ai/';
-const MAX_RESPONSE_BYTES = 512_000;
+const MAX_RESPONSE_BYTES = 2_000_000;
 const MAX_CACHE_ENTRIES = 200;
 const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000;
 const FRESH_CACHE_TTL_MS = 60 * 1000;
@@ -253,7 +253,7 @@ export async function extractWithJinaReader(options = {}) {
 
         return result;
     } catch (err) {
-        options.onDiagnostic?.({ reason: scope.signal.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError' ? 'timeout' : 'provider_error' });
+        options.onDiagnostic?.({ reason: scope.signal.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError' ? 'timeout' : 'network_error' });
         return null;
     } finally {
         reader?.cancel().catch(() => {});
