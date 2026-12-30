@@ -304,3 +304,44 @@ test('production-style extraction makes a bounded second pass when a complete br
     assert.ok(result.facts.length >= 6);
     assert.ok(result.content.split(/\s+/).length >= 85);
 });
+
+test('a short deadline skips the optional writer and returns all verified facts', async () => {
+    const facts = depthPassages.map((value, i) => ({ sourceId: i + 1, value, quote: value }));
+    const answer = await composeFluentGroundedResponse('Explain orbital telescope calibration techniques', { facts, gaps: [] }, depthSources, {
+        answerScope: 'overview', timeLeftMs: 300,
+        synthesizeText: () => assert.fail('No time for an optional rewrite')
+    });
+    for (let i = 1; i <= facts.length; i++) assert.ok(answer.includes('[' + i + ']'));
+    assert.ok(answer.split(/\s+/).length > 100);
+});
+
+test('an uncooperative final writer is cancelled before the hard deadline and the complete verified answer is emitted', async () => {
+    const events = [];
+    let writerAborted = false;
+    const timeoutMs = 3000;
+    const started = Date.now();
+    const result = await runResearch('Explain orbital telescope calibration techniques', {
+        timeoutMs, finalOnly: true, allowExtractiveFallback: true, fluentSynthesis: true,
+        onEvent: (event, data) => events.push([event, data])
+    }, {
+        plan: async query => ({ query, queries: [query], answerScope: 'overview', ambiguous: false }),
+        search: async () => depthSources,
+        extract: async () => null,
+        generate: async ({ requirements, sources }) => ({
+            facts: sources.map(source => ({ requirementId: requirements[0].id, sourceId: source.id, value: source.snippet, quote: source.snippet })), gaps: []
+        }),
+        synthesizeText: ({ signal }) => new Promise(() => {
+            signal.addEventListener('abort', () => { writerAborted = true; }, { once: true });
+        })
+    });
+    assert.equal(writerAborted, true);
+    assert.ok(Date.now() - started < timeoutMs, 'the terminal response must fit the supplied cap');
+    assert.equal(result.research.timeBudgetMs, timeoutMs);
+    assert.ok(result.research.finalizationReserveMs > 0);
+    assert.ok(result.research.diagnostics.some(d => d.reason === 'complete_verified_rendering_fallback'));
+    assert.ok(result.content.split(/\s+/).length > 100);
+    assert.ok(result.facts.every(fact => result.content.includes('[' + fact.sourceId + ']')));
+    assert.equal(events.at(-1)[0], 'done');
+    assert.equal(events.filter(([event]) => event === 'done').length, 1);
+    assert.equal(events.filter(([event]) => event === 'token').map(([, data]) => data.token).join(''), result.content);
+});

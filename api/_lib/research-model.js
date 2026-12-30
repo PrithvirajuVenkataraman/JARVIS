@@ -1,6 +1,6 @@
 import { fetchWithLifecycle as fetch } from './request-lifecycle.js';
 import { normalizeGeminiGenerationConfig } from './model-failure.js';
-import { isGoogleChatModel } from '../../app/model-capabilities.js';
+import { isGoogleChatModel, getModelCapabilities } from '../../app/model-capabilities.js';
 import { createHash } from 'node:crypto';
 import { researchTimeoutSignal, RESEARCH_LIMITS } from '../../app/search/research-contract.mjs';
 import { createSseDecoder } from '../../app/sse-decoder.js';
@@ -108,15 +108,17 @@ export function researchModelProviders(options = {}) {
     const allowedGemini = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-pro'];
 
     const isAnswerStage = ['initial_answer', 'final_answer', 'fluent_answer', 'hybrid_supplement'].includes(options?.stage);
-    const isFastResearch = options?.stage === 'plan'
+    const qualitySynthesis = options.qualitySynthesis === true && isAnswerStage;
+    const isFastResearch = !qualitySynthesis && (options?.stage === 'plan'
         || options?.preferSpeed === true
-        || (options?.complexity === 'instant' && (!isAnswerStage || options?.narrowExtraction === true));
+        || (options?.complexity === 'instant' && (!isAnswerStage || options?.narrowExtraction === true)));
+    const useSelected = !qualitySynthesis || !['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'openai/gpt-oss-20b'].includes(selected);
     const defaultGeminiOrder = isFastResearch
         ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']
         : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
     const geminiModels = gemini
         ? [...new Set([
-            allowedGemini.includes(selected) ? selected : '',
+            useSelected && allowedGemini.includes(selected) ? selected : '',
             ...defaultGeminiOrder,
             configuredGemini.startsWith('gemini-') && allowedGemini.includes(configuredGemini) ? configuredGemini : '',
             'gemini-4-hydrogen'
@@ -127,7 +129,7 @@ export function researchModelProviders(options = {}) {
         : ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
     const groqModels = groq
         ? [...new Set([
-            allowedGroq.includes(selected) ? selected : '',
+            useSelected && allowedGroq.includes(selected) ? selected : '',
             ...defaultGroqOrder
         ].filter(Boolean))]
         : [];
@@ -149,10 +151,12 @@ export function researchModelProviders(options = {}) {
     // prefer Gemini when explicitly selected OR when large multi-source research payloads
     // (>=10k chars, >=4k for fluent_answer) would blow Groq's free-tier 8k TPM cap.
     const promptChars = Number(options?.promptChars) || 0;
-    const explicitGroqModel = allowedGroq.includes(selected);
-    const largeThreshold = options?.stage === 'fluent_answer' ? 4000 : 10000;
+    const explicitGroqModel = useSelected && allowedGroq.includes(selected);
+    // Managed synthesis can use more of Groq's available quota for compact
+    // multi-source prompts; genuinely large evidence still goes to Gemini.
+    const largeThreshold = options?.stage === 'fluent_answer' && !qualitySynthesis ? 4000 : 10000;
     const preferGeminiForLargeContext = promptChars >= largeThreshold && !explicitGroqModel;
-    if (isGoogleChatModel(selected) || preferGeminiForLargeContext) {
+    if ((useSelected && isGoogleChatModel(selected)) || preferGeminiForLargeContext) {
         // Stable: Gemini first, Groq BYOK before Groq platform.
         providers.sort((a, b) => (a.name === 'gemini' ? 0 : 1) - (b.name === 'gemini' ? 0 : 1));
     }
@@ -263,15 +267,15 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         lastProviderName = provider.name;
         if (options.onProviderSelected) options.onProviderSelected(`${provider.name}:${provider.model}`);
 
-        const hasRemainingAlternative = candidates.length > 1 || (networkAttempts === 0 && allowance > 1 && available > 6000);
-        const fallbackReserve = hasRemainingAlternative ? Math.min(5000, Math.max(1, Math.floor(available * 0.38))) : 0;
+        const hasRemainingAlternative = networkAttempts + 1 < allowance && (candidates.length > 1 || available > 6000);
+        const fallbackReserve = hasRemainingAlternative ? Math.min(options.deadlineAware ? 4000 : 5000, Math.max(1, Math.floor(available * (options.deadlineAware ? 0.25 : 0.38)))) : 0;
         const isHeavyPrimaryGemini = provider.name === 'gemini' && provider.model === 'gemini-3.8-flash';
         const primaryCap = isHeavyPrimaryGemini && hasRemainingAlternative
             ? 5500
             : (stage === 'initial_answer' && hasRemainingAlternative
                 ? 7500
                 : ((stage === 'initial_answer' || stage === 'final_answer') && available > 12000 ? 12000 : 9000));
-        const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? primaryCap : Math.min(14000, available), available - fallbackReserve));
+        const attemptMs = Math.max(1, Math.min(options.deadlineAware ? available : (hasRemainingAlternative ? primaryCap : Math.min(14000, available)), available - fallbackReserve));
         const scope = researchTimeoutSignal(attemptMs, signal);
         const attempt = { stage, provider: provider.name, model: provider.model, outcome: 'network_error', durationMs: 0 };
         const started = Date.now();
@@ -305,7 +309,19 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                         reasoningFraction: 0
                     } : requestedTarget ? { targetOutputTokens: Math.max(floorTarget, requestedTarget) } : {})
                 };
-                const response = await fetch(endpoint, { jarvisBudget: { purpose, complexity: options.complexity || 'standard', responseRequirements: mergedResponseRequirements, deadlineAt: deadline }, method: 'POST', signal: scope.signal, headers: { 'Content-Type': 'application/json', ...(provider.name === 'groq' ? { Authorization: `Bearer ${provider.key}` } : { 'x-goog-api-key': provider.key }) }, body: JSON.stringify(body) });
+                // Reserve enough time for the provider to finish its JSON/prose instead of
+                // requesting the model's maximum output regardless of the remaining time.
+                const attemptDeadline = Math.min(deadline, started + attemptMs);
+                if (options.deadlineAware) {
+                    const rate = getModelCapabilities(provider.model, provider.name).tokensPerSecond;
+                    const timeTokens = Math.max(32, Math.floor(Math.max(0, attemptDeadline - Date.now() - 400) / 1000 * rate * 0.7));
+                    const target = Math.min(provider.name === 'groq' ? groqTokens : tokens, timeTokens);
+                    Object.assign(mergedResponseRequirements, {
+                        targetOutputTokens: target, minOutputTokens: Math.min(64, target),
+                        reasoningEffort: json ? 'none' : 'low', reasoningFraction: json ? 0 : 0.08
+                    });
+                }
+                const response = await fetch(endpoint, { jarvisBudget: { purpose, complexity: options.complexity || 'standard', responseRequirements: mergedResponseRequirements, deadlineAt: options.deadlineAware ? attemptDeadline : deadline, ...(options.deadlineAware ? { inferenceMode: 'managed' } : {}) }, method: 'POST', signal: scope.signal, headers: { 'Content-Type': 'application/json', ...(provider.name === 'groq' ? { Authorization: `Bearer ${provider.key}` } : { 'x-goog-api-key': provider.key }) }, body: JSON.stringify(body) });
                 attempt.httpStatus = response.status;
                 if (!response.ok) {
                     attempt.outcome = response.headers?.get('x-jarvis-error-category') || (response.status === 429 ? 'rate_limited' : `http_${response.status}`);

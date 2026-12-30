@@ -7,6 +7,7 @@ export const REQUEST_DEADLINE_MS = 52000;
 const requestScope = new AsyncLocalStorage();
 
 export function currentRequestSignal() { return requestScope.getStore()?.signal; }
+export function currentRequestDeadline() { return requestScope.getStore()?.deadlineAt; }
 
 export function setRequestTokenProfile(profile = {}) {
     const scope = requestScope.getStore();
