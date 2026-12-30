@@ -109,6 +109,79 @@ Authentication: MCP is a developer surface on an otherwise public app. When `JAR
 | `tvmaze` | Searches television series. |
 | `open-food-facts` | Looks up product nutrition by barcode. |
 
+| `canada-city-toronto` | Toronto Open Data; public API records. |
+| `ckan-canada-ontario` | Ontario Open Data; public API records. |
+| `ckan-ireland` | Ireland Open Data; public API records. |
+| `ckan-us-california` | California Open Data; public API records. |
+| `canada-city-montreal` | Montreal Open Data; public API records. |
+| `ckan-australia-wa` | Western Australia Data Catalogue; public API records. |
+| `ckan-israel` | Israel Open Data; public API records. |
+| `ckan-uruguay` | Uruguay Open Data; public API records. |
+| `ckan-canada-quebec` | Quebec Open Data; public API records. |
+| `ckan-switzerland` | Switzerland Open Data; public API records. |
+| `ckan-canada-bc` | British Columbia Data Catalogue; public API records. |
+| `ckan-japan` | Japan Open Data; public API records. |
+| `netherlands-data` | Netherlands Open Data; public API records. |
+| `de-munich` | Munich Open Data; public API records. |
+| `italy-data` | Italy Open Data; public API records. |
+| `de-stuttgart` | Stuttgart Open Data; public API records. |
+| `socrata-ny-state` | New York State Open Data; dataset metadata. |
+| `socrata-chicago` | Chicago Open Data; dataset metadata. |
+| `socrata-washington` | Washington State Open Data; dataset metadata. |
+| `socrata-texas` | Texas Open Data; dataset metadata. |
+| `socrata-austin` | Austin Open Data; dataset metadata. |
+| `us-nyc` | New York City Open Data; dataset metadata. |
+| `socrata-colombia` | Colombia Open Data; dataset metadata. |
+| `socrata-calgary` | Calgary Open Data; dataset metadata. |
+| `cdc-catalog` | CDC Data Catalog; dataset metadata. |
+| `socrata-edmonton` | Edmonton Open Data; dataset metadata. |
+| `canada-city-vancouver` | Vancouver Open Data; dataset metadata. |
+| `australia-melbourne` | Melbourne Open Data; dataset metadata. |
+| `ods-paris` | Paris Open Data; dataset metadata. |
+| `ods-bahrain` | Bahrain Open Data; dataset metadata. |
+| `ods-qatar` | Qatar Open Data; dataset metadata. |
+| `ods-brussels` | Brussels Open Data; dataset metadata. |
+| `cleveland-art` | Cleveland Museum of Art; museum object metadata. |
+| `docker-hub` | Docker Hub; container repository metadata. |
+| `dailymed` | DailyMed; US drug label index; not advice. |
+| `uk-ons` | UK Office for National Statistics; statistical publication metadata. |
+| `france-data` | France Open Data; dataset metadata. |
+| `canada-geonames` | Canadian Geographical Names Database; official geographical name metadata. |
+| `vam` | Victoria and Albert Museum; museum object metadata. |
+| `nuget` | NuGet; package metadata. |
+| `fr-education` | France Education Open Data; dataset metadata. |
+| `udata-luxembourg` | Luxembourg Open Data; dataset metadata. |
+| `uk-transport-london` | Transport for London; transport stop metadata; not a live departure. |
+| `osf` | Open Science Framework; research project metadata; peer review not established. |
+| `public-transport-switzerland` | Swiss Public Transport Locations; station metadata; not a live departure. |
+| `hackernews` | Hacker News Search; community post, not verified reporting. |
+| `fr-address` | France National Address Base; address index metadata. |
+| `europe-pmc` | Europe PMC; public API records. |
+| `fr-sirene` | French Public Company Directory; company registry metadata. |
+| `uk-floods` | UK Environment Agency Flood Monitoring; public API records. |
+| `swapi` | Star Wars API; fictional character metadata. |
+| `nvd` | NIST National Vulnerability Database; vulnerability identifier metadata. |
+| `unicef-sdmx` | UNICEF Dataflow Catalog; dataflow definition; not observations. |
+| `fossilworks` | Paleobiology Database; fossil taxon index; occurrence count. |
+| `socrata-sf` | San Francisco Open Data; dataset metadata. |
+| `socrata-act` | Australian Capital Territory Open Data; dataset metadata. |
+| `ods-eindhoven` | Eindhoven Open Data; dataset metadata. |
+| `open-bikeshare` | CityBikes Network Directory; bike sharing network directory; not bike availability. |
+| `canada-weather` | Environment and Climate Change Canada GeoMet Catalog; weather dataset metadata; not current weather. |
+| `un-sdg` | United Nations SDG Indicator Catalog; SDG indicator definition; not observations. |
+| `open-travel-rail` | iRail Belgian Rail Station Index; rail station index; not live departures. |
+| `chembl` | ChEMBL; bioactivity database compound metadata; not medical advice. |
+| `global-holiday` | Nager.Date Public Holidays; public holiday calendar; regional holidays labeled. |
+| `go-proxy` | Go Module Proxy; Go module release metadata. |
+| `zippopotam` | Zippopotam Postcode Directory; postal place lookup. |
+| `sg-datasets` | Singapore Government Dataset Directory; first page of dataset metadata; not exhaustive. |
+| `fr-public-service` | France Public Service Directory; public administration directory record. |
+| `met-norway` | MET Norway Weather Forecast; public API records. |
+| `openf1` | OpenF1 Historical Sessions; historical Formula 1 session. |
+| `openaire` | OpenAIRE Research Graph; publication metadata; peer review not established. |
+| `nz-gazetteer` | LINZ Data Service; geospatial layer metadata. |
+| `open-notify` | Where the ISS at; ISS public orbital position. |
+
 ## Verification
 
 Run `npm run test:integrations` for offline checks and `npm run eval:integrations` for provider selection. Run `npm run test:mcp:live` for read-only public samples through the local search handler. To repeat selected probes, use `npm run test:mcp:live -- context7_docs mospi`. A live pass confirms a usable response for the sample at that time. Geographic coverage, supported fields and provider availability vary.
@@ -118,3 +191,5 @@ See [operations](docs/integrations/operations.md) for regional limits and [the f
 For country coverage, rollout targets and validation evidence see [Regional integration rollout](docs/integrations/regional-rollout.md). Admin diagnostics calculates country coverage from the enabled registry. Worldwide access does not imply local data availability.
 
 See [batch two validation](docs/integrations/regional-rollout-batch-two.md) for additional live API checks and state-only coverage.
+
+[Consolidated rollout validation](docs/integrations/consolidated-rollout.md).

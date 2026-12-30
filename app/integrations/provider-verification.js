@@ -1,5 +1,4 @@
-// Reviewed explicit activation records from docs/integrations/expansion-validation.json.
-// Missing or disabled records cannot cause outbound provider calls.
+// Explicit activation requires a reviewed, successful operation.
 export const PROVIDER_VERIFICATION = Object.freeze({
   "microsoft-learn": {
     "status": "verified_enabled",
@@ -50,10 +49,10 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "operationPassed": true
   },
   "europe-pmc": {
-    "status": "unavailable",
-    "operationPassed": false,
-    "reason": "The official endpoint twice returned 503, then timed out on later representative calls.",
-    "officialDocs": "https://europepmc.org/RestfulWebService"
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
   },
   "doaj": {
     "status": "verified_enabled",
@@ -148,10 +147,10 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "officialDocs": "https://ssd-api.jpl.nasa.gov/doc/index.php"
   },
   "met-norway": {
-    "status": "verified_disabled",
-    "operationPassed": false,
-    "reason": "The representative city was unsupported by the existing coordinate mapper. Existing weather uses its established geocoding path.",
-    "officialDocs": "https://api.met.no/weatherapi/locationforecast/2.0/documentation"
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
   },
   "sunrise-sunset": {
     "status": "verified_enabled",
@@ -242,10 +241,10 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "operationPassed": true
   },
   "uk-floods": {
-    "status": "unavailable",
-    "operationPassed": false,
-    "reason": "Request exceeded the bounded deadline from the validation environment.",
-    "officialDocs": "https://environment.data.gov.uk/flood-monitoring/doc/reference"
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
   },
   "canada-opendata": {
     "status": "verified_enabled",
@@ -416,5 +415,425 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "operationPassed": true,
     "checkedAt": "2026-12-30",
     "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "canada-city-toronto": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-canada-ontario": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-ireland": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-us-california": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "canada-city-montreal": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-australia-wa": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-israel": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-uruguay": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-canada-quebec": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-switzerland": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-canada-bc": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ckan-japan": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "netherlands-data": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "de-munich": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "italy-data": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "de-stuttgart": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-ny-state": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-chicago": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-washington": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-texas": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-austin": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "us-nyc": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-colombia": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-calgary": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "cdc-catalog": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-edmonton": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "canada-city-vancouver": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "australia-melbourne": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ods-paris": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ods-bahrain": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ods-qatar": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ods-brussels": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "cleveland-art": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "docker-hub": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "dailymed": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "uk-ons": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "france-data": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "canada-geonames": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "vam": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "nuget": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "fr-education": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "udata-luxembourg": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "uk-transport-london": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "osf": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "public-transport-switzerland": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "hackernews": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "fr-address": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "fr-sirene": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "swapi": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "nvd": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "unicef-sdmx": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "fossilworks": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-sf": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-act": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "ods-eindhoven": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "open-bikeshare": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "canada-weather": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "un-sdg": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "open-travel-rail": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "chembl": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "global-holiday": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "go-proxy": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "zippopotam": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "sg-datasets": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "fr-public-service": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "openf1": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "openaire": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "nz-gazetteer": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "open-notify": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/consolidated-rollout.md"
+  },
+  "socrata-colorado": {
+    "status": "verified_disabled",
+    "operationPassed": false,
+    "checkedAt": "2026-12-30",
+    "reason": "Representative results were external link records rather than datasets."
   }
 });

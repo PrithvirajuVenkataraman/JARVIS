@@ -1,3 +1,4 @@
+import { mappedRequest, mappedRecords, localizedText } from './mapped-public-search.js';
 // Adapters executed by the existing MCP executor. No independent orchestration loop.
 import { scanDlp } from '../../app/dlp-engine.js';
 import { getIntegration } from '../../app/integrations/registry.js';
@@ -228,6 +229,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     const q = String(query || '').trim();
     const spec = { url: '', method: 'GET', headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, body: undefined };
 
+    if (entry.adapter === 'mapped-public-search') return mappedRequest(entry, q, spec, extractSearchTopic, options);
     if (entry.adapter === 'public-search-v2') {
         const u = new URL(entry.endpoint);
         u.searchParams.set(entry.search.queryParam, extractSearchTopic(q, entry.search.strip));
@@ -770,7 +772,9 @@ export function normalizeIntegrationResponse(id, data, _options = {}) {
 
     const numeric = val => Number.isSafeInteger(val) && val > 0;
     const slug = val => typeof val === 'string' && /^[a-z0-9_.-]{1,150}$/i.test(val) && val !== '.' && val !== '..';
-    if (id === 'rubygems' && Array.isArray(data)) {
+    if (getIntegration(id)?.adapter === 'mapped-public-search') {
+        records = mappedRecords(getIntegration(id), data, clean, _options, extractSearchTopic);
+    } else if (id === 'rubygems' && Array.isArray(data)) {
         records = data.slice(0, 4).filter(r => slug(r.name)).map(r => ({ title: clean(r.name), url: `https://rubygems.org/gems/${encodeURIComponent(r.name)}`, date: null, summary: clean(r.info, 320), version: clean(r.version, 80), type: 'package metadata' }));
     } else if (id === 'packagist' && Array.isArray(data?.results)) {
         records = data.results.slice(0, 4).filter(r => typeof r.name === 'string' && r.name.split('/').length === 2 && r.name.split('/').every(slug)).map(r => ({ title: clean(r.name), url: `https://packagist.org/packages/${r.name.split('/').map(encodeURIComponent).join('/')}`, date: null, summary: clean(r.description, 320), type: 'package metadata' }));
@@ -940,7 +944,7 @@ export function normalizeIntegrationResponse(id, data, _options = {}) {
         const p = data.result;
         records = [{ title: clean(`UK Postcode ${p.postcode}`), url: 'https://postcodes.io/', date: null, summary: `${p.postcode}: ${p.admin_district || ''}, ${p.region || ''}, ${p.country || ''} (Constituency: ${p.parliamentary_constituency || 'n/a'}).` }];
     } else if (id === 'uk-floods' && Array.isArray(data?.items)) {
-        records = data.items.slice(0, 4).map(item => ({ title: clean(item.description || item.eaAreaName || 'UK Flood Warning'), url: 'https://check-for-flooding.service.gov.uk/', date: item.timeRaised || item.timeSeverityChanged || null, summary: clean(`${item.severity || ''} — ${item.eaAreaName || ''}: ${item.message || item.description || ''}`, 360) }));
+        records = data.items.slice(0, 4).map(item => ({ title: clean(item.description || item.eaAreaName || 'England Flood Warning'), url: 'https://check-for-flooding.service.gov.uk/', date: item.timeRaised || item.timeSeverityChanged || null, summary: clean(`${item.severity || ''} — ${item.eaAreaName || ''}: ${item.message || item.description || ''}`, 360) }));
     } else if (id === 'nz-geonet' && data?.type === 'FeatureCollection' && Array.isArray(data.features)) {
         records = data.features.map(f => f?.properties).filter(p => p && typeof p.publicID === 'string'
             && /^[a-z0-9]{1,40}$/i.test(p.publicID) && Number.isFinite(p.magnitude) && Number.isFinite(p.depth)
@@ -955,12 +959,12 @@ export function normalizeIntegrationResponse(id, data, _options = {}) {
     } else if (getIntegration(id)?.adapter === 'ckan-catalog') {
         const entry = getIntegration(id);
         records = data?.success === true && Array.isArray(data?.result?.results)
-            ? data.result.results.slice(0, 4).filter(r => typeof r?.id === 'string' && /^[a-z0-9_-]{1,128}$/i.test(r.id)).map(r => {
+            ? data.result.results.slice(0, 4).filter(r => r?.private !== true && (r.state === undefined || r.state === 'active') && typeof r.id === 'string' && /^[a-z0-9_-]{1,128}$/i.test(r.id)).map(r => {
                 const url = new URL(entry.catalogRecordBase);
                 if (url.pathname.endsWith('/package_show')) url.searchParams.set('id', r.id);
                 else url.pathname += encodeURIComponent(r.id);
-                return { title: clean(r.title), url: url.href, date: null, metadataModified: r.metadata_modified || null,
-                    summary: clean(r.notes || r.title, 320), type: 'dataset metadata', license: clean(r.license_title || r.license_id || 'Not specified', 160) };
+                return { title: clean(localizedText(r.title)), url: url.href, date: null, metadataModified: r.metadata_modified || null,
+                    summary: clean(localizedText(r.notes || r.description || r.title), 320), type: 'dataset metadata', license: clean(r.license_title || r.license_id || 'Not specified', 160) };
             }) : [];
     } else if (getIntegration(id)?.adapter === 'data-gov-catalog') {
         const entry = getIntegration(id);
@@ -1264,8 +1268,8 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
         if (!entry?.enabled || entry.type === 'local_compute') throw new Error('No enabled external integration matches this query.');
         if (options.webMode === 'off') throw new Error('External integrations are disabled for this request.');
         const geography = options.geography || resolveIntegrationGeography(query, options);
-        if (entry.coverage !== 'global' && !geography.countries.every(country => entry.countries.includes(country))) throw new Error('The selected provider does not cover the requested country.');
-        if (entry.requiredRegion && (!geography.regions?.includes(entry.requiredRegion) || geography.regions.some(region => !entry.regions.includes(region)))) throw new Error('The selected provider does not cover the requested region.');
+        if (entry.coverage !== 'global' && (!geography.countries.every(country => entry.countries.includes(country)) || (entry.requiredCountry && !geography.countries.includes(entry.requiredCountry)))) throw new Error('The selected provider does not cover the requested country.');
+        if (entry.requiredRegion && (!geography.regions?.includes(entry.requiredRegion) || geography.regions.some(region => !entry.regions.includes(region) && !entry.requiredRegion.startsWith(region + '-')))) throw new Error('The selected provider does not cover the requested region.');
         // Resolve coordinate requests before cache or quota access. A device
         // lookup can share a country and query with a different destination.
         let iso3ByCountry = options.iso3ByCountry || {};

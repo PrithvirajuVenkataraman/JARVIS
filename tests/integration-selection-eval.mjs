@@ -7,7 +7,32 @@ import { resolveIntegrationGeography, selectIntegrations } from '../api/_lib/int
 const checks = JSON.parse(await readFile(new URL('../docs/integrations/expansion-validation.json', import.meta.url), 'utf8')).results;
 // Adapter probes often contain only a search term. Selector cases also state
 // the type of information the user wants. Both distributions are evaluated.
+const rollout = JSON.parse(await readFile(new URL('./fixtures/consolidated-integrations.json', import.meta.url), 'utf8'));
 const targeted = {
+    'nasa-media':'NASA images and video of the Moon',
+    'india-mfapi':'India mutual fund NAV MFAPI',
+    'india-isro':'India ISRO Chandrayaan spacecraft',
+    'open-meteo-aqi':'Open-Meteo AQI air quality Chennai',
+    usaspending:'US USAspending federal agency budget',
+    'us-nhtsa-recalls':'US NHTSA recall 2022 Honda Civic',
+    'us-bls':'US BLS unemployment statistics',
+    'us-epa-water':'US EPA drinking water systems California',
+    'uk-open-data':'UK National Data Library transport dataset',
+    'germany-govdata':'Germany GovData transport dataset',
+    'us-data-gov':'US Data.gov Catalog transport dataset',
+    'nz-geonet':'New Zealand GeoNet recent earthquakes',
+    rubygems: 'RubyGems Ruby gem Rails',
+    packagist: 'Packagist PHP package Symfony',
+    'open-vsx': 'Open VSX Registry VSCode extension Python',
+    'gitlab-public': 'GitLab Public Projects Python repository',
+    hal: 'HAL Open Science climate research',
+    inaturalist: 'iNaturalist taxonomy oak',
+    'uk-parliament-bills': 'UK Parliament Bills education legislation',
+    'uk-food-hygiene': 'UK food hygiene rating Example Cafe',
+    'au-qld-opendata': 'Queensland Government Open Data transport dataset',
+    'au-nsw-opendata': 'New South Wales Government Open Data transport dataset',
+    'au-vic-opendata': 'DataVic Victoria Australia open data transport dataset',
+    'socrata-colorado': 'Colorado Open Data transport dataset',
     openalex: 'Find academic papers indexed by OpenAlex about climate change',
     doaj: 'Find open access journals in DOAJ about climate',
     zenodo: 'Find Zenodo research datasets on climate',
@@ -36,7 +61,11 @@ const timings = [];
 const results = [];
 for (const entry of INTEGRATIONS) {
     const probe = checks.find(row => row.provider === entry.id)?.query;
-    const query = targeted[entry.id] || probe;
+    const sample = rollout.find(row => row.id === entry.id);
+    const countryName = entry.requiredCountry ? new Intl.DisplayNames(['en'],{type:'region'}).of(entry.requiredCountry) : '';
+    const regionName = entry.regionAliases?.[0] || '';
+    const rolloutQuery = sample ? [entry.name, entry.requiredTerms?.[0], countryName, regionName, sample.query].filter(Boolean).join(' ') : null;
+    const query = targeted[entry.id] || rolloutQuery || probe;
     assert.ok(query, `Missing selector scenario for ${entry.id}`);
     const geography = resolveIntegrationGeography(query, conflictingLocation);
     const resolved = selectIntegrations(query, geography.source === 'query' ? conflictingLocation : {});

@@ -711,6 +711,43 @@ test('batch two public search operations make attributable MCP calls and maintai
     assert.equal(normalizeIntegrationResponse('hal', { response: { docs: [{ title_s: ['Fake'], uri_s: 'https://hal.science.evil.example/hal-123' }] } }).length, 0);
     const { getUnifiedIntegrationInventory } = await import('../api/_lib/integration-inventory.js');
     const australia = getUnifiedIntegrationInventory().countryCoverage.countries.find(r => r.country === 'AU');
-    assert.equal(australia.subnationalProviders, 3);
+    assert.ok(australia.subnationalProviders >= 3);
     assert.ok(!australia.regionalProviderIds.includes('au-qld-opendata'));
+});
+
+test('consolidated rollout validates each public provider through the MCP gateway', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const fixtures = JSON.parse(await readFile(new URL('./fixtures/consolidated-integrations.json', import.meta.url), 'utf8'));
+    resetIntegrationHealth();
+    for (const {id,query,geography,body} of fixtures) {
+        const entry=getIntegration(id);
+        assert.equal(entry.enabled,true,id);
+        let calls=0;
+        const r=await executeMcpToolCall('integration_lookup',{provider:id,query},{
+            geography,
+            resolvedCoordinateTarget:{lat:59.9,lon:10.7},
+            quotaStore:createMemoryQuotaStore(),
+            fetchFn:async(url,opts)=>{
+                calls++;
+                assert.equal(new URL(url).hostname,new URL(entry.endpoint).hostname,id);
+                assert.equal(opts.method,'GET',id);
+                return json(body);
+            }
+        });
+        assert.equal(r.isError,false,id+': '+r.text);
+        assert.equal(calls,1,id);
+        assert.ok(r.sources.length>0,id);
+        assert.equal(r.structuredContent.provider,id);
+    }
+    const {getUnifiedIntegrationInventory}=await import('../api/_lib/integration-inventory.js');
+    assert.ok(getUnifiedIntegrationInventory().countryCoverage.configuredExternalProviders>=150);
+    assert.equal(getIntegration('socrata-colorado').enabled,false);
+    assert.equal(normalizeIntegrationResponse('socrata-texas',{results:[{resource:{type:'dataset',id:'abcd-1234',name:'Wrong publisher'},permalink:'https://example.com/d/abcd-1234'}]}).length,0);
+    assert.equal(normalizeIntegrationResponse('osf',{data:[{id:'../abc',attributes:{public:true,title:'Unsafe path'}}]}).length,0);
+    assert.equal(normalizeIntegrationResponse('fr-public-service',{results:[{nom:'Bad link',url_service_public:'https://lannuaire.service-public.gouv.fr.example.com/abc'}]}).length,0);
+    assert.throws(()=>buildIntegrationRequestSpec(getIntegration('global-holiday'),'Public holidays',{geography:{countries:['IN']}}),/explicit year/);
+    assert.deepEqual(resolveIntegrationGeography('Munich open data transport dataset').regions,['DE-BY-MUC']);
+    assert.equal(selectIntegrations('London Tube station Waterloo',{}, {limit:10}).some(p=>p.id==='uk-transport-london'),true);
+    const mismatch=await executeIntegrationLookup({provider:'de-munich',query:'Germany transport dataset'},{fetchFn:()=>{throw Error('unexpected call')}});
+    assert.equal(mismatch.isError,true);
 });
