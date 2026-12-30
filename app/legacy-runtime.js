@@ -3963,20 +3963,37 @@ async function streamChatCompletion(payload, options = {}) {
         streamTimedOut = true;
         try { reader?.cancel('deadline_timeout'); } catch (_) {}
     }, overallDeadlineMs);
+    const isTransientNetDrop = err => {
+        if (!err || signal?.aborted || boundedStream.signal.aborted || streamTimedOut || isAbortError(err)) return false;
+        return err instanceof TypeError || /failed to fetch|network\s*error|connection\s*reset|load failed|err_connection_reset/i.test(String(err?.message || ''));
+    };
+    const serializedBody = window.JarvisApi.serializeRequestPayload({
+        ...payload,
+        webMode: payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto'),
+        isWebForced: Boolean(payload?.isWebForced ?? ((payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto')) === 'force')),
+        voiceMode: Boolean(payload?.voiceMode),
+        stream: true
+    });
     let response;
     try {
-        response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: boundedStream.signal,
-            body: window.JarvisApi.serializeRequestPayload({
-                ...payload,
-                webMode: payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto'),
-                isWebForced: Boolean(payload?.isWebForced ?? ((payload?.webMode || (typeof getWebSearchMode === 'function' ? getWebSearchMode() : 'auto')) === 'force')),
-                voiceMode: Boolean(payload?.voiceMode),
-                stream: true
-            })
-        });
+        try {
+            response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: boundedStream.signal,
+                body: serializedBody
+            });
+        } catch (fetchErr) {
+            if (!isTransientNetDrop(fetchErr) || options?._streamNetRetried === true) throw fetchErr;
+            await new Promise(resolve => setTimeout(resolve, 600));
+            if (signal?.aborted || boundedStream.signal.aborted || streamTimedOut) throw fetchErr;
+            response = await fetch((window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: boundedStream.signal,
+                body: serializedBody
+            });
+        }
     } catch (error) {
         clearTimeout(deadlineTimer);
         boundedStream.cleanup();
@@ -4492,6 +4509,14 @@ async function streamChatCompletion(payload, options = {}) {
         }
         if (accumulated.trim()) return preservePartial(streamTimedOut || error?.name === 'TimeoutError' ? 'timeout'
             : signal?.aborted || isAbortError(error) ? 'cancelled' : 'interrupted');
+        if (isTransientNetDrop(error) && !donePayload && options?._streamNetRetried !== true) {
+            clearTimeout(deadlineTimer);
+            boundedStream.cleanup();
+            await new Promise(resolve => setTimeout(resolve, 600));
+            if (!signal?.aborted) {
+                return streamChatCompletion(payload, { ...options, assistantMessageId, _streamNetRetried: true });
+            }
+        }
         if (signal?.aborted && assistantMessageId && options?.preserveMessageOnAbort !== true) {
             discardStreamingAssistantMessage(assistantMessageId);
         } else if (assistantMessageId && options?.preserveMessageOnAbort !== true

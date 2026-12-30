@@ -1629,3 +1629,27 @@ test('validator accepts stemmed paraphrases, comma-normalized numbers, and table
     }, pipeReq, sources);
     assert.equal(pipeRes.facts.length, 1, 'Quotes spanning Markdown table pipes must validate cleanly');
 });
+
+test('publicAnswer strips heavy raw article blobs from outbound sources while preserving metadata and facts', async () => {
+    const { publicAnswer } = await import('../api/_lib/answer-visibility.js');
+    const huge = 'x'.repeat(15000);
+    const out = publicAnswer({
+        response: 'Done [1]',
+        sources: [{
+            id: 1, title: 'Example Article', url: 'https://example.org/a', domain: 'example.org',
+            snippet: 'Short summary snippet.', date: '2026-12-30', sourceType: 'news',
+            fullArticleText: huge, fullArticleContent: huge, extract: huge, rawText: huge, rawHtml: '<html></html>', html: '<html></html>', text: huge
+        }],
+        facts: [{ id: 'f1', sourceId: 1, quote: 'Exact quote kept.', value: 'Exact quote kept.' }]
+    });
+    assert.equal(out.sources[0].title, 'Example Article');
+    assert.equal(out.sources[0].snippet, 'Short summary snippet.');
+    assert.equal(out.sources[0].date, '2026-12-30');
+    assert.equal('fullArticleText' in out.sources[0], false);
+    assert.equal('fullArticleContent' in out.sources[0], false);
+    assert.equal('extract' in out.sources[0], false);
+    assert.equal('rawHtml' in out.sources[0], false);
+    assert.equal('html' in out.sources[0], false);
+    assert.equal(out.sources[0].text.length, 400);
+    assert.equal(out.facts[0].quote, 'Exact quote kept.');
+});

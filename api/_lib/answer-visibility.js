@@ -40,6 +40,20 @@ export function createAnswerFilter(onThought = null) {
         }
     };
 }
+function slimPublicSource(source) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return source;
+    const copy = { ...source };
+    delete copy.fullArticleText;
+    delete copy.fullArticleContent;
+    delete copy.extract;
+    delete copy.rawText;
+    delete copy.rawHtml;
+    delete copy.html;
+    if (typeof copy.text === 'string' && copy.text.length > 400) {
+        copy.text = copy.text.slice(0, 400).trimEnd();
+    }
+    return copy;
+}
 export function publicAnswer(payload) {
     if (!payload || typeof payload !== 'object') return payload;
     const result = normalizeReplyPayload(payload);
@@ -52,6 +66,9 @@ export function publicAnswer(payload) {
     // Also strip CoT from result.text to prevent <think> blocks leaking via SSE text field
     if (typeof result.text === 'string') {
         result.text = stripThink(result.text);
+    }
+    if (Array.isArray(result.sources)) {
+        result.sources = result.sources.map(slimPublicSource);
     }
     if (result.selfHealing?.thought) { result.selfHealing = { ...result.selfHealing }; delete result.selfHealing.thought; }
     return result;
