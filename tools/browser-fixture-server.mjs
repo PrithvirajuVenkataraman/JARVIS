@@ -1,5 +1,4 @@
 import { APPLICATION_CSP, SANDBOX_CSP } from '../app/security-policy.js';
-import { MODEL_FILES } from '../app/recall-model.js';
 // Deterministic browser-test backend. This file is never deployed as an API route.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -21,17 +20,6 @@ async function handleFixtureRequest(req, res) {
     }
     if (!originAvailable) { req.socket.destroy(); return; }
     res.setHeader('Content-Security-Policy', url.pathname === '/code-sandbox.html' ? SANDBOX_CSP : APPLICATION_CSP);
-    if (url.pathname === '/__test/recall-model.js') {
-        res.writeHead(200, { 'content-type': 'text/javascript' });
-        return res.end(await readFile(resolve('app/recall-model.js')));
-    }
-    const recallAsset = url.pathname.startsWith('/__test/recall-assets/') && url.pathname.slice('/__test/recall-assets/'.length);
-    if (recallAsset && Object.hasOwn(MODEL_FILES, recallAsset)) {
-        const bytes = await readFile(resolve('scratch/recall-test-model', recallAsset)).catch(() => null);
-        if (!bytes) { res.writeHead(404); return res.end(); }
-        res.writeHead(200, { 'content-type': mime[extname(recallAsset)] || 'application/octet-stream' });
-        return res.end(bytes);
-    }
     if (url.pathname === '/__test/fail-worker-update') { failWorkerUpdate = true; res.writeHead(204); return res.end(); }
     if (url.pathname === '/sw.js' && failWorkerUpdate) {
         failWorkerUpdate = false;

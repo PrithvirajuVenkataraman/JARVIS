@@ -42,6 +42,6 @@ The existing regression suites cover provider timeout, outage, rate-limit fallba
 | 6 | Chromium-only offline service-worker emulation, CPU throttling, and layout-shift instrumentation, each skipped in Firefox and WebKit |
 | 2 | MediaRecorder or Web Audio fixture APIs absent on the hosted WebKit build |
 | 3 | Optional real Nikon NEF sample missing, one per engine |
-| 3 | Optional public local-recall model download disabled, one per engine |
+| 3 | Historical test of the now-retired optional semantic search model, one per engine |
 
-The repository's existing public Nikon sample passed on Chromium, Firefox, and WebKit. The optional local-recall test initially failed on all three. The pinned weight URL now redirects to `us.aws.cdn.hf.co`, which the browser policy blocked. The policy now allows that exact CDN origin. The worker still checks the pinned revision and SHA-256 of downloaded and cached files. All three engines passed semantic recall and reopening from cached weights after the fix. The six optional cases were run locally. Recurring CI keeps the existing opt-in downloads and engine-specific skips.
+The repository's existing public Nikon sample passed on Chromium, Firefox, and WebKit. The optional semantic model tests in this historical report no longer apply to the current app: the separate model was removed.

@@ -976,7 +976,7 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     const coreUxCss = fs.readFileSync(path.resolve('app/core-ux.css'), 'utf8');
     const slashCtrl = fs.readFileSync(path.resolve('app/slash-command-controller.js'), 'utf8');
     const settingsCtrl = fs.readFileSync(path.resolve('app/settings-controller.js'), 'utf8');
-    const recallWorker = fs.readFileSync(path.resolve('app/recall-worker.js'), 'utf8');
+    const documentWorker = fs.readFileSync(path.resolve('app/context-document-worker.js'), 'utf8');
     const contextRetrieval = fs.readFileSync(path.resolve('app/context-retrieval.js'), 'utf8');
     assert.ok(stylesCssText.includes('var(--keyboard-offset, 0px)'), 'Input bar must track visualViewport keyboard offset');
     assert.ok(stylesCssText.includes('right: 16px;') && !/\.scroll-to-bottom-pill\s*\{[^}]*left:\s*50%/s.test(stylesCssText), 'Scroll-to-bottom pill must sit at the right edge instead of overlapping centered reading prose');
@@ -988,9 +988,9 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     assert.ok(indexHtml.includes('function dismissMobileKeyboardAfterSubmit(') && indexHtml.includes('options?.refocus === true && hadDlpState') && indexHtml.includes('const heightGap = Math.max('), 'Submitting prompt must blur #text-input without post-send refocus and detect keyboard even when vv.offsetTop > 0');
     assert.ok(coreUxCss.includes('.settings-danger-btn') && coreUxCss.includes('--chat-message-font-size:15px'), 'Preserve the existing mobile typography and settings danger-action styling');
     assert.ok(coreUxCss.includes('body .chat-sidebar-section-title { margin:14px 0 4px; padding-inline:16px;') && coreUxCss.includes('body .chat-sidebar-empty { margin:6px 12px;'), 'Sidebar section title and empty state must share aligned 16px left edge and override Tailwind p margin reset');
-    assert.ok(settingsCtrl.includes('Smart Chat Search') && !settingsCtrl.includes('Enhanced local recall'), 'Settings must use plain user-friendly copy for smart chat search');
-    assert.ok(recallWorker.includes('env.backends.onnx.wasm.proxy = false') && recallWorker.includes('loadCachedVector'), 'Recall worker must disable nested worker proxy for mobile Safari and hydrate cached IndexedDB vectors');
-    assert.ok(contextRetrieval.includes("state === 'ready' ? 2500 : 600"), 'Semantic recall worker search must allow mobile WASM budget without 250ms premature timeout');
+    assert.ok(!settingsCtrl.includes('Smart Chat Search'), 'Retired semantic search must not appear in Settings');
+    assert.ok(documentWorker.includes("operation === 'document'") && !documentWorker.includes('transformers'), 'Document worker retains text processing without embeddings');
+    assert.ok(contextRetrieval.includes("callWorker('sources'") && !contextRetrieval.includes('searchHistory'), 'Earlier attachments remain available without semantic sidebar search');
     assert.ok(indexHtml.includes('function deduplicateChatSessions('), 'Sidebar session deduplicator must prevent duplicated recent chats');
     assert.ok(indexHtml.includes('isinstance(_tree.body[-1], _ast.Expr)'), 'Pyodide runner must evaluate trailing bare expressions into stdout');
     assert.ok(!slashCtrl.includes('scrollIntoView'), 'Slash picker must scroll internally instead of calling scrollIntoView on the viewport');

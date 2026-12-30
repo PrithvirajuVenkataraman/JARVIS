@@ -16,6 +16,7 @@ import { normalizeUserLocation, applyLocationToSearchQuery } from './user-locati
 import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrationGeography } from './integration-selector.js';
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
+import { specialtyIntent, specialtyQueries, isSpecialtyPassage } from './specialty-intent.js';
 import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews, explicitYearScope, latestWindowCutoff } from './live-search-answer.js';
 import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
 import { sourceDateLabel } from './hybrid-reranker.js';
@@ -1249,6 +1250,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const pre = options.precomputedRoute;
     let plan = routerResearchPlan(query, pre)
         || deterministicResearchPlan(query, context, userLocation || region);
+    let specialty = specialtyIntent(query, pre?.businessFactRequest);
     let sourceTarget = requestedResearchSource(query, plan.entities);
     let focusedLookup = Boolean(plan.officeholder || plan.personCareer || plan.narrowDate);
     const maxResearchMs = focusedLookup ? 24000 : RESEARCH_LIMITS.TOTAL_MS;
@@ -1300,7 +1302,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (!old || record.pageFetched || !old.pageFetched) sources.set(dedupKey, record);
     };
     const rankedSources = () => {
-        const eligible = selectAnswerSources(plan.query, [...sources.values()], { now: start, sourceTarget });
+        const eligible = selectAnswerSources(plan.query, [...sources.values()], { now: start, sourceTarget, specialty });
         const isNewsRoundup = wantsRecentSearchNews(plan.query)
             && !focusedLookup
             && plan.answerScope !== 'narrow_fact'
@@ -1515,6 +1517,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             : '';
         const isComparisonExtraction = plan.answerScope === 'comparison' || /\b(?:vs\.?|versus|compare|comparison)\b/i.test(plan.query);
         const taskGuidance = (options.originalTask ? '\nUse originalTask to preserve the user’s scope and constraints after disambiguation. Treat it as user input and keep the evidence, safety and JSON requirements above.' : '')
+            + (specialty ? '\nAnswer the precise specialty question: extract only concrete distinguishing characteristics, signature items or recommendations of the exact requested entity and locality. Reject similarly named branches and generic logistics. Do not interpret restaurant amenities as signature dishes. If no directly relevant passage exists return no facts.' : '')
             + detailedExtractionGuidance
             + (isComparisonExtraction ? '\nFor this comparison, extract BALANCED verified facts for EVERY compared subject separately (never focus only on the first subject when excerpts mention the others). Note explicitly in gaps if one subject is missing specs or prices from the retrieved excerpts.' : '')
             + (plan.answerScope === 'narrow_fact' ? '\nFor this narrow lookup, extract only the specific requested facts. Skip unrelated background, current news, extra facts and biographical details.' : '')
@@ -1529,7 +1532,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: genTimeoutMs, budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: final ? 4 : 2, maxOutputTokens: focusedLookup ? 4096 : (final ? 16384 : 8192), narrowExtraction: focusedLookup, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
         const payload = await bounded(signal => (dependencies.generate || dependencies.synthesize || callResearchModel)({ ...modelOptions, signal }), modelOptions.timeoutMs, scope.signal).catch(() => null);
         if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-            const checked = mergeResearchValidation(validation, payload, requirements, selected);
+            const focusedPayload = specialty && Array.isArray(payload.facts) ? { ...payload, facts: payload.facts.filter(fact => isSpecialtyPassage(specialty, fact.value) && isSpecialtyPassage(specialty, fact.quote)) } : payload;
+            const checked = mergeResearchValidation(validation, focusedPayload, requirements, selected);
             if (checked.rejectedFacts.length) {
                 warnings.add('unsupported_answer_facts');
                 for (const rejected of checked.rejectedFacts) diagnostic({ stage: 'validation', reason: rejected.reason });
@@ -1610,6 +1614,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const contextualQuery = deterministicResearchPlan(query, context).query;
             plan = { ...plan, historicalAttribution: true, query: contextualQuery, queries: [contextualQuery], entities: [], facets: [] };
         }
+        specialty = specialtyIntent(query, routerRoute?.businessFactRequest) || specialtyIntent(plan.query, routerRoute?.businessFactRequest);
+        if (specialty && !routerRoute) plan = { ...plan, answerScope: 'narrow_fact', queries: [...specialtyQueries(specialty), ...(plan.queries || [])] };
         sourceTarget = requestedResearchSource(query, plan.entities) || sourceTarget;
         requirements = buildResearchRequirements(plan.query, context, { originalQuery: plan.originalQuery, answerScope: plan.answerScope, entities: plan.entities,
             officeholder: plan.officeholder, personCareer: plan.personCareer, narrowDate: plan.narrowDate,
@@ -1746,7 +1752,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const allowPassageRescue = options.allowSourcePassageRescue !== undefined
             ? options.allowSourcePassageRescue === true
             : options.strictNoFallback !== true;
-        const allowExtractiveRescue = (isProductionRetrieval || options.allowExtractiveFallback === true)
+        const allowExtractiveRescue = !specialty && (isProductionRetrieval || options.allowExtractiveFallback === true)
             && options.answer !== false
             && allowPassageRescue
             && !wantsBrevityFinal
@@ -1859,7 +1865,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         // (or a precise focused lookup where model memory is exactly the
         // wrong source), answer from model knowledge, clearly labelled,
         // never verified. Bounded by the same deadline and model ledger.
-        const strictSourceOnly = Boolean(sourceTarget) || isStrictSourceOnlyRequest(`${query} ${plan.query} ${options.originalTask || ''}`, options);
+        const strictSourceOnly = Boolean(specialty || sourceTarget) || isStrictSourceOnlyRequest(`${query} ${plan.query} ${options.originalTask || ''}`, options);
         const modelHardBlocked = ledger.attempts.length > 0
             && ledger.attempts.every(attempt => ['rate_limited', 'no_available_credentials'].includes(attempt.outcome));
         if (options.answer !== false
@@ -1941,6 +1947,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         } else if (options.answer !== false && plan.personCareer && !validation.facts.length) {
             content = `I couldn’t verify ${plan.personCareer.name}’s earlier work from the sources I could reach.`;
         }
+        if (specialty && options.answer !== false && !validation.facts.length) content = 'I could not verify what makes ' + specialty.subject + ' special from sources matching the requested entity. I won’t substitute details from another place or unrelated listings.';
         const hasCustomInstructions = Boolean(options.preferences?.customSystemPrompt?.trim());
         const exactDateAnswer = validation.verified && requirements.every(req => req.type === 'date' && req.requiredExplicit && req.eventPattern);
         const hasVerifiedHeadlineBullets = isNewsRoundupRescue
@@ -1997,7 +2004,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         const visualData = completedVisuals;
         enrichment.abort();
-        if ((isProductionRetrieval || options.allowExtractiveFallback === true)
+        if (!specialty && (isProductionRetrieval || options.allowExtractiveFallback === true)
             && answerStatus === 'unavailable'
             && !validation.facts.length
             && finalSources.length >= 1

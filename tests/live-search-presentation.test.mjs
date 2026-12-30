@@ -134,3 +134,16 @@ test('latest in explicit year excludes January beside December, keeps September'
     const all = selectAnswerSources('all AI model releases in 2026 history', [mk(1,'2026-01-15'), mk(3,'2026-12-22')], { now: decNow }).map(s => s.id);
     assert.deepEqual(all, [3, 1]);
 });
+
+test('specialty queries preserve identity and locality, and reject unrelated venue logistics', async () => {
+    const { specialtyIntent, specialtyQueries, matchesSpecialtySubject, isSpecialtyPassage } = await import('../api/_lib/specialty-intent.js');
+    const intent = specialtyIntent('What is special in Chidambaram Moorthy Cafe?');
+    assert.equal(intent.subject, 'Chidambaram Moorthy Cafe');
+    assert.ok(specialtyQueries(intent).every(query => query.includes(intent.subject)));
+    assert.equal(matchesSpecialtySubject(intent, { title: 'Moorthy Cafe Chennai', url: 'https://example.com/chennai/moorthy-cafe' }), false);
+    assert.equal(matchesSpecialtySubject(intent, { title: 'Moorthy Café, Chidambaram', url: 'https://example.com/menu' }), true);
+    assert.equal(isSpecialtyPassage(intent, 'The banquet hall seats 150 people and has parking.'), false);
+    assert.equal(isSpecialtyPassage(intent, 'Customers recommend the signature dish.'), true);
+    assert.equal(specialtyIntent('What makes the Golden Gate Bridge special?').subject, 'the Golden Gate Bridge');
+    assert.equal(specialtyIntent('What is special about it?'), null);
+});

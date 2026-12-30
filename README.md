@@ -71,7 +71,6 @@ See [GitHub upload and Vercel Hobby deployment](docs/github-and-vercel.md) for t
 
 ```sh
 node tools/fetch-image-test-samples.mjs
-node tools/fetch-recall-test-model.mjs
 npm run check
 npm run build
 npm run test:browser
@@ -79,7 +78,7 @@ npm run test:browser
 
 `check` runs syntax checks, ESLint for the extracted modules, incremental JavaScript type checks, and the deterministic behavior suites. Browser tests use a local fixture backend without real provider credentials or paid API calls. Install the browser engines once with `PLAYWRIGHT_BROWSERS_PATH=0 npx playwright install chromium firefox webkit` (PowerShell: set `$env:PLAYWRIGHT_BROWSERS_PATH='0'` first).
 
-The browser suite covers Chromium, Firefox, and WebKit at 320, 390, 768, 1024, and 1440px, including offline shell reloads, failed worker upgrades, local RAW conversion, and real semantic recall using verified model weights. The fixture commands download only public test assets. Subsequent runs reuse the files under `scratch/`. Screenshots, traces, reports, and loading baseline measurements are also saved under `scratch/`. GitHub Quality uses browser builds with Web Audio support and requires every browser test to run.
+The browser suite covers Chromium, Firefox, and WebKit at 320, 390, 768, 1024, and 1440px, including offline shell reloads, failed worker upgrades, local RAW conversion, text attachment retrieval, and speech pack progress. The fixture commands download only public test assets. Subsequent runs reuse the files under `scratch/`. Screenshots, traces, reports, and loading baseline measurements are also saved under `scratch/`. GitHub Quality uses browser builds with Web Audio support and requires every browser test to run.
 
 `npm run test:core` runs the clipboard, permissions, location, retrieval, credential scanning, cancellation, preference, and arithmetic regressions independently. Use `npm run test:browser -- --grep "local model runs"` to check just real local inference and verified cache reuse after provisioning the model assets.
 
@@ -146,17 +145,13 @@ Long clipboard text (8,000 characters or 80 lines) becomes a UTF-8 attachment. S
 
 Image attachments are checked by their file signatures and prepared locally before upload. A converted preview uses its actual format, filename extension, and encoded size; the original source file is retained. Camera RAW (including NEF, DNG, CR2/CR3, ARW), HEIC/AVIF, TIFF, PSD/PSB, JPEG XL, JPEG 2000, and other supported raster formats use a locally bundled ImageMagick/LibRaw WASM decoder when native decoding is insufficient. The decoder loads lazily in a worker and converts the first frame to an oriented, metadata-stripped JPEG for the vision model. Input limits: 50 MB, 64 megapixels, one decoder at a time, and 45 seconds. Newer camera variants, damaged, encrypted, or unknown formats can still fail; this is broad format support, not a guarantee for every file. No RAW source is uploaded to Vercel. An expired preview falls back to a file badge rather than a broken image.
 
-### Smart Chat Search
+### Chat search and text attachments
 
-Enable this separately in each browser profile on each device. Open the sidebar and type a query. Word matches appear immediately. When the model is ready, related messages and saved text file excerpts from visible chats can appear as well. Matching runs locally. Sidebar searches do not send your query or chat history to the model host. Sending a chat message can include relevant earlier turns and attachment excerpts from that chat in the answer request.
-
-Use a recent browser over HTTPS on iOS, macOS, Android or Windows. The first setup requires a connection for the pinned `Xenova/all-MiniLM-L6-v2` model (about 23 MB plus runtime files). The browser verifies the files and runs single-threaded WebAssembly in a worker. English works best. Word search remains available during setup or if the browser lacks support or sufficient memory. Blocked or evicted browser storage can require a new download or prevent saving files.
-
-Each lookup checks up to 4,096 chunks of messages and selected file text, with a one-minute limit. Results can be partial on large histories or slow devices. Turning the switch off stops the model. **Clear search data** also removes cached model files, vectors and locally retained text attachment copies. Saved chats remain. Attach the files again to restore those copies.
+The sidebar searches saved chats by words. Relevant earlier dialogue and retained attachment text remain available within the active conversation. The retired optional semantic search model and its cached vectors are removed during startup; cached attachments and saved chats remain intact.
 
 Custom Instructions apply when Done is selected. Other dismissal paths warn about unsaved edits. Saved instructions are reply preferences, while current explicit requests, security controls, and evidence requirements retain precedence.
 
-Follow-ups retain the original question and carry reference IDs alongside the relevant dialogue. Clear references continue automatically; unresolved ties ask one short clarification before research. Context retrieval honors the caller's window and budget, and repeated finalization updates an existing turn instead of duplicating it. Optional embeddings assist retrieval; they do not establish that a reference is unambiguous.
+Follow-ups retain the original question and carry reference IDs alongside the relevant dialogue. Clear references continue automatically; unresolved ties ask one short clarification before research. Context retrieval honors the caller's window and budget, and repeated finalization updates an existing turn instead of duplicating it.
 
 Image output is decoded before saving. If browser storage fails, the image remains usable in the current session and JARVIS asks you to download it to keep it. A queue being enabled does not prove a worker is available. Image editing that preserves the original pixels is not currently supported.
 

@@ -4871,7 +4871,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         // Multi-tier conversational context across entire conversation thread (Tier 1 verbatim window, Tier 2 semantic retrieval, Tier 3 rolling milestone summary)
         let multiTierContext = null;
         if (typeof window.JarvisConversation?.buildMultiTierContext === 'function') {
-            multiTierContext = await window.JarvisRecall.buildContext(window.JarvisConversation, {
+            multiTierContext = await window.JarvisContext.buildContext(window.JarvisConversation, {
                 message: normalizedUserMessage,
                 maxRecentTurns: 40,
                 maxContextChars: 64000,
@@ -7916,7 +7916,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         function stopActiveGeneration(reason = 'manual') {
           try {
  window.JarvisLocation?.cancel();
- window.JarvisRecall?.cancel();
+ window.JarvisContext?.cancel();
             const liveResearch = window.JarvisLiveResearch?.activeController;
             const hadLiveResearch = Boolean(liveResearch && !liveResearch.isTerminal);
             if (hadLiveResearch) {
@@ -22972,8 +22972,8 @@ function promptClearAllDataConfirmation(initialSelection = null) {
             },
             {
                 id: 'searchData',
-                label: 'Search data',
-                description: 'Saved search helper files on this device',
+                label: 'Cached attachment text',
+                description: 'Retained text from previously attached documents',
                 checked: Boolean(preset.searchData)
             }
         ],
@@ -22995,11 +22995,11 @@ async function deleteAllLocalDataNow(selection = null) {
     const clearAll = sel.chats && sel.memories && sel.preferences && sel.searchData;
     const isChatKey = k => /(?:chat_session|chat_history|conversation|history|workspace|active_session)/i.test(k);
     const isMemoryKey = k => /(?:memor|learned_pref|self_improving)/i.test(k);
-    const isSearchKey = k => /(?:recall|search_index|enhanced_recall)/i.test(k);
+    const isSearchKey = k => /(?:search_index|enhanced_recall)/i.test(k);
 
     if (sel.chats) clarificationFiles.clear();
     try {
-        if (sel.searchData) await window.JarvisRecall?.clearAll();
+        if (sel.searchData) await window.JarvisContext?.clearAll();
         if (clearAll) await window.JarvisQuality?.load().then(module => module.reset());
 
         const keys = [];
@@ -23050,7 +23050,7 @@ async function deleteAllLocalDataNow(selection = null) {
                 sel.chats ? 'chats' : '',
                 sel.memories ? 'memories' : '',
                 sel.preferences ? 'preferences' : '',
-                sel.searchData ? 'search data' : ''
+                sel.searchData ? 'cached attachment text' : ''
             ].filter(Boolean);
             showTemporaryMessage(removed.length ? `Removed ${removed.join(', ')}. Kept everything else.` : 'Nothing selected to remove.');
         }
@@ -27889,54 +27889,14 @@ function handleInlineRenameKeydown(event, sessionId) {
     }
 }
 
-let sidebarSearchTimer, sidebarSearchVersion = 0;
-function stopSidebarSearch() {
-    clearTimeout(sidebarSearchTimer);
-    sidebarSearchVersion++;
-    window.JarvisRecall?.cancelHistorySearch?.();
-}
-window.addEventListener('jarvis:recall-status', () => {
-    if (document.getElementById('chat-sidebar-search-input')?.value) renderChatSidebarList();
-});
-
-function renderChatSidebarList(onlySessionId = '', enhancedHits = null) {
+function renderChatSidebarList(onlySessionId = '') {
     const list = document.getElementById('chat-sidebar-list');
     if (!list) return;
     const query = String(document.getElementById('chat-sidebar-search-input')?.value || '').trim();
 
     let searchHits = [];
-    if (!enhancedHits) stopSidebarSearch();
-    if (enhancedHits) {
-        searchHits = enhancedHits;
-    } else if (query && window.JarvisConversationSearch?.hybridSearchConversations) {
-        const visible = getVisibleChatSessions();
-        searchHits = window.JarvisConversationSearch.hybridSearchConversations(visible, query);
-        if (window.JarvisRecall?.getStatus?.() === 'ready' && !activeInlineRenamingSessionId) {
-            const version = sidebarSearchVersion;
-            const update = matches => {
-                if (!matches.length || version !== sidebarSearchVersion || activeInlineRenamingSessionId ||
-                    document.getElementById('chat-sidebar-search-input')?.value.trim() !== query) return;
-                const byId = new Map(visible.map(session => [session.id, session]));
-                const merged = new Map(searchHits.map(hit => [hit.session.id, hit]));
-                for (const match of matches) {
-                    const session = byId.get(match.sessionId);
-                    if (!session || session.deleted) continue;
-                    const existing = merged.get(session.id);
-                    const score = match.score * 2.5;
-                    if (existing && existing.score >= score) continue;
-                    merged.set(session.id, { session, score, snippetHtml: escapeHtml(match.snippet),
-                        bestMessage: match.messageId ? { id: match.messageId } : null });
-                }
-                if (!list.contains(document.activeElement)) {
-                    renderChatSidebarList('', [...merged.values()].sort((a, b) => b.score - a.score));
-                }
-            };
-            sidebarSearchTimer = setTimeout(() => {
-                void window.JarvisRecall.searchHistory(visible, query, update).then(update).catch(() => {
-                    // The immediate word matches remain usable on constrained devices.
-                });
-            }, 250);
-        }
+    if (query && window.JarvisConversationSearch?.hybridSearchConversations) {
+        searchHits = window.JarvisConversationSearch.hybridSearchConversations(getVisibleChatSessions(), query);
     } else if (query) {
         const qLower = query.toLowerCase();
         searchHits = getVisibleChatSessions()
@@ -28090,7 +28050,6 @@ function toggleChatSidebar() {
 }
 
 function closeChatSidebar() {
-    stopSidebarSearch();
     const panel = document.getElementById('chat-sidebar-panel');
     const restoreFocus = panel?.contains(document.activeElement);
     if (restoreFocus && typeof document.activeElement.blur === 'function') {
@@ -28567,7 +28526,7 @@ function confirmChatDeleteDialog() {
 }
 
 function deleteChatSession(session) {
- if (session?.id) void window.JarvisRecall?.deleteSession(session.id).catch(() => showTemporaryMessage('Could not remove cached document text. Please retry clearing local data.'));
+ if (session?.id) void window.JarvisContext?.deleteSession(session.id).catch(() => showTemporaryMessage('Could not remove cached document text. Please retry clearing local data.'));
 
     if (!session) return;
     const wasActiveSession = session.id === activeChatSessionId;

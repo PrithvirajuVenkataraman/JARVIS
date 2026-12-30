@@ -61,7 +61,7 @@ Our **Non-Parametric RAG Engine** dynamically fetches, verifies, and fuses live 
 | **Evidence Fetching** | Sequential scraping | Single concurrent `Promise.all` round | DuckDuckGo, SearXNG, Google News RSS, Wikipedia, Wikidata SPARQL, GDELT |
 | **Chronological Reranking** | Unbounded relevance only | **< 2ms** | In-process BM25 + RRF + year-inferred date decay (`exp(-ageDays/45)`) & staleness penalties |
 | **Research Synthesis** | Static fallback | **Groq primary -> Gemini failover** | Prioritizes `openai/gpt-oss-120b` -> `qwen/qwen3.8-27b` (`api/_lib/research-model.js`) |
-| **Offline Vision Fallback** | Metadata stub only | **Tesseract WASM + Browser ONNX Worker** | On-demand `@huggingface/transformers` caption/classification when quotas exhaust |
+| **Local image preparation** | Metadata stub only | **Browser image decoder** | Converts supported image formats before upload |
 
 ---
 

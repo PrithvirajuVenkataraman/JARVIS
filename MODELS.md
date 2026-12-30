@@ -50,14 +50,6 @@ For a custom model, set the known context and completion limits in `JARVIS_TOKEN
 
 ---
 
-### In-Browser Offline & Quota Fallback Models (`@huggingface/transformers` + WASM)
-
-| Model / Engine | Runtime | Purpose | Storage / Behavior |
-| :--- | :--- | :--- | :--- |
-| **`Xenova/all-MiniLM-L6-v2`** (`q8`) | Browser Web Worker (`app/recall-worker.js`) | **On-Device Semantic Memory**: Private semantic search over prior turns & attachments | Opt-in (~23 MB hashed download) |
-
----
-
 ## 3. Real-Time Web RAG, Chronological Ranking & Research Synthesis
 
 1. **Research Synthesis Priority (`api/_lib/research-model.js`)**:

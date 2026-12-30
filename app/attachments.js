@@ -739,8 +739,8 @@ async function extractLocally(attachment, query = '', options = {}) {
     }
 
     if (isTextLikeFile(file)) {
-        if (globalThis.JarvisRecall?.selectDocumentFile) {
-            const selected = await globalThis.JarvisRecall.selectDocumentFile(file, attachment.id, query);
+        if (globalThis.JarvisContext?.selectDocumentFile) {
+            const selected = await globalThis.JarvisContext.selectDocumentFile(file, attachment.id, query);
             if (!selected.saved) globalThis.showTemporaryMessage?.('Document available for this request; browser storage could not keep a copy for later.');
             return { ok: true, text: selected.text, method: selected.partial ? 'selected_text_passages' : 'client_text', provider: 'client', partial: selected.partial, coverage: selected.coverage, attempts };
         }

@@ -80,3 +80,18 @@ test('real pinned WASM binary instantiates with the expected ABI',async()=>{
     const p=runtime.put(new Uint8Array([1,2,3]));assert.deepEqual([...runtime.bytes().subarray(p[0],p[0]+3)],[1,2,3]);runtime.free(p);runtime.dispose();
     assert.equal(joinTinyWords([{text:'Hello'},{text:',' ,join:true},{text:'world'}]),'Hello, world');
 });
+
+test('speech pack progress counts actual streamed bytes and cached assets; rejects incomplete downloads', async () => {
+    const { readDownloadBytes, createPackProgress } = await import('../app/tinyasr-download.js');
+    const events = [];
+    const progress = createPackProgress(['model','vad'], { model: [4], vad: [2] }, event => events.push(event));
+    progress('vad', 'cached', 2);
+    const response = new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(Uint8Array.of(1,2)); controller.enqueue(Uint8Array.of(3,4)); controller.close();
+    } }));
+    const bytes = await readDownloadBytes(response, 4, n => progress('model', 'downloading', n));
+    assert.deepEqual([...bytes], [1,2,3,4]);
+    assert.deepEqual(events.map(event => [event.loadedBytes,event.totalBytes]), [[2,6],[4,6],[6,6]]);
+    await assert.rejects(readDownloadBytes(new Response(Uint8Array.of(1)), 2), /Incomplete/);
+    await assert.rejects(readDownloadBytes(new Response(Uint8Array.of(1,2,3)), 2), /Unexpected/);
+});

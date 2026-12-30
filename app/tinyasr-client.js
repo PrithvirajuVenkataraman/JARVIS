@@ -72,7 +72,7 @@ function workerRequest(message,{signal,timeoutMs=15000,onProgress}={}){
         const onError=()=>finish(new Error('TinyASR worker unavailable'),undefined,true);
         const receive=event=>{
             const data=event.data;if(data?.id!==id)return;
-            if(data.type==='progress'){try{onProgress?.(data.asset);}catch{}return;}
+            if(data.type==='progress'){try{onProgress?.(data);}catch{}return;}
             if(data.type==='result')finish(null,data);
             else if(data.type==='error')finish(new Error(data.message),undefined,true);
         };

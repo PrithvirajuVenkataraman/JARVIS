@@ -390,7 +390,6 @@ body:not(.dark) #help-modal .settings-group-card { background:#ffffff; border-co
 body #help-modal .settings-icon-badge { border-radius:10px; background:rgba(255,255,255,0.045); border:1px solid rgba(255,255,255,0.08); }
 body:not(.dark) #help-modal .settings-icon-badge { background:#f4f6f8; border-color:rgba(15,23,42,0.08); color:#334155; }
 body #help-modal .help-modal-ok-btn { border-radius:10px; font-weight:600; padding:0 18px; }
-body #help-modal .recall-cache-actions { display:flex; justify-content:flex-start; padding-top:0; padding-inline-start:46px; }
 body #help-modal .settings-row:has(.settings-switch) { flex-wrap:nowrap; }
 
 /* Storage actions share the settings surface, with secondary browser details kept quiet. */
@@ -1182,19 +1181,10 @@ body #help-modal .settings-row:has(.settings-voice-select-wrap) { grid-template-
 body #help-modal .settings-voice-select-wrap { width:100%; display:flex; gap:8px; }
 body #help-modal .settings-voice-select-wrap .settings-select { flex:1 1 auto; width:auto; min-width:0; }
 body #help-modal .settings-export-buttons { position:relative; }
-body #help-modal #settings-local-recall-group { margin-top:12px; }
-body #help-modal #settings-local-recall-group .settings-row:first-child { align-items:flex-start; }
-body #help-modal #settings-local-recall-group .settings-row:first-child .settings-row-left { align-items:flex-start; }
-body #help-modal #settings-local-recall-group .settings-row:first-child .settings-icon-badge { margin-top:2px; }
-body #help-modal #settings-local-recall-group .settings-row:first-child .settings-row-right { align-self:center; }
-body #help-modal #local-recall-status:empty { display:none; }
-body #help-modal .recall-cache-actions { padding:2px 16px 16px 66px; min-height:0; display:flex; border-top:0 !important; }
-body #help-modal #recall-clear-cache { margin-inline-start:0; }
 @media (max-width:640px) {
   body #help-modal .settings-row { padding:12px 14px; gap:10px; }
   body #help-modal .settings-row-left { gap:12px; }
   body #help-modal .settings-row:has(.settings-select) .settings-row-right { padding-inline-start:48px; }
-  body #help-modal .recall-cache-actions { padding:2px 14px 14px 62px; }
   body #help-modal .settings-row-interactive { grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; }
   body #help-modal .settings-row-interactive .settings-row-right { width:auto; justify-self:end; justify-content:flex-end; padding-inline-start:0; }
 }
@@ -1232,7 +1222,6 @@ body .chat-sidebar-search-field svg { width:24px; height:24px; flex:0 0 24px; }
   body #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn,.settings-danger-btn) { padding:0 10px; font-size:13px; }
   body #help-modal .settings-row:has(.settings-select) .settings-row-right { padding-inline-start:38px; }
   body #help-modal .settings-row:has(.settings-row-right > .settings-danger-btn) .settings-row-right { padding-inline-start:38px; }
-  body #help-modal .recall-cache-actions { padding:2px 10px 14px 48px; }
 }
 body .chat-sidebar-search-field input { padding-left:35px; }
 body:not(.dark) .chat-sidebar-panel { background:#ffffff; color:#111318; border-right-color:rgba(15,23,42,.08); }
@@ -1323,3 +1312,10 @@ body .assistant-message-text .assistant-md-table :is(th,td) { padding:10px 12px;
     body #help-modal .help-modal-ok-btn { min-width:52px; padding:0 10px; font-size:13px; }
     body #help-modal .settings-modal-heading { font-size:13px; letter-spacing:-0.01em; }
 }
+
+.settings-stt-loader[hidden] { display: none; }
+.settings-stt-loader { margin-top: 8px; }
+.settings-stt-loader progress { width: 100%; height: 8px; accent-color: currentColor; }
+.settings-stt-busy::before { content: ''; display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; margin-inline-end: 6px; vertical-align: -2px; animation: stt-spin .8s linear infinite; }
+@keyframes stt-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .settings-stt-busy::before { animation: none; } }

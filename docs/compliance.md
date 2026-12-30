@@ -231,4 +231,4 @@ JARVIS enforces a single shared content-safety policy across **Normal LLM Chat**
 ## 10. Settings FAQ & Client ONNX Model Integrity
 
 - **Settings FAQ Documentation**: The interactive **FAQ** section inside **Settings → About → FAQ** (`#settings-row-faq`, `#settings-view-faq` in `app/features/settings-runtime.js`) is documented in [`docs/faq.md`](./faq.md).
-- **Zero-Credential On-Device ONNX Workers**: Both **On-Device Semantic Memory** (`app/recall-worker.js`) and **On-Device Vision Fallback** (`app/vision-worker.js`) restrict fetches strictly to allowlisted HTTPS Hugging Face origins (`credentials: 'omit'`, `referrerPolicy: 'no-referrer'`), run locally inside browser Web Workers/CacheStorage without sending images or memories to third-party servers, and respect `vercel.json` CSP directives without enabling `unsafe-inline` or `unsafe-eval`.
+- **Local document processing**: Text attachment selection and credential checks run inside browser workers. TinyASR downloads only pinned public speech assets and processes audio locally when selected.

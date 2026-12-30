@@ -23,7 +23,7 @@ import * as JarvisLocation from './location-controller.js';
 import * as JarvisPaste from './paste-controller.js';
 import * as JarvisSettings from './settings-controller.js';
 import * as JarvisSpeechEngine from './tinyasr-client.js';
-import * as JarvisRecall from './context-retrieval.js';
+import * as JarvisContext from './context-retrieval.js';
 import * as JarvisAnswerChecks from './answer-checks.js';
 import { installRequestPreferences } from './request-preferences.js';
 import * as JarvisSlashCommands from './slash-command-controller.js';
@@ -35,7 +35,7 @@ import { modelLogo } from './model-logo.js';
 window.JarvisModelLogo = modelLogo;
 window.JarvisSpeechEngine = JarvisSpeechEngine;
 
-Object.assign(window, { JarvisStreamRenderer, JarvisPersistence, JarvisPerformance, JarvisCodeRunner, JarvisCapabilities, JarvisPermissions, JarvisLocation, JarvisPaste, JarvisSettings, JarvisRecall, JarvisAnswerChecks, JarvisSlashCommands, JarvisComposerTools });
+Object.assign(window, { JarvisStreamRenderer, JarvisPersistence, JarvisPerformance, JarvisCodeRunner, JarvisCapabilities, JarvisPermissions, JarvisLocation, JarvisPaste, JarvisSettings, JarvisContext, JarvisAnswerChecks, JarvisSlashCommands, JarvisComposerTools });
 window.JarvisResponseProtocol = { createSseDecoder, publicCompletion, classifyCompletion, shouldRecoverEmptyStream, streamRecoveryTimeout, notices: COMPLETION_NOTICES };
 window.JarvisChatMotion = JarvisChatMotion;
 window.JarvisClarification = JarvisClarification;
@@ -121,7 +121,7 @@ JarvisCapabilities.installCapabilityVisibility();
 installRequestPreferences();
 JarvisPaste.install();
 JarvisLocation.install();
-JarvisRecall.install();
+JarvisContext.install();
 if (!import.meta.env.DEV && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(registration => registration.update()).catch(() => {
         window.dispatchEvent(new CustomEvent('jarvis:offline-unavailable'));
