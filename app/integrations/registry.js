@@ -1,3 +1,4 @@
+import { consolidatedProviders } from './consolidated.js';
 import { batchTwoProviders } from './batch-two.js';
 import { REMOTE_INPUT_SCHEMAS } from './remote-schemas.js';
 import { PROVIDER_VERIFICATION } from './provider-verification.js';
@@ -75,6 +76,7 @@ function remote(id, name, endpoint, categories, keywords, officialDocs, tool, pa
 
 const providers = [
     ...batchTwoProviders(provider),
+    ...consolidatedProviders(provider),
     // ==================== VERIFIED REMOTE MCP SERVERS (9 new; +2 legacy = 11 total) ====================
     remote('microsoft-learn', 'Microsoft Learn', 'https://learn.microsoft.com/api/mcp', ['programming'],
         'microsoft azure dotnet .net csharp typescript documentation reference learn sdk functions', 'https://learn.microsoft.com/en-us/training/support/mcp',
@@ -440,7 +442,7 @@ const providers = [
     provider('uk-floods', 'UK Environment Agency Flood Monitoring', 'public_api', 'https://environment.data.gov.uk/flood-monitoring/id/floods', ['weather', 'government'],
         'uk flood warning england river flood alerts environment agency', 'https://environment.data.gov.uk/flood-monitoring/doc/reference',
         'Open Government Licence v3.0 real-time flood alerts.', {
-            coverage: 'country', countries: ['GB'], requiredCountry: 'GB', cacheTtlMs: 300000,
+            coverage: 'region', countries: ['GB'], regions: ['GB-ENG'], requiredCountry: 'GB', requiredRegion: 'GB-ENG', regionAliases: ['england'], cacheTtlMs: 300000, strictRequiredTerms: true, requiredTerms: ['flood warning', 'flood alerts', 'flood alert', 'flood monitoring'],
             verification: { status: 'verified_enabled', checkedAt, officialDocs: 'https://environment.data.gov.uk/flood-monitoring/doc/reference', evidence: 'docs/integrations/regional-api-validation.json' }
         }),
 

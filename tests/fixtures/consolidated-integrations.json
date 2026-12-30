@@ -1,0 +1,2612 @@
+[
+  {
+    "id": "canada-city-toronto",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": [
+        "CA-ON-TOR"
+      ]
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "d5f521ac-5ba1-4dd0-8144-cdbcd7d899db",
+            "title": "Transport Bus Initiative Usage",
+            "notes": "This data set provides daily data about use of the TTC’s Transport Bus Initiative.\r\n\r\nThis initiative was implemented from November 2023 to April 2024 in response to the ongoing use of the transit network by persons experiencing homelessness. TTC buses provided transport from Union and Spadina stations to warming centres and shelters, and offered a",
+            "metadata_modified": "2026-11-23T21:27:43.401238",
+            "license_title": "open-government-licence-toronto",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "7d62885b-c5fa-475b-a7ac-fb3b0a83b9dc",
+            "title": "Wellbeing Toronto - Transportation",
+            "notes": "\r\nThis dataset contains three worksheets. The full description for each column of data is available in the first worksheet. The 2008 data is contained in worksheet 2 and 2011 data is contained in worksheet 3.\r\n\r\n[.](http://homer-1.inet.toronto.ca/wps/portal/contentonly?vgnextoid=04b489fe9c18b210VgnVCM1000003dd60f89RCRD&vgnextchannel=1a66e03bb8d1e31",
+            "metadata_modified": "2026-10-29T14:40:41.528354",
+            "license_title": "open-government-licence-toronto",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "ddbbeb67-5485-49e3-a95f-357595cfce96",
+            "title": "Transportation Division Bridge Data",
+            "notes": "**This data set is retired. A new data set replaces at: [Bridge Structure](https://open.toronto.ca/dataset/bridge-structure/)**\r\n\r\n\r\n\r\nThe 'STRUCTURE' dataset contains City of Toronto (City) Transportation Service fully or partially owns 413 Bridges (including sub classifications as Road Bridge, Rail Bridge, and Pedestrian Bridge) and 510 Elevated ",
+            "metadata_modified": "2026-10-29T14:39:13.591691",
+            "license_title": "open-government-licence-toronto",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "be7fe6d9-8c39-454b-bd70-cb8614d1e86a",
+            "title": "Specialized Patient Transports by Paramedics",
+            "notes": "This dataset provides the number of patients suffering from stroke, STEMI (a type of heart attack) and trauma that were transported by Toronto Paramedic Services to specialized hospitals for definitive treatment of their conditions and bypassing peripheral hospitals. This response and treatment approach is based on clinical research, supporting its",
+            "metadata_modified": "2026-10-29T14:36:53.932951",
+            "license_title": "open-government-licence-toronto",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-canada-ontario",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": [
+        "CA-ON"
+      ]
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "0fac12f3-6b7e-4a73-9b47-04d552af092d",
+            "title": "Transport Point",
+            "notes": "This dataset consists of man-made point features in a transportation network. \r\n\r\nTransport point features include:\r\n\r\n  * Culvert Railway Symbolized - a enclosed drain under a railway\r\n  * Culvert Roadway Symbolized - an enclosed drain under a roadway\r\n  * Turntable Railway - a rotatable platform with a track, used to turn locomotives and cars\r\n\r\n",
+            "metadata_modified": "2025-11-12T20:21:45.680527",
+            "license_title": "Open Government Licence – Ontario",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "a1da0cc8-bbd9-493f-bbfc-11c17549fec0",
+            "title": "Transport Line",
+            "notes": "This dataset contains manmade linear features in a transportation network, such as bridges and railway tunnels. It does not include roads. \r\n\r\nThe linear features included are:\r\n\r\n* aerial cable ways\r\n* railway bridges\r\n* roadway bridges\r\n* railway and road bridges\r\n* pedestrian/cycle bridges\r\n* railway culverts\r\n* roadway culverts\r\n* parking lot l",
+            "metadata_modified": "2025-11-12T20:14:59.277974",
+            "license_title": "Open Government Licence – Ontario",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "5094f2de-ca4d-4f3c-8072-965b74543ba6",
+            "title": "Financial transportation data",
+            "notes": "This dataset provides Public Accounts and Estimates financial information\npresented by mode of transportation including rail, air, road and other, and\nis updated every fiscal year and reported to Transport Canada.\n\n",
+            "metadata_modified": "2021-01-14T16:41:26.983517",
+            "license_title": "Licence Not Specified",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "378a1546-96e0-4d77-8400-9324f79d7319",
+            "title": "Executive transportation services dispatch data",
+            "notes": "This data tracks the trips and Executive Transportation Services provided to\nexecutive officials as managed by the Ministry of Transportation.\n\n",
+            "metadata_modified": "2021-01-14T17:10:34.504609",
+            "license_title": "Licence Not Specified",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-ireland",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "IE"
+      ],
+      "regions": []
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "79e1ae31-81f1-4339-9204-da691b721046",
+            "title": "Community Transport",
+            "notes": "New Group Layer",
+            "metadata_modified": "2026-11-25T12:03:14.057794",
+            "license_title": "cc-by",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "4ffc9fc9-79f7-4892-bc60-c3da0ba9175a",
+            "title": "Public Transportation Corridor",
+            "notes": "-",
+            "metadata_modified": "2026-12-30T15:42:26.491163",
+            "license_title": "Creative Commons Attribution 4.0",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "861a6ce1-3272-46df-a925-05f3baf330d8",
+            "title": "ETA06 - Transport Taxes",
+            "notes": "Transport Taxes",
+            "metadata_modified": "2025-11-17T01:21:59.442030",
+            "license_title": "Creative Commons Attribution 4.0",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "3f07089d-0eae-4a9c-a50f-7afafef74ea1",
+            "title": "National Public Transport Gazetteer (NPTG)",
+            "metadata_modified": "2026-02-11T10:45:11.080129",
+            "license_title": "Creative Commons Attribution 4.0",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-us-california",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": [
+        "US-CA"
+      ]
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "00d56e40-93a2-4761-9702-3c288fe0c7b0",
+            "title": "Regional Transportation Grants",
+            "notes": "<div style=\"text-align:Left;\"><div><div><p><span>The Division of Transportation Planning from Caltrans HQ has collected the attributes on every project and every applicant they approved for transportation planning grant funds. This data is marked in points at the locations/offices of every applicant. Each point in this feature class is based on the",
+            "metadata_modified": "2026-11-25T10:10:40.717055",
+            "license_title": "Creative Commons Attribution",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "c12273d6-b9b1-4cbd-a3af-a6a56f13847f",
+            "title": "Clean Transportation Program",
+            "notes": "<div>Clean Transportation Program Data 2022. The Clean Transportation Program (also known as Alternative and Renewable Fuel and Vehicle Technology Program) invests up to $100 million annually in a broad portfolio of transportation and fuel transportation projects throughout the state. The Energy Commission leverages public and private investments t",
+            "metadata_modified": "2026-11-27T10:03:13.064977",
+            "license_title": "Creative Commons Attribution",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "cf692321-adbb-4938-9f66-9d594b2d3453",
+            "title": "Transportation to Work",
+            "notes": "This table contains data on the percent of residents aged 16 years and older mode of transportation to work for California, its regions, counties, cities/towns, and census tracts. Data is from the U.S. Census Bureau, Decennial Census and American Community Survey. The table is part of a series of indicators in the Healthy Communities Data and Indic",
+            "metadata_modified": "2026-11-23T10:42:54.389289",
+            "license_title": "Creative Commons Attribution",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "138a2a87-e589-4ede-9836-c2657fbc6990",
+            "title": "Transportation Planning Agencies - Revenues",
+            "notes": "2002-03 to 2024-25 Transportation Planning Agencies Financial Transactions Report - Revenues, for the finance application.",
+            "metadata_modified": "2026-11-23T11:06:34.558865",
+            "license_title": "Creative Commons Attribution",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "canada-city-montreal",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": [
+        "CA-QC-MTL"
+      ]
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "ac3515d6-2753-47a5-8575-35be7d127f43",
+            "title": "Lignes de transport électrique",
+            "notes": "Représentation géométrique et conventionnelle des lignes de transport électrique pour des fins de planification.\r\n\r\nLes données géospatiales des lignes de transport électrique ne représentent que l’infrastructure principale et sont structurées selon les couches d’informations suivantes:\r\n\r\n- CARTO-SER-ELECTRICITE: Base de béton sur laquelle repose ",
+            "metadata_modified": "2025-02-24T21:52:32.607093",
+            "license_title": "Creative Commons Attribution 4.0 International",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "30028e66-e3b1-4478-8349-149b7c046932",
+            "title": "Schéma d'aménagement et de développement - Transport",
+            "notes": "Le présent ensemble de données rassemble une série de données axées sur la thématique du transport. On retrouve ces données dans différentes sections du Schéma d’aménagement et de développement. Le descriptif de chacun de ces jeux contient le numéro de carte auquel il réfère.\r\n\r\nCe Schéma d’aménagement et de développement de l’agglomération de Mont",
+            "metadata_modified": "2026-04-01T20:30:46.358389",
+            "license_title": "Creative Commons Attribution 4.0 International",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "ae4f1c08-0af0-4fff-a335-c753a77716c3",
+            "title": "Vision 2050 du réseau de transport collectif structurant (Plan d'urbanisme et de mobilité 2050)",
+            "notes": "Cet ensemble de données présente le réseau de transport collectif structurant qui devrait exister en 2050 et chacun de ses modes. Ainsi que les stations de train de banlieue et du REM supplémentaires qui devraient être construites avant 2040. Le tout tel qu'apparaissant à la carte 1-3 - Vision 2050 du réseau de transport collectif structurant du Pl",
+            "metadata_modified": "2026-08-27T18:38:46.331800",
+            "license_title": "Creative Commons Attribution 4.0 International",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "1bcf0d8e-d67b-4291-8393-70621b0f5400",
+            "title": "Horaires et positionnement des bus en temps réel (GTFS-realtime)",
+            "notes": "Cet ensemble fournit aux usagers du transport collectif de la Société  de Transport de Montréal (STM) les horaires, le positionnement des bus en temps réel et, depuis sa version 2, la donnée du taux d’occupation à bord des bus. \r\n\r\n*Pour accéder aux GTFS–realtime et à l’API i3, inscrivez-vous sur le portail [Développeurs](https://www.stm.info/fr/a-",
+            "metadata_modified": "2026-12-30T00:03:17.499442",
+            "license_title": "Creative Commons Attribution 4.0 International",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-australia-wa",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "AU"
+      ],
+      "regions": [
+        "AU-WA"
+      ]
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "f667b6c7-94c0-40ba-8d66-bde774ca8582",
+            "title": "XB Transport App",
+            "notes": "The Roads and Traffic Information app for the City of Perth provides a comprehensive spatial overview and real-time data related to the city’s road network and traffic management. This platform supports residents, commuters, city planners, and traffic authorities by delivering detailed information on road infrastructure, cyclying infrastructure, re",
+            "metadata_modified": "2026-12-21T21:07:33.413542",
+            "license_title": "Creative Commons Attribution 4.0",
+            "private": null,
+            "state": "active"
+          },
+          {
+            "id": "2ed6de15-25ee-4718-b512-2f63c420764f",
+            "title": "Public Transport Authority Stops (PTA-001)",
+            "notes": "All service routes and related information for public transport bus, train and ferry services providing state wide coverage. \r\n",
+            "metadata_modified": "2026-12-30T17:20:37.477770",
+            "license_title": "Creative Commons Attribution 4.0",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "187a6070-dd6f-4e27-9a79-7e63004394ff",
+            "title": "Public Transport Authority Service Routes (PTA-002)",
+            "notes": "All service routes and related information for public transport bus, train and ferry services providing state wide coverage. \r\n",
+            "metadata_modified": "2026-12-30T17:26:22.131090",
+            "license_title": "Creative Commons Attribution 4.0",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "ea632f54-cedd-4f5e-b98a-946dd8d91f92",
+            "title": "Public Transport Authority Rail Corridor (PTA-006)",
+            "notes": "Public Transport Authority Rail Corridors within Western Australia.",
+            "metadata_modified": "2026-12-29T20:36:04.475751",
+            "license_title": "Creative Commons Attribution 4.0",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-israel",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "IL"
+      ],
+      "regions": []
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "6b991a56-c209-4b02-a52e-ba1c69091a4c",
+            "title": "דרגת זיהום אוויר של כלי צמ\"ה",
+            "notes": "המאגר כולל רשימה של כלל כלי הצמ\"ה (ציוד מכני הנדסי) הפעילים בישראל ומאפשר לזהות את דרגת הזיהום של הכלי על ידי הזנת פרטים מזהים שלו.\r\nבקובץ פרטים מזהים של כלי הצמ\"ה והוא מתבסס על מאגר הנתונים של משרד התחבורה המכיל מידע זמין על כלי הצמ\"ה הפעילים בישראל.",
+            "metadata_modified": "2026-12-30T16:01:16.191747",
+            "license_title": "אחר (פתוח)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "a38ee853-150f-4360-9177-669063f3322b",
+            "title": "רישוי מערך האוטובוסים",
+            "notes": "מאגר זה מציג את כמות הנסיעות היומית ברישוי לפי קו. ",
+            "metadata_modified": "2026-12-30T11:37:48.529866",
+            "license_title": "Other (Open)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "d89ecfe3-e443-4fde-925a-bf686790b35d",
+            "title": "ציי רכב אוטובוסים",
+            "notes": "מאגר זה מכיל נתונים אודות ציי האוטובוסים ופרטים נוספים על האוטובוס השייכים למפעילי האוטובוסים בתחבורה הציבורית. הקובץ מתעדכן יומית עם הנתונים הבאים: שם מפעיל, מספר אוטובוס, ממוגן אבנים, ממוגן ירי, שנת ייצור, מדינת ייצור, קילומטראז'.",
+            "metadata_modified": "2026-12-30T11:35:14.446458",
+            "license_title": "Other (Open)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "63b7bf0b-69eb-4a73-9b98-b9fd2b8a4b5b",
+            "title": "רכבת תכנון מול ביצוע",
+            "notes": "מאגר זה מציג את התכנון של הנסיעות, ביצוען ואחוזי הביצוע של הרכבת הארצית בתחבורה הציבורית. הקובץ יתעדכן אחת לחודש עם הנתונים הבאים: שנה, חודש, מספר רכבת, תחנת מוצא, תחנת יעד, סה\"כ נסיעות רישוי, נסיעות רישוי בלבד (ללא ביצוע), נסיעות ביצוע בלבד (ללא רישוי), אחוז ביצוע.\r\n--- כרגע אין צפי לקבלת נתונים ---",
+            "metadata_modified": "2026-12-30T11:35:09.448228",
+            "license_title": "אחר (פתוח)",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-uruguay",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "UY"
+      ],
+      "regions": []
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "88219cac-31cb-4b62-a4b0-786d18072a9c",
+            "title": "BEN - Consumo sector transporte por fuente",
+            "notes": "El consumo final energético representa la energía, primaria o secundaria, que es utilizada directamente por los sectores socioeconómicos, sin incluir el consumo final no energético. El sector transporte comprende la movilización individual y colectiva de personas y cargas por medios aéreos, terrestres y fluviales. No incluye el transporte interno d",
+            "metadata_modified": "2026-08-13T15:24:44.373339",
+            "license_title": "Licencia de DAG de Uruguay",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "92f8910f-51dd-4cf6-9d6f-d71be45d53e7",
+            "title": "Estadísticas mensuales de transporte de carga",
+            "notes": "Cifras de transporte de cargas en toneladas. Movimiento de cargas realizados por DNA, couriers y correos.",
+            "metadata_modified": "2014-05-28T00:00:00",
+            "license_title": "Licencia de DAG de Uruguay",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "ae75879f-66d1-429f-96c5-e63ddd9eea8a",
+            "title": "Estadísticas anuales de transporte de carga",
+            "notes": "Movimiento de cargas importación y exportación en Aeropuerto Internacional de Carrasco.",
+            "metadata_modified": "2014-05-28T00:00:00",
+            "license_title": "Licencia de DAG de Uruguay",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "91606175-eadb-4cfd-bbac-f5e45f20d0c6",
+            "title": "Registro de operadores turísticos para Agencias de Transporte Turístico activos.",
+            "notes": "Este conjunto de datos es la lista de datos públicos del Registro de Operadores Turísticos correspondientes a Agencias de Transporte Turístico . Los mismos corresponden a los Operadores en estado ACTIVO al momento de la consulta y se entrega en formato CSV con todos los datos disponibles de cada Operador brindados en carácter de Declaración Jurada.",
+            "metadata_modified": "2021-03-12T12:39:52.627287",
+            "license_title": "Licencia de DAG de Uruguay",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-canada-quebec",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": [
+        "CA-QC"
+      ]
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "d2d92b84-4361-42f0-81eb-3c395bc54597",
+            "title": "Transport collectif",
+            "notes": "Localisation des arrêts de transport collectif de la Ville de Rimouski (Citébus et Taxibus) ainsi que les circuits de Citébus.",
+            "metadata_modified": "2026-12-01T08:23:30.668517",
+            "license_title": "Attribution (CC-BY 4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "0060597f-fb64-4832-859d-8fd0f8a92a20",
+            "title": "Référentiel québécois du transport terrestre",
+            "notes": "\r\n\r\n<span style=\"color:#043D5F\"><strong>Le service Web du Référentiel québécois du transport terrestre (RQTT) est en cours de préparation et sera disponible ultérieurement. Veuillez noter que le service Web sous l’appellation [AQréseau+](https://www.donneesquebec.ca/recherche/dataset/adresses-quebec/resource/5c157b6b-b48a-407e-b9dd-eab45ee4809c) de",
+            "metadata_modified": "2026-11-30T19:15:29.693891",
+            "license_title": "Attribution (CC-BY 4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "d27c44f2-3f54-412d-bd1c-70c6e6a37ba8",
+            "title": "Transports - Système d’information touristique Québec (SIT Québec)",
+            "notes": "Ce jeu de données regroupe des aéroports, gares (ferroviaires, maritimes, routières), loueurs de véhicules, navettes, taxis, limousines, transporteurs (aériens, ferroviaires, urbains et interurbains), traversiers, stationnements, etc.\r\n\r\nVeuillez noter que ce jeu de données est un aperçu de l’offre touristique au Québec et n’a pas pour objectif de ",
+            "metadata_modified": "2026-12-27T18:16:13.055329",
+            "license_title": "Attribution (CC-BY 4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "41ae2192-51ec-4e20-9a1a-6dd1ffd43777",
+            "title": "Transport en commun - GTFS",
+            "notes": "Horaires et trajets du transport en commun de la Ville de Rouyn-Noranda en format GTFS",
+            "metadata_modified": "2026-02-05T15:18:20.531206",
+            "license_title": "Attribution (CC-BY 4.0)",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-switzerland",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CH"
+      ],
+      "regions": []
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "8aa8a471-acf6-4148-a3fc-80714a7d0ed7",
+            "title": {
+              "de": "swissTLMRegio Transportation Öffentlicher Verkehr",
+              "fr": "swissTLMRegio Transportation transports publics",
+              "it": "swissTLMRegio Transportation trasporti pubblici",
+              "en": "swissTLMRegio Transportation public transport"
+            },
+            "metadata_modified": "2026-12-30T01:47:30.276718",
+            "license_title": null,
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "e2158a05-09d8-4b99-b773-beaf8af987ce",
+            "title": {
+              "de": "Mobilität und Verkehr",
+              "it": "Mobilità e trasporti",
+              "fr": "Mobilité et transports",
+              "en": "Mobility and Transport"
+            },
+            "metadata_modified": "2026-12-30T12:28:48.177344",
+            "license_title": null,
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "824ebbd1-b0f7-4f53-b40e-49470f4bed13",
+            "title": {
+              "de": "Mobilität und Verkehr",
+              "fr": "Mobilité et transports",
+              "it": "Mobilità e trasporti",
+              "en": "Mobility and Transport"
+            },
+            "metadata_modified": "2026-12-30T10:22:09.906081",
+            "license_title": null,
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "b6fec3ca-d9ae-46b4-9ee1-aae04a3b703b",
+            "title": {
+              "it": "Mobilità e trasporti",
+              "en": "Mobility and Transport",
+              "de": "Mobilität und Verkehr",
+              "fr": "Mobilité et transports"
+            },
+            "metadata_modified": "2026-12-30T12:45:50.276200",
+            "license_title": null,
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-canada-bc",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": [
+        "CA-BC"
+      ]
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "c3e3e909-4647-4329-9c13-c764499bff85",
+            "title": "TRIM Transportation Points",
+            "notes": "Transportation point features - helipads, railway turntable and tollgate. The TRIM program produces digital maps, which is a collection of coverages to conform with the BC Geographic System layout. TRIM mapping consists of 7,027 mapsheets covering the province of British Columbia at a scale of 1:20 000.\n\nTRIM is provided as legacy data, and has not",
+            "metadata_modified": "2026-10-20T22:40:08.975661",
+            "license_title": "Access Only",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "fc4e6f8a-139e-4c9a-b804-fd3afd06e8cc",
+            "title": "TRIM Transportation Annotation",
+            "notes": "Transportation annotation. The TRIM program produced digital maps, which is a collection of coverages to conform with the BC Geographic System layout. TRIM mapping consists of 7,027 mapsheets covering the province of British Columbia at a scale of 1:20 000.\n\nTRIM is provided as legacy data, and has not been actively maintained since the last update",
+            "metadata_modified": "2026-10-21T15:23:42.047715",
+            "license_title": "Access Only",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "2818da1b-5652-44b8-a420-0fb7ff84fe3d",
+            "title": "TRIM Transportation Lines",
+            "notes": "Transportation features such as airfields, ferry route, roads, retaining walls, bridges, rail lines, tunnels, pipelines, transmission lines, etc (see https://www2.gov.bc.ca/gov/content/data/geographic-data-services/topographic-data/terrain for full list). The TRIM program produced digital maps, which is a collection of coverages to conform with the",
+            "metadata_modified": "2026-10-20T22:59:32.131773",
+            "license_title": "Access Only",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "332fe720-293d-4bd0-85d3-07badb2f607e",
+            "title": "Olympic Transportation Sites",
+            "notes": "Location of Departure Hubs, Bus Depots, Fleet Compounds, etc. for 2010 Winter Olympics",
+            "metadata_modified": "2022-01-13T01:42:37.697927",
+            "license_title": "Access Only",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "ckan-japan",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "JP"
+      ],
+      "regions": []
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "1897187e-cd4e-4e57-ae23-fcfbaeab04f2",
+            "title": "福岡市　給水スポット一覧",
+            "notes": "福岡市内の給水スポットに関する情報（給水スポット基本情報）一覧です。 「給水スポット基本情報」は、「福岡市_給水スポット基本情報データモデル定義書」に基づき作成しています。「給水スポット基本情報」の各項目については「福岡市_給水スポット基本情報データモデル定義書」をご参照ください。",
+            "metadata_modified": "2026-12-27T16:47:07.200519",
+            "license_title": null,
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "b939e2e2-04a2-44b3-bb6f-63b8cdabd824",
+            "title": "静岡市消防局　給油取扱所一覧",
+            "notes": "静岡市消防局管轄内で、登録されている給油取扱所の一覧表です。施設区分、施設詳細、施設名称、設置場所住所が分かります。",
+            "metadata_modified": "2026-12-27T16:47:05.756666",
+            "license_title": null,
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "de56d678-1fca-4f79-813c-aa3496cefd0f",
+            "title": "福岡市　平成３１年度　保育料表",
+            "notes": "福岡市保育園の平成３１年度利用者負担額(保育料）についてのデータです。",
+            "metadata_modified": "2026-12-27T16:47:04.147715",
+            "license_title": null,
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "2e546406-a1d8-4dd4-9406-f37818eb54a1",
+            "title": "福岡市　専用水道一覧",
+            "notes": "福岡市内の専用水道一覧です。",
+            "metadata_modified": "2026-12-27T16:47:01.167265",
+            "license_title": null,
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "netherlands-data",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "NL"
+      ],
+      "regions": []
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "1547134c-62af-4015-a848-b90685a50c40",
+            "title": "Goods transport; modes and flows of transport to and from the Netherlands",
+            "notes": "This table contains figures on transported loading weight of domestic (national) and cross-border (international) goods transport (excluding transport via the Netherlands). Figures are available for all transport modes (maritime transport, inland shipping, road transport, rail transport, air transport and pipeline transport).\n\nData available from: ",
+            "metadata_modified": "2026-02-16T06:12:10.665632",
+            "license_title": "CC-BY (4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "dcc8600a-e0b1-4155-b2c2-8934e93f782d",
+            "title": "Motor fuels for transport;delivery weight, volume, 1946-Aug 2016",
+            "notes": "This table provides information on deliveries of motor fuels for transport in the Netherlands. Deliveries are either for consumption in the Netherlands and international road transport, which is called final consumption, or for international sea and air transport, which is traditionally called bunkering. \n\nThe table gives figure for all modes of tr",
+            "metadata_modified": "2025-12-10T12:07:29.920311",
+            "license_title": "CC-BY (4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "ba389e1e-7472-44cf-a25c-728e357a3a8e",
+            "title": "Motor fuels; deliveries by petajoule, weight and volume, 1946-April 2021",
+            "notes": "This table provides information on deliveries of motor fuels for transport and other customers in the Netherlands. Deliveries are either for consumption in the Netherlands and international road transport, which is called final consumption, or for international sea and air transport, which is traditionally called bunkering. \n\nThe table gives figure",
+            "metadata_modified": "2025-12-10T12:07:25.725651",
+            "license_title": "CC-BY (4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "d89d9be6-e06e-480a-9d80-fd25d86e681d",
+            "title": "Vervoersnetwerken: Waterwegen - Transport Networks: Water (INSPIRE geharmoniseerd)",
+            "notes": "INSPIRE Vervoersnetwerken: Waterwegen (Transport Networks: Water) themalaag, geharmoniseerd, gevuld met relevante objecten uit TOP10NL (onderdeel van de Basisregistratie Topografie BRT), geproduceerd en beheerd door het Kadaster.",
+            "metadata_modified": "2026-11-24T06:21:02.026148",
+            "license_title": "Publiek domein",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "de-munich",
+    "query": "verkehr",
+    "geography": {
+      "countries": [
+        "DE"
+      ],
+      "regions": [
+        "DE-BY-MUC"
+      ]
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "040c8a8c-6934-48e6-8413-70b07f99a970",
+            "title": "Indikatorenatlas: Verkehr - Motorisierungsgrad Personenkraftwagen",
+            "notes": "Zugelassene Personenkraftwagen der entsprechenden Kategorie pro 1 000 Hauptwohnsitzpersonen.\r\n\r\n**Bitte beachten Sie die Datenbeschreibungen: [Informationen zum Indikatorenatlas](https://opendata.muenchen.de/pages/indikatorenatlas).**",
+            "metadata_modified": "2026-06-09T06:23:34.585021",
+            "license_title": "Datenlizenz Deutschland Namensnennung 2.0 (dl-by-de)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "a0355288-1460-4969-bf5a-40f5a7b33051",
+            "title": "Indikatorenatlas: Verkehr - Erstzulassungsanteil Personenkraftwagen",
+            "notes": "Anteil der erfolgten Erstzulassungen von Personenkraftwagen (Pkw) der entsprechenden Kategorie an allen privaten Pkw (mittlerer privater Pkw-Bestand im Kalenderjahr) in Prozent.\r\n\r\n**Bitte beachten Sie die Datenbeschreibungen: [Informationen zum Indikatorenatlas](https://opendata.muenchen.de/pages/indikatorenatlas).**",
+            "metadata_modified": "2026-06-09T06:23:28.720129",
+            "license_title": "Datenlizenz Deutschland Namensnennung 2.0 (dl-by-de)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "1b758800-dc58-4da3-94ef-ae6c819759f7",
+            "title": "Indikatorenatlas: Verkehr - Motorisierungsgrad Personenkraftwagen und Krafträder",
+            "notes": "Der Indikator gibt den Grad der Mobilität im Individualverkehr mit den Verkehrsmitteln Pkw und Kraftrad an.\r\n\r\nZugelassene Personenkraftwagen und Krafträder der entsprechenden Kategorie pro 1 000 Hauptwohnsitzpersonen.\r\n\r\n**Bitte beachten Sie die Datenbeschreibungen: [Informationen zum Indikatorenatlas](https://opendata.muenchen.de/pages/indikatore",
+            "metadata_modified": "2026-06-09T06:25:31.666208",
+            "license_title": "Datenlizenz Deutschland Namensnennung 2.0 (dl-by-de)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "ae4a1036-1fd9-4ba7-82ae-0106af1d79f8",
+            "title": "Linienliste MVV",
+            "notes": "Eine Aufzählung der im MVV integrierten Linien und Verkehrsmittel als CSV-Datei. Die Liste wird in der Regel im Turnus von einem Jahr aktualisiert.\r\n\r\nDie angebotenen Liniendaten stehen unter der Creative Commons Attribution License (cc-by). Als Quellenangabe notieren Sie bitte \"Münchner Verkehrs- und Tarifverbund GmbH (MVV)\" sowie das Datum des Ab",
+            "metadata_modified": "2026-06-09T06:41:40.047039",
+            "license_title": "Attribution 4.0 International (CC BY 4.0)",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "italy-data",
+    "query": "trasporto",
+    "geography": {
+      "countries": [
+        "IT"
+      ],
+      "regions": []
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "54e6ff81-7d68-4287-a9dd-ffa16689b2a6",
+            "title": "Percorrenza trasporto pubblico",
+            "notes": "**Settore:** Trasporti\n\n**Algoritmo:** Distanza in migliaia di km percorsa dai mezzi di trasporto pubblici\n\n**Fenomeno:** Stock\n\n**Confronti territoriali:** Trentino\n\n**Anno Inizio:** 1995\n\n**Anno Fine:** 2020\n\n**Fonte dati Trentino:** Istat - Istituto nazionale di statistica\n\n**Fonte dati nazionali:** Istat - Istituto nazionale di statistica\n\nElab",
+            "metadata_modified": "2026-12-26T11:53:48.141850",
+            "license_title": "Creative Commons Attribuzione 4.0 Internazionale (CC BY 4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "11374c81-4e9b-4ebe-bed8-cb71ce2dee35",
+            "title": "Trasporto pubblico locale",
+            "notes": "Informazioni sul trasporto pubblico locale su gomma",
+            "metadata_modified": "2026-10-31T10:15:58.404458",
+            "license_title": "Creative Commons Attribuzione 4.0 Internazionale (CC BY 4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "2c3fb7e2-32ef-4f35-a597-2a103a8048ef",
+            "title": "Trasporto Pubblico Locale",
+            "notes": "Tab. Cap. IV Par. 3, 4 e 5 Trasporto pubblico locale",
+            "metadata_modified": "2026-01-08T17:37:54.120186",
+            "license_title": "IODL2",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "ac23cc88-6bf5-4fc7-ae30-d3538cfc1e54",
+            "title": "Servizio trasporto scolastico",
+            "notes": "Dettaglio km mensili percorsi per il servizio di trasporto scolastico gestito da Azienda Servizi Bassa Reggiana",
+            "metadata_modified": "2025-12-10T09:38:11.965870",
+            "license_title": null,
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "de-stuttgart",
+    "query": "verkehr",
+    "geography": {
+      "countries": [
+        "DE"
+      ],
+      "regions": [
+        "DE-BW-STR"
+      ]
+    },
+    "body": {
+      "success": true,
+      "result": {
+        "results": [
+          {
+            "id": "5e3c27ae-f344-4785-8128-0a19ed422e08",
+            "title": "Soll-Fahrplandaten Verkehrs- und Tarifverbund Stuttgart (VVS)",
+            "notes": "Fahrplandaten des Verkehrs- und Tarifverbund Stuttgart (VVS)",
+            "metadata_modified": "2026-11-09T08:42:03.243424",
+            "license_title": "Creative Commons Namensnennung – 4.0 International (CC BY 4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "4722cfde-1d45-4d66-bf1f-68700c73110e",
+            "title": "Energieverbrauch",
+            "notes": "### Erläuterungen\r\nEndenergieverbrauch Gewerbe, Handel, Dienstleistung und Industrie: (Verbrauch Endenergie Gewerbe, Handel, Dienstleistung und Industrie (klimabereinigt)) / (Anzahl Sozialversicherungspflichtig Beschäftigte)\r\n\r\nEndenergieverbrauch Verkehr: (Verbrauch Endenergie Verkehr (klimabereinigt)) / (Anzahl Einwohner*innen)\r\n\r\nEndenergieverbr",
+            "metadata_modified": "2026-12-04T12:24:45.416829",
+            "license_title": "Creative Commons Namensnennung – 4.0 International (CC BY 4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "d1b38eb7-8d98-43e1-ab88-848c4cf2011b",
+            "title": "Treibhausgasausstoß",
+            "notes": "### Erläuterungen\r\nTreibhausgasausstoß: Industrie, Verkehr, private Haushalte, Gesamtstadt\r\n\r\nTreibhausgas-Ausstoß: Verkehr: (Emission CO2-Äquivalente durch den Verkehr) / (Anzahl Einwohner*innen)\r\n\r\nTreibhausgas-Ausstoß: Privathaushalte: (Emission CO2-Äquivalente durch private Haushalte) / (Anzahl Einwohner*innen)\r\n\r\nTreibhausgas-Ausstoß: Gesamtst",
+            "metadata_modified": "2026-12-04T12:22:47.871475",
+            "license_title": "Creative Commons Namensnennung – 4.0 International (CC BY 4.0)",
+            "private": false,
+            "state": "active"
+          },
+          {
+            "id": "b318ff40-616f-4f18-8f3c-80b4b5cdb696",
+            "title": "Baustellen",
+            "notes": "Der Baustellendatensatz enthält aktuelle und geplante Standorte von Baustellen im Stadtgebiet der Landeshauptstadt Stuttgart. Der Datensatz wird täglich aktualisiert.\r\n\r\nhttps://www.stuttgart.de/leben/bauen/baustellen",
+            "metadata_modified": "2026-09-16T14:44:05.405159",
+            "license_title": "Creative Commons Namensnennung – 4.0 International (CC BY 4.0)",
+            "private": false,
+            "state": "active"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "socrata-ny-state",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": [
+        "US-NY"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "Statewide Transportation Improvement Plan",
+            "id": "ygg4-74a7",
+            "metadata_updated_at": "2026-06-23T17:46:41.000Z",
+            "description": "The dataset lists all projects in New York State for which Federal funding is proposed to be used that are scheduled to begin within a designated time frame of four federal fiscal years and will be updated every two years.  It includes region and location information, responsible agency, project description, funding and costs (in millions)  information, and project phase/status.",
+            "type": "dataset"
+          },
+          "permalink": "https://data.ny.gov/d/ygg4-74a7"
+        },
+        {
+          "resource": {
+            "name": "Bridge Conditions, NYS Department of Transportation",
+            "id": "wpyb-cjy8",
+            "metadata_updated_at": "2026-10-05T19:37:57.000Z",
+            "description": "New York State inspectors assess all of the bridges every two years including a bridge’s individual parts. Bridges are analyzed for their capacity to carry vehicular loads. Inspectors are required to evaluate, assign a condition score, and document the condition of up to 47 structural elements, including rating 25 components of each span of a bridge, in addition to general components common to all bridges.   The NYSDOT condition rating scale ranges from 1 to 7, with 7 being in new condition and ",
+            "type": "dataset"
+          },
+          "permalink": "https://data.ny.gov/d/wpyb-cjy8"
+        }
+      ]
+    }
+  },
+  {
+    "id": "socrata-chicago",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": [
+        "US-IL-CHI"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "transportation",
+            "id": "pr57-gg9e",
+            "metadata_updated_at": "2024-04-10T19:06:19.000Z",
+            "description": "Street center lines in Chicago. The data can be viewed on the Chicago Data Portal with a web browser. However, to view or use the files outside of a web browser, you will need to use compression software and special GIS software, such as ESRI ArcGIS (shapefile) or Google Earth (KML or KMZ), is required.",
+            "type": "dataset"
+          },
+          "permalink": "https://data.cityofchicago.org/d/pr57-gg9e"
+        },
+        {
+          "resource": {
+            "name": "Transportation Department Permits",
+            "id": "pubx-yq2d",
+            "metadata_updated_at": "2025-03-04T18:42:17.000Z",
+            "description": "Applications to the Chicago Department of Transportation for permits under its jurisdiction, which typically are permits to block or otherwise affect public streets in some way.  Because all permits start as applications, this dataset also serves as a list of permits granted.  See more information about CDOT permits at http://www.cityofchicago.org/city/en/depts/cdot/provdrs/construction_information/svcs/online-permit-portal.html.",
+            "type": "dataset"
+          },
+          "permalink": "https://data.cityofchicago.org/d/pubx-yq2d"
+        }
+      ]
+    }
+  },
+  {
+    "id": "socrata-washington",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": [
+        "US-WA"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "Department of Licensing's Business Licenses Related to the Transportation Industry",
+            "id": "ucdg-xgbj",
+            "metadata_updated_at": "2026-12-22T18:05:57.000Z",
+            "description": "This is a point-in-time list of business licenses within the transportation industries related to Washington State Department of Licensing. However, this does not include business licenses associated with the trucking industry.\n\nThis dataset includes some licenses for industry types such as taxis and limousines, vehicles, and public transports.",
+            "type": "dataset"
+          },
+          "permalink": "https://data.wa.gov/d/ucdg-xgbj"
+        },
+        {
+          "resource": {
+            "name": "Transportation Benefit District Estimated Vehicle Counts by Location Code",
+            "id": "hmp6-gjkz",
+            "metadata_updated_at": "2026-01-01T00:16:17.000Z",
+            "description": "This dataset provides estimates of registered vehicles to assist counties and cities (taxing jurisdictions) in forecasting the number of potentially eligible vehicles that may be subject to the Transportation Benefit District (TBD) fee.  The data is organized by County, Location Code, and Taxing Jurisdiction.",
+            "type": "dataset"
+          },
+          "permalink": "https://data.wa.gov/d/hmp6-gjkz"
+        }
+      ]
+    }
+  },
+  {
+    "id": "socrata-texas",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": [
+        "US-TX"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "Motor Fuel Transporters",
+            "id": "jy3w-jm2u",
+            "metadata_updated_at": "2026-06-29T19:04:01.000Z",
+            "description": "This file contains a list of licensed motor fuel transporters (common carriers) in Texas.",
+            "type": "dataset"
+          },
+          "permalink": "https://data.texas.gov/d/jy3w-jm2u"
+        }
+      ]
+    }
+  },
+  {
+    "id": "socrata-austin",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": [
+        "US-TX-AUS"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "EMS - Transport Count by Destination",
+            "id": "jtkc-5pgh",
+            "metadata_updated_at": "2026-02-23T18:03:42.000Z",
+            "description": "This table shows the count of patients transported to each system-approved receiving facility by month.  The current facilities included in the list are:\n\n•\tCedar Park Regional Medical Center\n•\tDell Children's Medical Center\n•\tDell Seton Medical Center at UT\n•\tHeart Hospital of Austin\n•\tLakeway Regional Medical Center\n•\tNorth Austin Medical Center\n•\tSaint David's Children's Hospital\n•\tSouth Austin Medical Center\n•\tSaint David's Emergency Center - BeeCave\n•\tSaint David's Emergency Center - Cedar ",
+            "type": "dataset"
+          },
+          "permalink": "https://data.austintexas.gov/d/jtkc-5pgh"
+        }
+      ]
+    }
+  },
+  {
+    "id": "us-nyc",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": [
+        "US-NY-NYC"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "Transportation Sites",
+            "id": "hg3c-2jsy",
+            "metadata_updated_at": "2024-11-26T23:12:50.000Z",
+            "description": "OPT provides transportation service to many different kinds of locations. Many of these locations are schools but they also include offices or other sites that may be part of certain students’ educational plans. The schools may be public, private or religious. OPT provides busing to some Pre-K sites for students who have an IEP for curb-to-curb busing because of medical condition. Transportation service is not limited to school bus service; it includes distribution of MetroCards and approved rei",
+            "type": "dataset"
+          },
+          "permalink": "https://data.cityofnewyork.us/d/hg3c-2jsy"
+        },
+        {
+          "resource": {
+            "name": "Routes by Transportation Sites",
+            "id": "fgqh-vfzz",
+            "metadata_updated_at": "2024-11-26T23:07:26.000Z",
+            "description": "This dataset allows users to link the information in the Route dataset to the information in the Transportation Site dataset. \r\nPlease note that because OPT does not design routes for Pre-K service, those routes are not included in this dataset.",
+            "type": "dataset"
+          },
+          "permalink": "https://data.cityofnewyork.us/d/fgqh-vfzz"
+        }
+      ]
+    }
+  },
+  {
+    "id": "socrata-colombia",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CO"
+      ],
+      "regions": []
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "8. RUTAS TRANSPORTE URBANO",
+            "id": "kcdt-jbvj",
+            "metadata_updated_at": "2026-05-18T16:38:25.000Z",
+            "description": "PRESENTAR LAS RUTAS DE TRANSPORTE URBANO EN EL MUNICIPIO DE BUCARAMANGA",
+            "type": "dataset"
+          },
+          "permalink": "https://www.datos.gov.co/d/kcdt-jbvj"
+        },
+        {
+          "resource": {
+            "name": "Información Pasajeros Transporte Masivo",
+            "id": "2h8t-2zik",
+            "metadata_updated_at": "2026-05-18T17:29:25.000Z",
+            "description": "Conjunto de datos que contiene información relacionada con  la cantidad de pasajeros que se transportan en el transporte masivo en Colombia.",
+            "type": "dataset"
+          },
+          "permalink": "https://www.datos.gov.co/d/2h8t-2zik"
+        }
+      ]
+    }
+  },
+  {
+    "id": "socrata-calgary",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": [
+        "CA-AB-CAL"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "Transportation Utility Corridor",
+            "id": "89m2-urg9",
+            "metadata_updated_at": "2026-12-01T19:30:48.000Z",
+            "description": "This is a polygon dataset that represents the area defined as the Transportation and Utility Corridor or TUC. The TUC is a developmental constraint.",
+            "type": "dataset"
+          },
+          "permalink": "https://data.calgary.ca/d/89m2-urg9"
+        },
+        {
+          "resource": {
+            "name": "Forecast Population and Jobs by Transportation Zone 2015 - 2076",
+            "id": "4c3g-8je3",
+            "metadata_updated_at": "2026-05-06T15:06:31.000Z",
+            "description": "This dataset contains a forecast of the total population and jobs in each transportation zone from 2014 to 2076.  This forecast series is a backcast scenario to achieve growth targets identified in the Municipal Development Plan.  (www.calgary.ca/mdp)",
+            "type": "dataset"
+          },
+          "permalink": "https://data.calgary.ca/d/4c3g-8je3"
+        }
+      ]
+    }
+  },
+  {
+    "id": "cdc-catalog",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": []
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "Early Model-based Provisional Estimates of Drug Overdose, Suicide, and Transportation-related Deaths",
+            "id": "v2g4-wqg2",
+            "metadata_updated_at": "2026-12-14T22:22:32.000Z",
+            "description": "This dataset provides model-based provisional estimates of the weekly numbers of drug overdose, suicide, and transportation-related deaths using “nowcasting” methods to account for the normal lag between the occurrence and reporting of these deaths. Estimates less than 10 are suppressed. These early model-based provisional estimates were generated using a multi-stage hierarchical Bayesian modeling process to generate smoothed estimates of the weekly numbers of death, accounting for reporting lag",
+            "type": "dataset"
+          },
+          "permalink": "https://data.cdc.gov/d/v2g4-wqg2"
+        },
+        {
+          "resource": {
+            "name": "National Community Based Survey of Supports for Healthy Eating and Active Living  (CBS HEAL)",
+            "id": "8hus-y5nc",
+            "metadata_updated_at": "2026-12-14T21:24:19.000Z",
+            "description": "Community-Based Survey of Supports for Healthy Eating and Active Living (CBS HEAL) is a CDC survey of a nationally representative sample of U.S. municipalities to better understand existing community-level policies and practices that support healthy eating and active living. The survey collects information about policies such as nutrition standards, incentives for healthy food retail, bike/pedestrian-friendly design, and Complete Streets. About 2,000 municipalities respond to the survey. Partici",
+            "type": "dataset"
+          },
+          "permalink": "https://data.cdc.gov/d/8hus-y5nc"
+        }
+      ]
+    }
+  },
+  {
+    "id": "socrata-edmonton",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": [
+        "CA-AB-EDM"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "Seniors Transportation - Edmonton Insight Community",
+            "id": "qnfr-227f",
+            "metadata_updated_at": "2019-07-17T16:49:07.000Z",
+            "description": "This was one single topic among many as part of the December Mixed Topic survey. Test link to view these questions: https://www.edmontoninsightcommunity.ca/R.aspx?a=141&t=1. Open from November 30 - December 09, 2014. At the time the survey was launched survey invitations were sent to 2035 Insight Community Members. 950 members completed the survey which represents a completion rate of 47%. A total of 1049 respondents completed the survey: 950 Insight Community Members and 99 using the anonymous ",
+            "type": "dataset"
+          },
+          "permalink": "https://data.edmonton.ca/d/qnfr-227f"
+        },
+        {
+          "resource": {
+            "name": "2014 Census - Population By Mode Of Transportation (Neighbourhood)",
+            "id": "9f7k-3qk6",
+            "metadata_updated_at": "2019-07-17T16:46:41.000Z",
+            "description": "All Census information is as of April 1, 2014. No data on any individual residence will be released.  To protect the privacy of individuals, data is compiled and presented at the city, ward and neighbourhood level only.  Neighbourhood results with a population under 49 are not posted to protect the information collected.  The designation of “No Response” includes households from which no census data could be collected or only partial data was available.  “Other Residential” includes dwelling uni",
+            "type": "dataset"
+          },
+          "permalink": "https://data.edmonton.ca/d/9f7k-3qk6"
+        }
+      ]
+    }
+  },
+  {
+    "id": "canada-city-vancouver",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": [
+        "CA-BC-VAN"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "metas": {
+            "default": {
+              "title": "Street lighting abandoned conduits",
+              "modified": "2024-11-18T14:35:55+00:00",
+              "description": "<div><p>The City's Street Lighting network includes: </p><ul><li>street lighting poles (nodes)</li><li>conduits (ducts)</li><li>abandoned conduits</li><li>junction boxes</li><li>service panels</li></ul></div> <h3>Data currency</h3><div><p>This data is updated frequently in the normal  course of business, however priorities and resources determine how fast a change in reality is reflected in the database. The extract of this website is updated weekly.</p></div> <h3>Data accuracy</h3><div><p>Stree"
+            }
+          },
+          "dataset_id": "street-lighting-abandoned-conduits"
+        },
+        {
+          "metas": {
+            "default": {
+              "title": "Street lighting service panels",
+              "modified": "2026-12-21T13:35:33+00:00",
+              "description": "<div><p>The City's Street Lighting network includes: </p><ul><li>street lighting poles (nodes)</li><li>conduits (ducts)</li><li>abandoned conduits</li><li>junction boxes</li><li>service panels</li></ul></div> <h3>Data currency</h3><div><p>This data is updated frequently in the normal  course of business, however priorities and resources determine how fast a change in reality is reflected in the database. The extract of this website is updated weekly.</p></div> <h3>Data accuracy</h3><div><p>Stree"
+            }
+          },
+          "dataset_id": "street-lighting-service-panels"
+        }
+      ]
+    }
+  },
+  {
+    "id": "australia-melbourne",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "AU"
+      ],
+      "regions": [
+        "AU-VIC-MEL"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "metas": {
+            "default": {
+              "title": "Melbourne Bike Share Station Readings 2011-2017",
+              "modified": "2020-05-06T00:00:00+00:00",
+              "description": "<p><b>This dataset show the historical Melbourne Bike Share dock usage. This program came to an end in November 2019.</b><br/>\n<br/>\nThis dataset contains the historical dock readings from sensors in Melbourne's Bike Share. Melbourne Bike Share is a joint RACV/Victorian Government bicycle hire scheme. This dataset contains the locations of all of the bike share pods, the number of bikes located at each pod and the number of empty slots at the pod.</p><p><b>Download:</b></p><p><a href=\"https://op"
+            }
+          },
+          "dataset_id": "melbourne-bike-share-station-readings-2011-2017"
+        },
+        {
+          "metas": {
+            "default": {
+              "title": "On-street Car Parking Sensor Data - 2016",
+              "modified": "2019-11-19T00:00:00+00:00",
+              "description": "<p>The City of Melbourne has installed in-ground parking bay sensors in most CBD parking bays. These sensors record when a vehicle arrives and when it departs. Each record also includes the parking restriction for the bay and whether the vehicle has overstayed that restriction. This is the data for the 2016 calendar year.\n<br>\n<br>\n<br>\nKnown data issues: \n<br>\n<br>\n1. There are 342,475 records that have the text ‘OLD’ at the end of the restriction in the field named ‘Sign’. This has been invest"
+            }
+          },
+          "dataset_id": "on-street-car-parking-sensor-data-2016"
+        }
+      ]
+    }
+  },
+  {
+    "id": "ods-paris",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "FR"
+      ],
+      "regions": [
+        "FR-IDF-PAR"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "metas": {
+            "default": {
+              "title": "PIM (Programme d'investissement de la Mandature)",
+              "modified": "2015-05-13T14:19:11+00:00",
+              "description": "<p>Le PIM (Programme d'investissement de la Mandature) regroupe la totalité des opérations d'investissement dont le règlement financier interviendra sur la période de la mandature à savoir 2015 - 2020 soit 6 exercices comptables. Il se décline en grands blocs que sont, par exemple, le logement et la promotion de la mixité sociale; la transformation de Paris en ville verte, ouverte et apaisée; l'éducation; le développement des transports publics; la transition énergétique, pour les thèmes les plu"
+            }
+          },
+          "dataset_id": "pim"
+        },
+        {
+          "metas": {
+            "default": {
+              "title": "Participation citoyenne - Consultations numériques 2018",
+              "modified": "2024-04-17T13:36:24+00:00",
+              "description": "<p>Budget Participatif, consultations, conférences citoyennes sur les projets stratégiques de la municipalité, instances de participation citoyenne… À Paris, les habitantes et habitants peuvent prendre part à de nombreuses initiatives pour co-construire la politique publique.</p><p>Vous trouverez ici les exports des contributions aux consultations publiques réalisées en 2018 sur la plateforme Madame la Maire, j'ai une idée ! :</p><p>- Des animaux à Paris - Boîte à idées - 19/04/2018 au 01/07/201"
+            }
+          },
+          "dataset_id": "participation-citoyenne-consultations-numeriques-2018"
+        }
+      ]
+    }
+  },
+  {
+    "id": "ods-bahrain",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "BH"
+      ],
+      "regions": []
+    },
+    "body": {
+      "results": [
+        {
+          "metas": {
+            "default": {
+              "title": "Pilgrims Depart to Mecca using Transportation",
+              "modified": "2026-12-30T14:07:32.115000+00:00",
+              "description": "<p>The total number of pilgrims departing from the Kingdom of Bahrain to Makkah Al-Mukaromah, according to the type of means of transport, by air or land.<br></p>"
+            }
+          },
+          "dataset_id": "11-pilgrims-departed-to-mecca-by-means-of-transportation"
+        },
+        {
+          "metas": {
+            "default": {
+              "title": "Ordinary Mail",
+              "modified": "2026-12-30T14:11:58.019000+00:00",
+              "description": "<p>A dataset containing postal items such as letters, documents, samples, or gifts sent through regular mail for local or international delivery.</p>"
+            }
+          },
+          "dataset_id": "29-ordinary-mail"
+        }
+      ]
+    }
+  },
+  {
+    "id": "ods-qatar",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "QA"
+      ],
+      "regions": []
+    },
+    "body": {
+      "results": [
+        {
+          "metas": {
+            "default": {
+              "title": "Boats by Registration Type",
+              "modified": "2026-12-06T06:31:00+00:00",
+              "description": "<p>This dataset provides information about the number of boats by registration type in the State of Qatar, for the year 2011; the source lists private (tour) boats only.</p>"
+            }
+          },
+          "dataset_id": "boats-by-registration-type"
+        },
+        {
+          "metas": {
+            "default": {
+              "title": "Arriving Vessels' Gross and Net Tonnage by Type of Vessel and Month - Ras Laffan Port",
+              "modified": "2026-12-02T09:41:42+00:00",
+              "description": "<p>This dataset provides information about the number of arriving vessels and their gross and net tonnage by type of vessel and month at Ras Laffan Port, for the years 2013, 2016 and 2019. Tonnage is in tons.</p>"
+            }
+          },
+          "dataset_id": "arriving-vessels-gross-and-net-tonnage-by-type-of-vessel-and-month-ras-laffan-port"
+        }
+      ]
+    }
+  },
+  {
+    "id": "ods-brussels",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "BE"
+      ],
+      "regions": [
+        "BE-BRU"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "metas": {
+            "default": {
+              "title": "Places de parking et boxes sécurisés pour vélos et vélos cargo gérés par Cycloparking (Région de Bruxelles-Capitale)",
+              "modified": "2026-09-03T12:29:34+00:00",
+              "description": "<p class=\"MsoNormal\"><b>Liste des parkings et boxes sécurisés pour vélos et vélos\ncargo, gérés par Cycloparking (projet de parking.brussels) et situés sur le\nterritoire de la Région de Bruxelles-Capitale</b><o:p></o:p></p>\n\n<p class=\"MsoNormal\"><b>Cycloparking</b> alimente et anime la plateforme <b>cycloparking.brussels</b>\nqui facilite le quotidien des cyclistes : utilisation simple, point de contact\nunique pour s’informer, s’abonner ou demander l’installation d’un parking et\nsignaler un problè"
+            }
+          },
+          "dataset_id": "places-de-parking-boxes-securises-velos-et-velos-cargo-geres-par-cycloparking"
+        },
+        {
+          "metas": {
+            "default": {
+              "title": "Gares, arrêts de train et départs en temps réel en Région de Bruxelles-Capitale",
+              "modified": "2026-12-30T07:02:26+00:00",
+              "description": "<p class=\"MsoNormal\"><b>Gares et arrêts\nde train situés en Région de Bruxelles-Capitale et lien vers les départs en\ntemps réel<o:p></o:p></b></p>\n<p class=\"MsoNormal\">Source principale :\n<a href=\"https://opendata.infrabel.be/explore/dataset/operationele-punten-van-het-netwerk/\" target=\"_blank\">https://opendata.infrabel.be/explore/dataset/operationele-punten-van-het-netwerk/</a><o:p></o:p></p>\n<p class=\"MsoNormal\">Source du champ reprenant\nle lien vers les départs en temps réel : <span lang=\"EN-G"
+            }
+          },
+          "dataset_id": "gares-arrets-de-train-et-departs-temps-reel-treinstations-stopplaatsen-en-realtime-vertrekken"
+        }
+      ]
+    }
+  },
+  {
+    "id": "cleveland-art",
+    "query": "landscape",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "data": [
+        {
+          "title": "Virgin and Child in a Landscape",
+          "url": "https://clevelandart.org/art/1972.47",
+          "creation_date": "1531",
+          "description": "Among the first northern European artists to study in Rome, Gossaert returned north to serve in various German and Flemish courts, incorporating Italian Renaissance ideas. Gossaert also painted the frame, including the Latin inscription: \"Mother, may your contemplation be our reconciliation.\" The patron is likely Mencía de Mendoza, a Spanish noblewoman, one of the most important art collectors and intellectuals of the early 1500s."
+        },
+        {
+          "title": "Rocky, Wooded Landscape with a Dell and Weir",
+          "url": "https://clevelandart.org/art/1984.59",
+          "creation_date": "c. 1782–1783",
+          "description": "In a sketchy manner, Gainsborough convincingly singled out the various elements comprising this sweeping landscape—meadow, rocks, trees—by only slightly varying colors and brushstrokes. At the same time, however, a great sense of unity prevails. Although the bulk of Gainsborough's artistic output was portraits, he insisted that landscape was his first love."
+        }
+      ]
+    }
+  },
+  {
+    "id": "docker-hub",
+    "query": "nginx",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "results": [
+        {
+          "repo_name": "nginx",
+          "short_description": "Official build of Nginx."
+        },
+        {
+          "repo_name": "nginx/nginx-ingress",
+          "short_description": "NGINX and  NGINX Plus Ingress Controllers for Kubernetes"
+        }
+      ]
+    }
+  },
+  {
+    "id": "dailymed",
+    "query": "aspirin",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": []
+    },
+    "body": {
+      "data": [
+        {
+          "title": "ASPIRIN LOW DOSE CHEWABLE ORANGE (ASPIRIN) TABLET, CHEWABLE [MAJOR PHARMACEUTICALS]",
+          "setid": "fb3a8e38-e991-49c9-93dc-1d29c0a97ba3",
+          "published_date": "Dec 29, 2026"
+        },
+        {
+          "title": "FAMILY WELLNESS EFFERVESCENT COLD RELIEF ORANGE (ASPIRIN, CHLORPHENIRAMINE MALEATE, PHENYLEPHRINE BITARTRATE) TABLET, EFFERVESCENT [FAMILY DOLLAR SERVICES, INC.]",
+          "setid": "4e13511b-fbb5-2523-e054-00144ff88e88",
+          "published_date": "Dec 28, 2026"
+        }
+      ]
+    }
+  },
+  {
+    "id": "uk-ons",
+    "query": "population",
+    "geography": {
+      "countries": [
+        "GB"
+      ],
+      "regions": []
+    },
+    "body": {
+      "items": [
+        {
+          "title": "National population projections",
+          "uri": "/peoplepopulationandcommunity/populationandmigration/populationprojections/bulletins/nationalpopulationprojections/2021basedinterim",
+          "release_date": "2024-01-30T00:00:00.000Z",
+          "meta_description": "The potential future population size of the UK and its constituent countries. These statistics are widely used in planning, for example, fiscal projections, health, education and pensions.",
+          "summary": "The potential future population size of the UK. These statistics are widely used in planning, for example, fiscal projections, health, education and pensions."
+        },
+        {
+          "title": "National population projections",
+          "uri": "/peoplepopulationandcommunity/populationandmigration/populationprojections/bulletins/nationalpopulationprojections/2020basedinterim",
+          "release_date": "2022-01-12T00:00:00.000Z",
+          "meta_description": "The potential future population size of the UK and its constituent countries. These statistics are widely used in planning, for example, fiscal projections, health, education and pensions.",
+          "summary": "The potential future population size of the UK and its constituent countries. These statistics are widely used in planning, for example, fiscal projections, health, education and pensions."
+        }
+      ]
+    }
+  },
+  {
+    "id": "france-data",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "FR"
+      ],
+      "regions": []
+    },
+    "body": {
+      "data": [
+        {
+          "title": "Transport ",
+          "slug": "transport",
+          "last_modified": "2016-03-10T23:39:43.037000+00:00",
+          "description": "Données relatives au transport "
+        },
+        {
+          "title": "GTFS - Transport - Via Strada - Transports Corse du Sud",
+          "slug": "gtfs-transport-via-strada-transports-corse-du-sud",
+          "last_modified": "2026-12-29T22:55:27.458000+00:00",
+          "description": "Ce jeu de données contient l'offre de transport du réseau **Via Strada** au format **GTFS** (General Transit Feed Specification), standard ouvert utilisé par les calculateurs d'itinéraires et services de mobilité.\n\nIl décrit l'offre théorique : opérateurs, lignes, arrêts, courses et horaires de passage, ainsi que les calendriers de circulation et leurs exceptions.\n\nL'archive ZIP rassemble les fichiers texte du standard GTFS (UTF-8), destinée notamment au référencement sur le Point d'Accès Nation"
+        }
+      ]
+    }
+  },
+  {
+    "id": "canada-geonames",
+    "query": "Toronto",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": []
+    },
+    "body": {
+      "items": [
+        {
+          "name": "Toronto",
+          "id": "FEUZB"
+        },
+        {
+          "name": "Édifice de la Banque-Toronto Dominion",
+          "id": "ESSEH"
+        }
+      ]
+    }
+  },
+  {
+    "id": "vam",
+    "query": "ceramics",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "records": [
+        {
+          "_primaryTitle": "Kkokdu 63",
+          "systemNumber": "O1820758",
+          "objectType": "ceramics",
+          "_primaryMaker": {
+            "name": "Song, In Ho"
+          },
+          "_primaryDate": "2025"
+        },
+        {
+          "_primaryTitle": "One Step On",
+          "systemNumber": "O172107",
+          "objectType": "Panel",
+          "_primaryMaker": {
+            "name": "Anderson, Sally"
+          },
+          "_primaryDate": "ca. 1976"
+        }
+      ]
+    }
+  },
+  {
+    "id": "nuget",
+    "query": "json",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "data": [
+        {
+          "id": "Newtonsoft.Json",
+          "version": "13.0.4",
+          "description": "Json.NET is a popular high-performance JSON framework for .NET"
+        },
+        {
+          "id": "System.Text.Json",
+          "version": "11.0.1",
+          "description": "Provides high-performance and low-allocating types that serialize objects to JavaScript Object Notation (JSON) text and deserialize JSON text to objects, with UTF-8 support built-in. Also provides types to read and write JSON text encoded as UTF-8, and to create an in-memory document object model (DOM), that is read-only, for random access of the JSON elements within a structured view of the data.\n\nThe System.Text.Json library is built-in as part of the shared framework in .NET Runtime. The pack"
+        }
+      ]
+    }
+  },
+  {
+    "id": "fr-education",
+    "query": "lycee",
+    "geography": {
+      "countries": [
+        "FR"
+      ],
+      "regions": []
+    },
+    "body": {
+      "results": [
+        {
+          "metas": {
+            "default": {
+              "title": "Résultats consolidés aux évaluations nationales de début de seconde générale et technologique par département",
+              "modified": "2026-06-23T09:53:37.850000+00:00",
+              "description": "<p>Ce jeu de données contient les scores moyens et les écarts types, \nainsi que les répartitions dans les groupes des élèves de seconde \ngénérale et technologique aux tests de positonnement de français et de \nmathématiques. Les statistiques sont issues des données consolidées. Les\n données sont présentées par département et au niveau national.<br><br>Cette\n évaluation se déroule en septembre chaque année pour tous les élèves de\n seconde générale et technologique des établissements publics et pri"
+            }
+          },
+          "dataset_id": "fr-en-evaluations_nationales_2degt_departement"
+        },
+        {
+          "metas": {
+            "default": {
+              "title": "Résultats consolidés aux évaluations nationales de début de seconde professionnelle par académie",
+              "modified": "2026-06-23T10:02:03.704000+00:00",
+              "description": "<p>Ce jeu de données contient les scores moyens et les écarts types, \nainsi que les répartitions dans les groupes des élèves de  seconde \nprofessionnelle aux tests de positionnement de français et de \nmathématiques. Les statistiques sont issues des données consolidées. Les\n données sont présentées par académie et au niveau national.<br><br>Cette\n évaluation se déroule en septembre chaque année pour tous les élèves de\n seconde professionnelle des établissements publics et privés sous \ncontrat. La"
+            }
+          },
+          "dataset_id": "fr-en-evaluations_nationales_2de_pro_academie"
+        }
+      ]
+    }
+  },
+  {
+    "id": "udata-luxembourg",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "LU"
+      ],
+      "regions": []
+    },
+    "body": {
+      "data": [
+        {
+          "title": "Entreprises - Transports - Transport ferroviaire",
+          "slug": "entreprises-transports-transport-ferroviaire",
+          "last_modified": "2026-12-22T22:01:38.487000+00:00",
+          "description": "\nCe jeu de données inclut les ressources suivantes : \n\n- Dépenses du pouvoir central pour les transports publics ferroviaires\n- Longueur des lignes et des voies en exploitation (en km)\n- Matériel roulant\n- Recettes et dépenses des CFL (en 1 000 EUR)\n- Trafic marchandises\n- Trafic voyageurs (rail et route)\n- Transports routiers des CFL\n\n\n---\nSynchronisé automatiquement depuis la [base de données LUSTAT](https://lustat.statec.lu)"
+        },
+        {
+          "title": "Entreprises - Transports - Transport aérien",
+          "slug": "entreprises-transports-transport-aerien",
+          "last_modified": "2026-04-08T21:01:13.933000+00:00",
+          "description": "\nCe jeu de données inclut les ressources suivantes : \n\n- Atterrissages et décollages par type d&#39;avion\n- Trafic aérien - Fret et poste (en tonnes)\n- Trafic aérien - Passagers\n\n\n---\nSynchronisé automatiquement depuis la [base de données LUSTAT](https://lustat.statec.lu)"
+        }
+      ]
+    }
+  },
+  {
+    "id": "uk-transport-london",
+    "query": "Waterloo",
+    "geography": {
+      "countries": [
+        "GB"
+      ],
+      "regions": [
+        "GB-LND"
+      ]
+    },
+    "body": {
+      "matches": [
+        {
+          "name": "Waterloo",
+          "id": "HUBWAT",
+          "modes": [
+            "bus",
+            "tube",
+            "national-rail"
+          ],
+          "zone": "1"
+        },
+        {
+          "name": "London Eye Waterloo Pier",
+          "id": "930GWMP",
+          "modes": [
+            "river-bus"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "osf",
+    "query": "climate",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "data": [
+        {
+          "attributes": {
+            "title": "Sampling arguments for and against four different climate food policies.",
+            "description": "Participants search information about and evaluate four different food climate policies. For every policy, the dependent variables will be assessed separately. For every policy, participants first rate their initial policy support, then proceed with 8 rounds of sampling (argument choice (argument in favor of the policy, against the policy, or unrelated trivia statement), argument rating, momentary policy support) and then rate their final policy support. Participants come from 15 different natio",
+            "public": true
+          },
+          "id": "b6x7n"
+        },
+        {
+          "attributes": {
+            "title": "Measuring and mapping climate anxiety in New Zealand",
+            "description": "",
+            "public": true
+          },
+          "id": "9pdjv"
+        }
+      ]
+    }
+  },
+  {
+    "id": "public-transport-switzerland",
+    "query": "Zurich",
+    "geography": {
+      "countries": [
+        "CH"
+      ],
+      "regions": []
+    },
+    "body": {
+      "stations": [
+        {
+          "name": "Zürich HB",
+          "id": "8503000",
+          "icon": "train"
+        },
+        {
+          "name": "Zürich, Kreuzplatz",
+          "id": "8530813",
+          "icon": "train"
+        }
+      ]
+    }
+  },
+  {
+    "id": "hackernews",
+    "query": "technology",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "hits": [
+        {
+          "title": "The boring technology behind a one-person Internet company (2018)",
+          "objectID": "20985875",
+          "created_at": "2019-09-16T16:40:08Z"
+        },
+        {
+          "title": "How Technology Hijacks People’s Minds",
+          "objectID": "11737232",
+          "created_at": "2016-05-20T12:32:59Z"
+        }
+      ]
+    }
+  },
+  {
+    "id": "fr-address",
+    "query": "Paris",
+    "geography": {
+      "countries": [
+        "FR"
+      ],
+      "regions": []
+    },
+    "body": {
+      "features": [
+        {
+          "properties": {
+            "label": "Paris",
+            "id": "75056",
+            "context": "75, Paris, Île-de-France",
+            "type": "municipality"
+          }
+        },
+        {
+          "properties": {
+            "label": "Paris 33880 Saint-Caprais-de-Bordeaux",
+            "id": "33381_sy62ut",
+            "context": "33, Gironde, Nouvelle-Aquitaine",
+            "type": "street"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "europe-pmc",
+    "query": "climate",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "resultList": {
+        "result": [
+          {
+            "id": "43198581",
+            "source": "MED",
+            "pmid": "43198581",
+            "doi": "10.1016/j.lanplh.2026.101575",
+            "title": "Extreme heat and health: addressing blind spots through a social equity lens.",
+            "authorString": "Baumgart N, Pereira Marghidan C, Tseng TJ, Schulte C, Eyles H, Kumar K, Namoano J, Sloan Wood O, Yapa Abeywardhana D, Del Carretto M, McEvoy F, Higuera Durán S, Iyer P, Teodora de Jesus Faleiro G, Said A, Rani Saha O, Sorcher R, Souilla L, Jovanovic Andersen Z, Skovgaard Andersen L, Anwar N, Dasgupta S, De' Donato F, Nastar M, Rand J, Raju E.",
+            "journalTitle": "Lancet Planet Health",
+            "pubYear": "2027",
+            "journalIssn": "2542-5196",
+            "pageInfo": "101575",
+            "pubType": "review; journal article",
+            "isOpenAccess": "N",
+            "inEPMC": "N",
+            "inPMC": "N",
+            "citedByCount": 0,
+            "hasReferences": "N",
+            "hasTextMinedTerms": "N",
+            "hasDbCrossReferences": "N",
+            "hasPDF": "N",
+            "hasBook": "N",
+            "hasSuppl": "N",
+            "hasLabsLinks": "N",
+            "hasTMAccessionNumbers": "N",
+            "firstPublicationDate": "2027-12-14",
+            "firstIndexDate": "2026-12-17"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "fr-sirene",
+    "query": "boulangerie",
+    "geography": {
+      "countries": [
+        "FR"
+      ],
+      "regions": []
+    },
+    "body": {
+      "results": [
+        {
+          "nom_complet": "BOULANGERIE DE LA FONTAINE",
+          "siren": "503300360",
+          "activite_principale": "10.71C",
+          "etat_administratif": "A"
+        },
+        {
+          "nom_complet": "FM BOULANGERIE (MB BOULANGERIE)",
+          "siren": "941444580",
+          "activite_principale": "10.71C",
+          "etat_administratif": "A"
+        }
+      ]
+    }
+  },
+  {
+    "id": "uk-floods",
+    "query": "UK flood warnings",
+    "geography": {
+      "countries": [
+        "GB"
+      ],
+      "regions": [
+        "GB-ENG"
+      ]
+    },
+    "body": {
+      "items": [
+        {
+          "@id": "http://environment.data.gov.uk/flood-monitoring/id/floods/011WAFDW",
+          "description": "Upper River Derwent, Stonethwaite Beck and Derwent Water",
+          "eaAreaName": "Cumbria and Lancashire",
+          "eaRegionName": "No longer used",
+          "floodArea": {
+            "@id": "http://environment.data.gov.uk/flood-monitoring/id/floodAreas/011WAFDW",
+            "county": "Cumberland",
+            "notation": "011WAFDW",
+            "polygon": "http://environment.data.gov.uk/flood-monitoring/id/floodAreas/011WAFDW/polygon",
+            "riverOrSea": "Derwent, Stonethwaite Beck"
+          },
+          "floodAreaID": "011WAFDW",
+          "isTidal": false,
+          "message": "Derwent Water and river levels continue to remain high following recent rainfall. Flooding to low lying land, roads and footpaths remains a risk. Whilst river levels have started to recede, Derwent Water remains high and will do so throughout today 30th December 2026 into tomorrow 31st December 2026.\n\nLocations affected include the Upper Derwent from Seathwaite to Derwent Water.\n\nWe are closely monitoring the situation .\n\nTake care and avoid walking, cycling or driving through flood water.\n\nThis message will be updated by 10:00AM on Thursday 31st December or as the situation changes.\n",
+          "severity": "Flood alert",
+          "severityLevel": 3,
+          "timeMessageChanged": "2026-12-30T08:44:00",
+          "timeRaised": "2026-12-30T08:44:16",
+          "timeSeverityChanged": "2026-12-25T12:27:00"
+        }
+      ]
+    }
+  },
+  {
+    "id": "swapi",
+    "query": "Luke",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "results": [
+        {
+          "name": "Luke Skywalker",
+          "url": "https://swapi.dev/api/people/1/",
+          "birth_year": "19BBY",
+          "gender": "male"
+        }
+      ]
+    }
+  },
+  {
+    "id": "nvd",
+    "query": "openssl",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "vulnerabilities": [
+        {
+          "cve": {
+            "id": "CVE-1999-0428",
+            "published": "1999-03-22T05:00:00.000",
+            "lastModified": "2026-06-16T21:48:22.500"
+          }
+        },
+        {
+          "cve": {
+            "id": "CVE-2000-0535",
+            "published": "2000-06-12T04:00:00.000",
+            "lastModified": "2026-06-16T21:51:56.717"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "unicef-sdmx",
+    "query": "education",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "data": {
+        "dataflows": [
+          {
+            "name": "Education - Learning Gradient (MICS FLS)",
+            "id": "EDUCATION_LG"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "fossilworks",
+    "query": "Trilobita",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "records": [
+        {
+          "nam": "Trilobita",
+          "noc": 57214
+        }
+      ]
+    }
+  },
+  {
+    "id": "socrata-sf",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": [
+        "US-CA-SF"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "SFO Ground Transport Day Permits",
+            "id": "htiq-28bt",
+            "metadata_updated_at": "2026-09-11T18:03:47.000Z",
+            "description": "<strong>A. SUMMARY</strong>\nOperators that have received a short-term permit to operate commercial vehicles at SFO International Airport \n\n<strong>B. HOW THE DATASET IS CREATED</strong>\nThe dataset originates from GTU source systems, where the raw data is initially ingested and stored in Amazon RDS. It is then transformed and standardized through an ETL pipeline, and subsequently loaded into Snowflake, where it is structured and optimized for reporting and analytics consumption.  \n\n<strong>C. UP",
+            "type": "dataset"
+          },
+          "permalink": "https://data.sf.gov/d/htiq-28bt"
+        },
+        {
+          "resource": {
+            "name": "SFO Permitted Ground Transport Companies",
+            "id": "x2zf-uu4r",
+            "metadata_updated_at": "2026-12-11T19:06:52.000Z",
+            "description": "<strong>A. SUMMARY</strong>\nCommercial transportation companies permitted to operate at SFO International Airport. \n\n<strong>B. HOW THE DATASET IS CREATED</strong>\nThe dataset originates from GTU source systems, where the raw data is initially ingested and stored in Amazon RDS. It is then transformed and standardized through an ETL pipeline, and subsequently loaded into Snowflake, where it is structured and optimized for reporting and analytics consumption.  \n\n<strong>C. UPDATE PROCESS</strong>\n",
+            "type": "dataset"
+          },
+          "permalink": "https://data.sf.gov/d/x2zf-uu4r"
+        }
+      ]
+    }
+  },
+  {
+    "id": "socrata-act",
+    "query": "transport",
+    "geography": {
+      "countries": [
+        "AU"
+      ],
+      "regions": [
+        "AU-ACT"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "resource": {
+            "name": "Mobile Distraction - Fixed and Transportable camera locations",
+            "id": "5ezj-yjxz",
+            "metadata_updated_at": "2026-06-11T00:52:10.000Z",
+            "description": "List of all current Traffic Detection Device locations within the ACT.",
+            "type": "dataset"
+          },
+          "permalink": "https://www.data.act.gov.au/d/5ezj-yjxz"
+        },
+        {
+          "resource": {
+            "name": "ACTQP HTS - Trip count Categorised by Method of Transport",
+            "id": "dum2-2fbp",
+            "metadata_updated_at": "2021-11-26T01:57:18.000Z",
+            "description": "This data set provides a count and percentage of trips categorised by method of transport. This data is obtained from individuals sampled in obtaining data for the ACT Household Travel Survey.\n\nA trip is defined as the travel between two main activities, where a stop may constitute a change in transport mode. As an example: driving from home to a park and ride facility, then catching a bus to an interchange, then walking to a shop to purchase an item and finally walking to work is comprised of 4",
+            "type": "dataset"
+          },
+          "permalink": "https://www.data.act.gov.au/d/dum2-2fbp"
+        }
+      ]
+    }
+  },
+  {
+    "id": "ods-eindhoven",
+    "query": "verkeer",
+    "geography": {
+      "countries": [
+        "NL"
+      ],
+      "regions": [
+        "NL-NB-EIN"
+      ]
+    },
+    "body": {
+      "results": [
+        {
+          "metas": {
+            "default": {
+              "title": "Parkeerborden",
+              "modified": "2026-12-01T22:35:18+00:00",
+              "description": "<p class=\"MsoNormal\"><span style=\"font-family: Arial, sans-serif; font-size: 11pt; background-image: initial; background-position: initial; background-size: initial; background-repeat: initial; background-attachment: initial; background-origin: initial; background-clip: initial; line-height: 115%;\">De </span><em style=\"font-family: Arial, sans-serif; font-size: 11pt;\"><b>parkeerborden </b></em><span style=\"font-family: Arial, sans-serif; font-size: 11pt;\">in het totaal\ngebied in de openbare ruim"
+            }
+          },
+          "dataset_id": "parkeerborden"
+        },
+        {
+          "metas": {
+            "default": {
+              "title": "NDW Verkeersborden Eindhoven",
+              "modified": "2026-12-01T23:03:30+00:00",
+              "description": "<p>Het NDW is eigenaar van deze gegevens.</p><p>Deze dataset bevat de verkeersborden in Eindhoven en bijbehorende informatie zoals geleverd door NDW (https://docs.ndw.nu/api/trafficsigns/nl/index.html). We maken voor deze dataset gebruik van een subset van de service: <u style=\"font-size: 0.875rem;\"><span style='font-size:10.0pt;line-height:150%;\nfont-family:\"Verdana\",sans-serif;mso-fareast-font-family:Calibri;mso-fareast-theme-font:\nminor-latin;mso-bidi-font-family:Calibri;color:#007BC7;mso-ans"
+            }
+          },
+          "dataset_id": "ndw-verkeersborden-eindhoven"
+        }
+      ]
+    }
+  },
+  {
+    "id": "open-bikeshare",
+    "query": "Abu Dhabi",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "networks": [
+        {
+          "name": "Abu Dhabi Careem BIKE",
+          "id": "abu-dhabi-careem-bike",
+          "location": {
+            "country": "AE",
+            "city": "Abu Dhabi"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "canada-weather",
+    "query": "hydrometric",
+    "geography": {
+      "countries": [
+        "CA"
+      ],
+      "regions": []
+    },
+    "body": {
+      "collections": [
+        {
+          "title": "Hydrometric Data - Monitoring Stations",
+          "id": "hydrometric-stations",
+          "description": "A station is a site on a river or lake where water quantity (water level and flow) are collected and recorded."
+        },
+        {
+          "title": "Hydrometric Historical Data (HYDAT) - Daily Mean of Water Level or Flow",
+          "id": "hydrometric-daily-mean",
+          "description": "The daily mean is the average of all unit values for a given day."
+        }
+      ]
+    }
+  },
+  {
+    "id": "un-sdg",
+    "query": "mortality",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": [
+      {
+        "description": "Mortality rate attributed to cardiovascular disease, cancer, diabetes or chronic respiratory disease (probability)",
+        "code": "SH_DTH_NCOM"
+      },
+      {
+        "description": "Under-five mortality rate, by sex (deaths per 1,000 live births)",
+        "code": "SH_DYN_MORT"
+      }
+    ]
+  },
+  {
+    "id": "open-travel-rail",
+    "query": "Brussels",
+    "geography": {
+      "countries": [
+        "BE"
+      ],
+      "regions": []
+    },
+    "body": {
+      "station": [
+        {
+          "name": "Brussels Airport - Zaventem",
+          "id": "BE.NMBS.008819406"
+        },
+        {
+          "name": "Brussels-Central",
+          "id": "BE.NMBS.008813003"
+        }
+      ]
+    }
+  },
+  {
+    "id": "chembl",
+    "query": "aspirin",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "molecules": [
+        {
+          "pref_name": "ASPIRIN",
+          "molecule_chembl_id": "CHEMBL25"
+        },
+        {
+          "pref_name": "ASPIRIN TRELAMINE",
+          "molecule_chembl_id": "CHEMBL5314595"
+        }
+      ]
+    }
+  },
+  {
+    "id": "global-holiday",
+    "query": "US public holidays 2025",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": []
+    },
+    "body": [
+      {
+        "date": "2025-01-01",
+        "localName": "New Year's Day",
+        "name": "New Year's Day",
+        "countryCode": "US",
+        "fixed": false,
+        "global": true,
+        "counties": null,
+        "launchYear": null,
+        "types": [
+          "Public",
+          "Bank"
+        ]
+      },
+      {
+        "date": "2025-01-20",
+        "localName": "Martin Luther King, Jr. Day",
+        "name": "Martin Luther King, Jr. Day",
+        "countryCode": "US",
+        "fixed": false,
+        "global": true,
+        "counties": null,
+        "launchYear": null,
+        "types": [
+          "Public",
+          "Bank"
+        ]
+      },
+      {
+        "date": "2025-02-12",
+        "localName": "Lincoln's Birthday",
+        "name": "Lincoln's Birthday",
+        "countryCode": "US",
+        "fixed": false,
+        "global": false,
+        "counties": [
+          "US-CA",
+          "US-CT",
+          "US-IL",
+          "US-IN",
+          "US-KY",
+          "US-MI",
+          "US-NY",
+          "US-MO",
+          "US-OH"
+        ],
+        "launchYear": null,
+        "types": [
+          "Observance"
+        ]
+      },
+      {
+        "date": "2025-02-17",
+        "localName": "Washington's Birthday",
+        "name": "Presidents Day",
+        "countryCode": "US",
+        "fixed": false,
+        "global": true,
+        "counties": null,
+        "launchYear": null,
+        "types": [
+          "Public",
+          "Bank"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "go-proxy",
+    "query": "Go module github.com/gin-gonic/gin",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "Version": "v1.13.0",
+      "Time": "2026-12-26T05:03:57Z",
+      "Origin": {
+        "VCS": "git",
+        "URL": "https://github.com/gin-gonic/gin",
+        "Hash": "04a1c26cc50a5d0c8528f44340e3425257c89d76",
+        "Ref": "refs/tags/v1.13.0"
+      }
+    }
+  },
+  {
+    "id": "zippopotam",
+    "query": "US postal code 90210",
+    "geography": {
+      "countries": [
+        "US"
+      ],
+      "regions": []
+    },
+    "body": {
+      "country": "United States",
+      "country abbreviation": "US",
+      "post code": "90210",
+      "places": [
+        {
+          "place name": "Beverly Hills",
+          "longitude": "-118.4065",
+          "latitude": "34.0901",
+          "state": "California",
+          "state abbreviation": "CA"
+        }
+      ]
+    }
+  },
+  {
+    "id": "sg-datasets",
+    "query": "sports",
+    "geography": {
+      "countries": [
+        "SG"
+      ],
+      "regions": []
+    },
+    "body": {
+      "data": {
+        "datasets": [
+          {
+            "name": "Top Sports And Exercises By Race, Annual",
+            "datasetId": "d_0009bccbe4abc894e056a023f20ade30",
+            "lastUpdatedAt": "2026-11-24T14:04:35+08:00",
+            "description": "Source: SPORT SINGAPORE\r\n\r\nFootnotes: Based on results from the National Sport & Exercise Participation Survey (NSPS).  Survey base: Singapore residents aged 13 years and above.  Race: Shows the share of all survey respondents within each racial group.  Top sports and exercise activities: Shows the percentage of survey respondents within each racial group who participated in each sport or exercise activity.  Activities are ranked by participation in 2025.  As respondents could participate in mor",
+            "managedByAgencyName": "Singapore Department of Statistics",
+            "status": "active",
+            "isDeprecated": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "fr-public-service",
+    "query": "Paris",
+    "geography": {
+      "countries": [
+        "FR"
+      ],
+      "regions": []
+    },
+    "body": {
+      "results": [
+        {
+          "nom": "Rectorat - Académie de Paris",
+          "url_service_public": "https://lannuaire.service-public.gouv.fr/ile-de-france/paris/7fee8276-25a0-4cda-8e7e-ea0181f30d8b"
+        },
+        {
+          "nom": "Préfecture de région - Île-de-France et Paris",
+          "url_service_public": "https://lannuaire.service-public.gouv.fr/ile-de-france/paris/a68167ac-ca2d-41cb-8b2f-5da467e46c03"
+        }
+      ]
+    }
+  },
+  {
+    "id": "met-norway",
+    "query": "Oslo forecast",
+    "geography": {
+      "countries": [
+        "NO"
+      ],
+      "regions": []
+    },
+    "body": {
+      "properties": {
+        "timeseries": [
+          {
+            "time": "2026-12-30T17:00:00Z",
+            "data": {
+              "instant": {
+                "details": {
+                  "air_pressure_at_sea_level": 991.8,
+                  "air_temperature": -1.2,
+                  "cloud_area_fraction": 100,
+                  "relative_humidity": 87.9,
+                  "wind_from_direction": 43,
+                  "wind_speed": 3.1
+                }
+              },
+              "next_12_hours": {
+                "summary": {
+                  "symbol_code": "lightsnow"
+                },
+                "details": {}
+              },
+              "next_1_hours": {
+                "summary": {
+                  "symbol_code": "heavysnow"
+                },
+                "details": {
+                  "precipitation_amount": 1.1
+                }
+              },
+              "next_6_hours": {
+                "summary": {
+                  "symbol_code": "lightsnow"
+                },
+                "details": {
+                  "precipitation_amount": 1.7
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "openf1",
+    "query": "Singapore F1 sessions 2025",
+    "geography": {
+      "countries": [
+        "SG"
+      ],
+      "regions": []
+    },
+    "body": [
+      {
+        "session_key": 9889,
+        "session_type": "Practice",
+        "session_name": "Practice 1",
+        "date_start": "2025-10-03T09:30:00+00:00",
+        "date_end": "2025-10-03T10:30:00+00:00",
+        "meeting_key": 1270,
+        "circuit_key": 61,
+        "circuit_short_name": "Singapore",
+        "country_key": 157,
+        "country_code": "SGP",
+        "country_name": "Singapore",
+        "location": "Marina Bay",
+        "gmt_offset": "08:00:00",
+        "year": 2025,
+        "is_cancelled": false
+      },
+      {
+        "session_key": 9890,
+        "session_type": "Practice",
+        "session_name": "Practice 2",
+        "date_start": "2025-10-03T13:00:00+00:00",
+        "date_end": "2025-10-03T14:00:00+00:00",
+        "meeting_key": 1270,
+        "circuit_key": 61,
+        "circuit_short_name": "Singapore",
+        "country_key": 157,
+        "country_code": "SGP",
+        "country_name": "Singapore",
+        "location": "Marina Bay",
+        "gmt_offset": "08:00:00",
+        "year": 2025,
+        "is_cancelled": false
+      },
+      {
+        "session_key": 9891,
+        "session_type": "Practice",
+        "session_name": "Practice 3",
+        "date_start": "2025-10-04T09:30:00+00:00",
+        "date_end": "2025-10-04T10:30:00+00:00",
+        "meeting_key": 1270,
+        "circuit_key": 61,
+        "circuit_short_name": "Singapore",
+        "country_key": 157,
+        "country_code": "SGP",
+        "country_name": "Singapore",
+        "location": "Marina Bay",
+        "gmt_offset": "08:00:00",
+        "year": 2025,
+        "is_cancelled": false
+      },
+      {
+        "session_key": 9892,
+        "session_type": "Qualifying",
+        "session_name": "Qualifying",
+        "date_start": "2025-10-04T13:00:00+00:00",
+        "date_end": "2025-10-04T14:00:00+00:00",
+        "meeting_key": 1270,
+        "circuit_key": 61,
+        "circuit_short_name": "Singapore",
+        "country_key": 157,
+        "country_code": "SGP",
+        "country_name": "Singapore",
+        "location": "Marina Bay",
+        "gmt_offset": "08:00:00",
+        "year": 2025,
+        "is_cancelled": false
+      }
+    ]
+  },
+  {
+    "id": "openaire",
+    "query": "climate",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "response": {
+        "results": {
+          "result": [
+            {
+              "metadata": {
+                "oaf:entity": {
+                  "oaf:result": {
+                    "title": {
+                      "$": "Cumulative intensity heatwave index as assessment tool of the climate change effects on shallow lakes"
+                    }
+                  }
+                }
+              },
+              "header": {
+                "dri:objIdentifier": {
+                  "$": "1287497f2a65::76d232ca863911bb7f7613a63975b721"
+                }
+              }
+            },
+            {
+              "metadata": {
+                "oaf:entity": {
+                  "oaf:result": {
+                    "title": {
+                      "$": "Influence of occupational risk prevention management on the perception of the safety climate."
+                    }
+                  }
+                }
+              },
+              "header": {
+                "dri:objIdentifier": {
+                  "$": "4dc99724cf04::0ad24a0b35ae33a7f1b0498a35da1119"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "nz-gazetteer",
+    "query": "place names",
+    "geography": {
+      "countries": [
+        "NZ"
+      ],
+      "regions": []
+    },
+    "body": [
+      {
+        "title": "NZ Place Names (NZGB)",
+        "id": 51681,
+        "published_at": "2026-12-04T08:20:34.949159Z",
+        "public_access": "download"
+      },
+      {
+        "title": "Tangata Whenua Place Names",
+        "id": 117263,
+        "published_at": "2024-08-01T03:15:04.643263Z",
+        "public_access": "download"
+      }
+    ]
+  },
+  {
+    "id": "open-notify",
+    "query": "ISS location",
+    "geography": {
+      "countries": [],
+      "regions": []
+    },
+    "body": {
+      "name": "iss",
+      "id": 25544,
+      "latitude": 10.521161251615,
+      "longitude": -154.53833466955,
+      "altitude": 412.36804720121,
+      "velocity": 27604.878131395,
+      "visibility": "daylight",
+      "footprint": 4468.429893511,
+      "timestamp": 1798654570,
+      "daynum": 2461405.2612269,
+      "solar_lat": -23.128581564383,
+      "solar_lon": 266.6118324036,
+      "units": "kilometers"
+    }
+  }
+]

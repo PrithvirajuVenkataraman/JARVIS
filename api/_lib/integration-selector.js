@@ -32,6 +32,9 @@ const regionAliases = new Map([
     ['tiruchirappalli', 'IN-TN'], ['trichy', 'IN-TN'], ['திருச்சி', 'IN-TN'],
     ['salem', 'IN-TN'], ['tirunelveli', 'IN-TN'], ['thanjavur', 'IN-TN'], ['vellore', 'IN-TN'], ['erode', 'IN-TN'], ['kanchipuram', 'IN-TN']
 ]);
+for (const entry of INTEGRATIONS) {
+    if (entry.enabled && entry.requiredRegion) for (const alias of entry.regionAliases || []) regionAliases.set(alias, entry.requiredRegion);
+}
 
 function includesName(query, name) {
     const pattern = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -65,6 +68,8 @@ export function extractIntegrationGeography(text = '') {
         }
     }
     for (const span of occupied.sort((a, b) => a.start - b.start)) countries.add(span.code);
+    // Uppercase US is an explicit country abbreviation; lowercase 'us' is a pronoun.
+    if (/\bUS\b/.test(query)) countries.add('US');
     const state = /\b(?:NWS|NOAA|national weather service|US|United States|USA)\b/i.test(query)
         && /\b(?:NWS|weather|alerts?|warnings?|forecast)\b/i.test(query) && nwsArea(query);
     if (state) countries.add('US');
@@ -238,8 +243,14 @@ export function selectIntegrations(query, context = {}, options = {}) {
 
     const routerCategories = Array.isArray(context.routerIntegration?.categories) ? context.routerIntegration.categories : [];
     const providerHint = String(context.routerIntegration?.providerHint || '').trim();
-    const matchedCategories = routerCategories.length ? routerCategories
+    const matchedCategories = routerCategories.length ? [...routerCategories]
         : Object.entries(categories).filter(([, regex]) => regex.test(expanded)).map(([name]) => name);
+    // Explicit provider terms are declared by the registry, so new domains do not need a second keyword table.
+    for (const entry of INTEGRATIONS) {
+        if (entry.enabled && (entry.requiredTerms?.some(term => includesName(expanded, term)) || (entry.name.length >= 4 && includesName(text, entry.name.toLowerCase())))) {
+            for (const category of entry.categories) if (!matchedCategories.includes(category)) matchedCategories.push(category);
+        }
+    }
     if (!matchedCategories.length && !providerHint) return [];
 
     const queryTokens = tokenize(expanded);
@@ -251,14 +262,15 @@ export function selectIntegrations(query, context = {}, options = {}) {
     for (const entry of INTEGRATIONS) {
         if (!entry.enabled) continue;
         const catOverlap = entry.categories.filter(c => matchedCategories.includes(c)).length;
-        const hinted = providerHint && entry.id === providerHint;
+        const named = entry.name.length >= 4 && includesName(text, entry.name.toLowerCase());
+        const hinted = (providerHint && entry.id === providerHint) || named;
         if (!catOverlap && !hinted) continue;
         if (context.webMode === 'off' && entry.type !== 'local_compute') continue;
 
         // Declarative geographic & required-country filtering
         if (entry.coverage !== 'global' && geo.countries.length && !geo.countries.every(c => entry.countries.includes(c))) continue;
         if (entry.requiredCountry && !geo.countries.includes(entry.requiredCountry)) continue;
-        if (entry.requiredRegion && (!geo.regions.includes(entry.requiredRegion) || geo.regions.some(region => !entry.regions.includes(region)))) continue;
+        if (entry.requiredRegion && (!geo.regions.includes(entry.requiredRegion) || geo.regions.some(region => !entry.regions.includes(region) && !entry.requiredRegion.startsWith(region + '-')))) continue;
         if (entry.coverage === 'country' && !entry.countries.length) continue;
         if (entry.id === 'eurostat' && geo.countries.length !== 1) continue;
 
