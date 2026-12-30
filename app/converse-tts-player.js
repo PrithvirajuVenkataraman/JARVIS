@@ -628,6 +628,27 @@ export function createConverseTtsPlayer(options = {}) {
         return { ok: true, provider: fetched.provider };
     }
 
+    async function waitForFullStopGap(segmentEndedAt) {
+        const monotonicNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
+            ? performance.now()
+            : Date.now());
+        const wallDeadline = segmentEndedAt + FULL_STOP_GAP_MS;
+        const monotonicDeadline = monotonicNow()
+            + Math.max(0, FULL_STOP_GAP_MS - (Date.now() - segmentEndedAt));
+        // Schedule the full specified gap first; a timer can still wake
+        // a millisecond early, so then re-check both deadlines and sleep
+        // any remainder instead of trusting that one scheduled delay.
+        await new Promise(resolve => setTimeout(resolve, FULL_STOP_GAP_MS));
+        while (true) {
+            const remainingMs = Math.max(
+                wallDeadline - Date.now(),
+                monotonicDeadline - monotonicNow()
+            );
+            if (remainingMs <= 0) return;
+            await new Promise(resolve => setTimeout(resolve, Math.ceil(remainingMs)));
+        }
+    }
+
     async function drainQueue(currentRun) {
         if (draining) return;
         draining = true;
@@ -654,12 +675,15 @@ export function createConverseTtsPlayer(options = {}) {
                         stopMeters(true);
                         onStateChange({ playing: false, ducked: false, reason: 'queue_empty' });
                     }
+                    const segmentEndedAt = lastEndedAt || Date.now();
                     item.onEnd?.({ provider: result.provider });
                     // Exactly one second after a full stop before the
                     // next sentence starts (segments are one sentence
                     // each, so a terminator here is a sentence end).
+                    // Timers can wake a millisecond early, so wait to a
+                    // deadline rather than trusting one scheduled delay.
                     if (hasMore && /[.!?]["')\]]*$/.test(String(item.text || '').trim())) {
-                        await new Promise(resolve => setTimeout(resolve, FULL_STOP_GAP_MS));
+                        await waitForFullStopGap(segmentEndedAt);
                         if (currentRun !== runSeq) return;
                     }
                 } else {

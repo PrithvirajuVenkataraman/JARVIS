@@ -148,6 +148,9 @@ test('image follow-ups keep the shared photo attached and preserve honest edit b
         return route.fulfill({ contentType: 'text/event-stream', body: `event: delta\ndata: ${JSON.stringify({ text })}\n\nevent: done\ndata: ${JSON.stringify({ success: true, response: text, modelUsed: 'gemini-3.5-flash-lite', provider: 'gemini' })}\n\n` });
     });
     await page.locator('#composer-file-input').setInputFiles({ name: 'outdoor-photo.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+    // Attachment preparation is async (decode/prepare); sending before the
+    // chip renders races it, which timed out on WebKit in Quality #434.
+    await expect(page.locator('.composer-attachment-name')).toHaveText('outdoor-photo.png');
     await page.locator('#send-message-btn').click();
     await expect(page.locator('.assistant-message-text').last()).toContainText('covered outdoor space');
 
