@@ -87,6 +87,7 @@ export function buildDiagnosticsStatus(access = getGateStatus(null, 'admin')) {
             publicFactSearchEnabled: isPublicFactSearchEnabled(),
             exaConfigured: hasEnv('EXA_API_KEY') || hasEnv('EXA_KEY'),
             tavilyConfigured: hasEnv('TAVILY_API_KEY'),
+            googleGroundingAvailable: process.env.SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE === 'true' && (hasEnv('GEMINI_API_KEY') || hasEnv('GOOGLE_API_KEY')),
             serperConfigured: hasEnv('SERPER_API_KEY') || hasEnv('SERPER_KEY'),
             jinaConfigured: hasEnv('JINA_API_KEY'),
             tinyfishConfigured: hasEnv('TINYFISH_API_KEY'),
@@ -131,7 +132,8 @@ export function buildPublicDiagnosticsStatus() {
         },
         retrieval: {
             liveSearchEnabled: full.retrieval.liveSearchEnabled,
-            publicFactSearchEnabled: full.retrieval.publicFactSearchEnabled
+            publicFactSearchEnabled: full.retrieval.publicFactSearchEnabled,
+            googleGroundingAvailable: full.retrieval.googleGroundingAvailable
         },
         compliance: full.compliance
     };

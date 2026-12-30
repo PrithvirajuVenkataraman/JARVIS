@@ -175,6 +175,12 @@ test('web search preserves its state and respects the existing motion preference
     await expect(shell).toHaveClass(/has-web-search/);
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await expect(globe).toBeHidden(); await expect(google).toBeVisible();
+    // When Google grounding quota ends, automatically revert to the Globe icon while keeping built-in web search active.
+    await page.evaluate(() => { window.__jarvisGoogleGroundingUnavailable = true; window.JarvisComposerTools.syncSearchState(); });
+    await expect(shell).toHaveClass(/has-web-search/);
+    await expect(globe).toBeVisible(); await expect(google).toBeHidden();
+    await page.evaluate(() => { window.__jarvisGoogleGroundingUnavailable = false; window.JarvisComposerTools.syncSearchState(); });
+    await expect(globe).toBeHidden(); await expect(google).toBeVisible();
     expect(await page.locator('.composer-web-outline').evaluate(element => getComputedStyle(element).animationName)).toBe('web-outline-travel');
     await page.reload(); await page.waitForFunction(() => window.__jarvisModernReady);
     await expect(google).toBeVisible();

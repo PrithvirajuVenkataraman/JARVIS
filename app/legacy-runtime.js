@@ -4317,6 +4317,18 @@ async function streamChatCompletion(payload, options = {}) {
         }
         if (event.event === 'done') {
             donePayload = event.data || {};
+            if (Array.isArray(donePayload.research?.diagnostics)) {
+                const ggDiag = donePayload.research.diagnostics.findLast(d => d?.provider === 'gemini_grounding');
+                if (ggDiag && ['quota_exhausted', 'quota_cooldown', 'search_grounding_disabled'].includes(ggDiag.reason)) {
+                    window.__jarvisGoogleGroundingUnavailable = true;
+                    if (typeof updateWebSearchToggleUi === 'function') updateWebSearchToggleUi();
+                    window.JarvisComposerTools?.syncSearchState();
+                } else if (ggDiag && ggDiag.reason === 'ok') {
+                    window.__jarvisGoogleGroundingUnavailable = false;
+                    if (typeof updateWebSearchToggleUi === 'function') updateWebSearchToggleUi();
+                    window.JarvisComposerTools?.syncSearchState();
+                }
+            }
             if (requestSessionId === activeChatSessionId && donePayload.clarification?.retainAttachments && (payload.grounding || payload.images?.length)) {
                 rememberClarificationFiles(requestSessionId, donePayload.clarification.id, payload);
             }
@@ -14585,15 +14597,24 @@ function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLaz
             const btn = document.getElementById('web-search-toggle-btn');
             if (!btn) return;
             const label = btn.querySelector('.web-search-mode-label');
+            const googleUnavailable = Boolean(window.__jarvisGoogleGroundingUnavailable);
+            const showGoogle = _composerWebMode === 'force' && !googleUnavailable;
             btn.dataset.webMode = _composerWebMode;
-            btn.classList.remove('is-web-forced', 'is-web-disabled');
+            btn.dataset.googleGrounding = googleUnavailable ? 'fallback' : 'available';
+            btn.classList.remove('is-web-forced', 'is-web-disabled', 'is-google-active');
 
             if (_composerWebMode === 'force') {
                 btn.classList.add('is-web-forced');
+                if (showGoogle) btn.classList.add('is-google-active');
                 btn.setAttribute('aria-pressed', 'true');
                 if (label) label.textContent = 'ON';
-                btn.title = 'Google Search: ON (falls back to built-in web search if quota is reached — click to turn off)';
-                btn.setAttribute('aria-label', 'Google Search ON — click to turn off');
+                if (showGoogle) {
+                    btn.title = 'Google Search: ON (falls back to built-in web search if quota is reached — click to turn off)';
+                    btn.setAttribute('aria-label', 'Google Search ON — click to turn off');
+                } else {
+                    btn.title = 'Google Search quota reached — using built-in web search (click to turn off)';
+                    btn.setAttribute('aria-label', 'Built-in Web Search ON (Google quota reached) — click to turn off');
+                }
             } else if (_composerWebMode === 'off') {
                 btn.classList.add('is-web-disabled');
                 btn.setAttribute('aria-pressed', 'false');
@@ -14604,8 +14625,10 @@ function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLaz
                 btn.classList.add('is-web-disabled');
                 btn.setAttribute('aria-pressed', 'false');
                 if (label) label.textContent = 'AUTO';
-                btn.title = 'Web search — click to search with Google';
-                btn.setAttribute('aria-label', 'Search with Google');
+                btn.title = googleUnavailable
+                    ? 'Built-in web search (click to turn on live web search)'
+                    : 'Web search — click to search with Google';
+                btn.setAttribute('aria-label', googleUnavailable ? 'Turn on live web search' : 'Search with Google');
             }
             if (typeof updateComposerModeIndicatorUi === 'function') {
                 updateComposerModeIndicatorUi();
