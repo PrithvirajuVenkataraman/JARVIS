@@ -107,14 +107,28 @@ test('multi-entity release queries fan out per company and preserve grounded cit
     const sonyQueries = buildComparisonSearchQueries('What did Sony, Nintendo, and Microsoft announce in 2026? Give a bullet list with citations.');
     assert.deepEqual(sonyQueries, ['Sony announce in 2026', 'Nintendo announce in 2026', 'Microsoft announce in 2026']);
 
+    // Bare 2-item multi-actor questions without commas must split cleanly across domains.
+    assert.deepEqual(buildComparisonSearchQueries('What did OpenAI and Anthropic launch in 2026?'), ['OpenAI launch in 2026', 'Anthropic launch in 2026']);
+    assert.deepEqual(buildComparisonSearchQueries('What did Ford and Rivian announce?'), ['Ford announce', 'Rivian announce']);
+    assert.deepEqual(buildComparisonSearchQueries('What did NASA and ISRO discover on Mars?'), ['NASA discover on Mars', 'ISRO discover on Mars']);
+    assert.deepEqual(buildComparisonSearchQueries('How do Apple and Samsung handle warranty claims?'), ['Apple handle warranty claims', 'Samsung handle warranty claims']);
+    assert.deepEqual(buildComparisonSearchQueries('Are Toyota and Honda recalling vehicles in 2026?'), ['Toyota recalling vehicles in 2026', 'Honda recalling vehicles in 2026']);
+    assert.deepEqual(buildComparisonSearchQueries('Did Nvidia and AMD release new GPUs?'), ['Nvidia release new GPUs', 'AMD release new GPUs']);
+    assert.deepEqual(buildComparisonSearchQueries('OpenAI and Anthropic launched new safety tools in 2026'), ['OpenAI launched new safety tools in 2026', 'Anthropic launched new safety tools in 2026']);
+    assert.deepEqual(buildComparisonSearchQueries('What are the latest models from Red Bull and McLaren in 2026?'), ['Red Bull latest models in 2026', 'McLaren latest models in 2026']);
+
     // Idioms, compound nouns, and single-entity "X and Y" names must never falsely split.
     for (const idiom of [
         'What is Johnson and Johnson stock price today?',
         'Explain Research and Development tax credit in the US',
         'What is the story of Tom and Jerry?',
+        'Where can I buy Ben and Jerry ice cream?',
+        'Best Simon and Garfunkel songs',
+        'Barnes and Noble store hours near me',
         'Salt and Pepper health benefits',
         'Supply and Demand curve explanation',
-        'How does Bread and Butter pricing work in SaaS?'
+        'How does Bread and Butter pricing work in SaaS?',
+        'Procter and Gamble quarterly earnings'
     ]) {
         assert.deepEqual(extractMultiEntityListEntities(idiom), [], `Should not split: ${idiom}`);
     }

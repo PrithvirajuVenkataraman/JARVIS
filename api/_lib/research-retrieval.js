@@ -16,7 +16,8 @@ const COMPARISON_ATTRIBUTE_ALIASES = {
     'release dates': ['release date', 'released', 'release schedule']
 };
 
-const MULTI_ENTITY_CONTEXT_RE = /(?:^|[\s(:])([\p{L}][\p{L}\d.&-]*(?:\s+(?!in\b|on\b|at\b|by\b|from\b|for\b|of\b|with\b|to\b|and\b|or\b|announce|launch|releas|unveil|introduc)[\p{L}][\p{L}\d.&-]*)?(?:\s*,\s*[\p{L}][\p{L}\d.&-]*(?:\s+(?!in\b|on\b|at\b|by\b|from\b|for\b|of\b|with\b|to\b|and\b|or\b|announce|launch|releas|unveil|introduc)[\p{L}][\p{L}\d.&-]*)?)*\s*(?:,?\s+(?:and|or)|&)\s+[\p{L}][\p{L}\d.&-]*(?:\s+(?!in\b|on\b|at\b|by\b|from\b|for\b|of\b|with\b|to\b|and\b|or\b|announce|launch|releas|unveil|introduc)[\p{L}][\p{L}\d.&-]*)?)(?=\s|$|[?.!,;:])/u;
+const ENTITY_ATOM = '(?:[\\p{Lu}][\\p{L}\\d.&-]*(?:\\s+[\\p{Lu}\\d][\\p{L}\\d.&-]*){0,2}|[\\p{Ll}][\\p{L}\\d.&-]*)';
+const MULTI_ENTITY_CONTEXT_RE = new RegExp(`(?:^|[\\s(:])(${ENTITY_ATOM}(?:\\s*,\\s*${ENTITY_ATOM})*\\s*(?:,?\\s+(?:and|or)|&)\\s+${ENTITY_ATOM})(?=\\s|$|[?.!,;:])`, 'u');
 
 export function extractMultiEntityListEntities(query) {
     return extractCoordinatedEntities(query);
@@ -28,9 +29,10 @@ function buildMultiEntityListQueries(query) {
     const cleaned = String(query || '').replace(MULTI_ENTITY_FORMATTING_TAIL_RE, '').replace(/\s+/g, ' ').trim();
     const match = MULTI_ENTITY_CONTEXT_RE.exec(cleaned);
     if (!match) return [];
-    const before = cleaned.slice(0, match.index)
-        .replace(/^(?:what|who|which|when|where|how|why)(?:\s+(?:are|is|were|was|did|do|does))?(?:\s+the)?\b/i, '')
-        .replace(/\b(?:by|from|between|among|for|of|did|do|does)\s*$/i, '')
+    const leadLen = match[0].length - match[1].length;
+    const before = cleaned.slice(0, match.index + leadLen)
+        .replace(/^(?:(?:what|who|which|when|where|how|why)(?:\s+(?:are|is|were|was|did|do|does|have|has|will|can|would))?|are|is|were|was|did|do|does|have|has|will|can|would)(?:\s+the)?\s*/i, '')
+        .replace(/\b(?:by|from|between|among|for|of|did|do|does|have|has|are|were|is|was)\s*$/i, '')
         .trim();
     const after = cleaned.slice(match.index + match[0].length)
         .replace(/^[?.!,;:\s]+|[?.!,;:\s]+$/g, '')

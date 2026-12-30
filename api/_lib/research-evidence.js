@@ -241,26 +241,36 @@ export function splitResearchQuestions(query = '') {
     return substantive.slice(0, 4);
 }
 
-const MULTI_ENTITY_CONJ_RE = /(?:^|[\s(:])([\p{L}][\p{L}\d.&-]*(?:\s+(?!in\b|on\b|at\b|by\b|from\b|for\b|of\b|with\b|to\b|and\b|or\b|announce|launch|releas|unveil|introduc)[\p{L}][\p{L}\d.&-]*)?(?:\s*,\s*[\p{L}][\p{L}\d.&-]*(?:\s+(?!in\b|on\b|at\b|by\b|from\b|for\b|of\b|with\b|to\b|and\b|or\b|announce|launch|releas|unveil|introduc)[\p{L}][\p{L}\d.&-]*)?)*\s*(?:,?\s+(?:and|or)|&)\s+[\p{L}][\p{L}\d.&-]*(?:\s+(?!in\b|on\b|at\b|by\b|from\b|for\b|of\b|with\b|to\b|and\b|or\b|announce|launch|releas|unveil|introduc)[\p{L}][\p{L}\d.&-]*)?)(?=\s|$|[?.!,;:])/u;
-const MULTI_ENTITY_LEAD_STOP_RE = /^(?:(?:compare|comparing|between|among|from|by|of|for|explain|tell\s+me\s+about|what(?:\s+(?:is|are|was|were|did))?|which|who|where|when|how(?:\s+(?:is|are|do|does|did))?|why|did|do|does|is|are|was|were)\s+)+/i;
-const MULTI_ENTITY_TRAIL_STOP_RE = /(?:\s+(?:in|on|at|by|from|for|of|with|to|about|announce[ds]?|launch(?:ed|es)?|releas(?:e|ed|es)|unveil(?:ed|s)?|introduc(?:e|ed|es)|during|today|yesterday|this|next|last))+$/i;
-const MULTI_ENTITY_BAD_TOKEN_RE = /^(?:what|who|when|where|why|how|did|do|does|is|are|was|were|give|show|list|table|latest|recent|new|compare|comparing|explain|story|tell|the|a|an|and|or|in|on|at|by|from|with|to|of|for|me|about|check|search|find|get|make|using|this|that|these|those|all|some|any)$/i;
+// Multi-word entities must start uppercase (e.g. "Red Bull", "General Motors", "Model 3")
+// so lowercase words ("did", "by", "from", "launch", "in") are never swallowed into an entity.
+const ENTITY_ATOM = '(?:[\\p{Lu}][\\p{L}\\d.&-]*(?:\\s+[\\p{Lu}\\d][\\p{L}\\d.&-]*){0,2}|[\\p{Ll}][\\p{L}\\d.&-]*)';
+const MULTI_ENTITY_CONJ_RE = new RegExp(`(?:^|[\\s(:])(${ENTITY_ATOM}(?:\\s*,\\s*${ENTITY_ATOM})*\\s*(?:,?\\s+(?:and|or)|&)\\s+${ENTITY_ATOM})(?=\\s|$|[?.!,;:])`, 'u');
+const MULTI_ENTITY_LEAD_STOP_RE = /^(?:(?:compare|comparing|between|among|from|by|of|for|explain|tell\s+me\s+about|what(?:\s+(?:is|are|was|were|did|do|does|have|has|will|can|would))?|which|who|where|when|how(?:\s+(?:is|are|do|does|did|have|has|will|can|would))?|why|did|do|does|have|has|are|were|is|was|will|can|would)\s+)+/i;
+const MULTI_ENTITY_TRAIL_STOP_RE = /(?:\s+(?:in|on|at|by|from|for|of|with|to|about|during|today|yesterday|this|next|last))+$/i;
+const MULTI_ENTITY_BAD_TOKEN_RE = /^(?:what|who|when|where|why|how|did|do|does|have|has|is|are|was|were|will|can|would|give|show|list|table|latest|recent|new|compare|comparing|explain|story|tell|the|a|an|and|or|in|on|at|by|from|with|to|of|for|me|about|check|search|find|get|make|using|this|that|these|those|all|some|any)$/i;
 export const MULTI_ENTITY_FORMATTING_TAIL_RE = /\b(?:give|show|present|provide|format|make|put|create)\s+(?:me\s+)?(?:a|the|it\s+in\s+a|in\s+a|as\s+a)?\s*(?:markdown\s+)?(?:comparison\s+)?(?:table|list|bullet(?:\s+points?|\s+list)?|bullets|chart|summary)(?:\s+with\s+(?:clickable\s+)?(?:sources?|citations?|links?|references?))?[?.!\s]*$/i;
+const PLURAL_ACTOR_LEAD_RE = /(?:^|[.!?]\s+)(?:(?:what|which|when|where|how|why)\s+)?(?:did|do|have|are|were|will|can|would)\s+$/i;
+const PLURAL_ACTOR_VERB_AFTER_RE = /^\s+(?:launch|announce|releas|unveil|introduc|discover|publish|recall|build|built|ship|debut|roll\s+out|acquir|partner|sign|report|reveal|plan|spend|spent|invest|updat|chang|drop|win|won|lose|lost|score|agree|disagree|offer|sell|sold|charg|ban|approv|file|sue|stop|start|open|clos|hir|cut|rais|pass|propos|show|present|add|remov|fix|support|differ|compet|handl|pay|paid|mak|made|creat|us|develop|test|deploy|integrat|own|run|operat|target|focus|face|say|said|claim|warn|confirm|deny)/i;
 const IDIOM_OR_COMPOUND_PAIRS = new Set([
     'research and development', 'salt and pepper', 'supply and demand', 'bread and butter',
-    'tom and jerry', 'johnson and johnson', 'procter and gamble', 'black and white',
-    'pros and cons', 'ups and downs', 'do and dont', 'cause and effect', 'trial and error',
-    'cost and benefit', 'risk and reward', 'art and science', 'health and safety',
-    'terms and conditions', 'privacy and security', 'search and rescue', 'hide and seek',
-    'mac and cheese', 'fish and chips', 'rock and roll', 'peace and war', 'war and peace',
-    'pride and prejudice', 'romeo and juliet', 'fast and furious', 'dungeons and dragons',
-    'at&t', 'p&g', 'r&d', 'q&a', 'm&a', 'b&b', 'c&c'
+    'tom and jerry', 'ben and jerry', 'johnson and johnson', 'procter and gamble',
+    'barnes and noble', 'marks and spencer', 'simon and garfunkel', 'dolce and gabbana',
+    'black and decker', 'arm and hammer', 'abercrombie and fitch', 'tiffany and co',
+    'black and white', 'pros and cons', 'ups and downs', 'do and dont', 'cause and effect',
+    'trial and error', 'cost and benefit', 'risk and reward', 'art and science',
+    'health and safety', 'terms and conditions', 'privacy and security', 'search and rescue',
+    'hide and seek', 'mac and cheese', 'fish and chips', 'rock and roll', 'peace and war',
+    'war and peace', 'pride and prejudice', 'romeo and juliet', 'fast and furious',
+    'dungeons and dragons', 'bed and breakfast', 'peanut butter and jelly', 'pen and paper',
+    'at&t', 'p&g', 'r&d', 'q&a', 'm&a', 'b&b', 'c&c', 'h&m', 's&p', 'b&o', 'c&a'
 ]);
 
 /**
- * Extracts coordinated multi-entity lists (3+ items like "OpenAI, Google and Anthropic"
- * or "yamaha, honda and suzuki", plus 2-item capitalized lists after a multi-actor
- * preposition like "by OpenAI and Anthropic") while rejecting idioms and compound nouns.
+ * Extracts coordinated multi-entity lists:
+ * - 3+ items (e.g. "OpenAI, Google and Anthropic", "Apple, Samsung or Google", "yamaha, honda and suzuki")
+ * - 2-item capitalized lists with multi-actor context: preposition ("by/from/between/among"),
+ *   plural auxiliary lead ("did/do/have/are/were/will X and Y ..."), or trailing action verb
+ *   ("OpenAI and Anthropic launched ..."), while rejecting idioms and single compound brand names.
  */
 export function extractCoordinatedEntities(query) {
     const cleaned = String(query || '').replace(MULTI_ENTITY_FORMATTING_TAIL_RE, '').replace(/\s+/g, ' ').trim();
@@ -280,20 +290,22 @@ export function extractCoordinatedEntities(query) {
         return /[\p{L}\p{N}]/u.test(p);
     }))].slice(0, 5);
     if (unique.length < 2) return [];
-    // Reject identical-word pairs like "Johnson and Johnson" and known idioms/compound phrases.
+    const leadLen = match[0].length - match[1].length;
+    const beforeContext = cleaned.slice(0, match.index + leadLen);
+    const afterContext = cleaned.slice(match.index + match[0].length);
     if (unique.length === 2) {
-        const pairKey = rawList.replace(MULTI_ENTITY_LEAD_STOP_RE, '').toLowerCase().replace(/\s+/g, ' ').trim();
+        const pairKey = rawList.replace(MULTI_ENTITY_LEAD_STOP_RE, '').replace(MULTI_ENTITY_TRAIL_STOP_RE, '').toLowerCase().replace(/\s+/g, ' ').trim();
         if (IDIOM_OR_COMPOUND_PAIRS.has(pairKey) || unique[0].toLowerCase() === unique[1].toLowerCase()) return [];
-        const beforeContext = cleaned.slice(0, match.index + (match[0].length - match[1].length));
+        const bothCapitalized = unique.every(e => /^[\p{Lu}]/u.test(e));
+        if (!bothCapitalized && !hasComma) return [];
         const hasMultiActorPreposition = /\b(?:by|from|between|among|versus|vs\.?)\s*$/i.test(beforeContext);
-        const bothCapitalized = unique.every(e => /^[A-Z]/.test(e));
-        const hasSameBaseNoun = !hasMultiActorPreposition && !hasComma;
-        if (hasSameBaseNoun || (!bothCapitalized && !hasComma)) return [];
+        const hasPluralActorClause = PLURAL_ACTOR_LEAD_RE.test(beforeContext) && PLURAL_ACTOR_VERB_AFTER_RE.test(afterContext);
+        const hasTrailingActionVerb = PLURAL_ACTOR_VERB_AFTER_RE.test(afterContext) && !/\b(?:stock|price|share|shares|menu|recipe|theme|episode|movie|show|song|lyrics|logo|store|stores|branch|hours)\b/i.test(afterContext);
+        if (!hasComma && !hasMultiActorPreposition && !hasPluralActorClause && !hasTrailingActionVerb) return [];
     } else {
         // 3+ item lists: require either capitalized entries OR an explicit multi-actor preposition/comma.
-        const beforeContext = cleaned.slice(0, match.index + (match[0].length - match[1].length));
         const hasCue = hasComma || /\b(?:by|from|between|among|for|of)\s*$/i.test(beforeContext);
-        const capCount = unique.filter(e => /^[A-Z]/.test(e)).length;
+        const capCount = unique.filter(e => /^[\p{Lu}]/u.test(e)).length;
         if (!hasCue && capCount < 2) return [];
     }
     return unique.slice(0, 4);
