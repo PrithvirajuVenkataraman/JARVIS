@@ -490,8 +490,8 @@ export async function searchResearchSources(query, options = {}) {
                     options.onDiagnostic?.({ stage: stageName, provider, reason: discovered.length ? 'ok' : (specificReason || 'no_results'), resultCount: discovered.length, durationMs: Date.now() - began });
                 } catch (error) {
                     if (stageScope.signal.aborted) return;
-                    const status = /\b(4\d\d|5\d\d)\b/.exec(String(error?.message || ''))?.[1];
-                    options.onDiagnostic?.({ stage: stageName, provider, reason: status ? `http_${status}` : 'provider_error', resultCount: 0, durationMs: Date.now() - began });
+                    const errStatus = Number(error?.upstreamStatus || error?.httpStatus) || Number(/\b(4\d\d|5\d\d)\b/.exec(String(error?.message || ''))?.[1]) || 0;
+                    options.onDiagnostic?.({ stage: stageName, provider, reason: errStatus ? `http_${errStatus}` : (error?.code ? String(error.code) : 'provider_error'), resultCount: 0, durationMs: Date.now() - began });
                 }
             });
             await Promise.race([Promise.allSettled(jobs), cancelled]);
@@ -1969,6 +1969,14 @@ export async function searchPublicSources(query, options = {}) {
             search(targetQueries[0] || normalizedQuery, { limit, timeoutMs: boundedTimeoutMs, signal: options.signal, timeZone: options.timeZone, dateFilter: effectiveDateFilter, onDiagnostic: options.onDiagnostic })
                 .then(items => (Array.isArray(items) ? items : []).map(item => ({ ...item, __provider: provider })))
         )).then(s => {
+            s.forEach((r, idx) => {
+                if (r.status === 'rejected') {
+                    const provider = keyedProviders[idx]?.[0] || 'keyed_search';
+                    const err = r.reason;
+                    const errStatus = Number(err?.upstreamStatus || err?.httpStatus) || Number(/\b(4\d\d|5\d\d)\b/.exec(String(err?.message || ''))?.[1]) || 0;
+                    options.onDiagnostic?.({ stage: 'keyed_search', provider, reason: errStatus ? `http_${errStatus}` : (err?.code ? String(err.code) : 'provider_error'), resultCount: 0 });
+                }
+            });
             keyedWeb = s.flatMap(r => r.status === 'fulfilled' ? r.value : []);
             if (tracker) tracker.finishProvider('keyed_search', { resultCount: keyedWeb.length, status: keyedWeb.length ? 200 : 204 });
         }).catch(err => {

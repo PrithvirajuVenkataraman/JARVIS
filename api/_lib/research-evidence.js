@@ -931,14 +931,26 @@ function valueFitsRequirement(value, quote, requirement, source = {}) {
     if (!val || val.length > 1800 || !quoteSupported) return false;
     if (normalizedText(val) === normalizedText(requirement.query) || !/[\p{L}\p{N}]/u.test(val)) return false;
     if (requirement.lyricist && !lyricistEvidence(requirement.query, [{ value: val, quote, sourceId: source.id }], [source])) return false;
-    const relevanceTarget = requirement.type === 'qualification' ? `${requirement.query} ${requirement.description}` : requirement.query;
+    const relevanceTarget = requirement.type === 'qualification'
+        ? `${requirement.query} ${requirement.description}`
+        : (requirement.type === 'comparison' && requirement.entities?.length
+            ? `${requirement.entities.join(' ')} ${requirement.attribute || requirement.description || ''}`.trim()
+            : requirement.query);
+    const relevanceOpts = requirement.entities?.length ? { entities: requirement.entities.map(name => ({ name })) } : undefined;
     const quoteAndTitleWords = new Set((normalizeResearchAliases(`${source.title || ''} ${quote}`).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []));
     const quoteHasTargetTerm = researchTerms(normalizeQueryCompoundSplits(relevanceTarget)).some(t => hasTokenOrStem(quoteAndTitleWords, t));
-    const quoteRelevant = assessSourceRelevance(relevanceTarget, { title: source.title, snippet: quote, url: source.url, domain: source.domain }).relevant
+    const quoteRelevant = assessSourceRelevance(relevanceTarget, { title: source.title, snippet: quote, url: source.url, domain: source.domain }, relevanceOpts).relevant
         || (requirement.type === 'qualification' && quoteHasTargetTerm);
-    const fullSourceRelevant = assessSourceRelevance(relevanceTarget, source).relevant || assessSourceRelevance(requirement.query, source).relevant;
-    if (!quoteRelevant && !(requirement.type === 'explanation' && fullSourceRelevant && quoteHasTargetTerm)) return false;
-    if (requirement.entities?.some(entity => !normalizedText(normalizeResearchAliases(quote)).includes(normalizedText(normalizeResearchAliases(entity))))) return false;
+    const fullSourceRelevant = assessSourceRelevance(relevanceTarget, source, relevanceOpts).relevant || assessSourceRelevance(requirement.query, source, relevanceOpts).relevant;
+    if (!quoteRelevant && !((requirement.type === 'explanation' || requirement.type === 'comparison') && fullSourceRelevant && quoteHasTargetTerm)) return false;
+    if (requirement.entities?.length) {
+        const entityHay = normalizedText(normalizeResearchAliases(`${source.title || ''} ${quote}`));
+        const checkEntity = entity => entityHay.includes(normalizedText(normalizeResearchAliases(entity)));
+        const matchesEntities = requirement.entities.length >= 2 && (requirement.type === 'comparison' || requirement.type === 'explanation' || requirement.type === 'names')
+            ? requirement.entities.some(checkEntity)
+            : requirement.entities.every(checkEntity);
+        if (!matchesEntities) return false;
+    }
     if (requirement.careerPerson) {
         const subject = normalizedText(requirement.careerPerson);
         if (!normalizedText(`${source.title || ''} ${evidenceText(source)}`).includes(subject)) return false;

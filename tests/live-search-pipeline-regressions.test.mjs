@@ -1518,3 +1518,32 @@ test('factualAnswer forwards bounded timeoutMs and synthesis enforces tight init
     assert.ok(chatSrc.includes('escKeepalive'), 'Stream auto-escalation must send SSE keepalives');
     assert.ok(chatSrc.includes('timeoutMs: 42000'), 'deliverFactualResponse must enforce 42s deadline below Vercel 60s kill');
 });
+
+test('validateResearchAnswer accepts title-scoped entity quotes and single-subject quotes on multi-entity requirements', async () => {
+    const { validateResearchAnswer } = await import('../api/_lib/research-evidence.js');
+    const sources = [
+        { id: 1, url: 'https://rivian.example.com/r2', title: 'Rivian Introduces R2 Lineup for 2026', snippet: 'The R2 lineup starts at $45,000 with over 300 miles of EPA range.' },
+        { id: 2, url: 'https://moderna.example.com/combo', title: 'Moderna and Pfizer 2026 Vaccine Updates', snippet: 'Moderna submitted its combination respiratory vaccine filing in December 2026.' }
+    ];
+    const reqs = [
+        { id: 'r1', type: 'comparison', description: 'specs of Rivian', query: 'Compare Rivian R2 and Tesla Model Y', entities: ['Rivian'], attribute: 'specs' },
+        { id: 'r2', type: 'explanation', description: 'launches for Pfizer and Moderna', query: 'What did Pfizer and Moderna launch in 2026?', entities: ['Pfizer', 'Moderna'] }
+    ];
+    const res = validateResearchAnswer({
+        facts: [
+            { id: 'f1', requirementId: 'r1', sourceId: 1, value: 'The R2 lineup starts at $45,000 with over 300 miles of EPA range.', quote: sources[0].snippet },
+            { id: 'f2', requirementId: 'r2', sourceId: 2, value: 'Moderna submitted its combination respiratory vaccine filing in December 2026.', quote: sources[1].snippet }
+        ]
+    }, reqs, sources);
+    assert.equal(res.rejectedFacts.length, 0, `Expected 0 rejections, got: ${JSON.stringify(res.rejectedFacts)}`);
+    assert.equal(res.facts.length, 2);
+});
+
+test('readPages preserves rich Exa text and never downgrades existing body with a shorter paywall stub', () => {
+    const engineSrc = fs.readFileSync(new URL('../api/_lib/research-engine.js', import.meta.url), 'utf8');
+    const searchSrc = fs.readFileSync(new URL('../api/search.js', import.meta.url), 'utf8');
+    assert.ok(engineSrc.includes("source.qualitySignals?.includes('exa_search') && preTextLen >= 1200"), 'readPages must skip redundant remote fetch for rich Exa text');
+    assert.ok(engineSrc.includes('existingBody.length >= 300 && fetchedBody.length < existingBody.length'), 'readPages must not overwrite rich body with a shorter stub');
+    assert.ok(searchSrc.includes('error?.upstreamStatus || error?.httpStatus'), 'stage diagnostics must surface HTTP error status from provider errors');
+    assert.ok(searchSrc.includes("stage: 'keyed_search', provider, reason:"), 'taskKeyed must emit diagnostics for rejected keyed providers');
+});

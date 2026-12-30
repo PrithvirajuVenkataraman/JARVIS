@@ -1396,7 +1396,19 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         } catch { warnings.add('provider_unavailable'); }
     };
     const readPages = async () => {
-        const candidates = rankResearchEvidence(plan, [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source)), 16).filter(source => !source.pageFetched && !fetched.has(researchUrlDedupKey(source.url) || source.url))
+        const candidates = rankResearchEvidence(plan, [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source)), 16).filter(source => {
+            if (source.pageFetched || fetched.has(researchUrlDedupKey(source.url) || source.url)) return false;
+            // Skip redundant remote re-fetch when Exa already delivered rich page text;
+            // re-fetching paywalled hosts frequently wastes 3-6s and overwrites it with a stub.
+            const preTextLen = String(source.fullArticleText || source.extract || source.text || '').trim().length;
+            if (source.qualitySignals?.includes('exa_search') && preTextLen >= 1200) {
+                const key = researchUrlDedupKey(source.url) || source.url;
+                fetched.add(key);
+                sources.set(key, { ...source, fullArticleText: source.fullArticleText || source.extract || source.text, extract: source.extract || source.fullArticleText || source.text, pageFetched: true, extractionStatus: source.extractionStatus || 'exa_text' });
+                return false;
+            }
+            return true;
+        })
             .sort((a, b) => Number(isPreferredRequestedSource(sourceTarget, b, plan.entities)) - Number(isPreferredRequestedSource(sourceTarget, a, plan.entities)));
         const finalCandidates = selectReadPageCandidates(candidates, plan.query, Math.min(depthLimits.pagesPerRead, RESEARCH_LIMITS.MAX_PAGES + (depthLimits.deep ? 4 : 0) - fetched.size));
         if (!finalCandidates.length) return;
@@ -1425,7 +1437,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 const url = canonicalResearchUrl(article.url) || source.url;
                 const urlKey = researchUrlDedupKey(url) || url;
                 sourceIds.set(urlKey, sourceIds.get(sourceKey));
-                const enriched = normalizeEvidence({ ...source, url, originalUrl: source.originalUrl || source.url, publisher: article.publisher || source.publisher, fullArticleText: article.bodyText, extract: article.bodyText, pageFetched: true, deepCrawled: true, isScraped: true, extractionStatus: article.extractor || 'extracted', fetchedAt: article.fetchedAt || new Date().toISOString(), ...articleDateFields(article, source) }, plan.query, { topicQuery: plan.originalQuery, entities: plan.entities });
+                const existingBody = String(source.fullArticleText || source.extract || source.text || '').trim();
+                const fetchedBody = String(article.bodyText || '').trim();
+                const bestBody = (existingBody.length >= 300 && fetchedBody.length < existingBody.length) ? existingBody : fetchedBody;
+                const bestExtractor = bestBody === existingBody && fetchedBody.length < existingBody.length ? (source.extractionStatus || 'preserved_existing') : (article.extractor || 'extracted');
+                const enriched = normalizeEvidence({ ...source, url, originalUrl: source.originalUrl || source.url, publisher: article.publisher || source.publisher, fullArticleText: bestBody, extract: bestBody, pageFetched: true, deepCrawled: true, isScraped: true, extractionStatus: bestExtractor, fetchedAt: article.fetchedAt || new Date().toISOString(), ...articleDateFields(article, source) }, plan.query, { topicQuery: plan.originalQuery, entities: plan.entities });
                 if (enriched) { sources.delete(sourceKey); retain(enriched); }
                 for (const link of (article.links || []).slice(0, 20)) {
                     if (sources.size >= 24 || rounds > 1) break;
