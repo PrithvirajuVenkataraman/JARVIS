@@ -11,7 +11,7 @@ test.beforeEach(async ({ page }) => {
 for (const width of [320, 390, 768, 1024, 1440]) test(`reduced-motion interface and readable composer at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: width < 500 ? 844 : 900 });
     await page.evaluate(() => window.setWebSearchMode('force'));
-    await expect(page.locator('#composer-web-search-active')).toBeVisible();
+    await expect(page.locator('#web-search-toggle-btn .web-search-icon-google')).toBeVisible();
     expect(await page.locator('.composer-web-outline').evaluate(element => getComputedStyle(element).animationName)).toBe('none');
     await page.locator('#composer-plus-btn').click();
     await expect(page.locator('#composer-actions-menu')).toBeVisible();

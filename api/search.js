@@ -5459,9 +5459,19 @@ export function parseGeminiGroundingResponse(data, query = '', limit = 8) {
     };
 }
 
+let geminiGroundingCooldownUntil = 0;
+const GEMINI_GROUNDING_QUOTA_COOLDOWN_MS = 2 * 60 * 1000;
+
 export async function searchGeminiGrounding(query, options = {}) {
     // Search grounding can be billed even when ordinary text generation has a free tier.
-    if (process.env.SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE !== 'true') return { results: [], answer: null, webSearchQueries: [], warning: 'search_grounding_disabled' };
+    if (process.env.SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE !== 'true') {
+        options.onDiagnostic?.({ provider: 'gemini_grounding', reason: 'search_grounding_disabled' });
+        return { results: [], answer: null, webSearchQueries: [], warning: 'search_grounding_disabled' };
+    }
+    if (Date.now() < geminiGroundingCooldownUntil) {
+        options.onDiagnostic?.({ provider: 'gemini_grounding', reason: 'quota_cooldown' });
+        return { results: [], answer: null, webSearchQueries: [], warning: 'quota_exhausted_fallback' };
+    }
     const apiKey = getGeminiApiKey(options.customGeminiKey);
     if (!apiKey) return { results: [], answer: null, webSearchQueries: [] };
 
@@ -5510,6 +5520,12 @@ export async function searchGeminiGrounding(query, options = {}) {
                     const errBody = await response.text().catch(() => '');
                     const entry = `${model}[${Object.keys(toolDef)[0]}]:${response.status}_${errBody.slice(0, 80).replace(/\s+/g, ' ')}`;
                     lastGroundingError = lastGroundingError ? `${lastGroundingError} | ${entry}` : entry;
+                    if (response.status === 429) {
+                        geminiGroundingCooldownUntil = Date.now() + GEMINI_GROUNDING_QUOTA_COOLDOWN_MS;
+                        options.onDiagnostic?.({ provider: 'gemini_grounding', reason: 'quota_exhausted' });
+                    } else {
+                        options.onDiagnostic?.({ provider: 'gemini_grounding', reason: `http_${response.status}` });
+                    }
                     console.error(`[searchGeminiGrounding] API error ${response.status} for model "${model}":`, errBody.slice(0, 300));
                     continue;
                 }
@@ -5522,6 +5538,7 @@ export async function searchGeminiGrounding(query, options = {}) {
             } catch (err) {
                 const entry = `${model}[${Object.keys(toolDef)[0]}]:err_${String(err?.message || err).slice(0, 60)}`;
                 lastGroundingError = lastGroundingError ? `${lastGroundingError} | ${entry}` : entry;
+                options.onDiagnostic?.({ provider: 'gemini_grounding', reason: 'provider_error' });
                 console.error('[searchGeminiGrounding] fetch error:', String(err?.message || err).slice(0, 200));
             }
         }

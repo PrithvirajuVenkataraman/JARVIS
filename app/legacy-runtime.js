@@ -14590,19 +14590,22 @@ function requestCameraStreamForFacingMode(...args) { return globalThis.JarvisLaz
 
             if (_composerWebMode === 'force') {
                 btn.classList.add('is-web-forced');
+                btn.setAttribute('aria-pressed', 'true');
                 if (label) label.textContent = 'ON';
-                btn.title = 'Live Web Search: Always ON — click for Auto';
-                btn.setAttribute('aria-label', 'Live Web Search ON — Deep-Synthesis Research');
+                btn.title = 'Google Search: ON (falls back to built-in web search if quota is reached — click to turn off)';
+                btn.setAttribute('aria-label', 'Google Search ON — click to turn off');
             } else if (_composerWebMode === 'off') {
                 btn.classList.add('is-web-disabled');
+                btn.setAttribute('aria-pressed', 'false');
                 if (label) label.textContent = 'OFF';
-                btn.title = 'Live Web Search (OFF — click to turn on)';
-                btn.setAttribute('aria-label', 'Live Web Search OFF');
+                btn.title = 'Web search (click to search with Google)';
+                btn.setAttribute('aria-label', 'Search with Google');
             } else {
                 btn.classList.add('is-web-disabled');
+                btn.setAttribute('aria-pressed', 'false');
                 if (label) label.textContent = 'AUTO';
-                btn.title = 'Live Web Search: Auto (LLM first, Web/MCP if needed — click to always turn ON)';
-                btn.setAttribute('aria-label', 'Live Web Search Auto');
+                btn.title = 'Web search — click to search with Google';
+                btn.setAttribute('aria-label', 'Search with Google');
             }
             if (typeof updateComposerModeIndicatorUi === 'function') {
                 updateComposerModeIndicatorUi();

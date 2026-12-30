@@ -163,22 +163,31 @@ test('picker navigation preserves drafts, composition, payloads, and changing ca
 
 test('web search preserves its state and respects the existing motion preferences', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
-    const shell = page.locator('#input-bar-inner'), active = page.locator('#composer-web-search-active');
+    const shell = page.locator('#input-bar-inner'), toggle = page.locator('#web-search-toggle-btn');
+    const globe = toggle.locator('.web-search-icon-globe'), google = toggle.locator('.web-search-icon-google');
     await page.locator('#text-input').fill('Keep this draft');
-    await page.locator('#composer-plus-btn').click(); await page.locator('#web-search-toggle-btn').click();
-    await expect(active).toBeVisible(); await expect(shell).toHaveClass(/has-web-search/);
-    await expect(active).toHaveAttribute('aria-pressed', 'true'); await expect(page.locator('#composer-actions-menu')).toBeHidden();
+    await page.locator('#composer-plus-btn').click();
+    await expect(page.locator('#composer-actions-menu #web-search-toggle-btn')).toHaveCount(0);
+    await expect(page.locator('#composer-actions-menu [data-composer-action="file-browse"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(globe).toBeVisible(); await expect(google).toBeHidden();
+    await toggle.click();
+    await expect(shell).toHaveClass(/has-web-search/);
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(globe).toBeHidden(); await expect(google).toBeVisible();
     expect(await page.locator('.composer-web-outline').evaluate(element => getComputedStyle(element).animationName)).toBe('web-outline-travel');
-    await page.reload(); await page.waitForFunction(() => window.__jarvisModernReady); await expect(active).toBeVisible();
+    await page.reload(); await page.waitForFunction(() => window.__jarvisModernReady);
+    await expect(google).toBeVisible();
     await expect(page.locator('#text-input')).toHaveValue('Keep this draft');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     expect(await page.locator('.composer-web-outline').evaluate(element => getComputedStyle(element).animationName)).toBe('none');
-    await active.click(); await expect(shell).not.toHaveClass(/has-web-search/); await expect(active).toBeHidden();
+    await toggle.click(); await expect(shell).not.toHaveClass(/has-web-search/);
+    await expect(globe).toBeVisible(); await expect(google).toBeHidden();
     expect(await page.locator('.composer-web-outline').evaluate(element => getComputedStyle(element).animationName)).toBe('none');
     await page.evaluate(() => { window.setWebSearchMode('force'); window.startNewChatSession({ forceNew: true }); });
-    await expect(active).toBeHidden();
+    await expect(globe).toBeVisible(); await expect(google).toBeHidden();
     await page.evaluate(() => { window.setWebSearchMode('force'); window.JarvisCapabilities.applyCapabilities({ search: { available: false, reasonCode: 'quota_exhausted' } }); });
-    await expect(shell).not.toHaveClass(/has-web-search/); await expect(page.locator('#web-search-toggle-btn')).toBeHidden();
+    await expect(shell).not.toHaveClass(/has-web-search/); await expect(toggle).toBeHidden();
 });
 
 test('touch emulation can select commands and toggle search without overlapping controls', async ({ browser }) => {
@@ -189,9 +198,13 @@ test('touch emulation can select commands and toggle search without overlapping 
         await page.goto('/'); await page.waitForFunction(() => window.__jarvisModernReady);
         await page.locator('#text-input').fill('/pro'); await page.locator('[data-command=professional]').tap();
         await expect(page.locator('#text-input')).toHaveValue('make this professional: ');
-        await page.locator('#composer-plus-btn').tap(); await page.locator('#web-search-toggle-btn').tap();
-        await expect(page.locator('#composer-web-search-active')).toBeVisible();
-        await page.locator('#composer-web-search-active').tap(); await expect(page.locator('#input-bar-inner')).not.toHaveClass(/has-web-search/);
+        const toggle = page.locator('#web-search-toggle-btn');
+        await toggle.tap();
+        await expect(toggle.locator('.web-search-icon-google')).toBeVisible();
+        await expect(page.locator('#input-bar-inner')).toHaveClass(/has-web-search/);
+        await toggle.tap();
+        await expect(page.locator('#input-bar-inner')).not.toHaveClass(/has-web-search/);
+        await expect(toggle.locator('.web-search-icon-globe')).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     } finally { await context.close(); }
 });
@@ -236,8 +249,8 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768],
         await page.screenshot({ path: info.outputPath(`menu-${width}.png`) });
         await page.keyboard.press('Escape'); await expect(plus).toBeFocused();
         await page.evaluate(() => window.setWebSearchMode('force'));
-        await expect(page.locator('#composer-web-search-active')).toBeVisible();
-        for (const selector of ['#composer-plus-btn', '#composer-think-btn', '#voice-to-text-btn', '#send-message-btn']) {
+        await expect(page.locator('#web-search-toggle-btn .web-search-icon-google')).toBeVisible();
+        for (const selector of ['#composer-plus-btn', '#web-search-toggle-btn', '#composer-think-btn', '#voice-to-text-btn', '#send-message-btn']) {
             const bounds = await page.locator(selector).boundingBox(); expect(bounds.width).toBeGreaterThanOrEqual(44); expect(bounds.height).toBeGreaterThanOrEqual(44); expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
         }
         const input = page.locator('#text-input');

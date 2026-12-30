@@ -24,12 +24,15 @@ export function syncSearchState() {
     shell?.classList.toggle('has-web-search', active);
     const button = document.getElementById('composer-web-search-active');
     if (button) {
-        button.hidden = !active;
+        button.hidden = true;
         button.setAttribute('aria-pressed', String(active));
-        button.title = active ? 'Web search stays active across turns — click to complete and turn off' : '';
     }
-    const menuItem = document.getElementById('web-search-toggle-btn');
-    menuItem?.setAttribute('aria-checked', String(active));
+    const toggleBtn = document.getElementById('web-search-toggle-btn');
+    if (toggleBtn) {
+        toggleBtn.setAttribute('aria-pressed', String(active));
+        toggleBtn.dataset.webMode = window.getWebSearchMode?.() || (active ? 'force' : 'auto');
+        toggleBtn.classList.toggle('is-web-forced', active);
+    }
 }
 
 export function menuChanged(open) {
@@ -41,10 +44,8 @@ export function install() {
     if (installed) return; installed = true;
     const shell = document.getElementById('input-bar-inner');
     const outline = document.createElement('div'); outline.className = 'composer-web-outline'; outline.setAttribute('aria-hidden', 'true'); shell.append(outline);
-    const button = document.createElement('button'); button.id = 'composer-web-search-active'; button.type = 'button'; button.hidden = true; button.className = 'composer-web-search-active'; button.setAttribute('aria-label', 'Turn off Web search');
-    button.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>Web search</span>';
-    button.onclick = () => { window.setWebSearchMode('auto'); document.getElementById('text-input').focus(); };
-    shell.querySelector('.composer-leading').append(button);
+    // Click handling for #web-search-toggle-btn is bound via data-ui-static="shell-34"
+    // (app/static-ui-actions.js); do not attach a second listener here or clicks double-toggle.
     const menu = document.getElementById('composer-actions-menu'), plus = document.getElementById('composer-plus-btn');
     document.body.append(menu); // Fixed popovers must escape the composer's backdrop-filter containing block.
     const items = () => [...menu.querySelectorAll('[role^="menuitem"]')].filter(row => !row.hidden && row.getClientRects().length && !row.disabled);
