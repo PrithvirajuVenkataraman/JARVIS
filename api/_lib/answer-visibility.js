@@ -70,6 +70,9 @@ export function publicAnswer(payload) {
     if (Array.isArray(result.sources)) {
         result.sources = result.sources.map(slimPublicSource);
     }
+    if (Array.isArray(result.results)) {
+        result.results = result.results.map(slimPublicSource);
+    }
     if (result.selfHealing?.thought) { result.selfHealing = { ...result.selfHealing }; delete result.selfHealing.thought; }
     return result;
 }
