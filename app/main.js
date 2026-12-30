@@ -22,6 +22,7 @@ import * as JarvisPermissions from './permission-controller.js';
 import * as JarvisLocation from './location-controller.js';
 import * as JarvisPaste from './paste-controller.js';
 import * as JarvisSettings from './settings-controller.js';
+import * as JarvisSpeechEngine from './tinyasr-client.js';
 import * as JarvisRecall from './context-retrieval.js';
 import * as JarvisAnswerChecks from './answer-checks.js';
 import { installRequestPreferences } from './request-preferences.js';
@@ -32,6 +33,7 @@ import './core-ux.css';
 import { modelLogo } from './model-logo.js';
 
 window.JarvisModelLogo = modelLogo;
+window.JarvisSpeechEngine = JarvisSpeechEngine;
 
 Object.assign(window, { JarvisStreamRenderer, JarvisPersistence, JarvisPerformance, JarvisCodeRunner, JarvisCapabilities, JarvisPermissions, JarvisLocation, JarvisPaste, JarvisSettings, JarvisRecall, JarvisAnswerChecks, JarvisSlashCommands, JarvisComposerTools });
 window.JarvisResponseProtocol = { createSseDecoder, publicCompletion, classifyCompletion, shouldRecoverEmptyStream, streamRecoveryTimeout, notices: COMPLETION_NOTICES };

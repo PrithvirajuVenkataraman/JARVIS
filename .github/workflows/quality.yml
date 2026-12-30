@@ -30,6 +30,10 @@ jobs:
           node tools/fetch-recall-test-model.mjs
       - name: Run checks
         run: npm run check
+      - name: TinyASR real-model smoke test
+        run: |
+          sudo apt-get install -y espeak-ng
+          node tools/tinyasr-smoke.mjs
       - name: Production build
         run: npm run build
       - name: Install browser engines

@@ -1,3 +1,4 @@
+import { getSpeechRecognitionPreferences, shouldUseRecorderForDictation } from './tinyasr-client.js';
 // A recording owns its recognizer, recorder, timers and transcript until it settles.
 // Stopping capture and cancelling transcription are deliberately separate operations.
 
@@ -183,6 +184,7 @@ export function createDictationController(options) {
         return error.code === 'mic_permission_error' ? 'Microphone permission was denied. Allow microphone access in your browser settings.'
             : error.code === 'transcription_empty' ? 'No speech could be transcribed. Please try again.'
             : error.code === 'audio_too_large' ? 'This recording is too large. Please record a shorter clip.'
+            : error.code === 'local_stt_unavailable' ? (error.message || 'Prepare TinyASR in Settings or choose Groq Whisper.')
             : error.code === 'transcription_timeout' ? 'Voice transcription timed out. Please try again.'
             : error.code === 'microphone_unavailable' ? 'No working microphone was found.'
             : error.code === 'unsupported_format' ? 'This browser could not start an audio recording. Try voice typing in another browser.'
@@ -198,7 +200,7 @@ export function createDictationController(options) {
             if (!live(s) || !s.stopped) return;
             s.recorder.cancel();
             fail(s, recorderError({ code: 'transcription_timeout' }));
-        }, Math.max(1, Number(options.transcriptionTimeoutMs) || 20000));
+        }, Math.max(1, Number(options.transcriptionTimeoutMs) || 20000) + (s.speechPrefs?.mode === 'auto' && s.speechPrefs.prepared ? 5000 : 0));
     }
     async function startRecorder(s) {
         if (!live(s) || s.stopped) return false;
@@ -208,6 +210,8 @@ export function createDictationController(options) {
         // Each clip gets a recorder, so starting the next one cannot abort this one's upload.
         s.recorder = createRecorder({
             transcriptionTimeoutMs: options.transcriptionTimeoutMs,
+            speechPrefs: s.speechPrefs,
+            localTranscriber: options.localTranscriber,
             monitorConverse: false,
             fetch: options.fetch,
             segmentMs: options.dictationSegmentMs,
@@ -432,6 +436,8 @@ export function createDictationController(options) {
         s.capTimer?.unref?.();
         s.finished = new Promise(resolve => { s.resolve = resolve; });
         const draining = [...sessions.values()].filter(previous => previous.recognition && previous.stopped);
+        s.speechPrefs = options.speechPrefs || getSpeechRecognitionPreferences();
+        if (s.speechPrefs.configured && s.speechPrefs.language !== 'auto') s.language = s.speechPrefs.language;
         sessions.set(s.id, s); active = s;
         options.onSessionStart?.({ sessionId: s.id });
         emitState();
@@ -439,7 +445,7 @@ export function createDictationController(options) {
             if (!live(s) || s.stopped) return false;
             const inactivity = Number(options.dictationInactivityTimeoutMs);
             if (inactivity > 0) s.inactivityTimer = setTimeout(() => { if (active === s && !s.nativeText) stop(); }, inactivity);
-            if (Recognition) return beginNative(s);
+            if (Recognition && !shouldUseRecorderForDictation(s.speechPrefs)) return beginNative(s);
             return startRecorder(s);
         };
         if (draining.length) {

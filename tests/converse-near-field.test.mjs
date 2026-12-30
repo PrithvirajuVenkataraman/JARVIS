@@ -196,7 +196,7 @@ test('worklet uncalibrated floors, strict boundary, off legacy', () => {
     assert.equal(types(off).filter(t => t === 'speech-segment').length, 1, 'off keeps legacy listening sensitivity');
 });
 
-function controllerHarness({ fetchPlan = [], candidatePartialMs = 60, candidateDeadlineMs = 400, spokenText = '' } = {}) {
+function controllerHarness({ fetchPlan = [], candidatePartialMs = 60, candidateDeadlineMs = 400, spokenText = '', speechOptions = {} } = {}) {
     const machine = createInteractionStateMachine();
     const events = [], submissions = [], interims = [];
     let node;
@@ -214,6 +214,7 @@ function controllerHarness({ fetchPlan = [], candidatePartialMs = 60, candidateD
     const controller = createConverseController({
         stateMachine: machine, AudioContext: Context, AudioWorkletNode: Node, frameStallMs: 0,
         maxSttRetries: 0, continuationGraceMs: 0, candidatePartialMs, candidateDeadlineMs,
+        ...speechOptions,
         cleanTranscript: text => cleanSpeechFillers(text, { preserveSteering: true }),
         getActiveSpokenText: () => spokenText,
         acquireMicrophone: async () => {
@@ -228,10 +229,10 @@ function controllerHarness({ fetchPlan = [], candidatePartialMs = 60, candidateD
         onInterrupt: () => events.push('cancel'),
         onBackchannelResume: () => { events.push('backchannel_resume'); return true; },
         onInterim: text => interims.push(text),
-        fetch: async () => {
+        fetch: async (url, options) => {
             events.push('stt');
             const next = fetchPlan.shift();
-            return next ? next() : Response.json({ success: true, text: 'hello there friend' });
+            return next ? next(url, options) : Response.json({ success: true, text: 'hello there friend' });
         },
         onFinal: text => { submissions.push(text); machine.transition('LISTENING'); }
     });
@@ -452,6 +453,53 @@ test('worklet candidate survives a natural inter-word pause', () => {
     feedRms(thinking, 500, 0.05);
     assert.equal(types(thinking).filter(t => t === 'speech-start').length, 1,
         '"wait... stop that" phrasing confirms instead of candidate_ended reject');
+});
+
+test('Automatic TinyASR timeout leaves enough time for Whisper candidate fallback; Local only never uploads', async () => {
+    for (const mode of ['auto', 'local']) {
+        let localBudget = 0;
+        const h = controllerHarness({
+            candidatePartialMs: 30, candidateDeadlineMs: 5000,
+            speechOptions: {
+                previewFetchTimeoutMs: 1000,
+                speechPrefs: { mode, prepared: true, language: 'en' },
+                localTranscriber: (_blob, {timeoutMs}) => {
+                    localBudget = timeoutMs;
+                    return new Promise(() => {});
+                }
+            },
+            fetchPlan: [async (_url, {signal, body}) => {
+                assert.equal(JSON.parse(body).partial, 'candidate');
+                // More than the old 100 ms fallback reserve.
+                await wait(250);
+                if (signal.aborted) throw new Error('Cloud fallback aborted');
+                return Response.json({ success: true, text: 'wait stop that please' });
+            }]
+        });
+        try {
+            await h.controller.start();
+            h.machine.transition('GENERATING');
+            h.controller.setProcessing(true);
+            h.node().port.onmessage({ data: { type: 'speech-candidate', candidateState: 'thinking', voicedRmsP70: 0.018, voicedRmsP90: 0.02, nearFrames: 4 } });
+            await wait(80);
+            const snapReq = h.node().messages.find(m => m.type === 'snapshot');
+            assert.ok(snapReq);
+            h.node().port.onmessage({ data: {
+                type: 'utterance-snapshot', requestId: snapReq.requestId,
+                pcm16: new Int16Array(8000).fill(1000), sampleRate: 16000,
+                durationMs: 500, voicedMs: 400, voicedRmsP70: 0.018, voicedRmsP90: 0.02, nearFrames: 6
+            } });
+            await wait(1250);
+            if (mode === 'auto') {
+                assert.ok(localBudget > 0 && localBudget <= 400, 'local attempt reserves the cloud budget');
+                assert.ok(h.events.includes('stt'), 'Whisper candidate fallback used');
+                assert.ok(h.node().messages.some(m => m.type === 'confirm-candidate'), 'fallback can confirm real interruption');
+            } else {
+                assert.ok(localBudget > 400, 'strict mode can use the larger local budget');
+                assert.ok(!h.events.includes('stt'), 'Local only never sends candidate audio to Whisper');
+            }
+        } finally { h.controller.stop({ disableConverse: true }); h.machine.endSession(); }
+    }
 });
 
 test('controller candidate deadline waits for a slow partial verdict, deadline reject does not suppress user level', async () => {

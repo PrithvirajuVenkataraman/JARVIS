@@ -1,4 +1,5 @@
 import { APPLICATION_CSP, SANDBOX_CSP } from '../app/security-policy.js';
+import { TINYASR_MODEL_BASE } from '../app/tinyasr-models.js';
 import { generateKeyPairSync } from 'node:crypto';
 import { readAppSource } from './read-app-source.mjs';
 /**
@@ -916,6 +917,10 @@ assert.ok(headerMap['content-security-policy'], 'Content-Security-Policy must be
 const csp = headerMap['content-security-policy'];
 assert.ok(csp.includes("default-src 'self'"), 'CSP must define default-src');
 assert.equal(csp, APPLICATION_CSP);
+const connectPolicy = csp.split(';').find(part => part.trim().startsWith('connect-src')).trim().split(/\s+/);
+assert.ok(connectPolicy.includes(TINYASR_MODEL_BASE), 'TinyASR may fetch its pinned model directory');
+assert.deepEqual(connectPolicy.filter(source => source.includes('raw.githubusercontent.com')), [TINYASR_MODEL_BASE],
+    'TinyASR must not authorize arbitrary raw GitHub requests');
 const scriptPolicy = csp.split(';').find(part => part.trim().startsWith('script-src'));
 assert.ok(!scriptPolicy.includes("'unsafe-inline'") && !scriptPolicy.includes("'unsafe-eval'"));
 assert.ok(!/connect-src[^;]*(?:^|\s)(?:https:|wss:)(?:\s|;)/.test(csp));
