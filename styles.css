@@ -7837,46 +7837,6 @@ body:not(.dark) .research-source-logo-orb {
     background: #fff;
 }
 
-.research-source-logo-svg {
-    width: 15px;
-    height: 15px;
-    display: block;
-    color: #f8fafc;
-    filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.35));
-}
-
-.research-source-logo-orb.is-placeholder {
-    background: linear-gradient(135deg, rgba(14, 165, 233, 0.92), rgba(37, 99, 235, 0.92));
-    border-color: rgba(186, 230, 253, 0.55);
-}
-
-.research-source-logo-orb.is-placeholder[data-orb-tone="1"] {
-    background: linear-gradient(135deg, rgba(16, 185, 129, 0.92), rgba(5, 150, 105, 0.92));
-}
-
-.research-source-logo-orb.is-placeholder[data-orb-tone="2"] {
-    background: linear-gradient(135deg, rgba(99, 102, 241, 0.92), rgba(139, 92, 246, 0.92));
-}
-
-.research-source-logo-orb.is-placeholder[data-orb-tone="3"] {
-    background: linear-gradient(135deg, rgba(245, 158, 11, 0.92), rgba(234, 88, 12, 0.92));
-}
-
-.research-source-logo-orb.is-placeholder[data-orb-tone="4"] {
-    background: linear-gradient(135deg, rgba(236, 72, 153, 0.92), rgba(147, 51, 234, 0.92));
-}
-
-body:not(.dark) .research-source-logo-orb.is-placeholder {
-    border-color: rgba(255, 255, 255, 0.9);
-}
-
-.research-source-logo-overflow {
-    font-size: 0.68rem;
-    font-weight: 700;
-    color: #38bdf8;
-    background: rgba(14, 165, 233, 0.14);
-}
-
 .research-source-logo-orb.is-read {
     opacity: 0;
     transform: scale(0.5);
@@ -7907,15 +7867,55 @@ body:not(.dark) .research-source-logo-orb.is-placeholder {
     }
 }
 
-@keyframes researchLogoWave {
-    0%, 100% {
-        transform: translateY(0) scale(1);
-        box-shadow: 0 2px 8px rgba(56, 189, 248, 0.16);
+/* Perspective orbit: separate, face-on publisher logos move around a
+   tilted ellipse. Negative delays distribute the actual sources evenly. */
+.research-source-logos-strip.is-orbiting {
+    position: relative;
+    display: block;
+    width: min(100%, 280px);
+    height: 88px;
+    padding: 0;
+    perspective: 340px;
+    perspective-origin: 50% 50%;
+    overflow: visible;
+}
+.research-source-logos-strip.is-orbiting .research-source-logo-orb {
+    position: absolute;
+    left: calc(50% - 13px);
+    top: calc(50% - 13px);
+    margin: 0;
+    animation: researchLogoOrbit 8s linear infinite;
+    animation-delay: calc(-8s * var(--logo-index, 0) / max(1, var(--logo-count, 1)));
+    will-change: transform;
+}
+.research-source-logos-strip.is-orbiting:focus-within .research-source-logo-orb,
+.research-source-logos-strip.is-orbiting:hover .research-source-logo-orb {
+    animation-play-state: paused;
+}
+@keyframes researchLogoOrbit {
+    0%, 100% { transform: translate3d(0, 21px, 40px); z-index: 8; opacity: 1; }
+    12.5% { transform: translate3d(58px, 15px, 28px); z-index: 7; opacity: 1; }
+    25% { transform: translate3d(82px, 0, 0); z-index: 5; opacity: 0.95; }
+    37.5% { transform: translate3d(58px, -15px, -28px); z-index: 3; opacity: 0.8; }
+    50% { transform: translate3d(0, -21px, -40px); z-index: 1; opacity: 0.72; }
+    62.5% { transform: translate3d(-58px, -15px, -28px); z-index: 3; opacity: 0.8; }
+    75% { transform: translate3d(-82px, 0, 0); z-index: 5; opacity: 0.95; }
+    87.5% { transform: translate3d(-58px, 15px, 28px); z-index: 7; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .research-source-logos-strip.is-orbiting {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        height: auto;
+        width: auto;
     }
-    50% {
-        transform: translateY(-4px) scale(1.07);
-        box-shadow: 0 6px 14px rgba(56, 189, 248, 0.36);
-        border-color: rgba(56, 189, 248, 0.85);
+    .research-source-logos-strip.is-orbiting .research-source-logo-orb {
+        position: relative;
+        left: auto;
+        top: auto;
+        animation: none !important;
+        transform: none;
     }
 }
 

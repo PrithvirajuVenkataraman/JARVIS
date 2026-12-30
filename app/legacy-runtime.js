@@ -4158,7 +4158,7 @@ async function streamChatCompletion(payload, options = {}) {
                 const mergeLogosFn = typeof mergeReadingLogoSources === 'function' ? mergeReadingLogoSources : window.mergeReadingLogoSources;
                 const hasReadProgress = Boolean(event.data?.readUrl) && Array.isArray(event.data?.readingUrls);
                 if (hasReadProgress && typeof mergeLogosFn === 'function') {
-                    options.readingSources = mergeLogosFn(event.data.readingUrls, []);
+                    options.readingSources = mergeLogosFn(event.data.readingUrls, options.readingSources);
                 } else if (Array.isArray(event.data?.readingUrls) && event.data.readingUrls.length > 0 && typeof mergeLogosFn === 'function') {
                     options.readingSources = mergeLogosFn(event.data.readingUrls, options.readingSources);
                 }
@@ -4486,6 +4486,7 @@ async function streamChatCompletion(payload, options = {}) {
         });
         return {
             response: accumulated, assistantMessageId: id, streamedToChat: true, completionStatus,
+            sources: Array.isArray(options?.sources) ? options.sources : [],
             partialRecovery: completionStatus !== 'cancelled', aborted: completionStatus === 'cancelled',
             intent: completionStatus === 'cancelled' ? 'aborted' : 'partial_stream_recovery'
         };
@@ -4566,6 +4567,8 @@ async function streamChatCompletion(payload, options = {}) {
     return {
         ...(donePayload || {}),
         response: finalResponse,
+        completionStatus: window.JarvisResponseProtocol.publicCompletion(donePayload),
+        partialRecovery: ['interrupted', 'timeout'].includes(window.JarvisResponseProtocol.publicCompletion(donePayload)),
         ...(accumulatedThought ? { thought: accumulatedThought } : {}),
         streamedToChat: Boolean(assistantMessageId),
         assistantMessageId
@@ -13630,14 +13633,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             renderResearchSourcesBar(key, list, false, { logosOnly: false });
         }
 
-        const SEARCH_PLACEHOLDER_ORB_SVGS = [
-            '<svg class="research-source-logo-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>',
-            '<svg class="research-source-logo-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M3.6 9h16.8M3.6 15h16.8"></path><path d="M12 3a13.5 13.5 0 0 0 0 18 13.5 13.5 0 0 0 0-18Z"></path></svg>',
-            '<svg class="research-source-logo-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4Z"></path></svg>',
-            '<svg class="research-source-logo-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"></path><path d="M14 3v5h5"></path><path d="M9 13h6M9 17h4"></path></svg>',
-            '<svg class="research-source-logo-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"></path></svg>'
-        ];
-
         function mergeReadingLogoSources(readingUrls, existing = []) {
             const merged = Array.isArray(existing) ? [...existing] : [];
             const seen = new Set(merged.map(s => String(s?.url || s?.domain || '').trim().toLowerCase()).filter(Boolean));
@@ -13872,7 +13867,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             // region announcement. The invisible detail line is therefore
             // deliberately absent from every render signature below.
             const updateLogosHeaderInPlace = (logoSignature, signature, headerLabel, consulted) => {
-                if (bar.dataset.logoSignature !== logoSignature) return false;
+                if (bar.dataset.logoSignature !== logoSignature || bar.querySelector('.research-source-logos-strip')?.classList.contains('is-orbiting') === consulted) return false;
                 const header = bar.querySelector('.research-status-header');
                 const labelEl = header?.querySelector('.research-phase-active');
                 if (!header || !labelEl || !bar.querySelector('.research-source-logos-strip')) return false;
@@ -13884,43 +13879,35 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             };
 
             if (logosOnly && !hasSources) {
-                if (renderOptions?.readingProgress) {
-                    const signature = 'reading-done:' + phaseName;
-                    bar.classList.add('is-logos-only');
-                    if (bar.dataset.renderSignature === signature) return;
-                    bar.dataset.renderSignature = signature;
-                    delete bar.dataset.logoSignature;
-                    bar.innerHTML = phaseHeaderHtml(phaseLabel);
-                    return;
-                }
-                const labelKey = renderOptions?.overrideLabel ? ':custom' : '';
-                const signature = 'logos-placeholder:' + phaseName + labelKey;
+                const signature = 'phase-only:' + phaseName + ':' + phaseLabel;
                 bar.classList.add('is-logos-only');
-                if (bar.dataset.renderSignature === signature && bar.querySelector('.research-phase-active')?.textContent === phaseLabel) return;
-                if (updateLogosHeaderInPlace('placeholder', signature, phaseLabel, false)) return;
+                if (bar.dataset.renderSignature === signature) return;
                 bar.dataset.renderSignature = signature;
-                bar.dataset.logoSignature = 'placeholder';
-                bar.innerHTML = `
-                    ${phaseHeaderHtml(phaseLabel)}
-                    <div class="research-source-logos-strip is-animating" role="list" aria-label="Searching source logos">
-                        ${SEARCH_PLACEHOLDER_ORB_SVGS.map((svgMarkup, i) => `
-                            <span class="research-source-logo-orb is-placeholder" data-orb-tone="${i}" style="--logo-index:${i}" role="listitem" aria-hidden="true">${svgMarkup}</span>
-                        `).join('')}
-                    </div>
-                `;
+                delete bar.dataset.logoSignature;
+                bar.innerHTML = phaseHeaderHtml(phaseLabel);
                 return;
             }
 
             if (logosOnly && hasSources) {
-                const maxLogoOrbs = 8;
-                const visibleSources = sources.slice(0, maxLogoOrbs);
-                const overflowLogoCount = Math.max(0, sources.length - maxLogoOrbs);
+                // A publisher may have several articles. Show one real logo per domain;
+                // keep all articles and their citation IDs in the final source cards.
+                const domains = new Set();
+                const visibleSources = sources.filter(source => {
+                    let domain = String(source?.domain || '').trim().toLowerCase();
+                    if (!domain) {
+                        try { domain = new URL(source.url).hostname; } catch { return false; }
+                    }
+                    domain = domain.replace(/^www\./i, '');
+                    if (!domain || domain === 'web' || domains.has(domain)) return false;
+                    domains.add(domain);
+                    return true;
+                });
                 const headerLabel = consultedLogos
                     ? `${sources.length} Source${sources.length === 1 ? '' : 's'} Consulted`
                     : phaseName
                         ? phaseLabel
                         : 'Reading live sources…';
-                const logoSignature = visibleSources.map((s) => String(s?.domain || '').trim().toLowerCase() + '@' + String(s?.url || '').trim().toLowerCase()).join('|') + ':' + overflowLogoCount + ':' + sources.length;
+                const logoSignature = visibleSources.map((s) => String(s?.domain || '').trim().toLowerCase() + '@' + String(s?.url || '').trim().toLowerCase()).join('|') + ':' + sources.length;
                 const signature = consultedLogos
                     ? 'consulted:' + logoSignature
                     : 'logos:' + phaseName + ':' + logoSignature;
@@ -13933,7 +13920,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     ${consultedLogos
                         ? `<div class="research-status-header" aria-live="polite"><span class="research-phase-active">${headerLabel}</span></div>`
                         : phaseHeaderHtml(headerLabel)}
-                    <div class="research-source-logos-strip is-animating" role="list" aria-label="Consulted source logos">
+                    <div class="research-source-logos-strip is-animating${consultedLogos ? '' : ' is-orbiting'}" role="list" aria-label="Consulted source logos" style="--logo-count:${visibleSources.length}">
                         ${visibleSources.map((s, i) => {
                             const sourceId = Number.isInteger(s.id) ? s.id : i + 1;
                             let rawDomain = s.domain || '';
@@ -13952,9 +13939,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                                 </a>
                             `;
                         }).join('')}
-                        ${overflowLogoCount > 0 ? `
-                            <span class="research-source-logo-orb research-source-logo-overflow" style="--logo-index:${maxLogoOrbs}" role="listitem" title="${overflowLogoCount} more sources">+${overflowLogoCount}</span>
-                        ` : ''}
                     </div>
                 `;
                 return;
@@ -22347,7 +22331,7 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         const mergeLogosFn = typeof window.mergeReadingLogoSources === 'function' ? window.mergeReadingLogoSources : (typeof mergeReadingLogoSources === 'function' ? mergeReadingLogoSources : null);
                         const hasReadProgress = Boolean(meta?.readUrl) && Array.isArray(meta?.readingUrls);
                         if (hasReadProgress && typeof mergeLogosFn === 'function') {
-                            controller.readingSources = mergeLogosFn(meta.readingUrls, []);
+                            controller.readingSources = mergeLogosFn(meta.readingUrls, controller.readingSources);
                         } else if (Array.isArray(meta?.readingUrls) && meta.readingUrls.length > 0 && typeof mergeLogosFn === 'function') {
                             controller.readingSources = mergeLogosFn(meta.readingUrls, controller.readingSources);
                         }

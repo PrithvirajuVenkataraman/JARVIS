@@ -1324,8 +1324,15 @@ export async function planAndRunMcpToolsForQuery({
 
     const executed = await Promise.all(
         runnable.map(async (item) => {
-            const out = await executeMcpToolCall(item.name, item.args, { fetchFn, signal, webMode, geography: item.geography || llmRoute.integration?.geography, routerIntegration: llmRoute.integration, locationDependent: llmRoute.locationDependent, userLocation, locationAuthorized, allowRemoteGeo: !isWebOff });
-            return { name: item.name, args: item.args, terminal: item.terminal === true, ...out };
+            try {
+                const out = await executeMcpToolCall(item.name, item.args, { fetchFn, signal, webMode, geography: item.geography || llmRoute.integration?.geography, routerIntegration: llmRoute.integration, locationDependent: llmRoute.locationDependent, userLocation, locationAuthorized, allowRemoteGeo: !isWebOff });
+                return { name: item.name, args: item.args, terminal: item.terminal === true, ...out };
+            } catch {
+                // A failed provider must not reject the other tool results
+                // or terminate the chat request before it can use fallback.
+                return { name: item.name, args: item.args, terminal: item.terminal === true,
+                    isError: true, content: [], sources: [] };
+            }
         })
     );
 
@@ -1360,12 +1367,16 @@ export async function planAndRunMcpToolsForQuery({
     // no other retrieval tool outstanding), or when the router said no
     // retrieval is required at all.
     const otherRetrieval = [...selected].some(name => ['web_search', 'web_fetch', 'verify', 'weather', 'markets', 'nearby_places'].includes(name));
-    const allTerminal = runnable.length > 0 && runnable.every(r => r.terminal === true)
+    const allSelectedAttempted = [...selected].filter(name => EXECUTABLE.has(name))
+        .every(name => runnable.some(req => req.name === name))
+        && requests.length === runnable.length;
+    const allTerminal = allSelectedAttempted && runnable.length > 0 && runnable.every(r => r.terminal === true)
         && successful.length === runnable.length;
     const satisfiesQueryWithoutScrape = Boolean(
         webMode !== 'force' && successful.length
         && successful.length === runnable.length
-        && (llmRoute.retrievalRequired === false || (allTerminal && !otherRetrieval))
+        && allSelectedAttempted && !otherRetrieval
+        && (llmRoute.retrievalRequired === false || allTerminal)
     );
 
     return {

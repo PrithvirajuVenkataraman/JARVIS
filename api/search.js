@@ -675,10 +675,17 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
     res.flushHeaders?.();
     const controller = new AbortController();
     const streamStartedAt = Date.now();
+    let clientDisconnected = false;
+    let terminalSent = false;
+    let lastSources = [];
+    let partialText = '';
     const streamGuardTimer = setTimeout(() => {
         if (!controller.signal.aborted) controller.abort(new DOMException('Streaming research hard deadline reached', 'TimeoutError'));
-    }, 50_000);
-    const abort = () => controller.abort();
+        // Do not wait for an uncooperative scraper or provider to settle.
+        finishIncomplete();
+        if (!clientDisconnected && !res.destroyed && !res.writableEnded) res.end();
+    }, RESEARCH_LIMITS.TOTAL_MS + 1000);
+    const abort = () => { clientDisconnected = true; controller.abort(); };
     const close = () => { if (!res.writableEnded) abort(); };
     req.on?.('aborted', abort);
     res.on?.('close', close);
@@ -688,7 +695,9 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
         return rest;
     }) : list;
     const send = (event, data) => {
-        if (controller.signal.aborted || res.writableEnded) return;
+        if (clientDisconnected || res.destroyed || res.writableEnded || terminalSent || (controller.signal.aborted && event !== 'done')) return;
+        if (event === 'sources' && Array.isArray(data?.sources)) lastSources = data.sources;
+        if (event === 'token') partialText += String(data?.token || '');
         // Backpressure: drop coalescible progress events when the
         // client is >1 MiB behind; terminal events never drop.
         if ((Number(res.writableLength) || 0) > 1024 * 1024
@@ -702,7 +711,17 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             };
         }
         res.write('event: ' + event + '\ndata: ' + JSON.stringify(normalizeReplyPayload(payload)) + '\n\n');
+        if (event === 'done') terminalSent = true;
         if (typeof res.flush === 'function') res.flush();
+    };
+    const finishIncomplete = () => {
+        if (!terminalSent && !clientDisconnected && !res.destroyed && !res.writableEnded) {
+            send('done', { success: Boolean(partialText.trim()),
+                content: partialText.trim() || 'The research request ended before enough evidence could be verified. Please try again.',
+                sources: lastSources, results: lastSources, answerStatus: partialText.trim() ? 'partial' : 'unavailable',
+                verified: false, provenance: lastSources.length ? 'synthesis_fallback' : 'no_sources',
+                fallback: true, error: { code: controller.signal.aborted ? 'timeout' : 'research_unavailable' } });
+        }
     };
     const heartbeat = setInterval(() => {
         if (!controller.signal.aborted && !res.writableEnded && (Number(res.writableLength) || 0) <= 1024 * 1024) res.write(': heartbeat\n\n');
@@ -791,11 +810,10 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
                 send(event, data);
             }
         });
-    } catch (error) {
-        if (!controller.signal.aborted) {
-            send('done', { success: false, content: 'The research request was interrupted before enough evidence could be verified. Please try again.', sources: [], results: [], answerStatus: 'unavailable', verified: false, provenance: 'no_sources', fallback: true, error: { code: 'research_unavailable' } });
-        }
+    } catch {
+        // Finalize below, even when the server's own deadline caused abort.
     } finally {
+        finishIncomplete();
         clearTimeout(streamGuardTimer);
         clearInterval(heartbeat);
         req.removeListener?.('aborted', abort);

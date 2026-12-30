@@ -405,3 +405,21 @@ test('End-to-end integration: Router, /api/search tools/list + tools/call, app/t
     const unknownOut = await executeMcpToolCall('non_existent_tool', {});
     assert.equal(unknownOut.isError, true);
 });
+
+test('a successful tool cannot suppress retrieval while another selected tool is unavailable or outstanding', async () => {
+    const plan = await planAndRunMcpToolsForQuery({
+        message: 'Check the current UTC time and look up the missing package.',
+        webMode: 'auto',
+        llmRoute: { source: 'llm_router', retrievalRequired: true,
+            requiredTools: ['datetime_context', 'package_registry_lookup'],
+            toolRequests: [
+                { name: 'datetime_context', args: { timezone: 'UTC' }, terminal: true },
+                { name: 'package_registry_lookup', args: { ecosystem: 'npm', packageName: 'missing-test-package' }, terminal: true }
+            ] },
+        fetchFn: async () => { throw new Error('Provider disconnected'); }
+    });
+    assert.equal(plan.satisfiesQueryWithoutScrape, false);
+    assert.ok(plan.results.some(result => result.name === 'datetime_context' && !result.isError));
+    assert.ok(plan.results.some(result => result.name === 'package_registry_lookup' && result.isError));
+    assert.match(plan.contextNote, /datetime_context/);
+});

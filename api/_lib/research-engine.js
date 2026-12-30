@@ -16,7 +16,7 @@ import { normalizeUserLocation, applyLocationToSearchQuery } from './user-locati
 import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrationGeography } from './integration-selector.js';
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
-import { specialtyIntent, specialtyQueries, isSpecialtyPassage } from './specialty-intent.js';
+import { specialtyIntent, specialtyQueries, isSpecialtyPassage, isSpecialtyRescuePassage, matchesSpecialtySubject } from './specialty-intent.js';
 import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews, explicitYearScope, latestWindowCutoff } from './live-search-answer.js';
 import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
 import { sourceDateLabel } from './hybrid-reranker.js';
@@ -1074,7 +1074,7 @@ function isBareSocialAuthorTitle(title = '', source = null) {
  * Zero-hallucination extractive rescue: selects diverse, verbatim, boilerplate-free sentences
  * from fetched articles when LLM extraction fails or returns too few facts (<4) on a detailed query.
  */
-export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12, entityTerms = []) {
+export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12, entityTerms = [], specialty = null) {
     const req = Array.isArray(requirements) && requirements.length ? requirements[0] : { id: 'r1', type: 'explanation', query };
     const queryTerms = researchTerms(query);
     const seenSets = (Array.isArray(existingFacts) ? existingFacts : []).map(f => ({
@@ -1088,8 +1088,8 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 ? String(source?.snippet || source?.description || '').trim()
                 : String(source?.fullArticleText || source?.extract || '').trim();
             const rawText = stripInlinePromoTail(rawInput);
-            if (!source?.id || !rawText) continue;
-            if (!useSnippets && rawText.length < 120) continue;
+            if (!source?.id || !rawText || !matchesSpecialtySubject(specialty, source)) continue;
+            if (!useSnippets && rawText.length < (specialty ? 25 : 120)) continue;
             if (useSnippets) {
                 // Search snippets commonly end in an ellipsis after one or
                 // more complete sentences. Rejecting the whole snippet for
@@ -1097,7 +1097,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 // and produced "unavailable" answers despite many sources.
                 // Complete sentences are extracted below; the truncated
                 // tail is only used in the explicit fragment pass.
-                if (rawText.length < 50) continue;
+                if (rawText.length < (specialty ? 25 : 50)) continue;
                 const normTitle = String(source?.title || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
                 const normText = rawText.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
                 if (normTitle && normText === normTitle) continue;
@@ -1110,7 +1110,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
 
             const completeSentences = rawText.split(/(?<=[.!?])\s+(?=[A-Z"'(\[])|\n+/)
                 .map(s => s.replace(/\s+/g, ' ').trim().replace(/^(?:#{1,6}\s+|[-*•]\s+)/, '').replace(/\s+[-–|]\s+[A-Z][\w.&'’\s]{1,34}$/, '').trim())
-                .filter(s => s.length >= 40 && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
+                .filter(s => s.length >= (specialty ? 25 : 40) && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
             // Last-resort fragment pass: only reached when no complete
             // passage exists anywhere. The ellipsis stays visible so a
             // truncated snippet is never presented as a complete claim.
@@ -1129,7 +1129,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
             const localSeen = new Set();
             rawSentences.forEach((sentence, idx) => {
                 const norm = sentence.toLowerCase();
-                if (localSeen.has(norm)) return;
+                if (localSeen.has(norm) || (specialty && !isSpecialtyRescuePassage(specialty, sentence))) return;
                 localSeen.add(norm);
                 const sTokens = sentenceTokenSet(sentence);
                 if (sTokens.size < 5) return;
@@ -1137,7 +1137,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 const overlap = queryTerms.length ? matchedTerms / queryTerms.length : 0;
                 if (isSocialPost && queryTerms.length && matchedTerms === 0) return;
                 if (entityTerms.length && !matchesEntityTokens(`${source?.title || ''} ${sentence}`, entityTerms)) return;
-                if (useSnippets && queryTerms.length) {
+                if (useSnippets && queryTerms.length && !specialty) {
                     const minOverlap = allowTruncatedFragment ? 0.25 : 0.15;
                     if (overlap < minOverlap && matchedTerms < 2) return;
                     if (allowTruncatedFragment && sTokens.size < 8) return;
@@ -1208,7 +1208,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
     if (articlePicked.length > 0) return articlePicked;
     const snippetPicked = collect(buildBuckets(true), true);
     if (snippetPicked.length > 0) return snippetPicked;
-    return collect(buildBuckets(true, true), true);
+    return specialty ? [] : collect(buildBuckets(true, true), true);
 }
 
 // Page publication metadata outranks an inferred discovery date. A
@@ -1250,7 +1250,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const pre = options.precomputedRoute;
     let plan = routerResearchPlan(query, pre)
         || deterministicResearchPlan(query, context, userLocation || region);
-    let specialty = specialtyIntent(options.originalTask) || specialtyIntent(query, pre?.businessFactRequest);
+    let specialty = specialtyIntent(options.originalTask, pre?.businessFactRequest, pre?.specialtyRequest) || specialtyIntent(query, pre?.businessFactRequest, pre?.specialtyRequest);
     let sourceTarget = requestedResearchSource(query, plan.entities);
     let focusedLookup = Boolean(plan.officeholder || plan.personCareer || plan.narrowDate);
     const maxResearchMs = focusedLookup ? 24000 : RESEARCH_LIMITS.TOTAL_MS;
@@ -1383,8 +1383,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             if (!scope.signal.aborted) {
                 for (const item of batch || []) retain(item);
                 if (sources.size > beforeCount) {
-                    const previewUrls = rankResearchEvidence(plan, [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source)), 8)
-                        .slice(0, 6)
+                    const previewUrls = rankResearchEvidence(plan, [...sources.values()].filter(source => matchesRequestedResearchSource(sourceTarget, source)), RESEARCH_LIMITS.MAX_ANSWER_SOURCES)
                         .map(c => ({ title: c.title, domain: c.domain || '', url: c.url }));
                     if (previewUrls.length) {
                         status('searching', 'Scanning discovered sources…', {
@@ -1487,7 +1486,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (!final && timeLeft() < initialMinimumMs) return false;
         if (ledger.calls >= ledger.maxCalls - (final ? 0 : 2)) return false;
         generations++;
-        status('synthesizing', final ? 'Preparing the supported answer…' : 'Checking the requested facts against the sources…');
+        status('synthesizing', final ? 'Preparing the supported answer…' : 'Checking the requested facts against the sources…', { readingUrls: selected.map(({ title, domain, url }) => ({ title, domain, url })) });
         let asOf = new Date().toISOString();
         try { asOf = new Intl.DateTimeFormat('en-CA', { dateStyle: 'full', timeStyle: 'short', timeZone: options.timeZone || 'UTC' }).format(new Date()); } catch { /* Fall back to UTC. */ }
         const conversationHistory = selectFollowUpHistoryWindow(context, { maxTurns: 10, maxCharsPerTurn: 700 });
@@ -1497,6 +1496,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             originalTask: redactModelText(options.originalTask).slice(0, 8000) || undefined,
             conversationHistory: conversationHistory.length ? conversationHistory : undefined,
             requirements,
+            specialtyFocus: specialty?.focus || undefined,
             previouslySupportedFacts: validation?.facts || [],
             unresolved: validation?.gaps || [],
             recoveryNote: isRecovery ? 'Prior extraction yielded 0 accepted verbatim facts despite retrieved excerpts. Copy 3 to 10 complete factual sentences verbatim (each value strictly inside its quote from sourceExcerpts) to answer as much of the question as the excerpts support, and list only truly absent sub-details in gaps.' : undefined,
@@ -1614,7 +1614,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const contextualQuery = deterministicResearchPlan(query, context).query;
             plan = { ...plan, historicalAttribution: true, query: contextualQuery, queries: [contextualQuery], entities: [], facets: [] };
         }
-        specialty = specialtyIntent(options.originalTask) || specialtyIntent(query, routerRoute?.businessFactRequest) || specialtyIntent(plan.query, routerRoute?.businessFactRequest);
+        specialty = specialtyIntent(options.originalTask || plan.originalQuery || query, routerRoute?.businessFactRequest, routerRoute?.specialtyRequest)
+            || specialtyIntent(plan.query, routerRoute?.businessFactRequest, routerRoute?.specialtyRequest);
         if (specialty && !routerRoute) plan = { ...plan, answerScope: 'narrow_fact', queries: [...specialtyQueries(specialty), ...(plan.queries || [])] };
         sourceTarget = requestedResearchSource(query, plan.entities) || sourceTarget;
         requirements = buildResearchRequirements(plan.query, context, { originalQuery: plan.originalQuery, answerScope: plan.answerScope, entities: plan.entities,
@@ -1752,6 +1753,17 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const allowPassageRescue = options.allowSourcePassageRescue !== undefined
             ? options.allowSourcePassageRescue === true
             : options.strictNoFallback !== true;
+        // Named-entity specialty fallback uses only complete, distinguishing
+        // passages from exact-identity sources, including usable search snippets.
+        // No generic headline or model-memory rescue is allowed for this path.
+        if (specialty && (isProductionRetrieval || options.allowExtractiveFallback === true)
+            && allowPassageRescue && options.answer !== false && !validation.facts.length) {
+            const facts = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, [], wantsBrevityFinal ? 2 : 5, [], specialty);
+            if (facts.length) {
+                validation = { ...validation, facts, claims: facts, answerStatus: 'partial', verified: false };
+                warnings.add('extractive_fallback');
+            }
+        }
         const allowExtractiveRescue = !specialty && (isProductionRetrieval || options.allowExtractiveFallback === true)
             && options.answer !== false
             && allowPassageRescue
@@ -1947,6 +1959,10 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         } else if (options.answer !== false && plan.personCareer && !validation.facts.length) {
             content = `I couldn’t verify ${plan.personCareer.name}’s earlier work from the sources I could reach.`;
         }
+        if (specialty && validation.facts.some(fact => fact.extractiveFallback)) {
+            content = formatVerifiedFactsMarkdown({ facts: validation.facts, gaps: [] }, plan.query, finalSources)
+                + '\n\n*These are relevant source excerpts, not an independently verified recommendation.*';
+        }
         if (specialty && options.answer !== false && !validation.facts.length) content = 'I could not verify what makes ' + specialty.subject + ' special from sources matching the requested entity. I won’t substitute details from another place or unrelated listings.';
         const hasCustomInstructions = Boolean(options.preferences?.customSystemPrompt?.trim());
         const exactDateAnswer = validation.verified && requirements.every(req => req.type === 'date' && req.requiredExplicit && req.eventPattern);
@@ -1963,7 +1979,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             content = lyricCredit
                 ? `The credited lyricist is **${lyricCredit.value}**. [${lyricCredit.sourceId}]`
                 : 'I couldn’t verify a lyricist for that track. Which film, album or recording do you mean?';
-        } else if (enableFluentPresentation && validation.facts.length > 0 && !scope.signal.aborted && timeLeft() > 4500) {
+        } else if (enableFluentPresentation && validation.facts.length > 0 && !(specialty && validation.facts.some(fact => fact.extractiveFallback)) && !scope.signal.aborted && timeLeft() > 4500) {
             status('synthesizing', 'Preparing the final answer…');
             const hasUnmetExplicitGap = (validation.gaps || []).some(g => {
                 const req = requirements.find(r => r.id === g.requirementId);
