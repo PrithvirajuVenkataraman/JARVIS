@@ -935,6 +935,36 @@ const response = (provider, data = body) => Response.json(provider === 'groq'
 // Groq-specific failure contracts explicitly select Groq; Automatic is tested below.
 const invoke = extra => callResearchModel({ ...keys, selectedModel: 'openai/gpt-oss-120b', system: 'Return supported facts.', prompt: 'A question and evidence.', json: true, timeoutMs: 1000, ...extra });
 
+test('broad research routes compact synthesis to stronger models without forcing Lite, while fast planning can use Lite', () => {
+    clearResearchModelHealth();
+    const common = { ...keys, selectedModel: 'gemini-3.5-flash-lite' };
+    assert.equal(researchModelProviders({ ...common, stage: 'plan' })[0].model, 'gemini-3.5-flash-lite');
+    const compact = { ...common, stage: 'final_answer', qualitySynthesis: true, preferSpeed: true, promptChars: 3000 };
+    assert.equal(researchModelProviders(compact)[0].model, 'openai/gpt-oss-120b');
+    assert.equal(researchModelProviders({ ...compact, excludeModels: new Set(['groq:openai/gpt-oss-120b']) })[0].model, 'qwen/qwen3.8-27b');
+    assert.equal(researchModelProviders({ ...compact, promptChars: 18000 })[0].model, 'gemini-3.8-flash');
+    assert.equal(researchModelProviders({ ...common, stage: 'final_answer', narrowExtraction: true })[0].model, 'gemini-3.5-flash-lite');
+});
+
+test('deadline-aware research sends a larger output budget when more time is available', async () => {
+    const original = globalThis.fetch;
+    const limits = [];
+    globalThis.fetch = async (url, init) => {
+        const request = JSON.parse(init.body);
+        limits.push(request.max_completion_tokens || request.max_tokens);
+        return response('groq');
+    };
+    try {
+        for (const timeoutMs of [3000, 10000]) {
+            clearResearchModelHealth(); resetTokenBudgetState();
+            assert.deepEqual(await invoke({ deadlineAware: true, timeoutMs, maxOutputTokens: 8192, budget: { calls: 0, maxCalls: 1 } }), body);
+        }
+        assert.equal(limits.length, 2);
+        assert.ok(limits[0] > 0 && limits[1] > limits[0], JSON.stringify(limits));
+        assert.ok(limits[1] <= 8192);
+    } finally { globalThis.fetch = original; clearResearchModelHealth(); resetTokenBudgetState(); }
+});
+
 test('Automatic research uses GPT-OSS 120B first and recovers through Gemini within its attempt budget', async () => {
     clearResearchModelHealth(); resetTokenBudgetState(); const original = globalThis.fetch; const calls = [];
     globalThis.fetch = async (url, init) => {

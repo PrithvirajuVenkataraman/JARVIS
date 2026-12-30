@@ -1,7 +1,7 @@
 import { userPreferenceDirective } from './answer-preferences.js';
 import { asksForLyricist, lyricistEvidence } from './work-attribution.js';
 import { redactModelText, sanitizeModelHistory } from './model-context.js';
-import { allowGenerationAttempts } from './request-lifecycle.js';
+import { allowGenerationAttempts, currentRequestDeadline } from './request-lifecycle.js';
 import { getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
 import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, researchUrlDedupKey, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, extractExplicitEventDates, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps } from './research-evidence.js';
@@ -863,13 +863,15 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
     const hasHardBlocker = Boolean(options.ledger?.attempts?.some(a => a.outcome === 'no_available_credentials'))
         || (Boolean(options.ledger?.attempts?.length) && options.ledger.attempts.every(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials'));
     const presentationLedger = options.presentationLedger || (options.ledger ? { calls: 0, maxCalls: 2, attempts: [] } : null);
-    const canCallModel = Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && !hasHardBlocker && presentationLedger && presentationLedger.calls < presentationLedger.maxCalls && (options.timeLeftMs ?? 99999) > 1800);
+    const presentationMs = Math.min(18000, Math.max(0, (options.timeLeftMs ?? 9000) - 100));
+    const canCallModel = presentationMs > 1800 && (Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && !hasHardBlocker && presentationLedger && presentationLedger.calls < presentationLedger.maxCalls));
     if (canCallModel && (facts.length >= 2 || gaps.length > 0 || String(facts[0]?.value || '').length > 40 || options.forceFluentModel === true)) {
         const wantsBrevity = options.wantsBrevity === true || detectExplicitBrevityRequest(question);
         const explicitFormat = detectExplicitFormatRequest(question);
         const history = Array.isArray(options.conversationHistory) ? options.conversationHistory.slice(-10).filter(t => t && t.text) : [];
         const system = [LIVE_SEARCH_ANSWER_RULES, UNIFIED_SAFETY_POLICY_DIRECTIVE,
             wantsBrevity ? 'The user explicitly requested brevity. Keep the answer concise and direct.' : 'The direct opening sentence is only the lead. Preserve distinct relevant verified details with enough explanation to make them useful; do not collapse rich evidence into a one-line summary.',
+            'Use the available response budget for distinct useful supported details, then finish naturally with a complete sentence. Do not start a section you cannot finish. Do not invent a conclusion or add filler.',
             explicitFormat ? `The user explicitly requested this format: ${explicitFormat}. Preserve that format and the evidence rules.` : '',
             userPreferenceDirective(options.preferences)].filter(Boolean).join('\n\n');
         const prompt = JSON.stringify({ ...data, ...(history.length ? { conversationHistory: history } : {}) });
@@ -878,9 +880,9 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             && (a.model === 'gemini-3.8-flash' || a.model === 'gemini-3.6-flash')
             && ['timeout', 'model_failure', 'http_503', 'http_504'].includes(a.outcome)
         ));
-        const preferFastRewrite = wantsBrevity || heavyGeminiDegraded || (options.timeLeftMs ?? 99999) < 14000;
-        const modelText = await (synthesizeFn
-            ? synthesizeFn({ system, prompt })
+        const preferFastRewrite = wantsBrevity || heavyGeminiDegraded;
+        const modelText = await bounded(signal => (synthesizeFn
+            ? synthesizeFn({ system, prompt, signal })
             : callResearchModel({
                 system,
                 prompt,
@@ -889,19 +891,23 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 stage: 'fluent_answer',
                 complexity: preferFastRewrite ? 'instant' : 'standard',
                 preferSpeed: preferFastRewrite,
-                timeoutMs: Math.min(9000, Math.max(1500, (options.timeLeftMs ?? 9000) - 200)),
+                timeoutMs: presentationMs,
+                deadlineAware: true,
+                qualitySynthesis: !preferFastRewrite && options.answerScope !== 'narrow_fact',
+                preferGeminiRecovery: heavyGeminiDegraded,
                 maxOutputTokens: wantsBrevity ? 2048 : 8192,
                 maxAttempts: 2,
                 customGroqKey: options.customGroqKey,
                 customGeminiKey: options.customGeminiKey,
                 selectedModel: options.selectedModel,
-                signal: options.signal
+                signal
             })
-        ).catch(() => null);
+        ), presentationMs, options.signal).catch(() => null);
         if (options.ledger && presentationLedger?.attempts?.length) {
             options.ledger.attempts.push(...presentationLedger.attempts);
             options.ledger.calls += presentationLedger.calls;
         }
+        if (!modelText && options.onPresentationFallback) options.onPresentationFallback();
         if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity, sources: data.results })) {
             const body = normalizeReplyText(modelText.trim());
             const count = new Set(facts.map(fact => fact.sourceId)).size;
@@ -1285,7 +1291,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     let sourceTarget = requestedResearchSource(query, plan.entities);
     let focusedLookup = Boolean(plan.officeholder || plan.personCareer || plan.narrowDate);
     const maxResearchMs = focusedLookup ? 24000 : RESEARCH_LIMITS.TOTAL_MS;
-    const totalMs = Math.min(maxResearchMs, Math.max(100, Number(options.timeoutMs) || maxResearchMs));
+    const parentDeadline = currentRequestDeadline();
+    const parentRemaining = Number.isFinite(parentDeadline) ? Math.max(1, parentDeadline - start - 500) : maxResearchMs;
+    const totalMs = Math.min(maxResearchMs, parentRemaining, Math.max(100, Number(options.timeoutMs) || maxResearchMs));
     const deadline = start + totalMs;
     const scope = researchTimeoutSignal(Math.max(1, deadline - Date.now()), options.signal);
     const ledger = { calls: 0, maxCalls: Math.min(RESEARCH_LIMITS.MAX_MODEL_CALLS, Number(options.maxModelCalls) || RESEARCH_LIMITS.MAX_MODEL_CALLS), attempts: [] };
@@ -1304,10 +1312,13 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     let requirements = [];
     let validation;
     const timeLeft = () => Math.max(0, deadline - Date.now());
+    // Keep time for validation, rendering, the final sentence and the terminal event.
+    const finalizationReserveMs = Math.min(3000, Math.max(25, Math.floor(totalMs * 0.09)));
+    const workLeft = () => Math.max(0, timeLeft() - finalizationReserveMs);
     const wantsBriefAnswer = () => detectExplicitBrevityRequest([query, plan.query, options.originalTask].filter(Boolean).join(' '));
     const depthTarget = selected => evidenceDepthTarget(plan, requirements, selected, specialty, wantsBriefAnswer(), focusedLookup);
     const reserve = options.answer === false ? 0 : Math.min(RESEARCH_LIMITS.FINAL_RESERVE_MS, Math.max(100, Math.floor(totalMs * 0.4)));
-    const retrievalLeft = () => Math.max(0, timeLeft() - reserve);
+    const retrievalLeft = () => Math.max(0, timeLeft() - Math.max(finalizationReserveMs, reserve));
     const depthLimits = researchDepthLimits(options);
     const emit = (event, data) => { if (!options.signal?.aborted) options.onEvent?.(event, data); };
     const status = (stage, message, extra = {}) => { events.push({ stage, elapsedMs: Date.now() - start, ...extra }); emit('status', { status: stage, message, ...extra }); };
@@ -1517,8 +1528,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             || selected.some(source => evidenceText(source).length >= 100 && evidenceText(source) !== source.title)
             || selected.filter(source => evidenceText(source).length >= 50 && evidenceText(source) !== source.title).length >= 2;
         if (!hasSufficientEvidence || (!final && options.finalOnly)) return false;
-        const initialMinimumMs = focusedLookup ? Math.min(12000, Math.floor(totalMs * 0.55)) : RESEARCH_LIMITS.INITIAL_GENERATION_MIN_REMAINING_MS;
-        if (!final && timeLeft() < initialMinimumMs) return false;
+        const initialMinimumMs = Math.min(focusedLookup ? 12000 : RESEARCH_LIMITS.INITIAL_GENERATION_MIN_REMAINING_MS, Math.max(12000, Math.floor(totalMs * 0.66)));
+        if (workLeft() < 100 || (!final && timeLeft() < initialMinimumMs)) return false;
         if (ledger.calls >= ledger.maxCalls - (final ? 0 : 2)) return false;
         generations++;
         status('synthesizing', final ? 'Preparing the supported answer…' : 'Checking the requested facts against the sources…', { readingUrls: selected.map(({ title, domain, url }) => ({ title, domain, url })) });
@@ -1562,11 +1573,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             + (plan.officeholder ? '\nIdentify the current occupant of the exact specified office and organization. Prefer an official current roster or recent passages explicitly naming the officeholder. A title written directly beside a person’s name and the organization is evidence. Check institutional scope carefully; a subsidiary or division executive is a separate role. Prefer explicit current corroborating passages over ambiguous database claims. Give only the name as the value and quote the exact title/name passage. Leave a gap if the excerpts describe only a former or prospective holder.' : '')
             + (plan.personCareer ? '\nAnswer the requested earlier work or positions of the named person. Use the conversation only to resolve the person or time boundary. Quote evidence about earlier work, skipping current status and unrelated biography.' : '')
             + (plan.historicalAttribution ? '\nAnswer the historical attribution only. For each attribution requirement, copy one complete verbatim passage and use that entire passage as both quote and value. The first passage should identify the named person in a published account. The second should discuss the historical evidence for the role, including any dispute or absence of direct evidence documented by the source. Preserve all attribution and uncertainty wording. Leave a gap if either passage is missing. Skip biographies, current status and unrelated news.' : '');
-        const reserveTail = timeLeft() > 8000 ? 4000 : 100;
+        const reserveTail = workLeft() > 8000 ? Math.min(3000, Math.floor(workLeft() * 0.25)) : 0;
         const genTimeoutMs = final
-            ? Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - reserveTail))
-            : Math.max(1, Math.min(10000, RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100));
-        const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: genTimeoutMs, budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: final ? 4 : 2, maxOutputTokens: focusedLookup ? 4096 : (final ? 16384 : 8192), narrowExtraction: focusedLookup, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
+            ? Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, workLeft() - reserveTail))
+            : Math.max(1, Math.min(10000, RESEARCH_LIMITS.SYNTHESIS_MS, workLeft()));
+        const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + '\nPrioritize distinct directly relevant facts within the available output budget. Always close the JSON object; do not start another fact you cannot finish.' + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: genTimeoutMs, budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: final ? 4 : 2, maxOutputTokens: focusedLookup ? 4096 : (final ? 16384 : 8192), narrowExtraction: focusedLookup, deadlineAware: true, qualitySynthesis: !focusedLookup && !wantsBrevity && plan.answerScope !== 'narrow_fact', complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
         const payload = await bounded(signal => (dependencies.generate || dependencies.synthesize || callResearchModel)({ ...modelOptions, signal }), modelOptions.timeoutMs, scope.signal).catch(() => null);
         if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
             const focusedPayload = specialty && Array.isArray(payload.facts) ? { ...payload, facts: payload.facts.filter(fact => isSpecialtyPassage(specialty, fact.value) && isSpecialtyPassage(specialty, fact.quote)) } : payload;
@@ -1594,7 +1605,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         let earlyVisualQuery = '';
         let earlyVisualPromise = null;
         if (!focusedLookup && dependencies.plan && !routerRoute) {
-            plan = await bounded(signal => dependencies.plan(query, context, { signal }), Math.min(500, timeLeft()), scope.signal).catch(() => plan);
+            plan = await bounded(signal => dependencies.plan(query, context, { signal }), Math.min(500, workLeft()), scope.signal).catch(() => plan);
         } else if (!focusedLookup && allowRealPlanner && ((context.length > 0 && timeLeft() > 2200) || (query.length >= 3 && timeLeft() > 6000))) {
             if (!plan.ambiguous && !hasResearchReference(query) && !isFollowUpQuery(query)) {
                 earlyVisualQuery = plan.query || query;
@@ -1783,7 +1794,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const sparseAfterInitial = validation.answerStatus === 'complete'
             && !options.finalOnly && isProductionRetrieval
             && needsEvidenceDepth(validation.facts, depthTarget(rankedSources()))
-            && timeLeft() > 7500
+            && workLeft() > 7500
             && generations < RESEARCH_LIMITS.MAX_GENERATIONS
             && ledger.calls < ledger.maxCalls
             && !scope.signal.aborted
@@ -1791,7 +1802,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         if (options.answer !== false && (validation.answerStatus !== 'complete' || sparseAfterInitial)) {
             await generate(true, false, sparseAfterInitial);
         }
-        if (!options.finalOnly && options.answer !== false && validation.facts.length === 0 && validation.answerStatus === 'unavailable' && generations < RESEARCH_LIMITS.MAX_GENERATIONS && ledger.calls < ledger.maxCalls && timeLeft() > 4000 && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
+        if (!options.finalOnly && options.answer !== false && validation.facts.length === 0 && validation.answerStatus === 'unavailable' && generations < RESEARCH_LIMITS.MAX_GENERATIONS && ledger.calls < ledger.maxCalls && workLeft() > 4000 && !ledger.attempts.some(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials')) {
             await generate(true, true);
         }
         const finalSources = rankedSources();
@@ -1967,7 +1978,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !modelHardBlocked
             && ledger.calls < ledger.maxCalls
             && !scope.signal.aborted
-            && timeLeft() > 2500) {
+            && workLeft() > 2500) {
             const fallbackSystem = [
                 'You are JARVIS. Live web verification for this question failed: no qualifying sources could be verified.',
                 'Answer from your general knowledge only. Do not claim the information is current, live, or verified.',
@@ -1981,7 +1992,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 conversationHistory: selectFollowUpHistoryWindow(context, { maxTurns: 6, maxCharsPerTurn: 500 }),
                 note: 'Live sources could not be verified for this question. Answer from general knowledge with appropriate uncertainty.'
             });
-            const fallbackTimeoutMs = Math.max(1000, Math.min(12000, timeLeft() - 300));
+            const fallbackTimeoutMs = Math.max(1000, Math.min(12000, workLeft()));
             const modelText = await bounded(signal => (typeof dependencies.synthesizeText === 'function'
                 ? dependencies.synthesizeText({ system: fallbackSystem, prompt: fallbackPrompt, signal })
                 : callResearchModel({
@@ -1990,6 +2001,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                     json: false,
                     budget: ledger,
                     stage: 'model_knowledge_fallback',
+                    deadlineAware: true,
                     complexity: 'standard',
                     timeoutMs: fallbackTimeoutMs,
                     maxOutputTokens: wantsBrevityFinal ? 2048 : 8192,
@@ -2050,7 +2062,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             content = lyricCredit
                 ? `The credited lyricist is **${lyricCredit.value}**. [${lyricCredit.sourceId}]`
                 : 'I couldn’t verify a lyricist for that track. Which film, album or recording do you mean?';
-        } else if (enableFluentPresentation && validation.facts.length > 0 && !(specialty && validation.facts.some(fact => fact.extractiveFallback)) && !scope.signal.aborted && timeLeft() > 4500) {
+        } else if (enableFluentPresentation && validation.facts.length > 0 && !(specialty && validation.facts.some(fact => fact.extractiveFallback)) && !scope.signal.aborted && workLeft() > 2200) {
             status('synthesizing', 'Preparing the final answer…');
             const hasUnmetExplicitGap = (validation.gaps || []).some(g => {
                 const req = requirements.find(r => r.id === g.requirementId);
@@ -2069,7 +2081,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 wantsBrevity: wantsBrevityFinal,
                 conversationHistory: fluentHistory,
                 suppressGapNote: !hasUnmetExplicitGap && requirements.length > 1,
-                timeLeftMs: Math.max(0, timeLeft() - 1500),
+                timeLeftMs: workLeft(),
+                onPresentationFallback: () => diagnostic({ stage: 'presentation', reason: 'complete_verified_rendering_fallback' }),
                 customGroqKey: options.customGroqKey,
                 customGeminiKey: options.customGeminiKey,
                 selectedModel: options.selectedModel,
@@ -2204,7 +2217,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             }
         }
         const coverage = validation.coverage || { sufficient: false, gaps };
-        if (scope.signal.aborted && !options.signal?.aborted) warnings.add('research_deadline');
+        if ((scope.signal.aborted || workLeft() <= 0) && !options.signal?.aborted) warnings.add('research_deadline');
         content = normalizeReplyText(content);
         const result = {
             success: true,
@@ -2219,14 +2232,14 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             notableWorks: visualData?.notableWorks || [],
             provenance: provenanceOverride || (answerStatus === 'complete' || answerStatus === 'partial' ? 'web_grounded' : (finalSources.length ? 'synthesis_fallback' : 'no_sources')),
             fallback: !verified,
-            research: { plan, requirements, coverage, rounds, searchedQueries: [...searched], fetchedPages: fetched.size, modelCalls: ledger.calls, modelGenerations: generations, modelAttempts: ledger.attempts, warnings: [...warnings], diagnostics, events, modelKnowledgeFallback, elapsedMs: Date.now() - start }
+            research: { plan, requirements, coverage, rounds, searchedQueries: [...searched], fetchedPages: fetched.size, modelCalls: ledger.calls, modelGenerations: generations, modelAttempts: ledger.attempts, warnings: [...warnings], diagnostics, events, modelKnowledgeFallback, timeBudgetMs: totalMs, finalizationReserveMs, elapsedMs: Date.now() - start }
         };
         if (visualData?.entity) {
             emit('entity', { entity: visualData.entity, notableWorks: visualData.notableWorks || [] });
         }
         emit('sources', { sources: finalSources, coverage, entity: visualData?.entity || null, notableWorks: visualData?.notableWorks || [] });
         // Stream validated tokens word-by-word if content is substantial, or as a single unit
-        if (content && typeof content === 'string' && content.length > 20) {
+        if (content && typeof content === 'string' && content.length > 20 && timeLeft() > finalizationReserveMs) {
             const tokens = content.match(/\S+\s*/g) || [content];
             for (const token of tokens) {
                 emit('token', { token, validated: true, answerStatus });

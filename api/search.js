@@ -675,6 +675,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
     res.flushHeaders?.();
     const controller = new AbortController();
     const streamStartedAt = Date.now();
+    const requestBudgetMs = Math.min(RESEARCH_LIMITS.TOTAL_MS, Math.max(1000, Number(req.body?.timeoutMs) || RESEARCH_LIMITS.TOTAL_MS));
     let clientDisconnected = false;
     let terminalSent = false;
     let lastSources = [];
@@ -684,7 +685,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
         // Do not wait for an uncooperative scraper or provider to settle.
         finishIncomplete();
         if (!clientDisconnected && !res.destroyed && !res.writableEnded) res.end();
-    }, RESEARCH_LIMITS.TOTAL_MS + 1000);
+    }, requestBudgetMs);
     const abort = () => { clientDisconnected = true; controller.abort(); };
     const close = () => { if (!res.writableEnded) abort(); };
     req.on?.('aborted', abort);
@@ -744,7 +745,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             customGeminiKey,
             customGroqKey,
             signal: controller.signal,
-            timeoutMs: 2500,
+            timeoutMs: Math.min(2500, Math.max(100, Math.floor(requestBudgetMs * 0.15))),
             cacheScope: req.headers?.['x-session-id'] || ''
         }).catch(() => null);
         if (routed?.source === 'llm_router') precomputedRoute = routed;
@@ -771,7 +772,7 @@ export async function handleStreamingWebRag(req, res, { rawQuery, limit = 8, cus
             skipAutoDeepCrawl: req.body?.skipAutoDeepCrawl === true || req.body?.deepResearch !== true,
             selectedModel: req.body?.selectedModel,
             preferences: req.body?.preferences,
-            timeoutMs: Math.max(15_000, RESEARCH_LIMITS.TOTAL_MS - (Date.now() - streamStartedAt)),
+            timeoutMs: Math.max(1, requestBudgetMs - (Date.now() - streamStartedAt) - 100),
             signal: controller.signal,
             onEvent: async (event, data) => {
                 if (event === 'entity') {

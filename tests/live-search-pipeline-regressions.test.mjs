@@ -1512,8 +1512,9 @@ test('factualAnswer forwards bounded timeoutMs and synthesis enforces tight init
     const engineSrc = fs.readFileSync(new URL('../api/_lib/research-engine.js', import.meta.url), 'utf8');
     const modelSrc = fs.readFileSync(new URL('../api/_lib/research-model.js', import.meta.url), 'utf8');
     const chatSrc = fs.readFileSync(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
-    assert.ok(engineSrc.includes('Math.min(10000, RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)'), 'Initial extraction must cap timeout to avoid starving final synthesis');
-    assert.ok(engineSrc.includes('const reserveTail = timeLeft() > 8000 ? 4000 : 100;'), 'Final synthesis must reserve 4s when budget allows');
+    assert.ok(engineSrc.includes('Math.min(10000, RESEARCH_LIMITS.SYNTHESIS_MS, workLeft())'), 'Initial extraction must cap timeout to avoid starving final synthesis');
+    assert.ok(engineSrc.includes('const workLeft = () => Math.max(0, timeLeft() - finalizationReserveMs)'), 'Every generation must leave a separate finalization reserve');
+    assert.ok(engineSrc.includes('Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, workLeft() - reserveTail)'), 'Final extraction must preserve time for presentation when available');
     assert.ok(modelSrc.includes('fastServerErrors < 2'), 'Repeated fast 503s must be capped');
     assert.ok(chatSrc.includes('escKeepalive'), 'Stream auto-escalation must send SSE keepalives');
     assert.ok(chatSrc.includes('timeoutMs: 42000'), 'deliverFactualResponse must enforce 42s deadline below Vercel 60s kill');
