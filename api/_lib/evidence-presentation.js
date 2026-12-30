@@ -31,15 +31,21 @@ function knownDateFits(label, { cutoff = null, yearScope = null, now = Date.now(
         (!yearScope || new Date(range.start).getUTCFullYear() === yearScope);
 }
 const GENERIC_SUBJECT_COUNT_RE = /^(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|several|many|some|most|all|various|multiple|both|other|these|those|few|numerous|dozens?\s+of|hundreds?\s+of|new|recent|major|top|leading|key|big|small|rival|competing|former|current|earlier|older|newer|latest|major\s+ai|chinese|american|european|global)\s+(?:models?|companies?|firms?|labs?|orgs?|organizations?|organisations?|makers?|brands?|vendors?|providers?|developers?|startups?|teams?|researchers?|engineers?|scientists?|products?|devices?|cars?|vehicles?|evs?|phones?|smartphones?|drugs?|medicines?|vaccines?|apps?|tools?|systems?|platforms?|versions?|releases?|updates?|features?|items?|titles?|shows?|movies?|films?|games?|missions?|rockets?|aircraft|ships?)$/i;
+const COUNT_ONLY_NAME_RE = /^(?:\d+(?:[.,]\d+)?(?:\s*(?:%|percent|each|apiece|total|more|less|fewer|plus|per\s+\w+|new|models?|versions?|variants?|products?|devices?|cars?|vehicles?|evs?|phones?|drugs?|vaccines?|missions?|releases?|updates?|items?|units?|tiers?|plans?|features?))?|dozens?|hundreds?|thousands?|scores?)$/i;
+const LEADING_LOWER_MODIFIER_RE = /^(?:(?:available|unavailable|updated|existing|upcoming|previous|prior|other|nearby|local|global|official|public|private|leading|major|rival|competing|featured|listed|current|former|initial|original|earlier|later|first|second|third|new|latest|recent|meanwhile|however|additionally|also|still|even|now|then|today|yesterday|recently|reportedly|allegedly|currently|previously|shortly|already|just|only|actually|overall|instead|besides)\s+)+/;
 const CLAUSE_LEAD_RE = /^(?:in|on|at|to|for|with|from|by|of|about|as|into|over|under|after|before|since|until|during|through|between|against|without|within|that|which|who|whom|whose|when|where|while|because|although|though|if|unless|than|then|also|still|even|only|already|just|now|here|there|have|has|had|was|were|is|are|been|being|will|would|could|should|may|might|must|do|does|did|not|no|more|less|most|least|some|any|all|both|either|neither|each|every|many|several|few|their|its|his|her|our|your|my)(?=\s|$)/i;
 const CLAUSE_BODY_RE = /\b(?:have|has|had|was|were|are|is)\s+(?:already\s+)?(?:been|be|retired|discontinued|deprecated|removed|replaced|canceled|cancelled|delayed|shut\s+down|acquired|banned|sued|investigated|reported|confirmed|announced|released|launched)\b/i;
 
+function normalizeCompanyCandidate(value) {
+    return clean(value).replace(LEADING_LOWER_MODIFIER_RE, '').trim();
+}
 function isMeaningfulName(value) {
     const cleaned = clean(value);
     if (!cleaned || cleaned.length < 2 || cleaned.length > 100) return false;
     if (!/[\p{L}\p{N}]/u.test(cleaned)) return false;
     if (/^(?:an?|the|its|new|latest|AI|AI models?|models?|large language models?|not stated|unknown|none|n\/a|tbd|various|multiple|several|others?)$/i.test(cleaned)) return false;
     if (GENERIC_SUBJECT_COUNT_RE.test(cleaned)) return false;
+    if (COUNT_ONLY_NAME_RE.test(cleaned)) return false;
     if (CLAUSE_LEAD_RE.test(cleaned)) return false;
     if (CLAUSE_BODY_RE.test(cleaned)) return false;
     if (cleaned.includes(': ') || /[;!?]/.test(cleaned)) return false;
@@ -142,9 +148,10 @@ export function buildModelReleaseTable(draft, sources, scope = {}) {
         for (const sentence of sentences(source)) {
             const candidates = proposed.filter(row => row.ids.includes(id));
             const matched = !staleOrSpeculative.test(sentence) && direct.exec(sentence);
-            if (matched) candidates.push({ company: clean(matched[1]), model: clean(matched[3]), ids: [id] });
+            if (matched) candidates.push({ company: normalizeCompanyCandidate(matched[1]), model: clean(matched[3]), ids: [id] });
             for (const candidate of candidates) {
-                const { company, model } = candidate;
+                const company = normalizeCompanyCandidate(candidate.company);
+                const { model } = candidate;
                 if (!isMeaningfulName(company) || !isMeaningfulName(model)) continue;
                 const details = eventForNames(sentence, company, model);
                 if (!details || !knownDateFits(details.date, scope)) continue;

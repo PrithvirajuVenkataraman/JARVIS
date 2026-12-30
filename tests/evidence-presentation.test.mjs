@@ -49,12 +49,15 @@ test('release table rejects generic count subjects, clause fragments, and retire
         { id: 5, description: 'Several automakers unveiled in Europe a plan to delay launches.' },
         { id: 8, description: 'Two startups launched that could change oncology testing.' },
         { id: 9, description: 'Acme released On-Device Core 2 on December 18, 2026 for edge inference.' },
-        { id: 10, description: 'Globex announced Horizon X5 for clinical diagnostics.' }
+        { id: 10, description: 'Globex announced Horizon X5 for clinical diagnostics.' },
+        { id: 3, description: 'Anthropic and OpenAI released 15 each in 2026.' },
+        { id: 5, description: 'available OpenAI released GPT-5.6 Luna on December 19, 2026 for coding.' }
     ], scope);
-    assert.equal(out.count, 2);
+    assert.equal(out.count, 3);
     assert.match(out.text, /\| Acme \| On-Device Core 2 \| edge inference \| December 18, 2026 \[9\] \|/);
     assert.match(out.text, /\| Globex \| Horizon X5 \| clinical diagnostics \| Announced; date not stated \[10\] \|/);
-    assert.doesNotMatch(out.text, /Three models|already been retired|Kimi K2\.5|Several automakers|Two startups/i);
+    assert.match(out.text, /\| OpenAI \| GPT-5\.6 Luna \| coding \| December 19, 2026 \[5\] \|/);
+    assert.doesNotMatch(out.text, /Three models|already been retired|Kimi K2\.5|Several automakers|Two startups|15 each|available OpenAI/i);
 });
 test('verifier preserves the canonical decision rather than leaking its draft', async () => {
     const out = await runVerifierDeciderLoop({text:'Unformatted draft', decide:() => ({ok:true,text:'Canonical table'})});
