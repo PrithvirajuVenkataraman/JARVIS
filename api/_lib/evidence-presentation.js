@@ -13,7 +13,7 @@ const EVENT = '(?:released|releases|launched|launches|introduced|introduces|unve
 const MONTH = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
 const DATE = '(?:\\d{4}-\\d{2}-\\d{2}|' + MONTH + '\\.?\\s+(?:\\d{1,2}(?:st|nd|rd|th)?[,]?\\s+)?\\d{4}|\\d{1,2}\\s+' + MONTH + '\\.?\\s+\\d{4})';
 const leadingDate = new RegExp('^\\s*(?:on|in)\\s+(' + DATE + ')[, ]+', 'i');
-const staleOrSpeculative = /\b(?:rumou?red|reportedly|expected to|scheduled to|will (?:release|launch)|not (?:released|launched)|could (?:release|launch)|plans to)\b/i;
+const staleOrSpeculative = /\b(?:rumou?red|reportedly|expected to|scheduled to|will (?:release|launch)|not (?:released|launched)|could (?:release|launch)|plans to|already been (?:retired|deprecated|discontinued|shut\s+down|removed)|(?:were|was|are|is|have been|has been) (?:retired|deprecated|discontinued))\b/i;
 
 function dateRange(label) {
     if (!label || label === missing || !new RegExp('^' + DATE + '$', 'i').test(label)) return null;
@@ -30,8 +30,21 @@ function knownDateFits(label, { cutoff = null, yearScope = null, now = Date.now(
     return !!range && range.start <= now && (!cutoff || range.end >= cutoff) &&
         (!yearScope || new Date(range.start).getUTCFullYear() === yearScope);
 }
+const GENERIC_SUBJECT_COUNT_RE = /^(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|several|many|some|most|all|various|multiple|both|other|these|those|few|numerous|dozens?\s+of|hundreds?\s+of|new|recent|major|top|leading|key|big|small|rival|competing|former|current|earlier|older|newer|latest|major\s+ai|chinese|american|european|global)\s+(?:models?|companies?|firms?|labs?|orgs?|organizations?|organisations?|makers?|brands?|vendors?|providers?|developers?|startups?|teams?|researchers?|engineers?|scientists?|products?|devices?|cars?|vehicles?|evs?|phones?|smartphones?|drugs?|medicines?|vaccines?|apps?|tools?|systems?|platforms?|versions?|releases?|updates?|features?|items?|titles?|shows?|movies?|films?|games?|missions?|rockets?|aircraft|ships?)$/i;
+const CLAUSE_LEAD_RE = /^(?:in|on|at|to|for|with|from|by|of|about|as|into|over|under|after|before|since|until|during|through|between|against|without|within|that|which|who|whom|whose|when|where|while|because|although|though|if|unless|than|then|also|still|even|only|already|just|now|here|there|have|has|had|was|were|is|are|been|being|will|would|could|should|may|might|must|do|does|did|not|no|more|less|most|least|some|any|all|both|either|neither|each|every|many|several|few|their|its|his|her|our|your|my)(?=\s|$)/i;
+const CLAUSE_BODY_RE = /\b(?:have|has|had|was|were|are|is)\s+(?:already\s+)?(?:been|be|retired|discontinued|deprecated|removed|replaced|canceled|cancelled|delayed|shut\s+down|acquired|banned|sued|investigated|reported|confirmed|announced|released|launched)\b/i;
+
 function isMeaningfulName(value) {
-    return value && value.length <= 100 && !/^(?:an?|the|its|new|latest|AI|AI models?|models?|large language models?|not stated|unknown)$/i.test(value) && /[\p{L}\p{N}]/u.test(value);
+    const cleaned = clean(value);
+    if (!cleaned || cleaned.length < 2 || cleaned.length > 100) return false;
+    if (!/[\p{L}\p{N}]/u.test(cleaned)) return false;
+    if (/^(?:an?|the|its|new|latest|AI|AI models?|models?|large language models?|not stated|unknown|none|n\/a|tbd|various|multiple|several|others?)$/i.test(cleaned)) return false;
+    if (GENERIC_SUBJECT_COUNT_RE.test(cleaned)) return false;
+    if (CLAUSE_LEAD_RE.test(cleaned)) return false;
+    if (CLAUSE_BODY_RE.test(cleaned)) return false;
+    if (cleaned.includes(': ') || /[;!?]/.test(cleaned)) return false;
+    if (cleaned.split(/\s+/).length > 7) return false;
+    return true;
 }
 function sentences(source) {
     return [...new Set(passages(source).flatMap(text => text.split(/(?<=[.!?])\s+(?=[A-Z])|[\r\n|]+/)).map(v => clean(v.replace(/\|/g, ' '))).filter(Boolean))];
@@ -121,7 +134,7 @@ export function buildModelReleaseTable(draft, sources, scope = {}) {
         }
         if (score(row) > score(old)) rows.set(key, row);
     };
-    const direct = new RegExp('^(?:\\s*(?:on|in)\\s+' + DATE + '[, ]+)?([\\p{L}][\\p{L}\\p{N}.&-]*(?:\\s+[\\p{L}][\\p{L}\\p{N}.&-]*){0,3}?)\\s+(?:(?:has|officially|just|recently|today)\\s+)*(' + EVENT + ')\\s+(?:(?:its|the|a|new|latest)\\s+)*(.+?)(?=\\s+(?:on|in|for|with|designed|focused|optimized|built|which|that)\\b|[,;.!?](?=\\s|$)|$)', 'iu');
+    const direct = new RegExp('^(?:\\s*(?:on|in)\\s+' + DATE + '[, ]+)?([\\p{L}][\\p{L}\\p{N}.&-]*(?:\\s+[\\p{L}][\\p{L}\\p{N}.&-]*){0,3}?)\\s+(?:(?:has|officially|just|recently|today)\\s+)*(' + EVENT + ')\\s+(?:(?:its|the|a|new|latest)\\s+)*(?!(?:in|on|at|to|for|with|from|by|of|that|which|who|when|where|have|has|had|was|were|is|are|been)(?=\\s|$))(.+?)(?=\\s+(?:on|in|for|with|designed|focused|optimized|built|which|that|to\\s+help|to\\s+rival)\\b|[,;.!?](?=\\s|$)|$)', 'iu');
     for (const [index, source] of (sources || []).entries()) {
         const id = srcId(source, index);
         if (scope.freshIds && !scope.freshIds.includes(id)) continue;

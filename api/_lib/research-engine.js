@@ -776,7 +776,23 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         group.push(row);
         bySource.set(fact.sourceId, group);
     }
-    const groups = [...bySource].sort(([a], [b]) => (searchPublicationTime(sourceById.get(Number(b))) || 0) - (searchPublicationTime(sourceById.get(Number(a))) || 0));
+    const qTerms = researchTerms(_question).filter(t => t.length >= 3);
+    const groupRelevanceScore = ([sourceId, rows]) => {
+        if (!qTerms.length) return 0;
+        const src = sourceById.get(Number(sourceId));
+        const haystack = `${src?.title || ''} ${rows.slice(0, 3).join(' ')}`.toLowerCase();
+        const haySet = new Set(researchTerms(haystack));
+        let hits = 0;
+        for (const t of qTerms) {
+            if (haySet.has(t) || haystack.includes(t)) hits++;
+        }
+        return hits / qTerms.length;
+    };
+    const groups = [...bySource].sort((a, b) => {
+        const relDiff = groupRelevanceScore(b) - groupRelevanceScore(a);
+        if (Math.abs(relDiff) >= 0.14) return relDiff;
+        return (searchPublicationTime(sourceById.get(Number(b[0]))) || 0) - (searchPublicationTime(sourceById.get(Number(a[0]))) || 0);
+    });
     const bulletsOnly = detectExplicitFormatRequest(_question) === 'bullets';
     let lead = !bulletsOnly && groups.length ? groups[0][1].shift() : '';
     if (lead && groups[0][1].length === 0) {
@@ -849,7 +865,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 stage: 'fluent_answer',
                 complexity: preferFastRewrite ? 'instant' : 'standard',
                 preferSpeed: preferFastRewrite,
-                timeoutMs: Math.min(12000, Math.max(1500, (options.timeLeftMs ?? 12000) - 200)),
+                timeoutMs: Math.min(9000, Math.max(1500, (options.timeLeftMs ?? 9000) - 200)),
                 maxOutputTokens: wantsBrevity ? 2048 : 8192,
                 maxAttempts: 2,
                 customGroqKey: options.customGroqKey,
@@ -1490,7 +1506,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             + (plan.officeholder ? '\nIdentify the current occupant of the exact specified office and organization. Prefer an official current roster or recent passages explicitly naming the officeholder. A title written directly beside a person’s name and the organization is evidence. Check institutional scope carefully; a subsidiary or division executive is a separate role. Prefer explicit current corroborating passages over ambiguous database claims. Give only the name as the value and quote the exact title/name passage. Leave a gap if the excerpts describe only a former or prospective holder.' : '')
             + (plan.personCareer ? '\nAnswer the requested earlier work or positions of the named person. Use the conversation only to resolve the person or time boundary. Quote evidence about earlier work, skipping current status and unrelated biography.' : '')
             + (plan.historicalAttribution ? '\nAnswer the historical attribution only. For each attribution requirement, copy one complete verbatim passage and use that entire passage as both quote and value. The first passage should identify the named person in a published account. The second should discuss the historical evidence for the role, including any dispute or absence of direct evidence documented by the source. Preserve all attribution and uncertainty wording. Leave a gap if either passage is missing. Skip biographies, current status and unrelated news.' : '');
-        const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)), budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: 4, maxOutputTokens: focusedLookup ? 4096 : 24576, narrowExtraction: focusedLookup, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
+        const reserveTail = timeLeft() > 8000 ? 4000 : 100;
+        const genTimeoutMs = final
+            ? Math.max(1, Math.min(RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - reserveTail))
+            : Math.max(1, Math.min(10000, RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100));
+        const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: genTimeoutMs, budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: final ? 4 : 2, maxOutputTokens: focusedLookup ? 4096 : (final ? 16384 : 8192), narrowExtraction: focusedLookup, complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
         const payload = await bounded(signal => (dependencies.generate || dependencies.synthesize || callResearchModel)({ ...modelOptions, signal }), modelOptions.timeoutMs, scope.signal).catch(() => null);
         if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
             const checked = mergeResearchValidation(validation, payload, requirements, selected);
@@ -1920,7 +1940,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             content = lyricCredit
                 ? `The credited lyricist is **${lyricCredit.value}**. [${lyricCredit.sourceId}]`
                 : 'I couldn’t verify a lyricist for that track. Which film, album or recording do you mean?';
-        } else if (enableFluentPresentation && validation.facts.length > 0 && !scope.signal.aborted && timeLeft() > 1500) {
+        } else if (enableFluentPresentation && validation.facts.length > 0 && !scope.signal.aborted && timeLeft() > 4500) {
+            status('synthesizing', 'Preparing the final answer…');
             const hasUnmetExplicitGap = (validation.gaps || []).some(g => {
                 const req = requirements.find(r => r.id === g.requirementId);
                 return req && (req.requiredExplicit || req.countIsClaim || req.type === 'date' || req.type === 'value' || req.type === 'names' || req.type === 'comparison' || req.type === 'attribution' || req.type === 'qualification' || req.officeholder || req.careerPerson);
@@ -1937,7 +1958,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 answerScope: plan.answerScope,
                 conversationHistory: fluentHistory,
                 suppressGapNote: !hasUnmetExplicitGap && requirements.length > 1,
-                timeLeftMs: timeLeft(),
+                timeLeftMs: Math.max(0, timeLeft() - 1500),
                 customGroqKey: options.customGroqKey,
                 customGeminiKey: options.customGeminiKey,
                 selectedModel: options.selectedModel,

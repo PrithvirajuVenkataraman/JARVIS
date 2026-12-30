@@ -1715,7 +1715,7 @@ async function handler(req, res) {
                         if (!res.destroyed && !res.writableEnded) {
                             writeSse(res, 'ping', { ts: Date.now() });
                         }
-                    }, 10_000);
+                    }, 5_000);
                     keepaliveTimer.unref?.();
                 }
                 let result;
@@ -1723,6 +1723,7 @@ async function handler(req, res) {
                     result = await factualAnswer(creditQuery || (shouldResume || llmRoute?.queryInterpretation ? routingMessage : sanitizedMessage), {
                         context, preferences: creditQuery ? { ...preferences, webMode: 'auto' } : preferences, customGroqKey, customGeminiKey, userLocation,
                         unavailable: evidencePolicy.mode === 'evidence_unavailable',
+                        timeoutMs: 42000,
                         precomputedRoute: llmRoute, timeZone: req.body?.timeZone, skipCache: req.body?.skipCache === true || req.body?.forceLive === true, forceLive: req.body?.forceLive === true, strictNoFallback: preferences?.strictNoFallback === true,
                         originalTask: shouldResume ? pendingClarification.original : llmRoute?.queryInterpretation ? sanitizedMessage : undefined,
                         onEvent: streaming ? (event, data) => {
@@ -3197,22 +3198,34 @@ async function handler(req, res) {
                         label: "I don't have that info, checking the web for you…"
                     });
                     const reqPrefs = req?.body?.preferences || { selectedModel, webMode: options?.webMode || 'auto' };
-                    const factualResult = await factualAnswer(streamUserQuery, {
-                        context,
-                        preferences: reqPrefs,
-                        customGroqKey,
-                        customGeminiKey,
-                        userLocation,
-                        precomputedRoute: options?.llmRoute || options?.routeDecision?.llmRoute || null,
-                        timeZone: req?.body?.timeZone,
-                        skipCache: req?.body?.skipCache === true || req?.body?.forceLive === true,
-                        forceLive: req?.body?.forceLive === true,
-                        strictNoFallback: reqPrefs?.strictNoFallback === true,
-                        onEvent: (event, data) => {
-                            if (event === 'status') writeSse(res, 'status', { state: 'SEARCHING', label: data.message, stage: data.status, queries: Array.isArray(data.queries) ? data.queries : undefined, readingUrls: Array.isArray(data.readingUrls) ? data.readingUrls : undefined, ...(data.readUrl ? { readUrl: data.readUrl } : {}), round: data.round, tier: data.tier });
-                            if (event === 'entity') writeSse(res, 'entity', data);
+                    const escKeepalive = setInterval(() => {
+                        if (!res.destroyed && !res.writableEnded) {
+                            writeSse(res, 'ping', { ts: Date.now() });
                         }
-                    }).catch(() => null);
+                    }, 5_000);
+                    escKeepalive.unref?.();
+                    let factualResult = null;
+                    try {
+                        factualResult = await factualAnswer(streamUserQuery, {
+                            context,
+                            preferences: reqPrefs,
+                            customGroqKey,
+                            customGeminiKey,
+                            userLocation,
+                            timeoutMs: 38000,
+                            precomputedRoute: options?.llmRoute || options?.routeDecision?.llmRoute || null,
+                            timeZone: req?.body?.timeZone,
+                            skipCache: req?.body?.skipCache === true || req?.body?.forceLive === true,
+                            forceLive: req?.body?.forceLive === true,
+                            strictNoFallback: reqPrefs?.strictNoFallback === true,
+                            onEvent: (event, data) => {
+                                if (event === 'status') writeSse(res, 'status', { state: 'SEARCHING', label: data.message, stage: data.status, queries: Array.isArray(data.queries) ? data.queries : undefined, readingUrls: Array.isArray(data.readingUrls) ? data.readingUrls : undefined, ...(data.readUrl ? { readUrl: data.readUrl } : {}), round: data.round, tier: data.tier });
+                                if (event === 'entity') writeSse(res, 'entity', data);
+                            }
+                        }).catch(() => null);
+                    } finally {
+                        clearInterval(escKeepalive);
+                    }
                     if (res.destroyed || res.writableEnded) return;
                     if (currentRequestSignal()?.aborted) {
                         // Deltas already streamed; ending without done/error

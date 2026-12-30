@@ -137,7 +137,7 @@ export function answerEvidencePolicy({ message = '', intent = 'chat', route = {}
     return { mode: required ? (webMode === 'off' ? 'evidence_unavailable' : 'retrieved_passages') : 'model_knowledge', required };
 }
 
-export async function factualAnswer(message, { context = [], preferences = {}, signal = currentRequestSignal(), customGroqKey, customGeminiKey, unavailable = false, onEvent, precomputedRoute = null, originalTask, timeZone, userLocation = null, skipCache = false, forceLive = false, strictNoFallback = false } = {}, research) {
+export async function factualAnswer(message, { context = [], preferences = {}, signal = currentRequestSignal(), customGroqKey, customGeminiKey, unavailable = false, onEvent, precomputedRoute = null, originalTask, timeZone, userLocation = null, skipCache = false, forceLive = false, strictNoFallback = false, timeoutMs } = {}, research) {
     if (unavailable) return { success: true, response: 'I can’t verify that with Web search turned off. Enable Web search or attach a reliable source.', sources: [], facts: [], verified: false, sourceBased: false, answerStatus: 'unavailable', provenance: 'no_sources', verificationScope: 'none', provider: 'evidence_policy' };
     const run = research || (await import('../search.js')).runWebResearch;
     // Web Force is an explicit source-required contract: empty retrieval
@@ -151,7 +151,10 @@ export async function factualAnswer(message, { context = [], preferences = {}, s
     const effectiveStrictNoFallback = explicitStrict
         || preferences?.webMode === 'force'
         || preferences?.isWebForced === true;
-    const result = await run(message, { context, preferences, selectedModel: preferences.selectedModel, customGroqKey, customGeminiKey, signal, onEvent, precomputedRoute, originalTask, timeZone, userLocation, skipCache, forceLive, strictNoFallback: effectiveStrictNoFallback, allowSourcePassageRescue: !explicitStrict, maxModelCalls: 4 });
+    const boundedTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+        ? Math.min(45000, Math.max(1000, Math.floor(Number(timeoutMs))))
+        : undefined;
+    const result = await run(message, { context, preferences, selectedModel: preferences.selectedModel, customGroqKey, customGeminiKey, signal, onEvent, precomputedRoute, originalTask, timeZone, userLocation, skipCache, forceLive, strictNoFallback: effectiveStrictNoFallback, allowSourcePassageRescue: !explicitStrict, maxModelCalls: 4, ...(boundedTimeoutMs ? { timeoutMs: boundedTimeoutMs } : {}) });
     return { ...result, response: result.content, intent: 'factual_answer', provider: 'public_sources', sourceBased: Boolean(result.facts?.length), verificationScope: 'retrieved_passages', modelUsed: result.research?.modelAttempts?.findLast(attempt => attempt.outcome === 'success')?.model };
 }
 

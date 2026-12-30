@@ -244,6 +244,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
     let lastProviderName = '';
     let networkAttempts = 0;
     let fastRejections = 0;
+    let fastServerErrors = 0;
     const maxLoopIterations = Math.max(allowance, 6);
     for (let index = 0; index < maxLoopIterations && networkAttempts < allowance; index++) {
         if (signal?.aborted || ledger.calls >= ledger.maxCalls - reserveAttempts) break;
@@ -267,8 +268,10 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         const isHeavyPrimaryGemini = provider.name === 'gemini' && provider.model === 'gemini-3.8-flash';
         const primaryCap = isHeavyPrimaryGemini && hasRemainingAlternative
             ? 5500
-            : ((stage === 'initial_answer' || stage === 'final_answer') && available > 12000 ? 13500 : 9500);
-        const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? primaryCap : 16500, available - fallbackReserve));
+            : (stage === 'initial_answer' && hasRemainingAlternative
+                ? 7500
+                : ((stage === 'initial_answer' || stage === 'final_answer') && available > 12000 ? 12000 : 9000));
+        const attemptMs = Math.max(1, Math.min(hasRemainingAlternative ? primaryCap : Math.min(14000, available), available - fallbackReserve));
         const scope = researchTimeoutSignal(attemptMs, signal);
         const attempt = { stage, provider: provider.name, model: provider.model, outcome: 'network_error', durationMs: 0 };
         const started = Date.now();
@@ -312,10 +315,12 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                     const isFastUpstream503 = response.status >= 500 && (Date.now() - started) < 4000;
                     if (isLocalRejection) {
                         ledger.calls--;
-                    } else if ((isSizeOrTokenQuota || isFastQuotaExhausted) && fastRejections < 4) {
+                    } else if ((isSizeOrTokenQuota || isFastQuotaExhausted) && fastRejections < 3) {
                         fastRejections++;
                         ledger.calls--;
-                    } else if (!isSizeOrTokenQuota && !isFastQuotaExhausted && !isFastUpstream503) {
+                    } else if (isFastUpstream503 && fastServerErrors < 2) {
+                        fastServerErrors++;
+                    } else {
                         networkAttempts++;
                     }
                     if (attempt.outcome === 'request_too_large' && provider.name === 'groq') {

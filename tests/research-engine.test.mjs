@@ -2840,6 +2840,8 @@ test('Crawl4AI normalizer preserves published date metadata and fluent verifier 
 });
 
 test('searchResearchSources runs public SearXNG even when Wikipedia returns a hit and does not double-call news providers', async () => {
+    const { globalCircuitBreaker } = await import('../app/search/circuitBreaker.mjs');
+    globalCircuitBreaker.reset();
     const prevFetch = globalThis.fetch;
     const prevSearx = process.env.SEARXNG_URL;
     delete process.env.SEARXNG_URL;

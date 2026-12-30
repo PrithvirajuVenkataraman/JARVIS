@@ -42,6 +42,20 @@ test('conflicting release dates stay explicit and cited', () => {
     assert.equal(out.count, 1);
     assert.match(out.text, /Conflicting dates \[3\] \[5\]/);
 });
+
+test('release table rejects generic count subjects, clause fragments, and retired notices while keeping real releases', () => {
+    const out = buildModelReleaseTable('', [
+        { id: 3, description: 'Three models released in 2026 have already been retired: Kimi K2.5.' },
+        { id: 5, description: 'Several automakers unveiled in Europe a plan to delay launches.' },
+        { id: 8, description: 'Two startups launched that could change oncology testing.' },
+        { id: 9, description: 'Acme released On-Device Core 2 on December 18, 2026 for edge inference.' },
+        { id: 10, description: 'Globex announced Horizon X5 for clinical diagnostics.' }
+    ], scope);
+    assert.equal(out.count, 2);
+    assert.match(out.text, /\| Acme \| On-Device Core 2 \| edge inference \| December 18, 2026 \[9\] \|/);
+    assert.match(out.text, /\| Globex \| Horizon X5 \| clinical diagnostics \| Announced; date not stated \[10\] \|/);
+    assert.doesNotMatch(out.text, /Three models|already been retired|Kimi K2\.5|Several automakers|Two startups/i);
+});
 test('verifier preserves the canonical decision rather than leaking its draft', async () => {
     const out = await runVerifierDeciderLoop({text:'Unformatted draft', decide:() => ({ok:true,text:'Canonical table'})});
     assert.equal(out.text, 'Canonical table');

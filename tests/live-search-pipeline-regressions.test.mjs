@@ -1477,3 +1477,44 @@ test('auto-escalation detects training-data refusals, forwards llmRoute, and blo
         'Empty explicit_insufficiency auto-escalation must reset stale training-data draft'
     );
 });
+
+test('formatVerifiedFactsMarkdown ranks query-relevant action facts ahead of newer tangential stories across domains', async () => {
+    const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const sources = [
+        { id: 1, title: 'Former Pfizer and Moderna researchers allege trial review delays in 2026', date: '2026-12-29T10:00:00Z' },
+        { id: 2, title: 'Pfizer and Moderna launched two combination vaccines in 2026', date: '2026-12-20T10:00:00Z' }
+    ];
+    const out = formatVerifiedFactsMarkdown({
+        facts: [
+            { id: 'f1', sourceId: 1, value: 'Former Pfizer and Moderna researchers alleged trial review delays in 2026 court filings.' },
+            { id: 'f2', sourceId: 2, value: 'Pfizer and Moderna launched two combination respiratory vaccines in December 2026.' }
+        ]
+    }, 'What did Pfizer and Moderna launch in 2026?', sources);
+    const firstLine = out.split('\n')[0];
+    assert.match(firstLine, /launched two combination respiratory vaccines/i, `Expected launch fact first, got: ${firstLine}`);
+    assert.match(firstLine, /\[2\]/);
+});
+
+test('factualAnswer forwards bounded timeoutMs and synthesis enforces tight initial/final reserves and fast keepalive', async () => {
+    const { factualAnswer } = await import('../api/_lib/factual-answer.js');
+    let seenTimeout = null;
+    await factualAnswer('Latest space missions 2026', { timeoutMs: 42000 }, async (_q, opts) => {
+        seenTimeout = opts.timeoutMs;
+        return { success: true, content: 'ok', sources: [], facts: [], answerStatus: 'partial', verified: false };
+    });
+    assert.equal(seenTimeout, 42000);
+    await factualAnswer('Latest space missions 2026', { timeoutMs: 999999 }, async (_q, opts) => {
+        seenTimeout = opts.timeoutMs;
+        return { success: true, content: 'ok', sources: [], facts: [], answerStatus: 'partial', verified: false };
+    });
+    assert.equal(seenTimeout, 45000, 'timeoutMs must be clamped to Vercel-safe 45s cap');
+
+    const engineSrc = fs.readFileSync(new URL('../api/_lib/research-engine.js', import.meta.url), 'utf8');
+    const modelSrc = fs.readFileSync(new URL('../api/_lib/research-model.js', import.meta.url), 'utf8');
+    const chatSrc = fs.readFileSync(new URL('../api/chat-groq.js', import.meta.url), 'utf8');
+    assert.ok(engineSrc.includes('Math.min(10000, RESEARCH_LIMITS.SYNTHESIS_MS, timeLeft() - 100)'), 'Initial extraction must cap timeout to avoid starving final synthesis');
+    assert.ok(engineSrc.includes('const reserveTail = timeLeft() > 8000 ? 4000 : 100;'), 'Final synthesis must reserve 4s when budget allows');
+    assert.ok(modelSrc.includes('fastServerErrors < 2'), 'Repeated fast 503s must be capped');
+    assert.ok(chatSrc.includes('escKeepalive'), 'Stream auto-escalation must send SSE keepalives');
+    assert.ok(chatSrc.includes('timeoutMs: 42000'), 'deliverFactualResponse must enforce 42s deadline below Vercel 60s kill');
+});
