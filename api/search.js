@@ -479,7 +479,7 @@ export async function searchResearchSources(query, options = {}) {
                         ...(options.timeZone ? { timeZone: options.timeZone } : {}),
                         onDiagnostic: diagnostic => {
                             specificReason = String(diagnostic.reason || 'provider_error');
-                            if (!stageScope.signal.aborted) options.onDiagnostic?.({ stage: stageName, provider, reason: specificReason, durationMs: Date.now() - began });
+                            if (!stageScope.signal.aborted) options.onDiagnostic?.({ stage: stageName, provider, reason: specificReason, ...(diagnostic.model ? { model: String(diagnostic.model) } : {}), durationMs: Date.now() - began });
                         },
                         ...overrides
                     });
@@ -5459,7 +5459,7 @@ export function parseGeminiGroundingResponse(data, query = '', limit = 8) {
     };
 }
 
-let geminiGroundingCooldownUntil = 0;
+const geminiGroundingModelCooldowns = new Map();
 const GEMINI_GROUNDING_QUOTA_COOLDOWN_MS = 2 * 60 * 1000;
 
 export async function searchGeminiGrounding(query, options = {}) {
@@ -5467,10 +5467,6 @@ export async function searchGeminiGrounding(query, options = {}) {
     if (process.env.SEARCH_GEMINI_GROUNDING_FREE_ALLOWANCE !== 'true') {
         options.onDiagnostic?.({ provider: 'gemini_grounding', reason: 'search_grounding_disabled' });
         return { results: [], answer: null, webSearchQueries: [], warning: 'search_grounding_disabled' };
-    }
-    if (Date.now() < geminiGroundingCooldownUntil) {
-        options.onDiagnostic?.({ provider: 'gemini_grounding', reason: 'quota_cooldown' });
-        return { results: [], answer: null, webSearchQueries: [], warning: 'quota_exhausted_fallback' };
     }
     const apiKey = getGeminiApiKey(options.customGeminiKey);
     if (!apiKey) return { results: [], answer: null, webSearchQueries: [] };
@@ -5481,12 +5477,20 @@ export async function searchGeminiGrounding(query, options = {}) {
     const limit = clampInt(options.limit, 8, 1, 20);
     const timeoutMs = options.timeoutMs || 8_000;
     const configuredModel = String(process.env.GEMINI_SEARCH_MODEL || process.env.GEMINI_MODEL || '').trim();
-    const candidateModels = Array.from(new Set([
+    const now = Date.now();
+    const allCandidateModels = Array.from(new Set([
         configuredModel,
+        'gemini-3.5-flash-lite',
+        'gemini-2.5-flash',
         'gemini-4-hydrogen',
         'gemini-3.8-flash',
         'gemini-3.6-flash'
     ])).filter(Boolean);
+    const candidateModels = allCandidateModels.filter(model => (geminiGroundingModelCooldowns.get(model) || 0) <= now);
+    if (!candidateModels.length) {
+        options.onDiagnostic?.({ provider: 'gemini_grounding', reason: 'quota_cooldown' });
+        return { results: [], answer: null, webSearchQueries: [], warning: 'quota_exhausted_fallback' };
+    }
 
     // Bounded attempts inside one overall deadline: previously every
     // model x tool-variant combination got a fresh timeout, so a failing
@@ -5521,24 +5525,27 @@ export async function searchGeminiGrounding(query, options = {}) {
                     const entry = `${model}[${Object.keys(toolDef)[0]}]:${response.status}_${errBody.slice(0, 80).replace(/\s+/g, ' ')}`;
                     lastGroundingError = lastGroundingError ? `${lastGroundingError} | ${entry}` : entry;
                     if (response.status === 429) {
-                        geminiGroundingCooldownUntil = Date.now() + GEMINI_GROUNDING_QUOTA_COOLDOWN_MS;
-                        options.onDiagnostic?.({ provider: 'gemini_grounding', reason: 'quota_exhausted' });
+                        geminiGroundingModelCooldowns.set(model, Date.now() + GEMINI_GROUNDING_QUOTA_COOLDOWN_MS);
+                        options.onDiagnostic?.({ provider: 'gemini_grounding', model, reason: 'quota_exhausted' });
                     } else {
-                        options.onDiagnostic?.({ provider: 'gemini_grounding', reason: `http_${response.status}` });
+                        options.onDiagnostic?.({ provider: 'gemini_grounding', model, reason: `http_${response.status}` });
                     }
                     console.error(`[searchGeminiGrounding] API error ${response.status} for model "${model}":`, errBody.slice(0, 300));
+                    if (response.status === 429) break;
                     continue;
                 }
 
                 const data = await response.json();
                 const parsed = parseGeminiGroundingResponse(data, normalizedQuery, limit);
                 if (parsed.results?.length > 0 || parsed.answer) {
+                    geminiGroundingModelCooldowns.delete(model);
+                    options.onDiagnostic?.({ provider: 'gemini_grounding', model, reason: 'ok' });
                     return parsed;
                 }
             } catch (err) {
                 const entry = `${model}[${Object.keys(toolDef)[0]}]:err_${String(err?.message || err).slice(0, 60)}`;
                 lastGroundingError = lastGroundingError ? `${lastGroundingError} | ${entry}` : entry;
-                options.onDiagnostic?.({ provider: 'gemini_grounding', reason: 'provider_error' });
+                options.onDiagnostic?.({ provider: 'gemini_grounding', model, reason: 'provider_error' });
                 console.error('[searchGeminiGrounding] fetch error:', String(err?.message || err).slice(0, 200));
             }
         }

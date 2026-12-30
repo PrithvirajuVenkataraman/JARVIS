@@ -1659,3 +1659,11 @@ test('publicAnswer strips heavy raw article blobs from outbound sources while pr
     assert.equal(out.sources[0].text.length, 400);
     assert.equal(out.facts[0].quote, 'Exact quote kept.');
 });
+
+test('searchGeminiGrounding uses per-model cooldown and includes gemini-3.5-flash-lite ahead of quota-limited models', () => {
+    const src = fs.readFileSync(new URL('../api/search.js', import.meta.url), 'utf8');
+    assert.ok(src.includes('geminiGroundingModelCooldowns'), 'Must track grounding cooldown per model, not globally');
+    assert.ok(src.includes("'gemini-3.5-flash-lite'"), 'Must include gemini-3.5-flash-lite in candidateModels');
+    assert.ok(src.includes("provider: 'gemini_grounding', model, reason: 'quota_exhausted'"), 'Must report failing model in diagnostic');
+    assert.ok(src.includes("if (response.status === 429) break;"), '429 on a model must skip alternate tool variant for that model');
+});
