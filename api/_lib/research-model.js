@@ -112,7 +112,7 @@ export function researchModelProviders(options = {}) {
     const isFastResearch = !qualitySynthesis && (options?.stage === 'plan'
         || options?.preferSpeed === true
         || (options?.complexity === 'instant' && (!isAnswerStage || options?.narrowExtraction === true)));
-    const useSelected = !qualitySynthesis || !['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'openai/gpt-oss-20b'].includes(selected);
+    const useSelected = !options.preferGeminiRecovery && (!qualitySynthesis || !['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'openai/gpt-oss-20b'].includes(selected));
     const defaultGeminiOrder = isFastResearch
         ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']
         : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
@@ -156,7 +156,7 @@ export function researchModelProviders(options = {}) {
     // multi-source prompts; genuinely large evidence still goes to Gemini.
     const largeThreshold = options?.stage === 'fluent_answer' && !qualitySynthesis ? 4000 : 10000;
     const preferGeminiForLargeContext = promptChars >= largeThreshold && !explicitGroqModel;
-    if ((useSelected && isGoogleChatModel(selected)) || preferGeminiForLargeContext) {
+    if (options.preferGeminiRecovery || (useSelected && isGoogleChatModel(selected)) || preferGeminiForLargeContext) {
         // Stable: Gemini first, Groq BYOK before Groq platform.
         providers.sort((a, b) => (a.name === 'gemini' ? 0 : 1) - (b.name === 'gemini' ? 0 : 1));
     }

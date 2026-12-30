@@ -880,7 +880,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             && (a.model === 'gemini-3.8-flash' || a.model === 'gemini-3.6-flash')
             && ['timeout', 'model_failure', 'http_503', 'http_504'].includes(a.outcome)
         ));
-        const preferFastRewrite = wantsBrevity || (heavyGeminiDegraded && options.answerScope === 'narrow_fact');
+        const preferFastRewrite = wantsBrevity || heavyGeminiDegraded;
         const modelText = await bounded(signal => (synthesizeFn
             ? synthesizeFn({ system, prompt, signal })
             : callResearchModel({
@@ -893,7 +893,8 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 preferSpeed: preferFastRewrite,
                 timeoutMs: presentationMs,
                 deadlineAware: true,
-                qualitySynthesis: !wantsBrevity && options.answerScope !== 'narrow_fact',
+                qualitySynthesis: !preferFastRewrite && options.answerScope !== 'narrow_fact',
+                preferGeminiRecovery: heavyGeminiDegraded,
                 maxOutputTokens: wantsBrevity ? 2048 : 8192,
                 maxAttempts: 2,
                 customGroqKey: options.customGroqKey,
