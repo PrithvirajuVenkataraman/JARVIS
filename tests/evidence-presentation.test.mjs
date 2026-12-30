@@ -99,7 +99,7 @@ test('multi-entity release queries fan out per company and preserve grounded cit
     assert.match(queries[2], /^Anthropic /);
     assert.ok(queries.every(q => !/table with sources/i.test(q)));
 
-    // Diverse non-AI domains, conjunctions ("or", "&"), and lowercase lists all generalize cleanly.
+    // Minimal router-down fallback handles 3+ comma-separated lists across domains, conjunctions, and casing.
     assert.deepEqual(extractMultiEntityListEntities('What are the latest EVs released by Tesla, BYD and Rivian in 2026? Give a table with sources.'), ['Tesla', 'BYD', 'Rivian']);
     assert.deepEqual(extractMultiEntityListEntities('Latest flagship phones from Apple, Samsung or Google in 2026'), ['Apple', 'Samsung', 'Google']);
     assert.deepEqual(extractMultiEntityListEntities('Latest announcements by NASA, ISRO & SpaceX in 2026'), ['NASA', 'ISRO', 'SpaceX']);
@@ -107,30 +107,52 @@ test('multi-entity release queries fan out per company and preserve grounded cit
     const sonyQueries = buildComparisonSearchQueries('What did Sony, Nintendo, and Microsoft announce in 2026? Give a bullet list with citations.');
     assert.deepEqual(sonyQueries, ['Sony announce in 2026', 'Nintendo announce in 2026', 'Microsoft announce in 2026']);
 
-    // Bare 2-item multi-actor questions without commas must split cleanly across domains.
-    assert.deepEqual(buildComparisonSearchQueries('What did OpenAI and Anthropic launch in 2026?'), ['OpenAI launch in 2026', 'Anthropic launch in 2026']);
-    assert.deepEqual(buildComparisonSearchQueries('What did Ford and Rivian announce?'), ['Ford announce', 'Rivian announce']);
-    assert.deepEqual(buildComparisonSearchQueries('What did NASA and ISRO discover on Mars?'), ['NASA discover on Mars', 'ISRO discover on Mars']);
-    assert.deepEqual(buildComparisonSearchQueries('How do Apple and Samsung handle warranty claims?'), ['Apple handle warranty claims', 'Samsung handle warranty claims']);
-    assert.deepEqual(buildComparisonSearchQueries('Are Toyota and Honda recalling vehicles in 2026?'), ['Toyota recalling vehicles in 2026', 'Honda recalling vehicles in 2026']);
-    assert.deepEqual(buildComparisonSearchQueries('Did Nvidia and AMD release new GPUs?'), ['Nvidia release new GPUs', 'AMD release new GPUs']);
-    assert.deepEqual(buildComparisonSearchQueries('OpenAI and Anthropic launched new safety tools in 2026'), ['OpenAI launched new safety tools in 2026', 'Anthropic launched new safety tools in 2026']);
-    assert.deepEqual(buildComparisonSearchQueries('What are the latest models from Red Bull and McLaren in 2026?'), ['Red Bull latest models in 2026', 'McLaren latest models in 2026']);
+    // Router-first contract: structured router entities drive relevance for bare 2-item pairs,
+    // unseen verbs, lowercase queries, non-English phrasing, AND single compound brand names.
+    const { matchesProtectedEntities } = await import('../api/_lib/research-evidence.js');
+    const { buildRouterSystemPrompt } = await import('../api/_lib/llm-router.js');
+    assert.match(buildRouterSystemPrompt(), /Multi-entity fan-out/);
+    assert.equal(matchesProtectedEntities(
+        'what did openai and anthropic tease in 2026?',
+        'OpenAI teased a new reasoning model for developers.',
+        'openai.com',
+        { entities: [{ name: 'OpenAI', type: 'company' }, { name: 'Anthropic', type: 'company' }] }
+    ), true);
+    assert.equal(matchesProtectedEntities(
+        'what did openai and anthropic tease in 2026?',
+        'Anthropic previewed updated safety evaluations.',
+        'anthropic.com',
+        { entities: [{ name: 'OpenAI', type: 'company' }, { name: 'Anthropic', type: 'company' }] }
+    ), true);
+    assert.equal(matchesProtectedEntities(
+        'what did openai and anthropic tease in 2026?',
+        'Weather forecast for London tomorrow.',
+        'bbc.com',
+        { entities: [{ name: 'OpenAI', type: 'company' }, { name: 'Anthropic', type: 'company' }] }
+    ), false);
+    assert.equal(matchesProtectedEntities(
+        'Johnson and Johnson earnings',
+        'Johnson reported unrelated actor news.',
+        'example.com',
+        { entities: [{ name: 'Johnson and Johnson', type: 'company' }] }
+    ), false);
+    assert.equal(matchesProtectedEntities(
+        'Johnson and Johnson earnings',
+        'Johnson and Johnson reported Q4 earnings.',
+        'jnj.com',
+        { entities: [{ name: 'Johnson and Johnson', type: 'company' }] }
+    ), true);
 
-    // Idioms, compound nouns, and single-entity "X and Y" names must never falsely split.
-    for (const idiom of [
+    // Router-down fallback leaves 2-item names and idioms untouched (zero brittle verb/idiom lists).
+    for (const pairOrIdiom of [
         'What is Johnson and Johnson stock price today?',
         'Explain Research and Development tax credit in the US',
         'What is the story of Tom and Jerry?',
-        'Where can I buy Ben and Jerry ice cream?',
-        'Best Simon and Garfunkel songs',
-        'Barnes and Noble store hours near me',
         'Salt and Pepper health benefits',
         'Supply and Demand curve explanation',
-        'How does Bread and Butter pricing work in SaaS?',
         'Procter and Gamble quarterly earnings'
     ]) {
-        assert.deepEqual(extractMultiEntityListEntities(idiom), [], `Should not split: ${idiom}`);
+        assert.deepEqual(extractMultiEntityListEntities(pairOrIdiom), [], `Fallback should not split: ${pairOrIdiom}`);
     }
 
     const draft = '| Company | Summary |\n|---|---|\n| OpenAI & Anthropic | New models launched with stronger coding [1] |';

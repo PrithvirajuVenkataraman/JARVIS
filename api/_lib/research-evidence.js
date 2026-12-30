@@ -241,80 +241,42 @@ export function splitResearchQuestions(query = '') {
     return substantive.slice(0, 4);
 }
 
-// Multi-word entities must start uppercase (e.g. "Red Bull", "General Motors", "Model 3")
-// so lowercase words ("did", "by", "from", "launch", "in") are never swallowed into an entity.
+// Minimal router-down fallback for coordinated 3+ comma-separated lists (e.g. "OpenAI, Google and Anthropic"
+// or "yamaha, honda and suzuki"). When the LLM router succeeds, router entities[] drive fan-out and relevance
+// directly across every language, verb, and 2-item pair without regex heuristics.
 const ENTITY_ATOM = '(?:[\\p{Lu}][\\p{L}\\d.&-]*(?:\\s+[\\p{Lu}\\d][\\p{L}\\d.&-]*){0,2}|[\\p{Ll}][\\p{L}\\d.&-]*)';
-const MULTI_ENTITY_CONJ_RE = new RegExp(`(?:^|[\\s(:])(${ENTITY_ATOM}(?:\\s*,\\s*${ENTITY_ATOM})*\\s*(?:,?\\s+(?:and|or)|&)\\s+${ENTITY_ATOM})(?=\\s|$|[?.!,;:])`, 'u');
+const MULTI_ENTITY_CONJ_RE = new RegExp(`(?:^|[\\s(:])(${ENTITY_ATOM}(?:\\s*,\\s*${ENTITY_ATOM})+\\s*(?:,?\\s+(?:and|or)|&)\\s+${ENTITY_ATOM})(?=\\s|$|[?.!,;:])`, 'u');
 const MULTI_ENTITY_LEAD_STOP_RE = /^(?:(?:compare|comparing|between|among|from|by|of|for|explain|tell\s+me\s+about|what(?:\s+(?:is|are|was|were|did|do|does|have|has|will|can|would))?|which|who|where|when|how(?:\s+(?:is|are|do|does|did|have|has|will|can|would))?|why|did|do|does|have|has|are|were|is|was|will|can|would)\s+)+/i;
 const MULTI_ENTITY_TRAIL_STOP_RE = /(?:\s+(?:in|on|at|by|from|for|of|with|to|about|during|today|yesterday|this|next|last))+$/i;
 const MULTI_ENTITY_BAD_TOKEN_RE = /^(?:what|who|when|where|why|how|did|do|does|have|has|is|are|was|were|will|can|would|give|show|list|table|latest|recent|new|compare|comparing|explain|story|tell|the|a|an|and|or|in|on|at|by|from|with|to|of|for|me|about|check|search|find|get|make|using|this|that|these|those|all|some|any)$/i;
 export const MULTI_ENTITY_FORMATTING_TAIL_RE = /\b(?:give|show|present|provide|format|make|put|create)\s+(?:me\s+)?(?:a|the|it\s+in\s+a|in\s+a|as\s+a)?\s*(?:markdown\s+)?(?:comparison\s+)?(?:table|list|bullet(?:\s+points?|\s+list)?|bullets|chart|summary)(?:\s+with\s+(?:clickable\s+)?(?:sources?|citations?|links?|references?))?[?.!\s]*$/i;
-const PLURAL_ACTOR_LEAD_RE = /(?:^|[.!?]\s+)(?:(?:what|which|when|where|how|why)\s+)?(?:did|do|have|are|were|will|can|would)\s+$/i;
-const PLURAL_ACTOR_VERB_AFTER_RE = /^\s+(?:launch|announce|releas|unveil|introduc|discover|publish|recall|build|built|ship|debut|roll\s+out|acquir|partner|sign|report|reveal|plan|spend|spent|invest|updat|chang|drop|win|won|lose|lost|score|agree|disagree|offer|sell|sold|charg|ban|approv|file|sue|stop|start|open|clos|hir|cut|rais|pass|propos|show|present|add|remov|fix|support|differ|compet|handl|pay|paid|mak|made|creat|us|develop|test|deploy|integrat|own|run|operat|target|focus|face|say|said|claim|warn|confirm|deny)/i;
-const IDIOM_OR_COMPOUND_PAIRS = new Set([
-    'research and development', 'salt and pepper', 'supply and demand', 'bread and butter',
-    'tom and jerry', 'ben and jerry', 'johnson and johnson', 'procter and gamble',
-    'barnes and noble', 'marks and spencer', 'simon and garfunkel', 'dolce and gabbana',
-    'black and decker', 'arm and hammer', 'abercrombie and fitch', 'tiffany and co',
-    'black and white', 'pros and cons', 'ups and downs', 'do and dont', 'cause and effect',
-    'trial and error', 'cost and benefit', 'risk and reward', 'art and science',
-    'health and safety', 'terms and conditions', 'privacy and security', 'search and rescue',
-    'hide and seek', 'mac and cheese', 'fish and chips', 'rock and roll', 'peace and war',
-    'war and peace', 'pride and prejudice', 'romeo and juliet', 'fast and furious',
-    'dungeons and dragons', 'bed and breakfast', 'peanut butter and jelly', 'pen and paper',
-    'at&t', 'p&g', 'r&d', 'q&a', 'm&a', 'b&b', 'c&c', 'h&m', 's&p', 'b&o', 'c&a'
-]);
 
-/**
- * Extracts coordinated multi-entity lists:
- * - 3+ items (e.g. "OpenAI, Google and Anthropic", "Apple, Samsung or Google", "yamaha, honda and suzuki")
- * - 2-item capitalized lists with multi-actor context: preposition ("by/from/between/among"),
- *   plural auxiliary lead ("did/do/have/are/were/will X and Y ..."), or trailing action verb
- *   ("OpenAI and Anthropic launched ..."), while rejecting idioms and single compound brand names.
- */
 export function extractCoordinatedEntities(query) {
     const cleaned = String(query || '').replace(MULTI_ENTITY_FORMATTING_TAIL_RE, '').replace(/\s+/g, ' ').trim();
     if (!cleaned) return [];
     const match = MULTI_ENTITY_CONJ_RE.exec(cleaned);
     if (!match) return [];
-    const rawList = match[1].trim();
-    const hasComma = rawList.includes(',');
-    const parts = rawList
+    const parts = match[1].trim()
         .split(/\s*,\s*(?:and|or)\s+|\s*,\s*|\s+(?:and|or)\s+|\s*&\s*/)
         .map(s => s.replace(MULTI_ENTITY_LEAD_STOP_RE, '').replace(MULTI_ENTITY_TRAIL_STOP_RE, '').replace(/^[\s,:;?.()]+|[\s,:;?.()]+$/g, '').trim())
         .filter(Boolean);
-    const unique = [...new Set(parts.filter(p => {
-        if (p.length < 2 || p.length > 40) return false;
-        if (MULTI_ENTITY_BAD_TOKEN_RE.test(p)) return false;
-        if (p.split(/\s+/).length > 3) return false;
-        return /[\p{L}\p{N}]/u.test(p);
-    }))].slice(0, 5);
-    if (unique.length < 2) return [];
-    const leadLen = match[0].length - match[1].length;
-    const beforeContext = cleaned.slice(0, match.index + leadLen);
-    const afterContext = cleaned.slice(match.index + match[0].length);
-    if (unique.length === 2) {
-        const pairKey = rawList.replace(MULTI_ENTITY_LEAD_STOP_RE, '').replace(MULTI_ENTITY_TRAIL_STOP_RE, '').toLowerCase().replace(/\s+/g, ' ').trim();
-        if (IDIOM_OR_COMPOUND_PAIRS.has(pairKey) || unique[0].toLowerCase() === unique[1].toLowerCase()) return [];
-        const bothCapitalized = unique.every(e => /^[\p{Lu}]/u.test(e));
-        if (!bothCapitalized && !hasComma) return [];
-        const hasMultiActorPreposition = /\b(?:by|from|between|among|versus|vs\.?)\s*$/i.test(beforeContext);
-        const hasPluralActorClause = PLURAL_ACTOR_LEAD_RE.test(beforeContext) && PLURAL_ACTOR_VERB_AFTER_RE.test(afterContext);
-        const hasTrailingActionVerb = PLURAL_ACTOR_VERB_AFTER_RE.test(afterContext) && !/\b(?:stock|price|share|shares|menu|recipe|theme|episode|movie|show|song|lyrics|logo|store|stores|branch|hours)\b/i.test(afterContext);
-        if (!hasComma && !hasMultiActorPreposition && !hasPluralActorClause && !hasTrailingActionVerb) return [];
-    } else {
-        // 3+ item lists: require either capitalized entries OR an explicit multi-actor preposition/comma.
-        const hasCue = hasComma || /\b(?:by|from|between|among|for|of)\s*$/i.test(beforeContext);
-        const capCount = unique.filter(e => /^[\p{Lu}]/u.test(e)).length;
-        if (!hasCue && capCount < 2) return [];
-    }
-    return unique.slice(0, 4);
+    const unique = [...new Set(parts.filter(p => p.length >= 2 && p.length <= 40 && !MULTI_ENTITY_BAD_TOKEN_RE.test(p) && p.split(/\s+/).length <= 3 && /[\p{L}\p{N}]/u.test(p)))];
+    return unique.length >= 3 ? unique.slice(0, 4) : [];
 }
 
-function matchesSingleProtectedEntities(query, text, domain = '') {
+function normalizedRouterEntities(options = {}) {
+    const raw = Array.isArray(options?.entities)
+        ? options.entities
+        : (Array.isArray(options?.route?.entities) ? options.route.entities : []);
+    return [...new Set(raw
+        .map(e => (typeof e === 'string' ? e : e?.name))
+        .map(v => String(v || '').trim().toLowerCase())
+        .filter(v => v.length >= 2))];
+}
+
+function matchesSingleProtectedEntities(query, text, domain = '', options = {}) {
     const hay = String(text).toLowerCase();
     const host = String(domain).toLowerCase();
-    const entities = protectedEntities(query);
     const matches = entity => {
         if (entity.includes('+') || entity.includes('#')) return hay.includes(entity);
         const compact = entity.replace(/[^\p{L}\p{N}]/gu, '');
@@ -322,9 +284,21 @@ function matchesSingleProtectedEntities(query, text, domain = '') {
         return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'u').test(hay)
             || host.split('.').some(label => label === compact);
     };
-    // A comparison or coordinated multi-entity list is assembled across documents; a document may cover one subject.
+    // Primary path: trust structured LLM router entities directly (handles any language,
+    // any verb, bare 2-item pairs, and compound single names like "Johnson & Johnson").
+    const routerEntities = normalizedRouterEntities(options);
+    if (routerEntities.length >= 2) {
+        return routerEntities.some(matches);
+    }
+    if (routerEntities.length === 1) {
+        return matches(routerEntities[0]);
+    }
+    // Router-down fallback: extract entities heuristically.
+    const entities = protectedEntities(query);
     if (!entities.length || entities.every(matches)) return true;
-    const isMultiEntityList = entities.length >= 2 && extractCoordinatedEntities(query).length >= 2;
+    const isMultiEntityList = options?.answerScope === 'comparison'
+        || options?.route?.answerScope === 'comparison'
+        || (entities.length >= 2 && extractCoordinatedEntities(query).length >= 2);
     if (!isComparison(query) && !isMultiEntityList) return false;
     return entities.some(matches) || comparisonParts(query).entities.some(entity => {
         if (protectedEntities(entity).length) return false;
@@ -332,12 +306,16 @@ function matchesSingleProtectedEntities(query, text, domain = '') {
     });
 }
 
-export function matchesProtectedEntities(query, text, domain = '') {
+export function matchesProtectedEntities(query, text, domain = '', options = {}) {
+    const routerEntities = normalizedRouterEntities(options);
+    if (routerEntities.length) {
+        return matchesSingleProtectedEntities(query, text, domain, options);
+    }
     const subQuestions = splitResearchQuestions(query);
     if (subQuestions.length >= 2) {
-        return subQuestions.some(subQ => matchesSingleProtectedEntities(subQ, text, domain));
+        return subQuestions.some(subQ => matchesSingleProtectedEntities(subQ, text, domain, options));
     }
-    return matchesSingleProtectedEntities(query, text, domain);
+    return matchesSingleProtectedEntities(query, text, domain, options);
 }
 
 export function canonicalResearchUrl(value) {

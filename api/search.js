@@ -1714,7 +1714,8 @@ export async function searchPublicSources(query, options = {}) {
         ])).slice(0, 7);
 
     const compEntities = extractComparisonEntities(normalizedQuery);
-    const multiEntityQueries = buildComparisonSearchQueries(normalizedQuery);
+    const routerHasMultiQueries = routerRoute?.source === 'llm_router' && Array.isArray(routerRoute.searchQueries) && routerRoute.searchQueries.length >= 2;
+    const multiEntityQueries = routerHasMultiQueries ? [] : buildComparisonSearchQueries(normalizedQuery);
     const mergedQuerySet = multiEntityQueries.length >= 2
         ? Array.from(new Set([...multiEntityQueries, ...querySet])).slice(0, 8)
         : querySet;
@@ -2923,7 +2924,7 @@ export async function runVerifiedWebSearch(query, options = {}) {
     ];
 
     const publicResults = rankSources(normalizedQuery, dedupeSearchResults(allCandidateSources)
-        .filter(item => isValidCitationSource(item, normalizedQuery)), { route: routerRoute }).slice(0, limit);
+        .filter(item => isValidCitationSource(item, normalizedQuery, { route: routerRoute })), { route: routerRoute }).slice(0, limit);
 
     let warnings = buildSearchWarnings(publicResults, geminiPlanningWarning ? [geminiPlanningWarning] : []);
     
@@ -2936,7 +2937,7 @@ export async function runVerifiedWebSearch(query, options = {}) {
             warning: `gemini_enhancement_failed:${error?.upstreamStatus ? `http_${error.upstreamStatus}_` : ''}${String(error?.code || error?.message || 'unknown')}`
         }));
         enhancedResults = rankSources(normalizedQuery, dedupeSearchResults(enhanced.results || publicResults)
-            .filter(item => isValidCitationSource(item, normalizedQuery)), { route: routerRoute }).slice(0, limit);
+            .filter(item => isValidCitationSource(item, normalizedQuery, { route: routerRoute })), { route: routerRoute }).slice(0, limit);
         geminiEnhanced = Boolean(enhanced.enhanced);
         warnings = buildSearchWarnings(enhancedResults, [
             ...warnings,
@@ -3130,7 +3131,7 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
     if (rolePromise) {
         const elapsed = performance.now() - totalStart;
         const remainingBudget = Math.max(0, maxTotalTimeout - elapsed - 60);
-        const verifiedPublicCount = publicResults.filter(item => isValidCitationSource(item, normalizedQuery)).length;
+        const verifiedPublicCount = publicResults.filter(item => isValidCitationSource(item, normalizedQuery, { route: routerRoute })).length;
         if (verifiedPublicCount >= 2) {
             // Once public search produces >= 2 verified sources, give role lookup only a small grace window within remaining budget
             const graceWindow = Math.min(150, remainingBudget);
@@ -3179,12 +3180,12 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
 
     // In-Process Hybrid Reranking (BM25 + Semantic Embeddings + Reciprocal Rank Fusion)
     allResults = await hybridRerank(normalizedQuery, dedupeSearchResults(allResults)
-        .filter(item => isValidCitationSource(item, normalizedQuery)), {
+        .filter(item => isValidCitationSource(item, normalizedQuery, { route: routerRoute })), {
             skipEmbedding: options.skipEmbedding === true || options.answer === false,
             chronological: isLiveRag,
             forceLive: options.forceLive,
             liveMode: options.liveMode
-        }).catch(() => rankSources(normalizedQuery, dedupeSearchResults(allResults).filter(item => isValidCitationSource(item, normalizedQuery)), {
+        }).catch(() => rankSources(normalizedQuery, dedupeSearchResults(allResults).filter(item => isValidCitationSource(item, normalizedQuery, { route: routerRoute })), {
             chronological: isLiveRag,
             forceLive: options.forceLive,
             route: routerRoute
@@ -3336,7 +3337,7 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
                 allResults.push(item);
             }
             allResults = rankSources(normalizedQuery, dedupeSearchResults(allResults)
-                .filter(item => isValidCitationSource(item, normalizedQuery)), {
+                .filter(item => isValidCitationSource(item, normalizedQuery, { route: routerRoute })), {
                     chronological: isLiveRag,
                     forceLive: options.forceLive,
                     route: routerRoute
@@ -5722,9 +5723,9 @@ function extractDomainStem(domain) {
 // Returns true if the search result domain is the direct primary/canonical home of the queried entity.
 // Tier 0 authority: if user asks about "Steam refund", "Harvard admission", "Sony camera", or "Ryanair flights",
 // steampowered.com, harvard.edu, sony.com, and ryanair.com receive top authority universally.
-export function isDirectPrimarySource(query, domain, title = '') {
+export function isDirectPrimarySource(query, domain, title = '', route = null) {
     if (!query || !domain) return false;
-    if (!matchesProtectedEntities(query, title, domain)) return false;
+    if (!matchesProtectedEntities(query, title, domain, route ? { route } : undefined)) return false;
     const stems = extractQueryEntityStems(query);
     if (!stems.length) return false;
     const dStem = extractDomainStem(domain);
@@ -6202,8 +6203,9 @@ function isAnswerEvidenceResult(item) {
     return isValidCitationSource(item, item?.query || '');
 }
 
-export function isValidCitationSource(source, query = '') {
+export function isValidCitationSource(source, query = '', options = {}) {
     const item = source || {};
+    const route = options?.route || null;
     const title = String(item.title || '').trim();
     const url = String(item.url || '').trim();
     const description = String(item.description || '').trim();
@@ -6211,7 +6213,7 @@ export function isValidCitationSource(source, query = '') {
     const domain = String(item.domain || getDomainFromUrl(url)).toLowerCase();
     const combined = `${title} ${description} ${url}`.toLowerCase();
     const fullContent = `${title} ${description} ${item.fullArticleText || ''} ${item.text || ''} ${url}`.toLowerCase();
-    if (query && !matchesProtectedEntities(query, fullContent, domain)) return false;
+    if (query && !matchesProtectedEntities(query, fullContent, domain, route ? { route } : undefined)) return false;
     if (!title || !url) return false;
     if (!sourceType || LOOKUP_ONLY_SOURCE_TYPES.has(sourceType)) return false;
     // Structured claims (e.g., Wikidata role lookups) always pass — check before description filter
@@ -6221,7 +6223,7 @@ export function isValidCitationSource(source, query = '') {
     if (/archive\.(today|ph|is)|webcache/i.test(domain)) return false;
 
     // Authority cannot override topical relevance.
-    if (domain && isDirectPrimarySource(query, domain, title) && assessSourceRelevance(query, item).relevant) return true;
+    if (domain && isDirectPrimarySource(query, domain, title, route) && assessSourceRelevance(query, item).relevant) return true;
 
     if (query) {
         const isLeadership = isLeadershipOrRoleTerm(query);
@@ -6237,9 +6239,9 @@ export function isValidCitationSource(source, query = '') {
     }
 
     if (sourceType === 'official_source' && !item.pageFetched) return false;
-    if (sourceType === 'official_source') return Boolean(item.exactShortcutMatch) || isRelatedToQuery(query, item);
+    if (sourceType === 'official_source') return Boolean(item.exactShortcutMatch) || isRelatedToQuery(query, item, route);
     if (/^(live_web|web_search|encyclopedia|structured_reference|trusted_news|public_news|cached_latest|free_|exa_)/.test(sourceType)) {
-        return isRelatedToQuery(query, item);
+        return isRelatedToQuery(query, item, route);
     }
     return false;
 }
@@ -6248,20 +6250,29 @@ function hasCrawl4AiConfig() {
     return process.env.CRAWL4AI_PUBLIC_EGRESS_VERIFIED === 'true' && Boolean(String(process.env.CRAWL4AI_URL || process.env.CRAWL4AI_ENDPOINT || '').trim());
 }
 
-function isRelatedToQuery(query, item) {
+function routeEntityNames(route) {
+    if (!Array.isArray(route?.entities)) return [];
+    return [...new Set(route.entities
+        .map(e => (typeof e === 'string' ? e : e?.name))
+        .map(v => String(v || '').trim())
+        .filter(v => v.length >= 2))];
+}
+
+function isRelatedToQuery(query, item, route = null) {
     const discovery = parseDiscoveryFactQuery(query);
     if (discovery) return isDiscoveryAnswerSource(discovery, item);
     if (/^free_/i.test(String(item?.sourceType || ''))) return true;
     const domain = String(item?.domain || getDomainFromUrl(item?.url)).toLowerCase();
-    if (domain && isDirectPrimarySource(query, domain, item?.title)) return true;
+    if (domain && isDirectPrimarySource(query, domain, item?.title, route)) return true;
 
     const terms = tokenize(query).filter(term => term.length >= 2);
     if (!terms.length) return true;
     const hay = `${item?.title || ''} ${item?.description || ''} ${item?.sourceLabel || ''}`.toLowerCase();
+    const routerEntities = routeEntityNames(route);
     const compEntities = extractComparisonEntities(query);
-    const listEntities = compEntities.length >= 2 ? compEntities : extractMultiEntityListEntities(query);
+    const listEntities = routerEntities.length >= 2 ? routerEntities : (compEntities.length >= 2 ? compEntities : extractMultiEntityListEntities(query));
     if (listEntities.length >= 2) {
-        return isStrongGenericQuerySourceMatch(query, hay);
+        return isStrongGenericQuerySourceMatch(query, hay, route);
     }
     if (isCurrentTopicSearchQuery(query)) {
         return isRelatedCurrentTopicSource(query, hay);
@@ -6273,16 +6284,17 @@ function isRelatedToQuery(query, item) {
         const matched = testTerms.filter(term => hay.includes(term));
         return matched.length >= (testTerms.length >= 4 ? 2 : 1);
     }
-    return isStrongGenericQuerySourceMatch(query, hay);
+    return isStrongGenericQuerySourceMatch(query, hay, route);
 }
 
-function isStrongGenericQuerySourceMatch(query, haystack) {
+function isStrongGenericQuerySourceMatch(query, haystack, route = null) {
     const text = String(haystack || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     if (!text) return false;
 
-    // Check multi-entity comparison/list queries (e.g. OpenAI, Google and Anthropic)
+    // Prefer structured router entities; fall back to comparison/list parsing only when router is unavailable.
+    const routerEntities = routeEntityNames(route);
     const rawCompEntities = extractComparisonEntities(query);
-    const compEntities = rawCompEntities.length >= 2 ? rawCompEntities : extractMultiEntityListEntities(query);
+    const compEntities = routerEntities.length >= 2 ? routerEntities : (rawCompEntities.length >= 2 ? rawCompEntities : extractMultiEntityListEntities(query));
     if (compEntities.length >= 2) {
         const queryTerms = tokenize(query).filter(term => term.length >= 3);
         const compTerms = new Set(compEntities.flatMap(e => tokenize(e).filter(t => t.length >= 2)));
