@@ -13,20 +13,17 @@ function getSourceCacheBudgetBytes() {
     return 64 * 1024 * 1024;
 }
 
-export async function openRecallCache(factory = globalThis.indexedDB) {
+export async function openContextSourceCache(factory = globalThis.indexedDB) {
     if (!factory) return null;
     if (factory === globalThis.indexedDB && cachedDbPromise) {
         return cachedDbPromise;
     }
     const promise = new Promise((resolve, reject) => {
-        const request = factory.open(DATABASE, 1);
+        const request = factory.open(DATABASE, 2);
         let blocked = false;
         request.onupgradeneeded = () => {
-            for (const name of ['sources', 'vectors']) {
-                if (!request.result.objectStoreNames.contains(name)) {
-                    request.result.createObjectStore(name, { keyPath: 'id' });
-                }
-            }
+            if (request.result.objectStoreNames.contains('vectors')) request.result.deleteObjectStore('vectors');
+            if (!request.result.objectStoreNames.contains('sources')) request.result.createObjectStore('sources', { keyPath: 'id' });
         };
         request.onblocked = () => {
             blocked = true;
@@ -53,7 +50,7 @@ export async function openRecallCache(factory = globalThis.indexedDB) {
 }
 
 export async function cacheOperation(store, operation, value) {
-    const db = await openRecallCache(); if (!db) return null;
+    const db = await openContextSourceCache(); if (!db) return null;
     try {
         return await new Promise((resolve, reject) => {
             const tx = db.transaction(store, operation.startsWith('get') ? 'readonly' : 'readwrite');

@@ -456,14 +456,14 @@ test('document references survive reopening and stay inside their conversation',
     await page.locator('#text-input').fill('Study the document I will attach.'); await page.locator('#text-input').press('Enter');
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
     const sessionId = await page.evaluate(() => window.getActiveChatSession().id);
-    await page.evaluate(() => window.JarvisRecall.selectDocumentFile(new File(['The agreement specifies a 47-day cancellation notice.'], 'agreement.txt', { type: 'text/plain' }), 'agreement', 'What is the cancellation notice?'));
+    await page.evaluate(() => window.JarvisContext.selectDocumentFile(new File(['The agreement specifies a 47-day cancellation notice.'], 'agreement.txt', { type: 'text/plain' }), 'agreement', 'What is the cancellation notice?'));
     await page.reload(); await page.waitForFunction(() => window.__jarvisModernReady);
     await expect(page.locator('.chat-row')).toHaveCount(0);
     await page.evaluate(id => window.restoreChatSession(id), sessionId);
-    const same = await page.evaluate(() => window.JarvisRecall.buildContext(window.JarvisConversation, { message: 'What deadline did that agreement set?' }));
+    const same = await page.evaluate(() => window.JarvisContext.buildContext(window.JarvisConversation, { message: 'What deadline did that agreement set?' }));
     expect(same.summaryText).toContain('47-day');
     await page.evaluate(() => window.startNewChatSession({ keepVisible: true }));
-    const another = await page.evaluate(() => window.JarvisRecall.buildContext(window.JarvisConversation, { message: 'What deadline did that agreement set?' }));
+    const another = await page.evaluate(() => window.JarvisContext.buildContext(window.JarvisConversation, { message: 'What deadline did that agreement set?' }));
     expect(another.summaryText || '').not.toContain('47-day');
 });
 

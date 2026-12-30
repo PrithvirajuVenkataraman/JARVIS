@@ -1,3 +1,4 @@
+import { specialtyIntent, matchesSpecialtySubject } from './specialty-intent.js';
 import { requestedResearchSource, matchesRequestedResearchSource } from './research-source-target.js';
 import { parseDocumentDateWithOrigin, publishedDocumentTime, sourceDateLabel } from './hybrid-reranker.js';
 
@@ -13,7 +14,7 @@ Selecting sources
 
 Writing the answer
 - Start with a one-sentence direct answer.
-- Then give 3 to 5 items, newest first. Each has what happened, why it matters, the date and the source citation.
+- For news, give 3 to 5 items, newest first. Each has what happened, why it matters, the date and the source citation. For other questions, give the relevant answer directly, ordered by importance, not by date. For specialties, identify concrete distinguishing features or signature dishes, not general business details.
 - For broad latest-news, headlines, or daily updates roundups, include 10 to 15 distinct dated items when enough qualifying facts exist (fewer only when fewer qualify), newest first. Put STRICTLY ONE story per bullet (never merge two unrelated stories into the same bullet, even when they come from the same article or share a sourceId). Format every bullet as a bold main headline followed by a concise pointer: "- **Main Headline:** One concise factual pointer with key detail and date. [sourceId]"
 - Write in your own words. Do not paste fragments from the results.
 - Do not add facts, names or numbers that are not in the results. Do not invent implications or dates.
@@ -67,11 +68,11 @@ export function latestWindowCutoff(question, times, now = Date.now()) {
     return valid.length ? Math.max(...valid) - 120 * 86400000 : null;
 }
 
-export function selectAnswerSources(question, sources = [], { now = Date.now(), sourceTarget = requestedResearchSource(question) } = {}) {
+export function selectAnswerSources(question, sources = [], { now = Date.now(), sourceTarget = requestedResearchSource(question), specialty = specialtyIntent(question) } = {}) {
     const recent = wantsRecentSearchNews(question);
     const cutoff = recent ? latestWindowCutoff(question, sources.map(s => searchPublicationTime(s, now)), now) : null;
     return sources.filter(source => {
-        if (!matchesRequestedResearchSource(sourceTarget, source)) return false;
+        if (!matchesRequestedResearchSource(sourceTarget, source) || !matchesSpecialtySubject(specialty, source)) return false;
         const title = String(source.title || '');
         let path = '';
         try { path = new URL(source.url).pathname; } catch { return false; }

@@ -134,3 +134,37 @@ test('latest in explicit year excludes January beside December, keeps September'
     const all = selectAnswerSources('all AI model releases in 2026 history', [mk(1,'2026-01-15'), mk(3,'2026-12-22')], { now: decNow }).map(s => s.id);
     assert.deepEqual(all, [3, 1]);
 });
+
+test('specialty queries preserve identity and locality, and reject unrelated venue logistics', async () => {
+    const { specialtyIntent, specialtyQueries, matchesSpecialtySubject, isSpecialtyPassage } = await import('../api/_lib/specialty-intent.js');
+    const intent = specialtyIntent('What is special in Chidambaram Moorthy Cafe?');
+    assert.equal(intent.subject, 'Chidambaram Moorthy Cafe');
+    assert.ok(specialtyQueries(intent).every(query => query.includes(intent.subject)));
+    assert.equal(matchesSpecialtySubject(intent, { title: 'Moorthy Cafe Chennai', url: 'https://example.com/chennai/moorthy-cafe' }), false);
+    assert.equal(matchesSpecialtySubject(intent, { title: 'Moorthy Café, Chidambaram', url: 'https://example.com/menu' }), true);
+    assert.equal(isSpecialtyPassage(intent, 'The banquet hall seats 150 people and has parking.'), false);
+    assert.equal(isSpecialtyPassage(intent, 'Customers recommend the signature dish.'), true);
+    assert.equal(specialtyIntent('What makes the Golden Gate Bridge special?').subject, 'the Golden Gate Bridge');
+    assert.equal(specialtyIntent('What is special about it?'), null);
+});
+
+test('research never promotes a namesake or venue logistics into a specialty answer', async () => {
+    const question = 'What is special in Chidambaram Moorthy Cafe?';
+    const quote = 'The banquet hall at Moorthy Cafe in Chidambaram seats 150 people. Parking is available and wedding reservations can be made directly at the venue.';
+    const wrong = 'Moorthy Cafe Chennai is known for several popular dishes. Customers recommend its signature menu and coffee.';
+    const result = await runResearch(question, { finalOnly: true, allowExtractiveFallback: true, allowModelKnowledgeFallback: true }, {
+        plan: async query => ({ query, queries: [query], ambiguous: false }),
+        search: async () => [
+            record(1, '', { title: 'Moorthy Cafe Chidambaram banquet information', url: 'https://example.com/chidambaram/venue', snippet: quote, fullArticleText: quote, pageFetched: true }),
+            record(2, '', { title: 'Moorthy Cafe Chennai menu', url: 'https://example.org/chennai/menu', snippet: wrong, fullArticleText: wrong, pageFetched: true })
+        ],
+        extract: async () => null,
+        generate: async ({ requirements, sources }) => {
+            assert.ok(sources.every(source => !source.url.includes('/chennai/')));
+            return { facts: [{ requirementId: requirements[0].id, sourceId: sources[0].id, value: quote, quote }], gaps: [] };
+        }
+    });
+    assert.ok(result.sources.every(source => !source.url.includes('/chennai/')));
+    assert.doesNotMatch(result.content, /seats 150|signature menu and coffee/i);
+    assert.equal(result.verified, false);
+});

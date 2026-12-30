@@ -277,9 +277,7 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768],
             expect(select.x).toBeGreaterThanOrEqual(row.x);
             expect(select.x + select.width).toBeLessThanOrEqual(row.x + row.width + 1);
         }
-        const recall = page.locator('#settings-local-recall-group'); await recall.scrollIntoViewIfNeeded();
-        await expect(page.locator('#local-recall-enabled')).toHaveAttribute('role', 'switch');
-        expect(await recall.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+        await expect(page.locator('#settings-local-recall-group')).toHaveCount(0);
         await page.screenshot({ path: info.outputPath(`settings-${width}.png`) });
         const errors = (await new AxeBuilder({ page }).include('#help-modal').withTags(['wcag2a', 'wcag2aa']).analyze()).violations.filter(row => ['serious', 'critical'].includes(row.impact));
         expect(errors).toEqual([]);

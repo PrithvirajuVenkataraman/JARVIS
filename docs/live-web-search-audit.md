@@ -273,23 +273,6 @@ A separate live investigation exercised `streamResearchRequest` against the actu
 
 This confirms actual public retrieval, extraction, fallback, and stream termination in that environment. It also demonstrates that the live path can produce a clearly marked partial answer without model credentials.
 
-### Smart Chat Search device compatibility
-
-The application baseline includes the separate Smart Chat Search fix. The sidebar uses the optional local MiniLM model alongside its existing immediate word matching. The model runs in a worker using single-threaded CPU WebAssembly. Each browser profile maintains its own verified weights, vectors and locally retained text attachments.
-
-| Platform | Expected support in a recent browser | Evidence |
-| --- | --- | --- |
-| iOS/iPadOS | Safari and supported Chromium-branded browsers with WebAssembly and permitted browser storage | WebKit real-model tests passed on a phone-sized viewport with provisioned verified assets. |
-| macOS | Safari, Chrome and Edge | WebKit and Chromium real-model tests passed on Windows-hosted browser engines. |
-| Android | Chrome and Edge | Chromium real-model tests passed; first-time download from Hugging Face reached ready with Android screen and touch emulation. |
-| Windows | Chrome, Edge and Firefox | Chromium and Firefox real-model tests passed on Windows. |
-
-The [ONNX Runtime Web browser support matrix](https://onnxruntime.ai/docs/get-started/with-javascript/web.html#supported-versions) documents CPU WebAssembly support across these browser families. The first download is approximately 23 MB plus runtime files. Word search remains available during setup, offline with an uncached model, or when a worker, WebAssembly, or the model download is unavailable. Controlled browser tests confirmed these fallback cases.
-
-Verified tests covered the settings switch, semantic message lookup, cached text file matching, reopening from verified assets, and clearing search data while preserving saved chats. Chromium also passed the cached offline inference test. Local matching keeps sidebar queries and saved chat data on the device. Sending a chat message can include relevant excerpts in the answer request. Apple platforms and other browsers can evict website storage under their storage policies, so cached availability is conditional. See [WebKit storage policy](https://webkit.org/blog/14403/updates-to-storage-policy/) and the [Smart Chat Search README section](../README.md#smart-chat-search).
-
-Physical iPhones, iPads, Macs, and Android phones were unavailable for testing. Browser engine results and mobile emulation establish compatibility evidence, with physical-device resource limits and mobile storage behavior remaining validation targets.
-
 ### Limits of verification
 
 The audit used the repository implementation, existing test suites, controlled browser and server probes, and public network requests. It did not measure production Vercel capacity, exhaustively validate all configured third-party providers and location combinations, or use paid model credentials. Actual differences between deployed model availability, selected 120B or other models, provider quotas, and concurrent traffic require a credentialed deployment acceptance run. The voice routing functions were tested and the existing Converse browser suite passed. A physical-device microphone and speaker session was outside the audit environment.

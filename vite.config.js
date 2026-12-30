@@ -55,7 +55,7 @@ export default defineConfig({
             const manifest = JSON.parse(await readFile('dist/.vite/manifest.json', 'utf8'));
             const core = new Set(['/index.html', '/katex.min.js', '/science-format.js', '/manifest.json', '/404.html', '/code-sandbox.html', '/code-sandbox.js', '/converse-vad-worklet.js', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-maskable-512.png', '/icons/apple-touch-icon.png']);
             const visited = new Set();
-            const isLightweightAsset = (file) => !/(?:settings|vision)-runtime|image-decoder-worker|recall-worker|transformers|ort-wasm|pdf\.worker|magick|\.wasm$/i.test(file);
+            const isLightweightAsset = (file) => !/(?:settings|vision)-runtime|image-decoder-worker|context-document-worker|pdf\.worker|magick|\.wasm$/i.test(file);
             const visit = key => {
                 if (visited.has(key)) return;
                 visited.add(key);

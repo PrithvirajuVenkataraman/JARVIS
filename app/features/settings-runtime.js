@@ -1,28 +1,63 @@
-// TinyASR stays opt-in; model download is triggered only by this button or a local recording.
-async function prepareTinyASRFromSettings() {
-    const api = window.JarvisSpeechEngine;
+// Explicit preparation uses real received bytes, not simulated progress.
+let tinyAsrPreparation = null;
+function syncTinyASRPreparation() {
+    const state = tinyAsrPreparation;
+    if (!state) return;
     const status = document.getElementById('settings-stt-status');
     const button = document.getElementById('settings-stt-prepare');
-    if (!status || !button || !api) return;
+    const progress = document.getElementById('settings-stt-progress');
+    const details = document.getElementById('settings-stt-progress-detail');
+    const loader = document.getElementById('settings-stt-loader');
+    if (!status || !button || !progress || !loader || !details) return;
+    button.disabled = state.busy;
+    button.textContent = state.busy ? 'Preparing…' : state.failed ? 'Retry download' : 'Prepare local pack';
+    button.classList.toggle('settings-stt-busy', state.busy);
+    for (const id of ['settings-stt-engine','settings-stt-language']) {
+        const select = document.getElementById(id); if (select) select.disabled = state.busy;
+    }
+    status.textContent = state.message;
+    loader.hidden = !state.busy;
+    const event = state.event;
+    if (event?.totalBytes > 0 && event.asset !== 'runtime' && event.phase !== 'initializing') {
+        const percent = Math.floor(100 * event.loadedBytes / event.totalBytes);
+        progress.value = percent;
+        details.textContent = percent + '% · ' + (event.loadedBytes / 1048576).toFixed(1) + ' / ' + (event.totalBytes / 1048576).toFixed(1) + ' MB available';
+    } else {
+        progress.removeAttribute('value'); details.textContent = '';
+    }
+}
+async function prepareTinyASRFromSettings() {
+    const api = window.JarvisSpeechEngine;
+    if (!api || tinyAsrPreparation?.busy) return;
     const language = api.getSpeechRecognitionPreferences().language;
-    button.disabled = true;
-    status.textContent = 'Preparing TinyASR. First download is about 32 to 40 MB per language pack.';
+    tinyAsrPreparation = { busy: true, message: 'Preparing the local speech pack…' };
+    syncTinyASRPreparation();
     try {
-        const result = await api.prepareTinyASR(language, {onProgress(asset) {
-            status.textContent = asset === 'runtime' ? 'Loading the local runtime…' : 'Downloading local speech assets…';
-        }});
-        status.textContent = result.cached ? 'Local pack prepared on this device. Automatic mode can now use it.' : 'Model loaded, but this browser could not save it for offline use.';
-    } catch (err) {
-        status.textContent = 'Could not prepare TinyASR. Check your connection or try a different browser.';
+        const result = await api.prepareTinyASR(language, { onProgress(event) {
+            tinyAsrPreparation.event = event;
+            tinyAsrPreparation.message = event.phase === 'verifying' ? 'Verifying speech assets…' :
+                event.phase === 'initializing' ? 'Initializing local speech recognition…' :
+                    event.phase === 'cached' ? 'Checking saved speech assets…' :
+                        event.asset === 'runtime' ? 'Downloading the local runtime…' : 'Downloading speech assets…';
+            syncTinyASRPreparation();
+        } });
+        tinyAsrPreparation.message = result.cached ? 'Local pack prepared. Ready for offline use.' : 'Model loaded, but this browser could not save it for offline use.';
+    } catch {
+        tinyAsrPreparation.failed = true;
+        tinyAsrPreparation.message = 'Could not prepare TinyASR. Check your connection and retry.';
     } finally {
-        button.disabled = false;
+        tinyAsrPreparation.busy = false;
+        syncTinyASRPreparation();
     }
 }
 function updateSpeechRecognitionSettings(name,value) {
     const api = window.JarvisSpeechEngine;
-    if (!api) return;
+    if (!api || tinyAsrPreparation?.busy) return;
+    tinyAsrPreparation = null;
     const prefs = api.setSpeechRecognitionPreference(name,value);
     const status = document.getElementById('settings-stt-status');
+    const button = document.getElementById('settings-stt-prepare');
+    if (button) button.textContent = 'Prepare local pack';
     if (status) status.textContent = prefs.prepared ? 'This language pack was previously prepared.' : 'Prepare a language pack to use local speech recognition.';
 }
 function automaticRegionLabel() {
@@ -375,6 +410,7 @@ function showHelpModal() {
                                             <label for="settings-stt-language" class="settings-row-title cursor-pointer">Speech Language</label>
                                             <p class="settings-row-desc">Choose a language or let TinyLID detect it. Auto-detect prepares English first; prepare other language packs individually before using them offline. Changes apply to the next recording.</p>
                                             <p id="settings-stt-status" class="settings-row-desc" role="status" aria-live="polite">${sttPrefs.prepared ? 'This language pack was previously prepared.' : 'Prepare a language pack to use local speech recognition.'}</p>
+                                            <div id="settings-stt-loader" class="settings-stt-loader" hidden><progress id="settings-stt-progress" max="100" aria-label="Speech pack preparation progress"></progress><p id="settings-stt-progress-detail" class="settings-row-desc"></p></div>
                                         </div>
                                     </div>
                                     <div class="settings-row-right settings-voice-select-wrap">
@@ -1375,6 +1411,7 @@ function showHelpModal() {
             try { if (typeof refreshPrivacyDataSummary === 'function') refreshPrivacyDataSummary(); } catch (err) { console.error('[Settings] privacy summary failed:', err); }
             try { if (typeof initModelSelector === 'function') initModelSelector(); } catch (err) { console.error('[Settings] model selector failed:', err); }
             try { if (typeof populateSettingsVoiceSelect === 'function') populateSettingsVoiceSelect(); } catch (err) { console.error('[Settings] voice list failed:', err); }
+            syncTinyASRPreparation();
             try { syncLocationSettingsUi(modal); } catch (err) { console.error('[Settings] location ui failed:', err); }
             try { bindLocationAutocomplete(modal); } catch (err) { console.error('[Settings] location autocomplete failed:', err); }
 

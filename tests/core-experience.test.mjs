@@ -7,8 +7,7 @@ import { shouldAttachPaste } from '../app/paste-controller.js';
 import { chunkText, selectDocumentText } from '../app/text-chunks.js';
 import { hasCredentials } from '../app/text-safety.js';
 import { selectExchanges, buildContext, cancel } from '../app/context-retrieval.js';
-import { cacheOperation, saveSource } from '../app/recall-cache.js';
-import { verifiedModelFetch, MODEL_ID, MODEL_REVISION } from '../app/recall-model.js';
+import { cacheOperation, saveSource, openContextSourceCache } from '../app/context-source-cache.js';
 import { evaluateArithmetic, verifyArithmeticClaims } from '../api/_lib/arithmetic.js';
 import { verifyAndRepairMathClaims } from '../api/_lib/code-math-validator.js';
 import { createAnswerFilter, publicAnswer } from '../api/_lib/answer-visibility.js';
@@ -126,18 +125,27 @@ test('earlier-exchange retrieval keeps evidence pairs and does not substitute ar
     assert.deepEqual(selectExchanges(turns, 'unrelated astrophysics'), []);
 });
 
-test('document cache uses session keys; clearing vectors preserves original sources', async () => {
+test('migration removes semantic vectors and preserves the original session-scoped sources', async () => {
     const original = globalThis.indexedDB; globalThis.indexedDB = indexedDB;
     try {
-        await saveSource({ id: 'one:doc', sessionId: 'one', text: 'Private source one', updatedAt: 1 });
+        await new Promise((resolve, reject) => {
+            const req = indexedDB.open('jarvis-context-cache-v1', 1);
+            req.onupgradeneeded = () => {
+                req.result.createObjectStore('sources', { keyPath: 'id' }).put({ id: 'one:doc', sessionId: 'one', text: 'Private source one', updatedAt: 1 });
+                req.result.createObjectStore('vectors', { keyPath: 'id' }).put({ id: 'derived', vector: [1, 0] });
+            };
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => { req.result.close(); resolve(); };
+        });
+        const db = await openContextSourceCache();
+        assert.deepEqual([...db.objectStoreNames], ['sources']);
         await saveSource({ id: 'two:doc', sessionId: 'two', text: 'Private source two', updatedAt: 2 });
-        await cacheOperation('vectors', 'put', { id: 'derived', vector: [1, 0] }); await cacheOperation('vectors', 'clear');
         const rows = await cacheOperation('sources', 'getAll', IDBKeyRange.bound('one:', 'one:\uffff'));
         assert.deepEqual(rows.map(row => row.text), ['Private source one']);
     } finally { globalThis.indexedDB = original; }
 });
 
-test('disabling during startup wins and a slow lookup does not disable smart search', async () => {
+test('document worker remains usable after a slow request and rejects canceled context', async () => {
     const original = globalThis.Worker;
     let worker;
     globalThis.Worker = class {
@@ -145,43 +153,20 @@ test('disabling during startup wins and a slow lookup does not disable smart sea
         postMessage(request) { this.request = request; }
         terminate() { this.stopped = true; }
     };
-    const recall = await import('../app/context-retrieval.js?lifecycle');
+    const context = await import('../app/context-retrieval.js?lifecycle');
     try {
-        const setup = recall.setEnabled(true);
-        const first = worker;
-        await recall.setEnabled(false);
-        await setup;
-        first.onmessage({ data: { status: 'ready' } });
-        assert.equal(first.stopped, true);
-        assert.equal(recall.getStatus(), 'off');
-        const retry = recall.setEnabled(true);
-        worker.onmessage({ data: { status: 'ready' } });
+        await assert.rejects(context.callWorker('sources', {}, 5), /deadline/);
+        const retry = context.callWorker('check', { text: 'plain text' });
         worker.onmessage({ data: { id: worker.request.id, result: true } });
-        await retry;
-        await assert.rejects(recall.callWorker('search', {}, 5), /deadline/);
-        assert.equal(recall.getStatus(), 'ready');
+        assert.equal(await retry, true);
+        const pending = context.callWorker('sources', {});
+        context.cancel();
+        await assert.rejects(pending, { name: 'AbortError' });
         assert.ok(!worker.stopped);
-        await recall.setEnabled(false);
-        globalThis.Worker = undefined;
-        await recall.setEnabled(true);
-        assert.equal(recall.getStatus(), 'unavailable');
     } finally {
-        await recall.setEnabled(false);
         if (original === undefined) delete globalThis.Worker;
         else globalThis.Worker = original;
     }
-});
-
-test('model asset fetch refuses arbitrary URLs and corrupted model bytes', async () => {
-    const pinned = 'https://huggingface.co/' + MODEL_ID + '/resolve/' + MODEL_REVISION + '/config.json';
-    await assert.rejects(verifiedModelFetch(pinned, {}, {
-        cache: { open: async () => { throw new Error('Storage blocked'); } },
-        fetchFn: async () => new Response('corrupted')
-    }), /verification failed/);
-    let calls = 0;
-    await assert.rejects(verifiedModelFetch('https://attacker.test/model.onnx', {}, { fetchFn: () => calls++ }), /Unexpected model source/);
-    assert.equal(calls, 0);
-    await assert.rejects(verifiedModelFetch(`https://huggingface.co/${MODEL_ID}/resolve/${MODEL_REVISION}/config.json`, {}, { fetchFn: async () => new Response('corrupted'), cache: null }), /verification failed/);
 });
 
 test('bounded arithmetic rejects executable expressions and reports unsupported proofs honestly', () => {

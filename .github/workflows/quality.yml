@@ -22,12 +22,10 @@ jobs:
         with:
           path: |
             scratch/image-fixtures
-            scratch/recall-test-model
-          key: browser-fixtures-${{ hashFiles('app/recall-model.js', 'tools/fetch-recall-test-model.mjs', 'tools/fetch-image-test-samples.mjs') }}
+          key: browser-fixtures-${{ hashFiles('tools/fetch-image-test-samples.mjs') }}
       - name: Prepare verified browser fixtures
         run: |
           node tools/fetch-image-test-samples.mjs
-          node tools/fetch-recall-test-model.mjs
       - name: Run checks
         run: npm run check
       - name: TinyASR real-model smoke test

@@ -22,7 +22,7 @@ export async function handlePaste(event) {
     if (!shouldAttachPaste(text)) return;
     event.preventDefault();
     let blocked;
-    try { blocked = !(await window.JarvisRecall.callWorker('check', { text }, 30000)); }
+    try { blocked = !(await window.JarvisContext.callWorker('check', { text }, 30000)); }
     catch { blocked = hasCredentials(text); }
     if (blocked) {
         window.showTemporaryMessage?.('This paste contains credentials. Remove them before attaching or sending it.');

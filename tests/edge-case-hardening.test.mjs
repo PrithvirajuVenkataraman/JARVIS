@@ -602,7 +602,7 @@ test('Edge 31: explicit "Latest" and equivalents automatically trigger web searc
 });
 
 
-test('Edge 32: Offline Photo Reader is removed and Smart Chat Search / mobile image decoder hardening pass', async () => {
+test('Edge 32: Offline Photo Reader is removed and mobile image decoder hardening pass', async () => {
     const fs = await import('node:fs');
     assert.equal(fs.existsSync('app/local-vision-engine.js'), false);
     assert.equal(fs.existsSync('app/vision-worker.js'), false);
