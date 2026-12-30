@@ -36,8 +36,30 @@ const LEADING_LOWER_MODIFIER_RE = /^(?:(?:available|unavailable|updated|existing
 const CLAUSE_LEAD_RE = /^(?:in|on|at|to|for|with|from|by|of|about|as|into|over|under|after|before|since|until|during|through|between|against|without|within|that|which|who|whom|whose|when|where|while|because|although|though|if|unless|than|then|also|still|even|only|already|just|now|here|there|have|has|had|was|were|is|are|been|being|will|would|could|should|may|might|must|do|does|did|not|no|more|less|most|least|some|any|all|both|either|neither|each|every|many|several|few|their|its|his|her|our|your|my)(?=\s|$)/i;
 const CLAUSE_BODY_RE = /\b(?:have|has|had|was|were|are|is)\s+(?:already\s+)?(?:been|be|retired|discontinued|deprecated|removed|replaced|canceled|cancelled|delayed|shut\s+down|acquired|banned|sued|investigated|reported|confirmed|announced|released|launched)\b/i;
 
+const GENERIC_COMPANY_START_RE = /^(?:it|its|they|their|them|he|his|she|her|we|our|you|your|this|that|these|those|there|here|which|who|what|the\s+(?:number|count|amount|share|rate|proportion|total|rest|majority|minority|average|cost|price|pricing|fee|delay|gap|trend|report|study|survey|data|chart|table|list|summary|overview|company|firm|lab|brand|group|team|sector|industry|market|move|plan|change|shift|launch|release|update))\b/i;
+const TRAILING_FUNCTION_WORD_RE = /\b(?:of|the|a|an|to|for|with|from|by|in|on|at|and|or|but|as|into|than|that|which|who|whose|is|are|was|were|has|have|had)$/i;
+const SUBJECT_FINITE_VERB_RE = /\b(?:had|has|have|was|were|are|is|been|did|does|said|told|asked|went|came|became|remained|grew|fell|rose|dropped|doubled|tripled|halved|jumped|surged|slumped|claimed|alleged|noted|warned|stated|reported|added|called|made|took|gave|kept|got)\b/i;
+const NON_PRODUCT_MODEL_RE = /^(?:(?:nearly|almost|roughly|about|around|just|also|still|already|even|never|always|often|more\s+than|less\s+than|up\s+to|over|under)\s+[\p{L}\p{N}-]+(?:\s+[\p{L}\p{N}-]+){0,3}|(?:models?|versions?|devices?|vehicles?|cars?|evs?|drugs?|vaccines?|missions?|phones?|products?|updates?|features?|plans?|tools?|apps?|systems?|services?|reports?|studies?|checks?|tests?|reviews?|trials?)\s+(?:among|from|across|with|for|in|that|which|by|to|of)\b)/iu;
+const NON_PRODUCT_TOPIC_RE = /\b(?:pricing|prices?|discounts?|tariffs?|fees?|subscriptions?|subsid(?:y|ies)|lawsuits?|litigation|regulations?|layoffs?|hiring|earnings|revenue|profits?|valuation|funding|shares?|stocks?|sales|shipments?|deliveries|market\s+share|among\s+the)\b/i;
 function normalizeCompanyCandidate(value) {
     return clean(value).replace(LEADING_LOWER_MODIFIER_RE, '').trim();
+}
+function isValidCompanyName(value) {
+    const cleaned = normalizeCompanyCandidate(value);
+    if (!isMeaningfulName(cleaned)) return false;
+    if (GENERIC_COMPANY_START_RE.test(cleaned)) return false;
+    if (TRAILING_FUNCTION_WORD_RE.test(cleaned)) return false;
+    if (SUBJECT_FINITE_VERB_RE.test(cleaned)) return false;
+    if (cleaned.split(/\s+/).length > 4) return false;
+    return true;
+}
+function isValidProductName(value) {
+    const cleaned = clean(value);
+    if (!isMeaningfulName(cleaned)) return false;
+    if (TRAILING_FUNCTION_WORD_RE.test(cleaned)) return false;
+    if (NON_PRODUCT_MODEL_RE.test(cleaned)) return false;
+    if (NON_PRODUCT_TOPIC_RE.test(cleaned)) return false;
+    return true;
 }
 function isMeaningfulName(value) {
     const cleaned = clean(value);
@@ -85,8 +107,8 @@ function draftNames(draft) {
             const row = cells(lines[j]);
             const cleanName = v => clean(String(v || '').replace(/\[\d+(?:,\s*\d+)*\]/g, ''));
             const ids = [...lines[j].matchAll(/\[(\d+(?:\s*,\s*\d+)*)\]/g)].flatMap(m => m[1].split(',').map(Number));
-            const c = cleanName(row[company]), m = cleanName(row[model]);
-            if (isMeaningfulName(c) && isMeaningfulName(m)) rows.push({ company: c, model: m, ids });
+            const c = normalizeCompanyCandidate(cleanName(row[company])), m = cleanName(row[model]);
+            if (isValidCompanyName(c) && isValidProductName(m)) rows.push({ company: c, model: m, ids });
         }
     }
     return rows;
@@ -108,8 +130,8 @@ function sourceTableRows(source) {
             if (ci < 0 || mi < 0 || di < 0) continue;
             for (let j = i + 2; j < lines.length && /^\s*\|/.test(lines[j]); j++) {
                 const row = cells(lines[j]);
-                const company = row[ci], model = row[mi], date = row[di], focus = row[fi] || missing;
-                if (!isMeaningfulName(company) || !isMeaningfulName(model) || !dateRange(date)) continue;
+                const company = normalizeCompanyCandidate(row[ci]), model = clean(row[mi]), date = row[di], focus = row[fi] || missing;
+                if (!isValidCompanyName(company) || !isValidProductName(model) || !dateRange(date)) continue;
                 results.push({ company, model, date, focus: focus.length <= 240 ? focus : 'See cited source', announcement: /announc/.test(header[di]) });
             }
         }
@@ -152,7 +174,7 @@ export function buildModelReleaseTable(draft, sources, scope = {}) {
             for (const candidate of candidates) {
                 const company = normalizeCompanyCandidate(candidate.company);
                 const { model } = candidate;
-                if (!isMeaningfulName(company) || !isMeaningfulName(model)) continue;
+                if (!isValidCompanyName(company) || !isValidProductName(model)) continue;
                 const details = eventForNames(sentence, company, model);
                 if (!details || !knownDateFits(details.date, scope)) continue;
                 addRow({ company, model, id, ...details });

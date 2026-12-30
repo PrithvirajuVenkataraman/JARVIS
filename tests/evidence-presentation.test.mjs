@@ -51,13 +51,16 @@ test('release table rejects generic count subjects, clause fragments, and retire
         { id: 9, description: 'Acme released On-Device Core 2 on December 18, 2026 for edge inference.' },
         { id: 10, description: 'Globex announced Horizon X5 for clinical diagnostics.' },
         { id: 3, description: 'Anthropic and OpenAI released 15 each in 2026.' },
-        { id: 5, description: 'available OpenAI released GPT-5.6 Luna on December 19, 2026 for coding.' }
+        { id: 5, description: 'available OpenAI released GPT-5.6 Luna on December 19, 2026 for coding.' },
+        { id: 8, description: 'It had the fewest launched models among the three companies in 2026.' },
+        { id: 9, description: 'The number of released nearly doubled in 2026.' },
+        { id: 10, description: 'DeepSeek announced peak/off-peak pricing (13 August) for API usage.' }
     ], scope);
     assert.equal(out.count, 3);
     assert.match(out.text, /\| Acme \| On-Device Core 2 \| edge inference \| December 18, 2026 \[9\] \|/);
     assert.match(out.text, /\| Globex \| Horizon X5 \| clinical diagnostics \| Announced; date not stated \[10\] \|/);
     assert.match(out.text, /\| OpenAI \| GPT-5\.6 Luna \| coding \| December 19, 2026 \[5\] \|/);
-    assert.doesNotMatch(out.text, /Three models|already been retired|Kimi K2\.5|Several automakers|Two startups|15 each|available OpenAI/i);
+    assert.doesNotMatch(out.text, /Three models|already been retired|Kimi K2\.5|Several automakers|Two startups|15 each|available OpenAI|It had the fewest|The number of|nearly doubled|peak\/off-peak pricing/i);
 });
 test('verifier preserves the canonical decision rather than leaking its draft', async () => {
     const out = await runVerifierDeciderLoop({text:'Unformatted draft', decide:() => ({ok:true,text:'Canonical table'})});
