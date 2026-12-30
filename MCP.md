@@ -76,6 +76,17 @@ Authentication: MCP is a developer surface on an otherwise public app. When `JAR
 | `us-epa-water` | Looks up US EPA Safe Drinking Water public water systems by state. |
 | `uk-gov-search` | Searches official UK government guidance. |
 | `uk-postcodes` | Resolves UK postcode geography. |
+| `rubygems` | Searches the Ruby package catalog. |
+| `packagist` | Searches public PHP Composer package metadata. |
+| `open-vsx` | Searches Open VSX extension metadata. |
+| `gitlab-public` | Searches public GitLab projects. |
+| `hal` | Searches HAL scholarly repository metadata. |
+| `inaturalist` | Searches taxonomy records, not occurrence data. |
+| `uk-parliament-bills` | Searches UK parliamentary bills, not enacted-law status. |
+| `uk-food-hygiene` | Finds UK food hygiene inspections, not menu reviews. |
+| `au-qld-opendata` | Searches Queensland government dataset metadata. |
+| `au-nsw-opendata` | Searches New South Wales government dataset metadata. |
+| `au-vic-opendata` | Searches Victoria government dataset metadata. |
 | `uk-open-data` | Searches UK National Data Library dataset metadata. |
 | `germany-govdata` | Searches official German GovData dataset metadata. |
 | `us-data-gov` | Searches current US Data.gov public dataset metadata. |
@@ -105,3 +116,5 @@ Run `npm run test:integrations` for offline checks and `npm run eval:integration
 See [operations](docs/integrations/operations.md) for regional limits and [the full inventory](docs/integrations/provider-inventory.md) for disabled candidates.
 
 For country coverage, rollout targets and validation evidence see [Regional integration rollout](docs/integrations/regional-rollout.md). Admin diagnostics calculates country coverage from the enabled registry. Worldwide access does not imply local data availability.
+
+See [batch two validation](docs/integrations/regional-rollout-batch-two.md) for additional live API checks and state-only coverage.

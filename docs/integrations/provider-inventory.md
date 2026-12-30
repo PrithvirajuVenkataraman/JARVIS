@@ -76,3 +76,14 @@ The table includes each reviewed external candidate in the registry. Providers r
 | Germany GovData | API | DE | Enabled | [Provider documentation](https://www.govdata.de/sparql-assistent) |
 | US Data.gov Catalog | API | US | Enabled | [Provider documentation](https://data.gov/user-guide/) |
 | New Zealand GeoNet | API | NZ | Enabled | [Provider documentation](https://api.geonet.org.nz/) |
+| RubyGems.org | API | Global | Enabled | [Docs](https://guides.rubygems.org/rubygems-org-api/) |
+| Packagist | API | Global | Enabled | [Docs](https://packagist.org/apidoc) |
+| Open VSX Registry | API | Global | Enabled | [Docs](https://github.com/eclipse-openvsx/openvsx/wiki/Registry-API) |
+| GitLab Public Projects | API | Global | Enabled | [Docs](https://docs.gitlab.com/api/projects/) |
+| HAL Open Science | API | Global | Enabled | [Docs](https://api.archives-ouvertes.fr/docs/search) |
+| iNaturalist | API | Global | Enabled | [Docs](https://api.inaturalist.org/v1/docs/) |
+| UK Parliament Bills | API | GB | Enabled | [Docs](https://developer.parliament.uk/) |
+| UK Food Standards Agency | API | GB | Enabled | [Docs](https://api.ratings.food.gov.uk/help) |
+| Queensland Government Open Data | API | AU-QLD | Enabled | [Portal](https://www.data.qld.gov.au/) |
+| New South Wales Government Open Data | API | AU-NSW | Enabled | [Portal](https://data.nsw.gov.au/) |
+| DataVic | API | AU-VIC | Enabled | [Docs](https://discover.data.vic.gov.au/dataset/datavic-ckan-api-version-1-2-0) |

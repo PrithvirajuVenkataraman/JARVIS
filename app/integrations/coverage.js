@@ -13,11 +13,14 @@ export function buildCountryCoverage(entries, countryCodes, existingRemote = [])
     ].map(p => [p.id, p])).values()];
     const global = external.filter(p => p.coverage === 'global');
     const rows = countryCodes.map(code => {
-        const regional = external.filter(p => p.coverage !== 'global' && p.countries?.includes(code));
+        const regional = external.filter(p => p.coverage === 'country' && p.countries?.includes(code));
+        const subnational = external.filter(p => p.coverage === 'region' && p.countries?.includes(code));
         return {
             country: code,
             regionalProviders: regional.length,
             regionalProviderIds: regional.map(p => p.id),
+            subnationalProviders: subnational.length,
+            subnationalProviderIds: subnational.map(p => p.id),
             regionalCategories: [...new Set(regional.flatMap(p => p.categories || []))].sort(),
             globalProvidersAvailable: global.length,
             gapToRegionalTarget: Math.max(0, COVERAGE_TARGET.countryProviders - regional.length),

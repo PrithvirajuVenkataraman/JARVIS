@@ -350,5 +350,71 @@ export const PROVIDER_VERIFICATION = Object.freeze({
     "operationPassed": true,
     "checkedAt": "2026-12-30",
     "evidence": "docs/integrations/regional-rollout.md"
+  },
+  "rubygems": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "packagist": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "open-vsx": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "gitlab-public": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "hal": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "inaturalist": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "uk-parliament-bills": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "uk-food-hygiene": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "au-qld-opendata": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "au-nsw-opendata": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
+  },
+  "au-vic-opendata": {
+    "status": "verified_enabled",
+    "operationPassed": true,
+    "checkedAt": "2026-12-30",
+    "evidence": "docs/integrations/regional-rollout-batch-two.md"
   }
 });

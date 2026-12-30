@@ -228,6 +228,15 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     const q = String(query || '').trim();
     const spec = { url: '', method: 'GET', headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, body: undefined };
 
+    if (entry.adapter === 'public-search-v2') {
+        const u = new URL(entry.endpoint);
+        u.searchParams.set(entry.search.queryParam, extractSearchTopic(q, entry.search.strip));
+        for (const [key, value] of Object.entries(entry.search.params)) u.searchParams.set(key, value);
+        spec.headers = { ...spec.headers, ...entry.requestHeaders };
+        spec.url = u.href;
+        return spec;
+    }
+
     if (entry.id === 'datacite') {
         const u = new URL(entry.endpoint);
         u.searchParams.set('query', q);
@@ -546,6 +555,7 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
     if (entry.adapter === 'ckan-catalog' || entry.adapter === 'data-gov-catalog') {
         const u = new URL(entry.endpoint);
         const countryNames = entry.countries.map(code => new Intl.DisplayNames(['en'], { type: 'region' }).of(code));
+        if (entry.requiredRegion) countryNames.push(...entry.keywords.split(' ').filter(word => !['open','government','data','dataset','catalogue'].includes(word)));
         const topic = extractSearchTopic(q, `open government datasets dataset catalogue catalog ${countryNames.join(' ')}`.toLowerCase());
         u.searchParams.set('q', topic);
         u.searchParams.set(entry.adapter === 'ckan-catalog' ? 'rows' : 'per_page', '4');
@@ -758,7 +768,25 @@ function mwHostPrefix(id) {
 export function normalizeIntegrationResponse(id, data, _options = {}) {
     let records;
 
-    if (id === 'datacite' && Array.isArray(data?.data)) {
+    const numeric = val => Number.isSafeInteger(val) && val > 0;
+    const slug = val => typeof val === 'string' && /^[a-z0-9_.-]{1,150}$/i.test(val) && val !== '.' && val !== '..';
+    if (id === 'rubygems' && Array.isArray(data)) {
+        records = data.slice(0, 4).filter(r => slug(r.name)).map(r => ({ title: clean(r.name), url: `https://rubygems.org/gems/${encodeURIComponent(r.name)}`, date: null, summary: clean(r.info, 320), version: clean(r.version, 80), type: 'package metadata' }));
+    } else if (id === 'packagist' && Array.isArray(data?.results)) {
+        records = data.results.slice(0, 4).filter(r => typeof r.name === 'string' && r.name.split('/').length === 2 && r.name.split('/').every(slug)).map(r => ({ title: clean(r.name), url: `https://packagist.org/packages/${r.name.split('/').map(encodeURIComponent).join('/')}`, date: null, summary: clean(r.description, 320), type: 'package metadata' }));
+    } else if (id === 'open-vsx' && Array.isArray(data?.extensions)) {
+        records = data.extensions.slice(0, 4).filter(r => slug(r.namespace) && slug(r.name)).map(r => ({ title: clean(r.displayName || r.name), url: `https://open-vsx.org/extension/${encodeURIComponent(r.namespace)}/${encodeURIComponent(r.name)}`, date: null, summary: clean(r.description, 320), version: clean(r.version, 80), type: 'extension metadata' }));
+    } else if (id === 'gitlab-public' && Array.isArray(data)) {
+        records = data.slice(0, 4).filter(r => numeric(r.id) && r.visibility === 'public').map(r => ({ title: clean(r.name_with_namespace || r.name), url: `https://gitlab.com/api/v4/projects/${r.id}`, date: null, summary: clean(r.description, 320), type: 'public project metadata' }));
+    } else if (id === 'hal' && Array.isArray(data?.response?.docs)) {
+        records = data.response.docs.slice(0, 4).filter(r => typeof r.uri_s === 'string' && /^https:\/\/([a-z0-9-]+\.)?(hal\.science|archives-ouvertes\.fr)\/[a-z0-9-]+(v\d+)?\/?$/i.test(r.uri_s)).map(r => ({ title: clean(r.title_s?.[0]), url: r.uri_s, date: Number.isInteger(r.producedDateY_i) ? String(r.producedDateY_i) : null, summary: 'HAL scholarly repository metadata; peer review status not established.', type: 'publication metadata' }));
+    } else if (id === 'inaturalist' && Array.isArray(data?.results)) {
+        records = data.results.slice(0, 4).filter(r => numeric(r.id) && r.is_active !== false).map(r => ({ title: clean(r.name), url: `https://www.inaturalist.org/taxa/${r.id}`, date: null, summary: clean([r.rank, r.preferred_common_name].filter(Boolean).join(': '), 320), type: 'taxonomic metadata; not occurrence data' }));
+    } else if (id === 'uk-parliament-bills' && Array.isArray(data?.items)) {
+        records = data.items.slice(0, 4).filter(r => numeric(r.billId)).map(r => ({ title: clean(r.shortTitle), url: `https://bills.parliament.uk/bills/${r.billId}`, date: null, metadataModified: r.lastUpdate || null, summary: clean(`Parliamentary bill metadata. Current House: ${r.currentHouse || 'not specified'}.`, 320), type: 'bill metadata; not proof of enacted law' }));
+    } else if (id === 'uk-food-hygiene' && Array.isArray(data?.establishments)) {
+        records = data.establishments.slice(0, 4).filter(r => numeric(r.FHRSID)).map(r => ({ title: clean(r.BusinessName), url: `https://ratings.food.gov.uk/business/${r.FHRSID}`, date: null, inspectionDate: clean(r.RatingDate, 32), summary: clean(`Hygiene inspection rating: ${r.RatingValue || 'not available'}. ${[r.AddressLine1, r.AddressLine2, r.AddressLine3, r.AddressLine4, r.PostCode].filter(Boolean).join(', ')}. Inspection date: ${r.RatingDate || 'unknown'}.`, 400), type: 'food hygiene inspection record; not a food quality or menu review' }));
+    } else if (id === 'datacite' && Array.isArray(data?.data)) {
         records = data.data.slice(0, 4).map(item => {
             const a = item.attributes || {};
             return { title: clean(a.titles?.[0]?.title), doi: a.doi, url: a.doi ? `https://doi.org/${encodeURI(a.doi)}` : '', date: a.published || (a.publicationYear ? String(a.publicationYear) : null), type: a.types?.resourceTypeGeneral || 'dataset metadata', creators: a.creators?.slice(0, 5).map(c => clean(c.name, 100)), license: 'CC0 metadata; dataset license varies' };
@@ -1236,7 +1264,8 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
         if (!entry?.enabled || entry.type === 'local_compute') throw new Error('No enabled external integration matches this query.');
         if (options.webMode === 'off') throw new Error('External integrations are disabled for this request.');
         const geography = options.geography || resolveIntegrationGeography(query, options);
-        if (entry.coverage === 'country' && !geography.countries.every(country => entry.countries.includes(country))) throw new Error('The selected provider does not cover the requested country.');
+        if (entry.coverage !== 'global' && !geography.countries.every(country => entry.countries.includes(country))) throw new Error('The selected provider does not cover the requested country.');
+        if (entry.requiredRegion && (!geography.regions?.includes(entry.requiredRegion) || geography.regions.some(region => !entry.regions.includes(region)))) throw new Error('The selected provider does not cover the requested region.');
         // Resolve coordinate requests before cache or quota access. A device
         // lookup can share a country and query with a different destination.
         let iso3ByCountry = options.iso3ByCountry || {};

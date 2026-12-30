@@ -1476,7 +1476,7 @@ export function isRegionalToolLookup(text) {
         || /^(?:define|explain|how (?:does|is|do)|(?:what(?: is|'s) (?:the )?)?(?:meaning|definition) of)\b/iu.test(query)) return false;
     const office = parseCurrentOfficeholderQuery(query);
     if (office && !office.jurisdiction && /^(?:chief minister|prime minister|governor)$/iu.test(office.role)) return true;
-    if (/\b(?:weather|forecast|sunrise|sunset|postal codes?|postcodes?|pin\s*codes?|ifsc|public holidays?|passport renewal|civil warnings?|flood warnings?|government statistics|government datasets?|government data catalog(?:ue)?|national data catalog(?:ue)?|local earthquakes?|recent earthquakes?|latest earthquakes?)\b/iu.test(query)) return true;
+    if (/\b(?:weather|forecast|sunrise|sunset|postal codes?|postcodes?|pin\s*codes?|ifsc|public holidays?|passport renewal|civil warnings?|flood warnings?|government statistics|food hygiene ratings?|government datasets?|government data catalog(?:ue)?|national data catalog(?:ue)?|local earthquakes?|recent earthquakes?|latest earthquakes?)\b/iu.test(query)) return true;
     const statistic = /\b(?:inflation|cpi|consumer price index|iip|industrial production|gsdp|gdp|gross (?:state|domestic) product|population|government debt|policy (?:interest )?rate)\b|பணவீக்கம்|மக்கள்தொகை|ஜிடிபி/iu;
     return statistic.test(query) && /\b(?:current|latest|today|now|rates?|figures?|statistics|data|value|growth|[12]\d{3}|official|lookup|compare|show|find)\b|தற்போதைய|சமீபத்திய/iu.test(query);
 }
