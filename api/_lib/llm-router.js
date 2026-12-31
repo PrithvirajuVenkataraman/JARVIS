@@ -799,31 +799,59 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         if (raw) searchQueries.push(raw);
     }
 
+    // Router-down only: live verification showed the semantic router
+    // timing out on this exact turn, leaving a general fallback that
+    // searched literal "near me" worldwide. This labelled deterministic
+    // fallback recognises the narrow local-seismic shape so the
+    // catalogue route still runs; it never overrides a router decision
+    // because it only exists when no router decision was produced.
+    const seismicFallback = !hasImages && !hasAttachments
+        && /\b(?:earthquakes?|seismic|tremors?)\b/i.test(raw)
+        && (/\bnear\s+(?:me|here|my\s+(?:location|area|city))\b/i.test(raw)
+            || /\b(?:near|in|at|around)\s+[\p{Lu}][\p{L}\p{M}]+/u.test(raw));
+    const seismicNamedPlace = seismicFallback
+        ? (raw.match(/\b(?:near|in|at|around)\s+([\p{Lu}][\p{L}\p{M}]+(?:\s+[\p{Lu}][\p{L}\p{M}]+){0,2})/u)?.[1] || '')
+        : '';
+    const seismicLocationDependent = seismicFallback && !seismicNamedPlace;
+    if (seismicFallback && !isWebOff) {
+        strategy = 'live_web';
+        retrievalRequired = true;
+        needsWebReason = 'mutable_fact';
+        if (!requiredTools.includes('web_search')) requiredTools.push('web_search');
+        if (!requiredTools.includes('integration_lookup')) requiredTools.push('integration_lookup');
+        if (!searchQueries.length && raw) searchQueries.push(raw);
+    }
+
     return {
         source: 'minimal_fallback',
-        intent: strategy === 'live_web' ? 'web_search_query' : 'general_assistant_query',
-        intents: [strategy === 'live_web' ? 'web_search_query' : 'general_assistant_query'],
+        intent: seismicFallback ? 'local earthquake check' : strategy === 'live_web' ? 'web_search_query' : 'general_assistant_query',
+        intents: [seismicFallback ? 'local earthquake check' : strategy === 'live_web' ? 'web_search_query' : 'general_assistant_query'],
         strategy,
-        answerScope: 'overview',
+        answerScope: seismicFallback ? 'narrow_fact' : 'overview',
         entities: [],
         requiredTools,
         retrievalRequired,
         modelKnowledgeCutoff: effectiveCutoff,
         postCutoffTriggered,
         needsWebReason,
-        freshness: (isWebForced || postCutoffTriggered) ? 'recent' : 'none',
-        temporalWindow: 'none',
-        verticalHint: 'general',
+        freshness: seismicFallback ? 'current' : (isWebForced || postCutoffTriggered) ? 'recent' : 'none',
+        temporalWindow: seismicFallback ? 'day' : 'none',
+        verticalHint: seismicFallback ? 'disasters' : 'general',
         placeRequest: null,
         businessFactRequest: null,
         specialtyRequest: null,
         auditRequest: null,
         selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 },
-        slots: { location: '', assetOrTicker: '', league: '', make: '', model: '', office: { role: '', jurisdiction: '' }, work: { kind: '', facet: '' } },
+        slots: { location: seismicNamedPlace, assetOrTicker: '', league: '', make: '', model: '', office: { role: '', jurisdiction: '' }, work: { kind: '', facet: '' } },
         ...defaultRouteFields({
             evidence: { required: retrievalRequired, mode: retrievalRequired ? 'retrieved_passages' : 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' },
             toolRequests: requiredTools.map(name => ({ name, args: {}, terminal: false })),
-            temporal: { anchorDate: '', anchorYear: null, rangeStart: '', rangeEnd: '', timeZone: '', freshness: (isWebForced || postCutoffTriggered) ? 'recent' : 'none', window: 'none' }
+            temporal: { anchorDate: '', anchorYear: null, rangeStart: '', rangeEnd: '', timeZone: '', freshness: seismicFallback ? 'current' : (isWebForced || postCutoffTriggered) ? 'recent' : 'none', window: seismicFallback ? 'day' : 'none' },
+            ...(seismicFallback ? {
+                structuredVerticals: ['disasters'],
+                integration: { categories: ['earthquakes'], providerHint: 'usgs-earthquakes', geography: { countries: [], regions: [], source: 'none' } },
+                locationDependent: seismicLocationDependent
+            } : {})
         }),
         documentScope,
         visionLane,

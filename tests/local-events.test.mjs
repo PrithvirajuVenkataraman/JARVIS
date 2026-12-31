@@ -251,3 +251,16 @@ test('router disasters vertical plus seismic intent label normalizes category', 
     assert.ok(checked.decision.integration.categories.includes('earthquakes'));
     assert.ok(checked.decision.requiredTools.includes('integration_lookup'));
 });
+
+test('router-down fallback still routes local seismic check to catalogue', async () => {
+    const { minimalDeterministicFallbackRoute } = await import('../api/_lib/llm-router.js');
+    const nearMe = minimalDeterministicFallbackRoute('Was there any earthquake today, Near me?', { webMode: 'auto' });
+    assert.equal(nearMe.source, 'minimal_fallback');
+    assert.equal(isSemanticEarthquakeRoute(nearMe), true);
+    assert.equal(nearMe.locationDependent, true);
+    const named = minimalDeterministicFallbackRoute('Was there an earthquake today near Bengaluru?', { webMode: 'auto' });
+    assert.equal(named.slots.location, 'Bengaluru');
+    assert.equal(named.locationDependent, false);
+    const explainer = minimalDeterministicFallbackRoute('Explain what causes an earthquake', { webMode: 'auto' });
+    assert.equal(isSemanticEarthquakeRoute(explainer), false);
+});

@@ -14,7 +14,7 @@ function validCoords(value) {
 }
 
 export function isSemanticEarthquakeRoute(route) {
-    if (!['llm_router', 'local_event_resume'].includes(route?.source)) return false;
+    if (!['llm_router', 'local_event_resume', 'minimal_fallback'].includes(route?.source)) return false;
     const categories = Array.isArray(route.integration?.categories) ? route.integration.categories : [];
     return categories.includes('earthquakes')
         || route.integration?.providerHint === 'usgs-earthquakes';
