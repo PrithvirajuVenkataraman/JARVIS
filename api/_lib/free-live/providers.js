@@ -3,7 +3,7 @@ import { cleanQueryTarget, extractQueryTargetMetadata } from '../query-target-cl
 import { cleanSnippetText, decodeHtmlEntities } from '../snippet-sanitizer.js';
 import { classifyTemporalScope, resolveRegionFromTimeZone, temporalPlanFromRoute } from '../temporal-query-planner.js';
 import { parseDocumentDateWithOrigin, formatDocumentDate, sourceDateLabel } from '../hybrid-reranker.js';
-import { earthquakeArguments, earthquakeWindow, haversineKm } from '../local-events.js';
+import { earthquakeArguments, earthquakeWindow, haversineKm, localCurrentRequestOf, roundCoord3 } from '../local-events.js';
 import { normalizeUserLocation } from '../user-location.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -2037,25 +2037,37 @@ export async function runFreeLiveSearch(query, route = {}, options = {}) {
 }
 
 export async function searchWeather(query, options = {}) {
-    const location = String(options.slots?.location || '').trim() || extractLocation(query);
-    if (!location) {
+    const route = options.precomputedRoute || options.route || null;
+    const localRequest = route ? localCurrentRequestOf(route) : null;
+    const device = normalizeUserLocation(options.userLocation);
+    const deviceCoords = device && Number.isFinite(device.latitude) && Number.isFinite(device.longitude) ? device : null;
+    const location = String(localRequest?.place || options.slots?.location || route?.slots?.location || '').trim()
+        || (localRequest?.userArea && deviceCoords ? '' : extractLocation(query));
+    if (!location && !deviceCoords) {
         return unsupportedFreeLive(query, 'weather', 'Weather needs a location. Ask with a city, for example "weather in <city>".');
     }
     const source = FREE_LIVE_SOURCES.openMeteo;
     try {
-        const geocodeUrl = new URL(OPEN_METEO_GEOCODE_URL);
-        geocodeUrl.searchParams.set('name', location);
-        geocodeUrl.searchParams.set('count', '1');
-        geocodeUrl.searchParams.set('language', 'en');
-        geocodeUrl.searchParams.set('format', 'json');
-        const geoResponse = await fetchWithTimeout(geocodeUrl.toString(), {
-            headers: { Accept: 'application/json' },
-            signal: options.signal
-        }, Math.min(Number(options.timeoutMs) || source.timeoutMs, 1600));
-        if (!geoResponse.ok) return emptyProvider('open-meteo', 'Weather location lookup failed.');
-        const geo = await geoResponse.json();
-        const place = Array.isArray(geo?.results) ? geo.results[0] : null;
-        if (!place) return emptyProvider('open-meteo', `No weather location matched "${location}".`);
+        let place = null;
+        if (!location && deviceCoords) {
+            place = { latitude: roundCoord3(deviceCoords.latitude), longitude: roundCoord3(deviceCoords.longitude),
+                name: deviceCoords.label || deviceCoords.city || 'your location', admin1: '', country: '' };
+        } else {
+            const geocodeUrl = new URL(OPEN_METEO_GEOCODE_URL);
+            geocodeUrl.searchParams.set('name', location);
+            geocodeUrl.searchParams.set('count', '1');
+            geocodeUrl.searchParams.set('language', 'en');
+            geocodeUrl.searchParams.set('format', 'json');
+            const geoResponse = await fetchWithTimeout(geocodeUrl.toString(), {
+                headers: { Accept: 'application/json' },
+                signal: options.signal
+            }, Math.min(Number(options.timeoutMs) || source.timeoutMs, 1600));
+            if (!geoResponse.ok) return emptyProvider('open-meteo', 'Weather location lookup failed.');
+            const geo = await geoResponse.json();
+            place = Array.isArray(geo?.results) ? geo.results[0] : null;
+            if (!place) return emptyProvider('open-meteo', `No weather location matched "${location}".`);
+            place = { ...place, latitude: roundCoord3(place.latitude), longitude: roundCoord3(place.longitude) };
+        }
 
         const forecastUrl = new URL(OPEN_METEO_FORECAST_URL);
         forecastUrl.searchParams.set('latitude', String(place.latitude));
@@ -2068,7 +2080,7 @@ export async function searchWeather(query, options = {}) {
         const [forecastResponse, aqiRes, nwsRes] = await Promise.all([
             fetchWithTimeout(forecastUrl.toString(), { headers: { Accept: 'application/json' }, signal: options.signal }, Math.min(Number(options.timeoutMs) || source.timeoutMs, 1800)),
             fetchWithTimeout(aqiUrl, { headers: { Accept: 'application/json' }, signal: options.signal }, 1100).catch(() => null),
-            isUsPoint ? fetchWithTimeout(`https://api.weather.gov/alerts/active?point=${Number(place.latitude).toFixed(4)},${Number(place.longitude).toFixed(4)}`, { headers: { Accept: 'application/geo+json', 'User-Agent': 'UnifyAssistantFreeLive/1.0' }, signal: options.signal }, 1100).catch(() => null) : Promise.resolve(null)
+            isUsPoint ? fetchWithTimeout(`https://api.weather.gov/alerts/active?point=${Number(place.latitude).toFixed(3)},${Number(place.longitude).toFixed(3)}`, { headers: { Accept: 'application/geo+json', 'User-Agent': 'UnifyAssistantFreeLive/1.0' }, signal: options.signal }, 1100).catch(() => null) : Promise.resolve(null)
         ]);
         if (!forecastResponse.ok) return emptyProvider('open-meteo', 'Weather forecast lookup failed.');
         const forecast = await forecastResponse.json();
@@ -2170,8 +2182,9 @@ async function searchUsgsEarthquakes(query, options = {}) {
     const route = options.precomputedRoute || options.route || null;
     const location = normalizeUserLocation(options.userLocation);
     const hasCoords = location && Number.isFinite(location.latitude) && Number.isFinite(location.longitude);
-    const localCheck = route?.locationDependent === true || hasCoords;
-    if (route?.locationDependent === true && !hasCoords) return [];
+    const localRequest = route ? localCurrentRequestOf(route) : null;
+    const localCheck = route?.locationDependent === true || localRequest?.userArea === true || hasCoords;
+    if ((route?.locationDependent === true || localRequest?.userArea === true) && !hasCoords) return [];
     const window = earthquakeWindow(query, route, { timeZone: options.timeZone || 'UTC' });
     const { radiusKm, minMagnitude } = earthquakeArguments(query, route);
     try {
@@ -2183,8 +2196,8 @@ async function searchUsgsEarthquakes(query, options = {}) {
         url.searchParams.set('starttime', new Date(window.startMs).toISOString());
         url.searchParams.set('endtime', new Date(window.endMs).toISOString());
         if (hasCoords) {
-            url.searchParams.set('latitude', String(location.latitude));
-            url.searchParams.set('longitude', String(location.longitude));
+            url.searchParams.set('latitude', String(roundCoord3(location.latitude)));
+            url.searchParams.set('longitude', String(roundCoord3(location.longitude)));
             url.searchParams.set('maxradiuskm', String(radiusKm));
         }
         const response = await fetchWithTimeout(url.toString(), { headers: { Accept: 'application/json' }, signal: options.signal }, timeoutMs);
@@ -2251,14 +2264,20 @@ async function searchUsgsEarthquakes(query, options = {}) {
 export async function searchDisasters(query, options = {}) {
     const source = FREE_LIVE_SOURCES.eonet;
     const route = options.precomputedRoute || options.route || null;
-    const semanticEarthquake = route?.source === 'llm_router'
-        && (route.integration?.categories?.includes('earthquakes')
-            || route.integration?.providerHint === 'usgs-earthquakes');
-    // Keyword form is router-down provider selection only; a routed
-    // turn carries the semantic category above.
+    const localRequest = route ? localCurrentRequestOf(route) : null;
+    const semanticEarthquake = localRequest?.domain === 'earthquake';
+    // A routed local-current hazard that is not an earthquake never
+    // runs the earthquake catalogue. Keyword form remains only for a
+    // direct provider call with no route at all (search API vertical
+    // selection), never to invent intent on a routed turn.
     const isQuakeQuery = semanticEarthquake
         || (!route && /\b(?:earthquake|earthquakes|quake|quakes|seismic|tremor|tremors)\b/i.test(String(query || '')));
     const limit = clampInt(options.limit, 8, 1, 20);
+    if (localRequest?.userArea === true && !localRequest.place
+        && !normalizeUserLocation(options.userLocation)?.label
+        && !Number.isFinite(normalizeUserLocation(options.userLocation)?.latitude)) {
+        return summary([], 'nasa-eonet', 'disasters', ['Local disaster check needs a location.']);
+    }
     const [eonetRes, usgsQuakes] = await Promise.all([
         semanticEarthquake ? Promise.resolve([]) : (async () => {
             const url = new URL(EONET_EVENTS_URL);

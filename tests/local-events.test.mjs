@@ -4,7 +4,11 @@ import {
     earthquakeArguments,
     earthquakeWindow,
     isSemanticEarthquakeRoute,
-    resolveEarthquakeTurn
+    isSemanticLocalCurrentRoute,
+    buildLocalCurrentSearchQueries,
+    isLocalCurrentFact,
+    resolveEarthquakeTurn,
+    resolveLocalCurrentTurn
 } from '../api/_lib/local-events.js';
 
 const route = {
@@ -236,31 +240,239 @@ test('router earthquake category normalizes to disasters integration and never p
     assert.equal(checked.decision.locationDependent, true);
 });
 
-test('router disasters vertical plus seismic intent label normalizes category', async () => {
+test('router local-current domain normalizes; intent label alone does not invent it', async () => {
     const { validateRoutingDecision } = await import('../api/_lib/llm-router.js');
-    const checked = validateRoutingDecision({
-        intent: 'check recent earthquakes near the user',
-        intents: ['check recent earthquakes near the user'],
+    const base = {
+        intent: 'check recent ground shaking near the user',
+        intents: ['check recent ground shaking near the user'],
         strategy: 'live_web', answerScope: 'narrow_fact',
         requiredTools: ['web_search'], retrievalRequired: true,
         freshness: 'current', temporalWindow: 'day', locationDependent: true,
         verticalHint: 'disasters', structuredVerticals: ['disasters'],
         integration: { categories: [], providerHint: '', geography: { countries: [], regions: [], source: 'none' } },
-        standaloneQuery: 'Was there any earthquake today near me?', searchQueries: []
+        standaloneQuery: 'ground shaking near the user today', searchQueries: []
+    };
+    const labelOnly = validateRoutingDecision(base, 'Was there any earthquake today, Near me?');
+    assert.ok(!labelOnly.decision.integration.categories.includes('earthquakes'),
+        'router intent wording must not keyword-invent the earthquake domain');
+    assert.equal(labelOnly.decision.localCurrentRequest, null);
+    const semantic = validateRoutingDecision({
+        ...base,
+        localCurrentRequest: { isLocalCurrentRequest: true, confidence: 0.94, domain: 'earthquake',
+            subject: 'earthquake', place: '', userArea: true, timeScope: 'today' },
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.9, category: 'generic', constraints: [], area: '' }
     }, 'Was there any earthquake today, Near me?');
-    assert.ok(checked.decision.integration.categories.includes('earthquakes'));
-    assert.ok(checked.decision.requiredTools.includes('integration_lookup'));
+    assert.ok(semantic.decision.integration.categories.includes('earthquakes'));
+    assert.ok(semantic.decision.requiredTools.includes('integration_lookup'));
+    assert.ok(!semantic.decision.requiredTools.includes('nearby_places'));
+    assert.equal(semantic.decision.locationDependent, true);
+    assert.equal(semantic.decision.localCurrentRequest.domain, 'earthquake');
 });
 
-test('router-down fallback still routes local seismic check to catalogue', async () => {
+test('router-down fallback never invents local-current intent from wording', async () => {
     const { minimalDeterministicFallbackRoute } = await import('../api/_lib/llm-router.js');
-    const nearMe = minimalDeterministicFallbackRoute('Was there any earthquake today, Near me?', { webMode: 'auto' });
-    assert.equal(nearMe.source, 'minimal_fallback');
-    assert.equal(isSemanticEarthquakeRoute(nearMe), true);
-    assert.equal(nearMe.locationDependent, true);
-    const named = minimalDeterministicFallbackRoute('Was there an earthquake today near Bengaluru?', { webMode: 'auto' });
-    assert.equal(named.slots.location, 'Bengaluru');
-    assert.equal(named.locationDependent, false);
-    const explainer = minimalDeterministicFallbackRoute('Explain what causes an earthquake', { webMode: 'auto' });
-    assert.equal(isSemanticEarthquakeRoute(explainer), false);
+    for (const text of [
+        'Was there any earthquake today, Near me?',
+        'Is it flooding near me today?',
+        'What is the AQI near me?',
+        'Traffic near Bengaluru right now?'
+    ]) {
+        const fallback = minimalDeterministicFallbackRoute(text, { webMode: 'auto' });
+        assert.equal(fallback.source, 'minimal_fallback');
+        assert.equal(isSemanticLocalCurrentRoute(fallback), false, text);
+        assert.equal(fallback.localCurrentRequest, null, text);
+        assert.ok(!fallback.requiredTools.includes('integration_lookup'), text);
+    }
+});
+
+function localRoute(domain, subject, extra = {}) {
+    return {
+        source: 'llm_router',
+        intent: `local current ${domain}`,
+        intents: [`local current ${domain}`],
+        strategy: 'live_web',
+        freshness: 'current',
+        temporalWindow: 'day',
+        locationDependent: extra.userArea !== false,
+        integration: { categories: domain === 'earthquake' ? ['earthquakes'] : [], providerHint: '' },
+        structuredVerticals: [],
+        slots: { location: extra.place || '' },
+        localCurrentRequest: { isLocalCurrentRequest: true, confidence: 0.95, domain, subject,
+            place: extra.place || '', userArea: extra.userArea !== false, timeScope: extra.timeScope || 'today' }
+    };
+}
+
+test('weather direct answer from Open-Meteo with rounded coords and source', async () => {
+    let seenUrl = '';
+    const result = await resolveLocalCurrentTurn({
+        query: 'weather near me today',
+        route: localRoute('weather', 'weather'),
+        userLocation: { ...bengaluru, latitude: 12.97244, longitude: 77.59455 },
+        timeZone: 'Asia/Kolkata', nowMs,
+        fetchFn: async url => {
+            seenUrl = String(url);
+            return Response.json({
+                current: { temperature_2m: 27.4, apparent_temperature: 29.1, relative_humidity_2m: 48,
+                    precipitation: 0, weather_code: 2, wind_speed_10m: 11 },
+                daily: { temperature_2m_max: [30], temperature_2m_min: [19], precipitation_probability_max: [10] }
+            });
+        }
+    });
+    assert.equal(result.action, 'answer');
+    assert.match(result.response, /27\.4°C and partly cloudy in Bengaluru/);
+    assert.match(result.response, /Today: 19–30°C/);
+    assert.equal(result.sources[0].domain, 'api.open-meteo.com');
+    const url = new URL(seenUrl);
+    assert.equal(url.searchParams.get('latitude'), '12.972');
+    assert.equal(url.searchParams.get('longitude'), '77.595');
+});
+
+test('air quality direct answer from Open-Meteo AQI with band and PM', async () => {
+    const result = await resolveLocalCurrentTurn({
+        query: 'AQI near me',
+        route: localRoute('air_quality', 'air quality'),
+        userLocation: bengaluru, timeZone: 'Asia/Kolkata', nowMs,
+        fetchFn: async () => Response.json({
+            current: { us_aqi: 132, european_aqi: 68, pm2_5: 48.2, pm10: 71.5 }
+        })
+    });
+    assert.match(result.response, /US AQI 132 \(unhealthy for sensitive groups\)/);
+    assert.match(result.response, /PM2\.5 48\.2 µg\/m³/);
+    assert.equal(result.sources[0].publisher, 'Open-Meteo');
+});
+
+test('search-backed domains resolve place first and scope subject+place+time', async () => {
+    for (const [domain, subject] of [
+        ['hazard', 'flooding'], ['traffic', 'traffic congestion'], ['outage', 'power outage'],
+        ['local_news', 'local news'], ['events', 'live music events'], ['prices', 'petrol price'],
+        ['opening_hours', 'library opening hours'], ['other', 'road closure']
+    ]) {
+        const result = await resolveLocalCurrentTurn({
+            query: `${subject} near me today`,
+            route: localRoute(domain, subject),
+            userLocation: bengaluru, timeZone: 'Asia/Kolkata', nowMs,
+            fetchFn: async () => { throw new Error('search action must not fetch'); }
+        });
+        assert.equal(result.action, 'search', domain);
+        assert.equal(result.placeLabel, 'Bengaluru, Karnataka, India', domain);
+        assert.ok(result.searchQueries.length >= 2, domain);
+        for (const q of result.searchQueries) {
+            assert.match(q, /Bengaluru/, `${domain}: ${q}`);
+            assert.doesNotMatch(q, /near me|my location|nearby/i, `${domain}: ${q}`);
+            assert.match(q, /31 Dec 2026/, `${domain}: ${q}`);
+        }
+        assert.match(result.searchQueries[0], new RegExp(subject.split(' ')[0], 'i'), domain);
+    }
+    // Named place, no device location.
+    const named = await resolveLocalCurrentTurn({
+        query: 'flooding in Bengaluru today?',
+        route: localRoute('hazard', 'flooding', { place: 'Bengaluru', userArea: false }),
+        timeZone: 'Asia/Kolkata', nowMs, fetchFn: usgsFetch([])
+    });
+    assert.equal(named.action, 'search');
+    assert.match(named.searchQueries[0], /flooding Bengaluru/);
+    assert.deepEqual(buildLocalCurrentSearchQueries(
+        { domain: 'hazard', subject: 'flooding near me', place: '', userArea: true, timeScope: 'today' },
+        'Bengaluru', { nowMs, timeZone: 'Asia/Kolkata' }
+    ).filter(q => /near me/i.test(q)), []);
+});
+
+test('user-area search-backed request without location gates, never worldwide', async () => {
+    for (const domain of ['hazard', 'traffic', 'outage', 'local_news', 'events', 'prices', 'opening_hours', 'weather', 'air_quality']) {
+        let fetched = false;
+        const result = await resolveLocalCurrentTurn({
+            query: 'near me today',
+            route: localRoute(domain, domain.replace(/_/g, ' ')),
+            timeZone: 'Asia/Kolkata', nowMs,
+            fetchFn: async () => { fetched = true; return Response.json({}); }
+        });
+        assert.equal(result.action, 'needs_location', domain);
+        assert.equal(result.needsLocation, true, domain);
+        assert.equal(result.localCurrentRequest.domain, domain);
+        assert.equal(fetched, false, domain);
+    }
+});
+
+test('local-current fact gate rejects worldwide, other-place and old facts', () => {
+    const scope = { domain: 'hazard', subject: 'flooding', placeLabel: 'Bengaluru, Karnataka, India', temporalWindow: 'day' };
+    assert.equal(isLocalCurrentFact(
+        { value: 'Flooding closed underpasses across Bengaluru after overnight rain.', quote: 'Flooding closed underpasses across Bengaluru.' },
+        scope, { title: 'Bengaluru flooding', publishedAt: '2026-12-31T05:00:00Z' }, { nowMs }), true);
+    assert.equal(isLocalCurrentFact(
+        { value: 'Flooding affected 40 countries worldwide this year.', quote: 'Flooding affected 40 countries worldwide.' },
+        scope, { title: 'Global flooding', publishedAt: '2026-12-31T05:00:00Z' }, { nowMs }), false);
+    assert.equal(isLocalCurrentFact(
+        { value: 'Flooding closed roads across Mumbai after heavy rain.', quote: 'Flooding closed roads across Mumbai.' },
+        scope, { title: 'Mumbai flooding', publishedAt: '2026-12-31T05:00:00Z' }, { nowMs }), false);
+    assert.equal(isLocalCurrentFact(
+        { value: 'Flooding closed underpasses across Bengaluru in 2023.', quote: 'Flooding in Bengaluru in 2023.' },
+        scope, { title: 'Bengaluru flooding', publishedAt: '2023-06-01T05:00:00Z' }, { nowMs }), false);
+    // Opening hours pages may be undated/older yet still current facts.
+    assert.equal(isLocalCurrentFact(
+        { value: 'The Bengaluru central library is open from 8 am to 8 pm.', quote: 'open from 8 am to 8 pm' },
+        { ...scope, domain: 'opening_hours' }, { title: 'Bengaluru library hours', publishedAt: '2024-01-01T00:00:00Z' }, { nowMs }), true);
+});
+
+test('extractive rescue with local scope caps at caller limit and drops worldwide/old', async () => {
+    const { extractVerifiedPassagesFallback } = await import('../api/_lib/research-engine.js');
+    const scope = { domain: 'hazard', subject: 'flooding', placeLabel: 'Bengaluru, Karnataka', temporalWindow: 'day' };
+    const local = i => `Flooding update ${i} closed roads across Bengaluru in Karnataka on Thursday morning, officials said in bulletin ${i}.`;
+    const sources = [
+        { id: 1, url: 'https://example.org/global', title: 'Global flooding',
+          fullArticleText: 'Flooding affected 40 countries worldwide this year according to a global disaster statistics report published for every continent.' },
+        { id: 2, url: 'https://example.org/old', title: 'Bengaluru flooding archive', publishedAt: '2023-06-01T00:00:00Z',
+          fullArticleText: 'Flooding closed underpasses across Bengaluru in Karnataka during the monsoon of 2023, the city corporation said at the time.' },
+        ...[3, 4, 5, 6, 7, 8].map(id => ({
+            id, url: `https://example.org/local-${id}`, title: `Bengaluru flooding ${id}`,
+            publishedAt: '2026-12-31T05:00:00Z',
+            fullArticleText: `${local(id)} Waterlogging slowed traffic near Bengaluru junctions while crews cleared drains through the morning hours.`
+        }))
+    ];
+    const picked = extractVerifiedPassagesFallback('flooding Bengaluru Karnataka today 31 Dec 2026', sources,
+        [], [], 4, [], null, false, { scopeTerms: ['bengaluru', 'karnataka'], localCurrentScope: scope });
+    assert.ok(picked.length >= 1 && picked.length <= 4, JSON.stringify(picked));
+    assert.ok(picked.every(p => p.sourceId >= 3), JSON.stringify(picked));
+});
+
+test('compact semantic retry recovers inside total budget; router-down invents nothing', async () => {
+    const { routeWithLlm, clearLlmRouterState, buildCompactRouterSystemPrompt } = await import('../api/_lib/llm-router.js');
+    clearLlmRouterState();
+    assert.ok(buildCompactRouterSystemPrompt().length < 6000);
+    let calls = 0;
+    const recovered = await routeWithLlm('Is it flooding near me today?', {
+        bypassCache: true,
+        timeoutMs: 1600,
+        providers: [{ name: 'groq', key: 'g-compact', model: 'openai/gpt-oss-20b' }],
+        adapter: async ({ system }) => {
+            calls++;
+            if (!system.includes('compact') && calls === 1) return { broken: true };
+            // Compact prompt is identified by size, not a marker word.
+            if (system.length > 6000) return { broken: true };
+            return {
+                intent: 'local flooding check', intents: ['local flooding check'],
+                strategy: 'live_web', answerScope: 'narrow_fact', requiredTools: ['web_search'],
+                retrievalRequired: true, freshness: 'current', temporalWindow: 'day',
+                locationDependent: true, standaloneQuery: 'flooding near user today',
+                searchQueries: ['flooding today'],
+                localCurrentRequest: { isLocalCurrentRequest: true, confidence: 0.93, domain: 'hazard',
+                    subject: 'flooding', place: '', userArea: true, timeScope: 'today' }
+            };
+        }
+    });
+    assert.equal(recovered.source, 'llm_router');
+    assert.equal(recovered.routerRetry, 'compact');
+    assert.equal(recovered.localCurrentRequest.domain, 'hazard');
+    assert.equal(calls, 2);
+
+    clearLlmRouterState();
+    const down = await routeWithLlm('Was there any earthquake today, Near me?', {
+        bypassCache: true,
+        timeoutMs: 900,
+        providers: [{ name: 'groq', key: 'g-down', model: 'openai/gpt-oss-20b' }],
+        adapter: async () => { throw new Error('provider_down'); }
+    });
+    assert.equal(down.source, 'minimal_fallback');
+    assert.equal(down.localCurrentRequest, null);
+    assert.ok(!down.requiredTools.includes('integration_lookup'));
+    assert.ok(down.attempts.some(a => a.outcome.startsWith('compact_')));
 });

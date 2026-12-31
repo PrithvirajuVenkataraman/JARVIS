@@ -312,6 +312,34 @@ export function sanitizeAuditRequest(raw) {
         claimText: cleanText(raw.claimText, 8000)
     };
 }
+export const LOCAL_CURRENT_DOMAINS = Object.freeze(['weather','air_quality','earthquake','hazard','traffic','outage','local_news','events','prices','opening_hours','other']);
+const LOCAL_CURRENT_DOMAIN_SET = new Set(LOCAL_CURRENT_DOMAINS);
+export const LOCAL_CURRENT_CONFIDENCE = 0.6;
+// Semantic local-current request: the router's own structured decision
+// that a fact is anchored to a place and a current/recent time. Domain,
+// subject and place are router-extracted meaning, never inferred here
+// from user wording.
+export function sanitizeLocalCurrentRequest(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const confidence = Math.max(0, Math.min(1, Number(raw.confidence) || 0));
+    if (raw.isLocalCurrentRequest !== true || confidence < LOCAL_CURRENT_CONFIDENCE) return null;
+    const domain = LOCAL_CURRENT_DOMAIN_SET.has(raw.domain) ? raw.domain : 'other';
+    const subject = cleanText(raw.subject, 160);
+    const place = cleanText(raw.place, 120);
+    const userArea = raw.userArea === true;
+    if (!subject && domain === 'other') return null;
+    if (!place && !userArea) return null;
+    return {
+        isLocalCurrentRequest: true,
+        confidence,
+        domain,
+        subject: subject || domain.replace(/_/g, ' '),
+        place,
+        userArea,
+        timeScope: ['now','today','recent','scheduled','current'].includes(raw.timeScope) ? raw.timeScope : 'current'
+    };
+}
+
 export function sanitizeBusinessFactRequest(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const factType = BUSINESS_FACT_TYPES.has(raw.factType) ? raw.factType : 'other';
@@ -415,7 +443,7 @@ function defaultRouteFields(overrides = {}) {
         structuredVerticals: [], toolRequests: [],
         integration: { categories: [], providerHint: '', geography: { countries: [], regions: [], source: 'none' } },
         temporal: { anchorDate: '', anchorYear: null, rangeStart: '', rangeEnd: '', timeZone: '', freshness: 'none', window: 'none' },
-        userDirective: 'none', sourceOnly: false, locationDependent: false,
+        userDirective: 'none', sourceOnly: false, locationDependent: false, localCurrentRequest: null,
         escalationAllowed: false, personProfile: false, workAttribution: false,
         ...overrides
     };
@@ -437,8 +465,8 @@ export function validateRoutingDecision(raw, message, options = {}) {
     }
 
     let answerScope = VALID_SCOPES.has(raw.answerScope) ? raw.answerScope : 'overview';
-    const freshness = VALID_FRESHNESS.has(raw.freshness) ? raw.freshness : 'none';
-    const temporalWindow = VALID_WINDOWS.has(raw.temporalWindow) ? raw.temporalWindow : 'none';
+    let freshness = VALID_FRESHNESS.has(raw.freshness) ? raw.freshness : 'none';
+    let temporalWindow = VALID_WINDOWS.has(raw.temporalWindow) ? raw.temporalWindow : 'none';
     const documentScope = VALID_DOC_SCOPES.has(raw.documentScope) ? raw.documentScope : 'none';
     const visionLane = VALID_VISION_LANES.has(raw.visionLane) ? raw.visionLane : 'none';
     const complexity = VALID_COMPLEXITY.has(raw.complexity) ? raw.complexity : 'standard';
@@ -470,27 +498,25 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const userDirective = VALID_USER_DIRECTIVES.has(raw.userDirective) ? raw.userDirective : 'none';
     const structuredVerticals = sanitizeEnumList(raw.structuredVerticals, VALID_STRUCTURED_VERTICALS, 5);
     const integration = sanitizeIntegration(raw.integration);
-    // Semantic-category normalization only: when the router itself chose
-    // the earthquakes domain, the structured disasters vertical and the
-    // official integration are the same decision, even if it omitted one
-    // of the redundant fields. No wording is inspected here.
-    // The router sometimes emits the disasters vertical and an intent
-    // label naming the seismic check but omits the redundant category.
-    // Normalizing from the router's own semantic intent label (never
-    // from user wording) keeps that one decision intact; live
-    // verification showed the category alone was too fragile a gate.
-    const routerIntentText = [intent, ...intents].join(' ');
-    if ((structuredVerticals.includes('disasters') || verticalHint === 'disasters'
-        || requiredTools.includes('integration_lookup')
-        || raw.locationDependent === true || cleanText(raw.slots?.location, 100)
-        || ['current', 'recent'].includes(freshness))
-        && /\b(?:earthquakes?|seismic|tremors?|ground shaking)\b/i.test(routerIntentText)
+    const localCurrentRequest = sanitizeLocalCurrentRequest(raw.localCurrentRequest);
+    // Semantic-category normalization only: the router's structured
+    // local-current domain (or its earthquakes integration category)
+    // is the decision; redundant vertical/tool fields follow from it.
+    // No user wording and no router intent label is keyword-matched.
+    if (localCurrentRequest?.domain === 'earthquake'
         && !integration.categories.includes('earthquakes')) {
         integration.categories.push('earthquakes');
     }
     if (integration.categories.includes('earthquakes') || integration.providerHint === 'usgs-earthquakes') {
         if (!structuredVerticals.includes('disasters')) structuredVerticals.push('disasters');
         if (!requiredTools.includes('integration_lookup')) requiredTools.push('integration_lookup');
+    }
+    if (localCurrentRequest?.domain === 'weather' || localCurrentRequest?.domain === 'air_quality') {
+        if (!structuredVerticals.includes('weather')) structuredVerticals.push('weather');
+        if (!requiredTools.includes('weather')) requiredTools.push('weather');
+    }
+    if (localCurrentRequest?.domain === 'hazard' && !structuredVerticals.includes('disasters')) {
+        structuredVerticals.push('disasters');
     }
     const temporal = sanitizeTemporal(raw.temporal, freshness, temporalWindow);
     const evidenceInput = sanitizeEvidence(raw.evidence, {
@@ -529,6 +555,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
         }
     };
 
+    if (localCurrentRequest?.place && !slots.location) slots.location = localCurrentRequest.place;
     const clarification = finalStrategy === 'clarify'
         ? (cleanText(raw.clarification, 280) || 'Could you clarify which subject or context you are referring to?')
         : '';
@@ -555,6 +582,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
     // (0.99 "where am I" must not be suppressed by 0.41 places), and a
     // clarify decision is never overwritten by the places tool.
     const selfLocationWins = Boolean(selfLocationRequest.isSelfLocationRequest
+        && !localCurrentRequest
         && selfLocationRequest.confidence >= 0.7
         && selfLocationRequest.confidence > (placeRequest?.confidence || 0));
     const specialtyActionable = Boolean(specialtyRequest && !hasImages && !hasAttachments && finalStrategy !== 'clarify' && answerScope !== 'creative');
@@ -568,7 +596,19 @@ export function validateRoutingDecision(raw, message, options = {}) {
     // multi-intent: list places AND answer the business fact).
     const businessFactWinsOverPlaces = businessFactActionable
         && businessFactRequest.confidence > (placeRequest?.confidence || 0);
+    const localCurrentActionable = Boolean(localCurrentRequest
+        && !(businessFactActionable && businessFactRequest.confidence > localCurrentRequest.confidence)
+        && !hasImages && !hasAttachments && finalStrategy !== 'clarify'
+        && answerScope !== 'creative');
+    if (localCurrentActionable) {
+        if (!['current', 'recent', 'scheduled'].includes(freshness)) freshness = 'current';
+        if (temporalWindow === 'none') temporalWindow = 'day';
+        temporal.freshness = freshness;
+        temporal.window = temporalWindow;
+        answerScope = 'narrow_fact';
+    }
     const placesActionable = Boolean(placeRequest?.isLocalPlaceRequest
+        && !localCurrentActionable
         && !integration.categories.includes('earthquakes')
         && integration.providerHint !== 'usgs-earthquakes'
         && placeRequest.confidence >= PLACES_EXECUTE_CONFIDENCE
@@ -632,9 +672,9 @@ export function validateRoutingDecision(raw, message, options = {}) {
         if (['live_web', 'hybrid_live_llm'].includes(finalStrategy)) {
             finalStrategy = 'direct_chat';
         }
-    } else if ((isWebForced || historicalAttribution || businessFactActionable || specialtyActionable || forcePostCutoffWeb || sourceOnly) && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)) {
+    } else if ((isWebForced || historicalAttribution || businessFactActionable || specialtyActionable || localCurrentActionable || forcePostCutoffWeb || sourceOnly) && !hasImages && !['document_rag', 'clarify'].includes(finalStrategy)) {
         retrievalRequired = true;
-        if (businessFactActionable || specialtyActionable) {
+        if (businessFactActionable || specialtyActionable || localCurrentActionable) {
             evidenceRequired = true;
             if (businessFactWinsOverPlaces) requiredTools = requiredTools.filter(t => t !== 'nearby_places');
         }
@@ -671,7 +711,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
         : null;
 
     const topicShift = ['same', 'subtopic', 'new'].includes(raw.topicShift) ? raw.topicShift : (Array.isArray(options.context) && options.context.length ? 'same' : 'new');
-    const needsWebReason = (businessFactActionable || specialtyActionable) && !isWebOff
+    const needsWebReason = (businessFactActionable || specialtyActionable || localCurrentActionable) && !isWebOff
         ? 'mutable_fact'
         : forcePostCutoffWeb
         ? 'post_cutoff'
@@ -685,7 +725,9 @@ export function validateRoutingDecision(raw, message, options = {}) {
         if (!toolRequests.some(t => t.name === name)) toolRequests.push({ name, args: {}, terminal: false });
     }
     toolRequests = toolRequests.slice(0, 6);
-    const locationDependent = typeof raw.locationDependent === 'boolean' ? raw.locationDependent
+    const locationDependent = localCurrentActionable
+        ? localCurrentRequest.userArea === true
+        : typeof raw.locationDependent === 'boolean' ? raw.locationDependent
         : Boolean(placeRequest?.isLocalPlaceRequest || selfLocationRequest.isSelfLocationRequest);
     const escalationAllowed = !isWebOff && !sourceOnly && finalStrategy !== 'clarify'
         && (typeof raw.escalationAllowed === 'boolean' ? raw.escalationAllowed : !retrievalRequired);
@@ -724,9 +766,13 @@ export function validateRoutingDecision(raw, message, options = {}) {
             // blocked (nearby_places stripped above), but downstream must
             // still know this was a places/self-location turn so it can
             // answer honestly instead of letting the model invent places.
-            verticalHint: placesActionable ? 'places' : businessFactActionable ? 'places' : verticalHint,
+            verticalHint: placesActionable ? 'places' : businessFactActionable ? 'places'
+                : localCurrentActionable && ['weather', 'air_quality'].includes(localCurrentRequest.domain) ? 'weather'
+                : localCurrentActionable && ['earthquake', 'hazard'].includes(localCurrentRequest.domain) ? 'disasters'
+                : verticalHint,
             placeRequest,
             businessFactRequest,
+            localCurrentRequest: localCurrentActionable ? localCurrentRequest : null,
             specialtyRequest,
             auditRequest,
             selfLocationRequest,
@@ -799,59 +845,36 @@ export function minimalDeterministicFallbackRoute(message = '', options = {}) {
         if (raw) searchQueries.push(raw);
     }
 
-    // Router-down only: live verification showed the semantic router
-    // timing out on this exact turn, leaving a general fallback that
-    // searched literal "near me" worldwide. This labelled deterministic
-    // fallback recognises the narrow local-seismic shape so the
-    // catalogue route still runs; it never overrides a router decision
-    // because it only exists when no router decision was produced.
-    const seismicFallback = !hasImages && !hasAttachments
-        && /\b(?:earthquakes?|seismic|tremors?)\b/i.test(raw)
-        && (/\bnear\s+(?:me|here|my\s+(?:location|area|city))\b/i.test(raw)
-            || /\b(?:near|in|at|around)\s+[\p{Lu}][\p{L}\p{M}]+/u.test(raw));
-    const seismicNamedPlace = seismicFallback
-        ? (raw.match(/\b(?:near|in|at|around)\s+([\p{Lu}][\p{L}\p{M}]+(?:\s+[\p{Lu}][\p{L}\p{M}]+){0,2})/u)?.[1] || '')
-        : '';
-    const seismicLocationDependent = seismicFallback && !seismicNamedPlace;
-    if (seismicFallback && !isWebOff) {
-        strategy = 'live_web';
-        retrievalRequired = true;
-        needsWebReason = 'mutable_fact';
-        if (!requiredTools.includes('web_search')) requiredTools.push('web_search');
-        if (!requiredTools.includes('integration_lookup')) requiredTools.push('integration_lookup');
-        if (!searchQueries.length && raw) searchQueries.push(raw);
-    }
-
+    // Router failure never invents intent from wording: no keyword
+    // fallback for any local-current domain. The compact semantic
+    // retry in routeWithLlm is the recovery path; if that also fails
+    // this generic route (direct, or live only when forced/post-cutoff)
+    // is the honest result.
     return {
         source: 'minimal_fallback',
-        intent: seismicFallback ? 'local earthquake check' : strategy === 'live_web' ? 'web_search_query' : 'general_assistant_query',
-        intents: [seismicFallback ? 'local earthquake check' : strategy === 'live_web' ? 'web_search_query' : 'general_assistant_query'],
+        intent: strategy === 'live_web' ? 'web_search_query' : 'general_assistant_query',
+        intents: [strategy === 'live_web' ? 'web_search_query' : 'general_assistant_query'],
         strategy,
-        answerScope: seismicFallback ? 'narrow_fact' : 'overview',
+        answerScope: 'overview',
         entities: [],
         requiredTools,
         retrievalRequired,
         modelKnowledgeCutoff: effectiveCutoff,
         postCutoffTriggered,
         needsWebReason,
-        freshness: seismicFallback ? 'current' : (isWebForced || postCutoffTriggered) ? 'recent' : 'none',
-        temporalWindow: seismicFallback ? 'day' : 'none',
-        verticalHint: seismicFallback ? 'disasters' : 'general',
+        freshness: (isWebForced || postCutoffTriggered) ? 'recent' : 'none',
+        temporalWindow: 'none',
+        verticalHint: 'general',
         placeRequest: null,
         businessFactRequest: null,
         specialtyRequest: null,
         auditRequest: null,
         selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 },
-        slots: { location: seismicNamedPlace, assetOrTicker: '', league: '', make: '', model: '', office: { role: '', jurisdiction: '' }, work: { kind: '', facet: '' } },
+        slots: { location: '', assetOrTicker: '', league: '', make: '', model: '', office: { role: '', jurisdiction: '' }, work: { kind: '', facet: '' } },
         ...defaultRouteFields({
             evidence: { required: retrievalRequired, mode: retrievalRequired ? 'retrieved_passages' : 'model_knowledge', claim: '', facets: [], sourcePolicy: 'none' },
             toolRequests: requiredTools.map(name => ({ name, args: {}, terminal: false })),
-            temporal: { anchorDate: '', anchorYear: null, rangeStart: '', rangeEnd: '', timeZone: '', freshness: seismicFallback ? 'current' : (isWebForced || postCutoffTriggered) ? 'recent' : 'none', window: seismicFallback ? 'day' : 'none' },
-            ...(seismicFallback ? {
-                structuredVerticals: ['disasters'],
-                integration: { categories: ['earthquakes'], providerHint: 'usgs-earthquakes', geography: { countries: [], regions: [], source: 'none' } },
-                locationDependent: seismicLocationDependent
-            } : {})
+            temporal: { anchorDate: '', anchorYear: null, rangeStart: '', rangeEnd: '', timeZone: '', freshness: (isWebForced || postCutoffTriggered) ? 'recent' : 'none', window: 'none' },
         }),
         documentScope,
         visionLane,
@@ -890,7 +913,7 @@ export function buildRouterSystemPrompt() {
         '- Infer the actual information goal from the wording, conversation, entity type, regional usage and qualifiers, in any language. For a single specialty, distinction or recommendation question, emit specialtyRequest {isSpecialtyRequest:true, confidence, subject (exact entity including stated locality), focus (specific information the user wants, in natural language), food (true only when the requested distinction concerns food or drink)}. Use narrow_fact and focused evidence facets and search queries to answer that goal, not a generic overview. In regional usage hotel can refer to an eatery; infer whether food or lodging is intended from context, and use food-focused queries for an eatery, menu, or signature dish. For a destination focus on attractions, activities and distinctive experiences; for a landmark on significance or distinctive features; for a product on differentiating capabilities. These are intent principles, not exhaustive categories. Honor explicit lodging, pricing, hours or other requests instead. Preserve every stated locality; never substitute a namesake or device location. A genuine distinction lookup requires live evidence; use retrieval and web_search unless the user opts out.',
         '- Named-business facts ALWAYS live-search first: whenever the user semantically asks about a specific named restaurant, cafe, shop, hotel, venue or other business and a fact only that business/sources can settle — what it serves or sells, menu, signature/famous/best-known item, special, prices, opening hours, reviews/ratings, offers, booking/contact details — however phrased, in any language or code-switched mix, including paraphrases sharing no keyword with these examples (e.g. "what is <named business> known for?", "what should I order there?", "is it worth going, what do people say?", "when does it shut?", "how much is a meal there?") — emit businessFactRequest {isNamedBusinessFactRequest:true, confidence, businessName (resolved from context/corrections), factType (menu|signature|special|price|hours|reviews|offerings|other)}, set strategy="live_web", retrievalRequired=true, needsWebReason="mutable_fact", answerScope="narrow_fact", include "web_search" in requiredTools, and emit focused searchQueries naming the business (plus area/city when known from context) and the fact asked. Never answer such facts from model memory and never say not familiar before searching; only after live search may the answer say sources do not state it. This is NOT a nearby-places list: set placeRequest.isLocalPlaceRequest=false unless the user ALSO semantically asks to find/list places near them or in an area. Follow-ups about the same named business ("and their prices?", "what about reviews?") keep businessFactRequest with the resolved businessName.',
         '- Claim/answer audit: whenever the user semantically asks to audit, fact-check, verify or check a supplied claim, statement, AI answer or pasted text claim by claim against evidence (however phrased), emit auditRequest {isAuditRequest:true, confidence, claimText: the exact supplied claim/answer text without the audit instruction}, set strategy="live_web", retrievalRequired=true, evidence.required=true, needsWebReason="verification", include "web_search" and "verify" in requiredTools, and emit focused searchQueries for the checkable facts in claimText. A general question with no supplied claim to check is not an audit request.',
-        '- Local current events: when the user semantically asks whether a current/recent physical event or condition happened near them or in a named area (for example ground shaking, flooding, severe weather, air quality or a similar local hazard, however phrased in any language), this is NOT nearby_places and NOT self-location. Set placeRequest.isLocalPlaceRequest=false, selfLocationRequest.isSelfLocationRequest=false, strategy="live_web", retrievalRequired=true, evidence.required=true, freshness="current", verticalHint="disasters" for hazards, and temporalWindow to the period meant (day for today). locationDependent=true only when anchored to where the user currently is; slots.location holds a named city/area when one is meant, otherwise empty. For seismic/earthquake meaning specifically, set integration.categories=["earthquakes"], structuredVerticals=["disasters"], and include "integration_lookup" in requiredTools so the official catalogue is queried by place, radius and time window instead of web-page snippets.',
+        '- Local-current facts: whenever the user semantically asks for a fact anchored to a place AND a current/recent/scheduled time — weather or forecast, air quality/AQI, an earthquake or other hazard (flooding, storm, fire, landslide), traffic or road conditions, a power/water/network outage, local news, a local event happening now/soon, a local price (fuel, produce, tickets), opening hours or open-now status of a place/area service, or any other place-and-time fact — however phrased, in any language, including paraphrases sharing no keyword with these examples, emit localCurrentRequest {isLocalCurrentRequest:true, confidence, domain (weather|air_quality|earthquake|hazard|traffic|outage|local_news|events|prices|opening_hours|other), subject (the exact fact asked, in natural language, e.g. the hazard/price/service named), place (named city/area/venue locality when one is meant, otherwise empty), userArea (true only when anchored to where the user currently is), timeScope (now|today|recent|scheduled|current)}. Set strategy="live_web", retrievalRequired=true, evidence.required=true, freshness="current" (scheduled for a future event), temporalWindow to the period meant (day for today), answerScope="narrow_fact", locationDependent=userArea, slots.location=place, placeRequest.isLocalPlaceRequest=false and selfLocationRequest.isSelfLocationRequest=false unless the user ALSO asks for a places list or their own location. searchQueries must name subject + place (when named) + time; never emit a query containing a relative placeholder for the user area — downstream resolves the place first and scopes the search. A general/historical explanation of the same topic, a places list, and a named-business fact are not local-current requests.',
         '- Nearby places tool "nearby_places": choose it whenever the user semantically wants real-world places to eat, drink, visit, stay, shop, exercise, or do something, anchored to where they are or to a named area - however it is phrased, in any language or code-switched mix, including implied needs with no explicit place noun (feeling hungry or thirsty, boredom, planning a date night or an outing, needing a haircut, a dentist, groceries, a pharmacy run, a library or bookstore, a vet, parking, somewhere quiet to work) and follow-up refinements of a previous places answer (cheaper, closer, open later, a different cuisine, only vegetarian). Judge meaning, not wording. Emit placeRequest {isLocalPlaceRequest, confidence 0..1, category (restaurant|cafe|coffee|bar|bakery|park|attraction|sightseeing|museum|shopping|hotel|gym|pharmacy|hospital|atm|fuel|cinema|place_of_worship|haircut|dentist|grocery|library|veterinary|police|school|university|parking|bookstore|post_office|bank|transit|airport|playground|swimming_pool|spa|laundry|car_repair|pet_store|florist|optician|childcare|fire_station|government|doctor|generic), constraints (short strings such as a cuisine, dietary need, vibe, budget, or refinement), area (named area/city only, empty when the user means around themselves), radiusMeters (only when the user implies a distance), openNow, followUpOfPreviousPlaces}. Set isLocalPlaceRequest=false with low confidence for metaphors, recipes or cooking at home, history or facts about a place, a named-business fact (see businessFactRequest above), code, and general knowledge - those are not requests for nearby real places. When previousPlaces is present in the input and the turn refines that list, set followUpOfPreviousPlaces=true and carry the refined category/constraints. For a genuine places request set verticalHint="places", strategy="live_web", retrievalRequired=true and include "nearby_places" in requiredTools. If the turn ALSO asks something else distinct (multi-intent), list every intent in intents and emit searchQueries for the non-places part too - never drop the other question. If they ask both where they are AND for nearby places, emit both selfLocationRequest and placeRequest with their own confidences.',
         '- Specialized free MCP tools: pick "datetime_context" (and put city/country in slots.location and entities with type="place") when asked the current time, date, or timezone anywhere; pick "context7_docs" for programming library/SDK documentation and versioned code examples; pick "deepwiki_ask" for GitHub repository architecture/codebase Q&A (owner/repo); pick "dictionary_lookup" for definitions/etymology; pick "currency_fx" for currency conversion/exchange rates; pick "package_registry_lookup" for npm/PyPI package versions/metadata; pick "science_literature_lookup" for academic DOIs, PubMed biomedical papers, CrossRef citations, or scientific summaries.',
         'JSON schema (optional fields: historicalAttribution: true, clarificationOptions: [{"label":""}], interpretation: {"action":"corrected|assumption|select|reject|refine|answer|topic_change","candidateId":""}):',
@@ -904,7 +927,7 @@ export function buildRouterSystemPrompt() {
         '- locationDependent=true only when the correct answer depends on where the user currently is (not merely a named place); slots.location holds a named place, placeRequest/selfLocationRequest carry places/self meaning.',
         '- escalationAllowed=true only when a direct model answer that turns out insufficient may then escalate to live search; false for conversation, creative/transform, clarify, opt_out, source-only, and turns already retrieving.',
         '- slots.office {role,jurisdiction} for any current/former holder-of-a-position meaning (resolve jurisdiction from context; empty jurisdiction when genuinely ambiguous, with clarify only if essential); slots.work {kind (song|poem|quote|novel|film|album|book|other|empty), facet (identity|credit|lyricist|composer|singer|author|speaker|title|other|empty)} for creative-work identity/credit meaning. personProfile=true only for a broad profile/biography of a named person suitable for a reference-profile answer; workAttribution=true only for identifying a creative work/fragment or its credit from clues. Both false otherwise, however the wording looks.',
-        '{"intent":"","intents":[],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":[],"toolRequests":[{"name":"","args":{},"terminal":false}],"retrievalRequired":false,"evidence":{"required":false,"mode":"model_knowledge","claim":"","facets":[],"sourcePolicy":"none"},"structuredVerticals":[],"integration":{"categories":["programming|ai_ml|security|academic|medical|biology|chemistry|earthquakes|astronomy|weather|government|economics|geography|india_services|tamil_culture|indian_classical_music|music_discovery|music_theory|video|biodiversity|books_education|entertainment|food_nutrition|developer_docs|finance|sports|news|general"],"providerHint":"","geography":{"countries":[],"regions":[],"source":"none"}},"temporal":{"anchorDate":"","anchorYear":null,"rangeStart":"","rangeEnd":"","timeZone":""},"userDirective":"none|explicit_search|opt_out","sourceOnly":false,"locationDependent":false,"escalationAllowed":false,"personProfile":false,"workAttribution":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":"","office":{"role":"","jurisdiction":""},"work":{"kind":"","facet":""}},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":[],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"specialtyRequest":{"isSpecialtyRequest":false,"confidence":0,"subject":"","focus":"","food":false},"businessFactRequest":{"isNamedBusinessFactRequest":false,"confidence":0,"businessName":"","factType":"other"},"auditRequest":{"isAuditRequest":false,"confidence":0,"claimText":""},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false}}'
+        '{"intent":"","intents":[],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"person|company|event|incident|place|product|concept|other","roleOrContext":""}],"requiredTools":[],"toolRequests":[{"name":"","args":{},"terminal":false}],"retrievalRequired":false,"evidence":{"required":false,"mode":"model_knowledge","claim":"","facets":[],"sourcePolicy":"none"},"structuredVerticals":[],"integration":{"categories":["programming|ai_ml|security|academic|medical|biology|chemistry|earthquakes|astronomy|weather|government|economics|geography|india_services|tamil_culture|indian_classical_music|music_discovery|music_theory|video|biodiversity|books_education|entertainment|food_nutrition|developer_docs|finance|sports|news|general"],"providerHint":"","geography":{"countries":[],"regions":[],"source":"none"}},"temporal":{"anchorDate":"","anchorYear":null,"rangeStart":"","rangeEnd":"","timeZone":""},"userDirective":"none|explicit_search|opt_out","sourceOnly":false,"locationDependent":false,"escalationAllowed":false,"personProfile":false,"workAttribution":false,"topicShift":"same|subtopic|new","needsWebReason":"post_cutoff|mutable_fact|verification|static_knowledge|transform","freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":"","office":{"role":"","jurisdiction":""},"work":{"kind":"","facet":""}},"documentScope":"none|pinpoint|exhaustive","visionLane":"none|math_diagram|fast_ocr_scene|fine_grained_id","complexity":"instant|standard|deep","responseRequirements":{"targetOutputTokens":2048,"minOutputTokens":256,"reasoningEffort":"none|low|medium|high"},"standaloneQuery":"","searchQueries":[],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"specialtyRequest":{"isSpecialtyRequest":false,"confidence":0,"subject":"","focus":"","food":false},"businessFactRequest":{"isNamedBusinessFactRequest":false,"confidence":0,"businessName":"","factType":"other"},"auditRequest":{"isAuditRequest":false,"confidence":0,"claimText":""},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false},"localCurrentRequest":{"isLocalCurrentRequest":false,"confidence":0,"domain":"other","subject":"","place":"","userArea":false,"timeScope":"current"}}'
     ].join('\n');
 }
 
@@ -942,7 +965,7 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
                     { role: 'user', content: prompt }
                 ],
                 temperature: 0,
-                max_tokens: 2048,
+                max_tokens: options.compact ? 768 : 2048,
                 response_format: { type: 'json_object' },
                 ...(provider.model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {})
             }
@@ -951,7 +974,7 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
                 contents: [{ parts: [{ text: prompt }] }],
                 generationConfig: normalizeGeminiGenerationConfig(provider.model, {
                     temperature: 0,
-                    maxOutputTokens: 2048,
+                    maxOutputTokens: options.compact ? 768 : 2048,
                     thinkingConfig: { thinkingBudget: 0 },
                     responseMimeType: 'application/json'
                 })
@@ -994,6 +1017,22 @@ async function invokeRouterProvider(provider, system, prompt, timeoutMs, options
         clearTimeout(timer);
         if (options.signal) options.signal.removeEventListener('abort', onParentAbort);
     }
+}
+
+// Compact semantic retry prompt: same routing authority, far fewer
+// tokens, used only inside the original total budget when the full
+// router timed out or returned an unusable decision. It still asks
+// the model to judge meaning; nothing is classified by wording here.
+export function buildCompactRouterSystemPrompt() {
+    return [
+        "You are JARVIS's centralized semantic router (compact retry). Return strict JSON only; never answer the question.",
+        'Judge meaning in any language, including paraphrases. Resolve follow-ups from history into standaloneQuery.',
+        'strategy: direct_chat for conversation/stable knowledge/creative/transform; live_web when correctness needs current/recent/changing facts, a named-business fact, nearby places, or a local-current fact; hybrid_live_llm when live facts feed writing/analysis; document_rag/vision_qa only with attachments/images; clarify only when essential context is genuinely missing.',
+        'localCurrentRequest: set isLocalCurrentRequest=true when the fact is anchored to a place and a current/recent/scheduled time (weather, air quality, earthquake, hazard such as flooding, traffic, outage, local news, local events, local prices, opening hours, or another place-and-time fact). domain is one of weather|air_quality|earthquake|hazard|traffic|outage|local_news|events|prices|opening_hours|other; subject is the exact fact asked; place is a named city/area or empty; userArea=true only when anchored to where the user currently is; timeScope is now|today|recent|scheduled|current. Then strategy=live_web, retrievalRequired=true, freshness=current, temporalWindow=day unless another period is meant, locationDependent=userArea, slots.location=place, and searchQueries name subject+place+time with no relative placeholder for the user area.',
+        'placeRequest is only for finding/listing real places to eat/visit/stay/shop/do something. selfLocationRequest is only for where the user themselves is. businessFactRequest is only for a fact about one named business. auditRequest is only for checking a supplied claim/answer.',
+        `Authorized tools: ${REGISTERED_TOOLS.join(', ')}.`,
+        '{"intent":"","intents":[],"strategy":"direct_chat|fast_simple|live_web|hybrid_live_llm|clarify|document_rag|vision_qa","answerScope":"overview|person_bio|narrow_fact|comparison|how_to|creative|analytical|reasoning","entities":[{"name":"","type":"place|person|company|event|product|concept|other","roleOrContext":""}],"requiredTools":[],"retrievalRequired":false,"evidence":{"required":false,"mode":"model_knowledge","claim":"","facets":[],"sourcePolicy":"none"},"structuredVerticals":[],"integration":{"categories":[],"providerHint":"","geography":{"countries":[],"regions":[],"source":"none"}},"userDirective":"none|explicit_search|opt_out","locationDependent":false,"freshness":"none|current|recent|historical|scheduled","temporalWindow":"none|day|week|month|year","verticalHint":"general|weather|finance|sports|disasters|vehicles|places|technology|medical|science|history|other","slots":{"location":"","assetOrTicker":"","league":"","make":"","model":"","office":{"role":"","jurisdiction":""},"work":{"kind":"","facet":""}},"standaloneQuery":"","searchQueries":[],"clarification":"","selfLocationRequest":{"isSelfLocationRequest":false,"confidence":0},"businessFactRequest":{"isNamedBusinessFactRequest":false,"confidence":0,"businessName":"","factType":"other"},"auditRequest":{"isAuditRequest":false,"confidence":0,"claimText":""},"placeRequest":{"isLocalPlaceRequest":false,"confidence":0,"category":"generic","constraints":[],"area":"","radiusMeters":null,"openNow":false,"followUpOfPreviousPlaces":false},"localCurrentRequest":{"isLocalCurrentRequest":false,"confidence":0,"domain":"other","subject":"","place":"","userArea":false,"timeScope":"current"}}'
+    ].join('\n');
 }
 
 export async function routeWithLlm(message, options = {}) {
@@ -1058,21 +1097,25 @@ export async function routeWithLlm(message, options = {}) {
         previousPlaces: (() => { const pc = sanitizePlacesContext(options.placesContext); return pc ? { category: pc.placeRequest.category, constraints: pc.placeRequest.constraints, area: pc.areaLabel, names: pc.places.map(pl => pl.name).slice(0, 6) } : undefined; })()
     });
 
-    // timeoutMs is a TOTAL router budget across every provider, not a
-    // per-provider allowance that stacks (Groq timeout + Gemini timeout
-    // used to double the worst-case routing latency). The first provider
-    // gets 60% of what remains so a slow primary still leaves room for
-    // failover; a fast failure hands its unused share to the next one.
+    // timeoutMs is a TOTAL router budget across every provider and the
+    // compact retry, not a per-provider allowance that stacks. Primary
+    // providers share the first slice (first gets 60% of what remains
+    // of it, a fast failure hands its share on); the reserved tail is
+    // one compact semantic retry, so a slow full-prompt router still
+    // gets a second, cheaper semantic decision inside the same cap
+    // instead of a keyword-invented fallback.
     const configuredTimeout = Number(options.timeoutMs || process.env.JARVIS_ROUTER_TIMEOUT_MS || 1600);
     const timeoutMs = Math.max(250, Math.min(8000, Number.isFinite(configuredTimeout) ? configuredTimeout : 1600));
     const routerDeadlineAt = startedAt + timeoutMs;
+    const retryReserveMs = timeoutMs >= 700 ? Math.floor(timeoutMs * 0.32) : 0;
+    const primaryDeadlineAt = routerDeadlineAt - retryReserveMs;
 
     let apiCalls = 0;
     const attempts = [];
     for (let providerIndex = 0; providerIndex < effectiveProviders.length; providerIndex++) {
         const provider = effectiveProviders[providerIndex];
         if (options.signal?.aborted) break;
-        const remainingMs = routerDeadlineAt - Date.now();
+        const remainingMs = primaryDeadlineAt - Date.now();
         if (remainingMs < 50) break;
         const isLastProvider = providerIndex === effectiveProviders.length - 1;
         const attemptTimeoutMs = isLastProvider
@@ -1107,6 +1150,54 @@ export async function routeWithLlm(message, options = {}) {
                 provider: provider.name,
                 model: provider.model,
                 outcome: err?.status === 429 ? 'rate_limited' : (err?.name === 'AbortError' ? 'timeout' : String(err?.message || 'provider_error')),
+                durationMs: Date.now() - attemptStart
+            });
+        }
+    }
+
+    const retryRemainingMs = routerDeadlineAt - Date.now();
+    if (retryReserveMs > 0 && retryRemainingMs >= 200 && !options.signal?.aborted && attempts.length) {
+        const rateLimited = new Set(attempts.filter(a => a.outcome === 'rate_limited').map(a => a.provider));
+        const provider = effectiveProviders.find(candidate => !rateLimited.has(candidate.name)) || effectiveProviders[0];
+        const compactPrompt = JSON.stringify({
+            currentUtcDate: todayIso,
+            modelKnowledgeCutoff,
+            query: raw.slice(0, 1200),
+            webMode: String(options.webMode || 'auto'),
+            history: contextInfo.turns.slice(-2),
+            imageCount: contextInfo.imageCount,
+            attachmentCount: contextInfo.attachmentMeta.length
+        });
+        apiCalls++;
+        const attemptStart = Date.now();
+        try {
+            const parsed = await invokeRouterProvider(provider, buildCompactRouterSystemPrompt(), compactPrompt, retryRemainingMs, { ...options, compact: true });
+            const checked = validateRoutingDecision(parsed, raw, {
+                ...options,
+                activeModel,
+                modelKnowledgeCutoff,
+                hasAttachments: contextInfo.attachmentMeta.length > 0
+            });
+            if (checked.valid && checked.decision) {
+                attempts.push({ provider: provider.name, model: provider.model, outcome: 'compact_success', durationMs: Date.now() - attemptStart });
+                const decision = {
+                    ...checked.decision,
+                    provider: provider.name,
+                    model: provider.model,
+                    routerRetry: 'compact',
+                    latencyMs: Date.now() - startedAt,
+                    apiCalls,
+                    attempts
+                };
+                setCachedRoute(cacheKey, decision);
+                return decision;
+            }
+            attempts.push({ provider: provider.name, model: provider.model, outcome: `compact_${checked.reason || 'invalid_schema'}`, durationMs: Date.now() - attemptStart });
+        } catch (err) {
+            attempts.push({
+                provider: provider.name,
+                model: provider.model,
+                outcome: err?.status === 429 ? 'compact_rate_limited' : (err?.name === 'AbortError' ? 'compact_timeout' : `compact_${String(err?.message || 'provider_error')}`),
                 durationMs: Date.now() - attemptStart
             });
         }

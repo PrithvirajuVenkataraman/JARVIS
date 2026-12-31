@@ -580,7 +580,7 @@ export async function searchResearchSources(query, options = {}) {
             disasters: 'disasters',
             places: 'tourism_food_places'
         };
-        const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+        const routerRoute = ['llm_router', 'local_current_resume', 'local_event_resume'].includes(options.precomputedRoute?.source) ? options.precomputedRoute : null;
         // Vertical category is route-only provider selection: hint,
         // structured verticals, required tools and slots from the
         // router decision. No inferCategory/keyword fallback — a
@@ -1708,7 +1708,7 @@ export async function searchPublicSources(query, options = {}) {
     const normalizedQuery = normalizeSearchQuery(query);
     if (!normalizedQuery) return [];
     const limit = clampInt(options.limit, 8, 1, 20);
-    const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+    const routerRoute = ['llm_router', 'local_current_resume', 'local_event_resume'].includes(options.precomputedRoute?.source) ? options.precomputedRoute : null;
     const roleIntent = routerRoute ? routerRoleIntent(routerRoute)
         : (hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery));
     const isLeadership = Boolean(roleIntent && isLeadershipOrRoleTerm(roleIntent.role));
@@ -2895,7 +2895,7 @@ export async function runVerifiedWebSearch(query, options = {}) {
     }
 
     const limit = clampInt(options.limit, 8, 1, 20);
-    const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+    const routerRoute = ['llm_router', 'local_current_resume', 'local_event_resume'].includes(options.precomputedRoute?.source) ? options.precomputedRoute : null;
     const distilled = routerRoute ? '' : distillSearchQuery(query);
     const normalizedQuery = normalizeSearchQuery(routerRoute?.standaloneQuery || distilled || query);
     const deterministicQueries = routerRoute ? [] : buildDeterministicSearchQueries(normalizedQuery);
@@ -3037,7 +3037,7 @@ export async function runEvidenceFirstWebRag(query, options = {}) {
         return buildUnverifiedRagSummary(normalizedQuery, [], ['Empty query.']);
     }
 
-    const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+    const routerRoute = ['llm_router', 'local_current_resume', 'local_event_resume'].includes(options.precomputedRoute?.source) ? options.precomputedRoute : null;
     const roleIntent = routerRoute ? routerRoleIntent(routerRoute)
         : (hasNamedPersonRoute(options.precomputedRoute) ? null : parseGovernmentRoleQuery(normalizedQuery));
     const isFastFactual = routerRoute

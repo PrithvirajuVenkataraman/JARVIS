@@ -27,9 +27,9 @@ import { includesSongCredit, classifyWorkAttribution, parseWorkAttributionDraft,
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
 import { buildClarification, interpretClarification, reconstructClarification } from './_lib/conversational-resolution.js';
 import { trimPromptSection, recordLatency } from './_lib/latency.js';
-import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
+import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy, sanitizeLocalCurrentRequest } from './_lib/llm-router.js';
 import { decidePlacesAction, resolvePlacesTurn, sanitizePlaceRequest, sanitizePlacesContext } from './_lib/places.js';
-import { isSemanticEarthquakeRoute, resolveEarthquakeTurn } from './_lib/local-events.js';
+import { isSemanticLocalCurrentRoute, localCurrentRequestOf, resolveLocalCurrentTurn } from './_lib/local-events.js';
 import { planAndRunMcpToolsForQuery } from './_lib/mcp-tools.js';
 import { isPublicWebUrl, fetchPublicPage } from './_lib/public-web-url.js';
 import { computePrefixCacheFingerprint, getOrCreateGeminiCachedContent, invalidateGeminiCachedContent, isExplicitGeminiCacheEnabled } from './_lib/prompt-cache.js';
@@ -1194,11 +1194,15 @@ async function handler(req, res) {
             // from the needs-location turn is reused directly - no
             // duplicate user turn and no router rerun.
             const placesResumeRequest = sanitizePlaceRequest(req.body?.placesResumePlaceRequest);
-            // The same location chip resumes a local-event turn: the
+            // The same location chip resumes a local-current turn: the
             // structured marker (set by the server on the needs-location
-            // turn) restores the earthquake route without a router rerun
-            // or a places misclassification.
-            const isLocalEventResume = req.body?.placesResumePlaceRequest?.localEvent === 'earthquake';
+            // turn) restores the full semantic request without a router
+            // rerun or a places misclassification.
+            const localCurrentResumeRequest = sanitizeLocalCurrentRequest(req.body?.placesResumePlaceRequest?.localCurrent)
+                || (req.body?.placesResumePlaceRequest?.localEvent === 'earthquake'
+                    ? { isLocalCurrentRequest: true, confidence: 1, domain: 'earthquake', subject: 'earthquake', place: '', userArea: true, timeScope: 'today' }
+                    : null);
+            const isLocalEventResume = Boolean(localCurrentResumeRequest);
             const hasValidUserCoords = Boolean(userLocation
                 && userLocation.latitude !== null && userLocation.longitude !== null
                 && Number.isFinite(userLocation.latitude) && Number.isFinite(userLocation.longitude));
@@ -1214,11 +1218,19 @@ async function handler(req, res) {
                 : null;
             const routeStartedAt = Date.now();
             let llmRoute = isLocalEventResume && hasValidUserCoords && !hasAttachmentContent && !hasRequestImages && !isInternalSummary
-                ? { source: 'local_event_resume', intent: 'local earthquake check', intents: ['local earthquake check'],
-                    strategy: 'live_web', requiredTools: ['integration_lookup'], retrievalRequired: true,
-                    locationDependent: true, temporalWindow: 'day',
-                    integration: { categories: ['earthquakes'], providerHint: 'usgs-earthquakes' },
-                    structuredVerticals: ['disasters'], slots: { location: '' },
+                ? { source: 'local_current_resume', intent: `local current ${localCurrentResumeRequest.domain}`, intents: [`local current ${localCurrentResumeRequest.domain}`],
+                    strategy: 'live_web', retrievalRequired: true, evidenceRequired: true, freshness: 'current',
+                    requiredTools: localCurrentResumeRequest.domain === 'earthquake' ? ['integration_lookup', 'web_search']
+                        : ['weather', 'air_quality'].includes(localCurrentResumeRequest.domain) ? ['weather', 'web_search'] : ['web_search'],
+                    locationDependent: localCurrentResumeRequest.userArea === true, temporalWindow: 'day',
+                    localCurrentRequest: localCurrentResumeRequest,
+                    integration: localCurrentResumeRequest.domain === 'earthquake'
+                        ? { categories: ['earthquakes'], providerHint: 'usgs-earthquakes' }
+                        : { categories: [], providerHint: '' },
+                    structuredVerticals: ['earthquake', 'hazard'].includes(localCurrentResumeRequest.domain) ? ['disasters']
+                        : ['weather', 'air_quality'].includes(localCurrentResumeRequest.domain) ? ['weather'] : [],
+                    slots: { location: localCurrentResumeRequest.place || '' },
+                    placeRequest: null,
                     selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 } }
                 : isPlacesResume
                 ? { source: 'places_resume', intent: 'nearby places', intents: ['nearby places'],
@@ -1334,7 +1346,7 @@ async function handler(req, res) {
             const selfLocationAlso = selfLocationConf >= 0.7 && placeConf >= selfLocationConf;
             const placesAction = attachmentSearchPolicy && !attachmentSearchPolicy.search
                 ? 'chat'
-                : isSemanticEarthquakeRoute(llmRoute)
+                : isSemanticLocalCurrentRoute(llmRoute)
                 ? 'chat'
                 : (llmRoute?.source === 'llm_router' || llmRoute?.source === 'places_resume')
                     && llmRoute?.strategy !== 'clarify' && !selfLocationWins
@@ -1345,7 +1357,7 @@ async function handler(req, res) {
                     hasPrevious: Boolean(sanitizePlacesContext(req.body?.placesContext)?.places?.length)
                 })
                 : 'chat';
-            const webOffPlaces = Boolean(userWebOff && placesAction === 'chat'
+            const webOffPlaces = Boolean(userWebOff && placesAction === 'chat' && !isSemanticLocalCurrentRoute(llmRoute)
                 && llmRoute?.source === 'llm_router' && llmRoute?.strategy !== 'clarify'
                 && !selfLocationWins && placeConf >= 0.4
                 && !hasAttachmentContent && !hasRequestImages && !isInternalSummary);
@@ -1364,7 +1376,7 @@ async function handler(req, res) {
                 modelFirst = false;
                 skipExternalEnrichment = false;
             }
-            if (placesAction === 'chat' && selfLocationConf >= 0.7 && llmRoute?.strategy !== 'clarify'
+            if (placesAction === 'chat' && !isSemanticLocalCurrentRoute(llmRoute) && selfLocationConf >= 0.7 && llmRoute?.strategy !== 'clarify'
                 && !hasAttachmentContent && !hasRequestImages && !isInternalSummary) {
                 // Never a blank payload: streaming Converse spoke
                 // silence and non-streaming clients rendered an empty
@@ -1575,23 +1587,18 @@ async function handler(req, res) {
                     }
                 }
             }
-            // Semantic local-event execution: an earthquake check is a
-            // structured catalogue query (place + radius + window), not
-            // a web-page synthesis task. Answering it from search
+            // Semantic local-current execution: structured domains
+            // (earthquake/weather/air quality) answer directly from
+            // free authoritative APIs; other domains resolve the place
+            // first and scope subject+place+time search queries, or
+            // gate on location. Answering these from unscoped search
             // snippets produced page-UI copy and worldwide statistics
-            // instead of a local yes/no. Multi-intent turns fall through
-            // to the normal pipeline with integration evidence.
-            if (isSemanticEarthquakeRoute(llmRoute) && !hasAttachmentContent && !isAttachmentGrounding
+            // instead of a local answer. Multi-intent turns fall
+            // through to the normal pipeline with scoped evidence.
+            if (isSemanticLocalCurrentRoute(llmRoute) && !hasAttachmentContent && !isAttachmentGrounding
                 && !hasRequestImages && !isInternalSummary && !needsContextClarification) {
-                const streamingEvent = req.body?.stream === true;
-                if (streamingEvent) {
-                    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-                    res.setHeader('Cache-Control', 'no-cache, no-transform');
-                    res.setHeader('Connection', 'keep-alive');
-                    writeSse(res, 'meta', { requestId });
-                    writeSse(res, 'status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
-                }
-                const eventResult = await resolveEarthquakeTurn({
+                const localRequest = localCurrentRequestOf(llmRoute);
+                const eventResult = await resolveLocalCurrentTurn({
                     query: sanitizedMessage,
                     route: llmRoute,
                     userLocation,
@@ -1600,28 +1607,58 @@ async function handler(req, res) {
                     webOff: userWebOff,
                     signal: currentRequestSignal()
                 }).catch(() => null);
-                if (eventResult) {
+                if (eventResult?.action === 'search') {
+                    // Place resolved: hand the normal research pipeline
+                    // scoped queries and the resolved scope. The place
+                    // is now named, so downstream must not re-ground a
+                    // relative placeholder or search worldwide.
+                    llmRoute = { ...llmRoute,
+                        searchQueries: eventResult.searchQueries,
+                        standaloneQuery: eventResult.standaloneQuery,
+                        slots: { ...(llmRoute.slots || {}), location: eventResult.placeLabel },
+                        locationDependent: false,
+                        localCurrentResolved: { domain: eventResult.domain, subject: localRequest.subject,
+                            placeLabel: eventResult.placeLabel, temporalWindow: llmRoute.temporalWindow || 'day' } };
+                    routingMessage = eventResult.standaloneQuery;
+                } else if (eventResult || (Array.isArray(llmRoute.intents) && llmRoute.intents.length <= 1)) {
+                    const unavailable = !eventResult;
+                    const response = unavailable
+                        ? `I could not reach a live source for that local check just now, so I cannot confirm it for ${localRequest.place || 'your area'}. Please try again shortly, or name a city or area.`
+                        : eventResult.response;
+                    const provider = eventResult?.sources?.[0]?.source
+                        || (localRequest.domain === 'earthquake' ? 'usgs_earthquakes'
+                            : localRequest.domain === 'weather' ? 'open_meteo_weather'
+                            : localRequest.domain === 'air_quality' ? 'open_meteo_air_quality' : 'local_current');
                     const payload = {
                         success: true,
                         requestId,
-                        response: eventResult.response,
-                        spokenSummary: eventResult.spokenSummary,
-                        sources: eventResult.sources || [],
-                        needsLocation: eventResult.needsLocation === true,
-                        ...(eventResult.needsLocation === true ? {
+                        response,
+                        spokenSummary: unavailable ? response : eventResult.spokenSummary,
+                        sources: eventResult?.sources || [],
+                        needsLocation: eventResult?.needsLocation === true,
+                        ...(eventResult?.needsLocation === true ? {
                             placeRequest: { isLocalPlaceRequest: true, confidence: 1, category: 'generic',
-                                localEvent: 'earthquake', originalQuery: sanitizedMessage }
+                                localCurrent: localRequest,
+                                ...(localRequest.domain === 'earthquake' ? { localEvent: 'earthquake' } : {}),
+                                originalQuery: sanitizedMessage }
                         } : {}),
-                        intent: 'local_earthquake',
-                        provider: 'usgs_earthquakes',
+                        intent: `local_current_${localRequest.domain}`,
+                        provider,
                         modelUsed: '',
                         completionStatus: 'complete',
-                        verified: eventResult.action === 'answer' && !userWebOff,
-                        verificationScope: eventResult.action === 'answer' && !userWebOff ? 'structured_source' : 'none',
-                        routing: { strategy: 'search', reason: 'semantic_earthquake_catalogue', action: eventResult.action }
+                        verified: !unavailable && eventResult.action === 'answer' && !userWebOff,
+                        verificationScope: !unavailable && eventResult.action === 'answer' && !userWebOff ? 'structured_source' : 'none',
+                        routing: { strategy: 'search', reason: `semantic_local_current_${localRequest.domain}`,
+                            action: unavailable ? 'unavailable' : eventResult.action,
+                            routerRetry: llmRoute.routerRetry || undefined }
                     };
                     if (res.destroyed || res.writableEnded) return;
-                    if (streamingEvent) {
+                    if (req.body?.stream === true) {
+                        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                        res.setHeader('Cache-Control', 'no-cache, no-transform');
+                        res.setHeader('Connection', 'keep-alive');
+                        writeSse(res, 'meta', { requestId });
+                        writeSse(res, 'status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
                         writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources…' });
                         if (payload.sources.length) writeSse(res, 'sources', { sources: payload.sources });
                         writeSse(res, 'status', { state: 'SYNTHESIZING', stage: 'synthesizing', label: 'Synthesizing…' });
@@ -1629,19 +1666,6 @@ async function handler(req, res) {
                         return res.end();
                     }
                     return res.status(200).json(publicAnswer(completionMetadata(payload)));
-                }
-                if (streamingEvent) {
-                    // Catalogue unavailable: headers are already sent, so
-                    // finish honestly instead of falling into a second
-                    // response writer.
-                    const response = 'I could not reach the USGS earthquake catalogue just now, so I cannot confirm whether there was an earthquake near you. Please try again shortly.';
-                    writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources…' });
-                    writeSse(res, 'status', { state: 'SYNTHESIZING', stage: 'synthesizing', label: 'Synthesizing…' });
-                    writeSse(res, 'done', { success: true, requestId, response, spokenSummary: response, sources: [],
-                        intent: 'local_earthquake', provider: 'usgs_earthquakes', modelUsed: '',
-                        completionStatus: 'complete', verified: false, verificationScope: 'none',
-                        routing: { strategy: 'search', reason: 'semantic_earthquake_catalogue_unavailable' } });
-                    return res.end();
                 }
             }
             if (isPlacesResume && !placesHandled && llmRoute?.source === 'places_resume') {
@@ -1976,7 +2000,7 @@ async function handler(req, res) {
                     userLocation,
                     customGroqKey,
                     customGeminiKey,
-                    speculativeSearchPromise: (placesAction === 'chat' && llmRoute?.strategy !== 'clarify') ? speculativeSearchPromise : null
+                    speculativeSearchPromise: (placesAction === 'chat' && llmRoute?.strategy !== 'clarify' && !isSemanticLocalCurrentRoute(llmRoute)) ? speculativeSearchPromise : null
                 });
             }
 
@@ -2052,7 +2076,7 @@ async function handler(req, res) {
                         customGeminiKey,
                         mediaQuery: isAttachmentGrounding || hasRequestImages ? locSearchTarget || mediaQuery : ''
                     })
-                    : await ((speculativeSearchPromise && placesAction === 'chat' && llmRoute?.strategy !== 'clarify' && !hasAttachmentContent) ? speculativeSearchPromise.then(r => r || buildLiveRagContext(locSearchTarget || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries, { route: routeDecision?.llmRoute })) : buildLiveRagContext(locSearchTarget || mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), req, hasAttachmentContent ? [] : context, hasAttachmentContent ? [locSearchTarget].filter(Boolean) : routeDecision?.llmRoute?.searchQueries, { route: hasAttachmentContent ? null : routeDecision?.llmRoute }));
+                    : await ((speculativeSearchPromise && placesAction === 'chat' && llmRoute?.strategy !== 'clarify' && !isSemanticLocalCurrentRoute(llmRoute) && !hasAttachmentContent) ? speculativeSearchPromise.then(r => r || buildLiveRagContext(locSearchTarget || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries, { route: routeDecision?.llmRoute })) : buildLiveRagContext(locSearchTarget || mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), req, hasAttachmentContent ? [] : context, hasAttachmentContent ? [locSearchTarget].filter(Boolean) : routeDecision?.llmRoute?.searchQueries, { route: hasAttachmentContent ? null : routeDecision?.llmRoute }));
                 timing.searchMs = Date.now() - searchStart;
             }
 

@@ -25,6 +25,7 @@ import { requestedResearchSource, matchesRequestedResearchSource, requestedSourc
 import { isStrictSourceOnlyRequest } from './source-policy.js';
 export { isStrictSourceOnlyRequest };
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
+import { localCurrentRequestOf, buildLocalCurrentSearchQueries, localCurrentTimeLabel, localCurrentPlaceTerms, isLocalCurrentFact } from './local-events.js';
 
 // Effective per-query provider budget. RESEARCH_LIMITS.PROVIDER_MS (3500ms in
 // app/search/research-contract.mjs) killed working providers in production
@@ -159,7 +160,7 @@ export function stripRhetoricalInterjections(query = '') {
 }
 
 export function routerResearchPlan(query, route) {
-    if (route?.source !== 'llm_router') return null;
+    if (!['llm_router', 'local_current_resume', 'local_event_resume'].includes(route?.source)) return null;
     // Plan = route verbatim: standalone query, search queries and
     // evidence facets exactly as the router emitted them. Office /
     // career metadata is read from route slots/entities/freshness
@@ -1211,6 +1212,13 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 localSeen.add(norm);
                 const sTokens = sentenceTokenSet(sentence);
                 if (sTokens.size < 5) return;
+                // Local-current rescue: worldwide statistics, other-place
+                // and old passages never answer a place+time fact, even
+                // when they share subject words. Place may sit in the
+                // neighbouring context (scope check below), so only the
+                // worldwide/old/unrelated part is gated here.
+                if (options.localCurrentScope
+                    && !isLocalCurrentFact({ value: sentence, quote: sentence }, options.localCurrentScope, source, { placeInContext: true })) return;
                 const matchedTerms = queryTerms.filter(t => termMatchesTokens(t, sTokens)).length;
                 const overlap = queryTerms.length ? matchedTerms / queryTerms.length : 0;
                 if (isSocialPost && queryTerms.length && matchedTerms === 0) return;
@@ -1347,7 +1355,20 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const userLocation = normalizeUserLocation(options.userLocation);
     const context = sanitizeModelHistory(options.context);
     const region = normalizeUserLocation(options.preferences?.deviceRegion);
-    const routerRoute = options.precomputedRoute?.source === 'llm_router' ? options.precomputedRoute : null;
+    const routerRoute = ['llm_router', 'local_current_resume', 'local_event_resume'].includes(options.precomputedRoute?.source)
+        ? options.precomputedRoute : null;
+    const localCurrentRequest = routerRoute ? localCurrentRequestOf(routerRoute) : null;
+    const localPlaceLabel = String(routerRoute?.localCurrentResolved?.placeLabel
+        || localCurrentRequest?.place
+        || routerRoute?.slots?.location
+        || (localCurrentRequest?.userArea ? (userLocation?.label || [userLocation?.city, userLocation?.state].filter(Boolean).join(', ')) : '')
+        || '').trim();
+    const localScope = localCurrentRequest && localPlaceLabel ? {
+        domain: localCurrentRequest.domain,
+        subject: localCurrentRequest.subject,
+        placeLabel: localPlaceLabel,
+        temporalWindow: routerRoute?.localCurrentResolved?.temporalWindow || routerRoute?.temporalWindow || 'day'
+    } : null;
     const regionalLookup = routerRoute ? Boolean(routerRoute.integration?.categories?.length || routerRoute.locationDependent)
         : !parseCurrentOfficeholderQuery(query) && isRegionalToolLookup(query);
     const geography = regionalLookup ? resolveIntegrationGeography(query, { ...options.preferences,
@@ -1357,6 +1378,22 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const explicitPlace = /\b(?:in|for|across|within)\s+(?!the\s+past|the\s+last|this|my|our|here|percent|real\b|nominal\b)[\p{Lu}][\p{L}\p{M}]+/u.test(query);
     const regionLabel = regionalLookup && (!explicitPlace || geography.source === 'query') ? integrationGeographyLabel(geography) : '';
     const groundQuery = value => {
+        if (localScope) {
+            // Every search on a local-current turn is scoped to the
+            // resolved place and time; a relative placeholder is never
+            // searched literally and never worldwide.
+            const cleaned = String(value || '')
+                .replace(/\b(?:near|around|close to)\s+(?:me|here|my\s+(?:location|area|city))\b|\bmy\s+(?:location|area|city)\b|\bnearby\b/gi, ' ')
+                .replace(/\s+/g, ' ').trim().replace(/[?]+$/u, '');
+            const terms = localCurrentPlaceTerms(localScope.placeLabel);
+            const hasPlace = terms.some(term => cleaned.toLowerCase().includes(term));
+            const time = localCurrentTimeLabel(localCurrentRequest, routerRoute, { timeZone: options.timeZone || 'UTC' });
+            const datePart = time.split(' ').slice(-3).join(' ');
+            const hasTime = cleaned.toLowerCase().includes(time.toLowerCase())
+                || cleaned.toLowerCase().includes(datePart.toLowerCase());
+            const scoped = hasPlace ? cleaned : `${cleaned} ${localScope.placeLabel}`;
+            return (hasTime ? scoped : `${scoped} ${time}`).replace(/\s+/g, ' ').trim();
+        }
         const grounded = applyLocationToSearchQuery(value, userLocation, routerRoute ? { locationDependent: routerRoute.locationDependent === true } : {});
         if (grounded.grounded || !regionLabel || resolveIntegrationGeography(grounded.query).source === 'query') return grounded.query;
         return `${grounded.query.replace(/[?]+$/u, '')} in ${regionLabel}`;
@@ -1366,6 +1403,27 @@ export async function runResearch(query, options = {}, dependencies = {}) {
     const pre = options.precomputedRoute;
     let plan = routerResearchPlan(query, pre)
         || deterministicResearchPlan(query, context, userLocation || region);
+    if (localCurrentRequest && !localScope && localCurrentRequest.userArea) {
+        // User-area local-current fact with no resolvable location:
+        // gate instead of searching a relative placeholder worldwide.
+        const content = 'I need your location to check that near you. Tap “Use my location”, or name a city or area.';
+        const result = { success: true, content, results: [], sources: [], facts: [], answerStatus: 'needs_location',
+            verified: false, needsLocation: true, provenance: 'local_current_location_gate',
+            research: { plan, rounds: 0, searchedQueries: [], warnings: ['local_current_needs_location'], diagnostics: [], events: [], elapsedMs: Date.now() - start } };
+        options.onEvent?.('sources', { sources: [] });
+        options.onEvent?.('done', result);
+        return result;
+    }
+    if (localScope) {
+        const scopedQueries = buildLocalCurrentSearchQueries(localCurrentRequest, localScope.placeLabel,
+            { route: routerRoute, timeZone: options.timeZone || 'UTC' });
+        if (scopedQueries.length) {
+            plan = { ...plan, query: scopedQueries[0], queries: scopedQueries, answerScope: 'narrow_fact',
+                entities: [{ name: localScope.placeLabel.split(',')[0].trim(), type: 'place', roleOrContext: 'local-current place' },
+                    ...(Array.isArray(plan.entities) ? plan.entities.filter(e => e?.type !== 'place') : [])],
+                localCurrentScope: localScope };
+        }
+    }
     let specialty = specialtyIntent(options.originalTask, pre?.businessFactRequest, pre?.specialtyRequest) || specialtyIntent(query, pre?.businessFactRequest, pre?.specialtyRequest);
     let sourceTarget = requestedResearchSource(query, plan.entities);
     let focusedLookup = Boolean(plan.officeholder || plan.personCareer || plan.narrowDate);
@@ -1414,6 +1472,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const record = normalizeEvidence(sanitizedItem, plan.query, { topicQuery: plan.originalQuery, entities: plan.entities,
             explicitExtractedUrl: sourceTarget?.kind === 'url' && item.pageFetched === true && Boolean(item.fullArticleText) && matchesRequestedResearchSource(sourceTarget, item) });
         if (!record || isBlockedSafetyDomain(record.url || record.domain || '')) return;
+        if (localScope && !isLocalCurrentFact(
+            { value: `${record.title} ${record.snippet || ''}`, quote: record.snippet || '' },
+            localScope, record, { placeInContext: true })) return;
         if (regionLabel && geography.countries.length === 1) {
             const detected = extractIntegrationGeography(`${record.title} ${record.snippet} ${evidenceText(record).slice(0, 4000)}`);
             if (detected.countries.length && !detected.countries.includes(geography.countries[0])) return;
@@ -1650,6 +1711,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             + (plan.answerScope === 'narrow_fact' ? '\nFor this narrow lookup, extract only the specific requested facts. Skip unrelated background, current news, extra facts and biographical details.' : '')
             + (requirements.some(requirement => requirement.type === 'date') ? '\nFor a calendar-date requirement copy the complete day, month and year exactly from the event passage, including any abbreviation used in the source. Do not substitute a publication date or supply an isolated year or day when a complete date is requested.' : '')
             + (plan.officeholder ? '\nIdentify the current occupant of the exact specified office and organization. Prefer an official current roster or recent passages explicitly naming the officeholder. A title written directly beside a person’s name and the organization is evidence. Check institutional scope carefully; a subsidiary or division executive is a separate role. Prefer explicit current corroborating passages over ambiguous database claims. Give only the name as the value and quote the exact title/name passage. Leave a gap if the excerpts describe only a former or prospective holder.' : '')
+            + (localScope ? `\nLocal-current scope: answer only about ${localScope.subject} in ${localScope.placeLabel} for the requested current/recent time. Reject worldwide or global statistics, facts about other places, and old reports that do not describe the current situation in ${localScope.placeLabel}. If no excerpt is about ${localScope.placeLabel}, return no facts.` : '')
             + (plan.personCareer ? '\nAnswer the requested earlier work or positions of the named person. Use the conversation only to resolve the person or time boundary. Quote evidence about earlier work, skipping current status and unrelated biography.' : '')
             + (plan.historicalAttribution ? '\nAnswer the historical attribution only. For each attribution requirement, copy one complete verbatim passage and use that entire passage as both quote and value. The first passage should identify the named person in a published account. The second should discuss the historical evidence for the role, including any dispute or absence of direct evidence documented by the source. Preserve all attribution and uncertainty wording. Leave a gap if either passage is missing. Skip biographies, current status and unrelated news.' : '');
         const reserveTail = workLeft() > 8000 ? Math.min(3000, Math.floor(workLeft() * 0.25)) : 0;
@@ -1659,7 +1721,12 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const modelOptions = { system: ANSWER_SYSTEM + taskGuidance + '\nPrioritize distinct directly relevant facts within the available output budget. Always close the JSON object; do not start another fact you cannot finish.' + userPreferenceDirective(options.preferences), prompt, json: true, signal: scope.signal, timeoutMs: genTimeoutMs, budget: ledger, stage: final ? 'final_answer' : 'initial_answer', reserveAttempts: final ? 0 : 2, maxAttempts: final ? 4 : 2, maxOutputTokens: focusedLookup ? 4096 : (final ? 16384 : 8192), narrowExtraction: focusedLookup, deadlineAware: true, qualitySynthesis: !focusedLookup && !wantsBrevity && plan.answerScope !== 'narrow_fact', complexity: options.precomputedRoute?.complexity, responseRequirements: options.precomputedRoute?.responseRequirements, customGroqKey: options.customGroqKey, customGeminiKey: options.customGeminiKey, selectedModel: options.selectedModel, requirements, sources: selected, avoidModels: [...avoidModels], onProviderSelected: key => { generationModelKey = key; } };
         const payload = await bounded(signal => (dependencies.generate || dependencies.synthesize || callResearchModel)({ ...modelOptions, signal }), modelOptions.timeoutMs, scope.signal).catch(() => null);
         if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-            const focusedPayload = specialty && Array.isArray(payload.facts) ? { ...payload, facts: payload.facts.filter(fact => isSpecialtyPassage(specialty, fact.value) && isSpecialtyPassage(specialty, fact.quote)) } : payload;
+            let focusedPayload = specialty && Array.isArray(payload.facts) ? { ...payload, facts: payload.facts.filter(fact => isSpecialtyPassage(specialty, fact.value) && isSpecialtyPassage(specialty, fact.quote)) } : payload;
+            if (localScope && Array.isArray(focusedPayload.facts)) {
+                const sourceById = new Map(selected.map(source => [Number(source.id), source]));
+                focusedPayload = { ...focusedPayload,
+                    facts: focusedPayload.facts.filter(fact => isLocalCurrentFact(fact, localScope, sourceById.get(Number(fact.sourceId)))) };
+            }
             const checked = mergeResearchValidation(validation, focusedPayload, requirements, selected);
             if (checked.rejectedFacts.length) {
                 warnings.add('unsupported_answer_facts');
@@ -1683,9 +1750,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const enrichmentSignal = AbortSignal.any([scope.signal, enrichment.signal]);
         let earlyVisualQuery = '';
         let earlyVisualPromise = null;
-        if (!focusedLookup && dependencies.plan && !routerRoute) {
+        if (!focusedLookup && dependencies.plan && !routerRoute && !localScope) {
             plan = await bounded(signal => dependencies.plan(query, context, { signal }), Math.min(500, workLeft()), scope.signal).catch(() => plan);
-        } else if (!focusedLookup && allowRealPlanner && ((context.length > 0 && timeLeft() > 2200) || (query.length >= 3 && timeLeft() > 6000))) {
+        } else if (!focusedLookup && allowRealPlanner && !localScope && ((context.length > 0 && timeLeft() > 2200) || (query.length >= 3 && timeLeft() > 6000))) {
             if (!plan.ambiguous && !hasResearchReference(query) && !isFollowUpQuery(query)) {
                 earlyVisualQuery = plan.query || query;
                 earlyVisualPromise = resolveEntityVisuals(earlyVisualQuery, { signal: enrichmentSignal, timeoutMs: 4500 }).catch(() => null);
@@ -1915,16 +1982,16 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             // all despite retrieved sources. Focused/strict lookups above
             // remain excluded because a loose passage is not an answer.
             && (isBroadExplanation || validation.facts.length === 0);
-        const isNewsRoundupRescue = wantsRecentSearchNews(plan.query)
+        const isNewsRoundupRescue = !localScope && wantsRecentSearchNews(plan.query)
             && !focusedLookup
             && plan.answerScope !== 'narrow_fact'
             && !plan.officeholder
             && !plan.historicalAttribution
             && !plan.narrowDate;
-        const rescueThreshold = isNewsRoundupRescue ? 10 : 4;
-        const rescueMaxPassages = isNewsRoundupRescue ? 16 : 12;
+        const rescueThreshold = localScope ? 4 : isNewsRoundupRescue ? 10 : 4;
+        const rescueMaxPassages = localScope ? 4 : isNewsRoundupRescue ? 16 : 12;
         if (allowExtractiveRescue && validation.facts.length < rescueThreshold && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 120 || String(s?.snippet || s?.description || '').length >= 50)) {
-            const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, rescueMaxPassages, buildEntityTermList(plan), null, false, { scopeTerms: buildScopeTermList(plan, { regionLabel, userLocation, locationDependent: routerRoute?.locationDependent === true }) });
+            const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, rescueMaxPassages, buildEntityTermList(plan), null, false, { scopeTerms: [...buildScopeTermList(plan, { regionLabel, userLocation, locationDependent: routerRoute?.locationDependent === true }), ...(localScope ? localCurrentPlaceTerms(localScope.placeLabel) : [])], localCurrentScope: localScope });
             if (rescued.length > 0) {
                 const mergedFacts = [...validation.facts, ...rescued];
                 validation = {
@@ -1942,12 +2009,12 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         // Supplement only descriptive requests with complete, relevant,
         // non-duplicate passages; leave exact lookups and explicit brevity alone.
         const target = depthTarget(finalSources);
-        if (!isNewsRoundupRescue && allowPassageRescue && options.answer !== false
+        if (!localScope && !isNewsRoundupRescue && allowPassageRescue && options.answer !== false
             && (isProductionRetrieval || options.allowExtractiveFallback === true)
             && needsEvidenceDepth(validation.facts, target) && validation.facts.length > 0) {
             const additions = extractVerifiedPassagesFallback(plan.query, finalSources, requirements,
                 validation.facts, Math.max(0, target.facts + 2 - validation.facts.length),
-                buildEntityTermList(plan), specialty, true, { scopeTerms: buildScopeTermList(plan, { regionLabel, userLocation, locationDependent: routerRoute?.locationDependent === true }) });
+                buildEntityTermList(plan), specialty, true, { scopeTerms: [...buildScopeTermList(plan, { regionLabel, userLocation, locationDependent: routerRoute?.locationDependent === true }), ...(localScope ? localCurrentPlaceTerms(localScope.placeLabel) : [])], localCurrentScope: localScope });
             if (additions.length) {
                 const candidates = additions.map((fact, index) => ({ ...fact, id: `depth${index + 1}` }));
                 const checked = validateResearchAnswer({ facts: candidates }, requirements, finalSources);
@@ -2196,7 +2263,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             // Never show a dead "I found N sources, but answer service is unavailable"
             // wall when live retrieved sources (SearXNG, Bluesky, RSS, crawlers) exist.
             const emergencyEntityTerms = buildEntityTermList(plan);
-            const directPassages = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, [], 15, emergencyEntityTerms, null, false, { scopeTerms: buildScopeTermList(plan, { regionLabel, userLocation, locationDependent: routerRoute?.locationDependent === true }) });
+            const directPassages = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, [], localScope ? 4 : 15, emergencyEntityTerms, null, false, { scopeTerms: [...buildScopeTermList(plan, { regionLabel, userLocation, locationDependent: routerRoute?.locationDependent === true }), ...(localScope ? localCurrentPlaceTerms(localScope.placeLabel) : [])], localCurrentScope: localScope });
             const usedIds = new Set(directPassages.map(f => Number(f.sourceId)));
             const seenSets = directPassages.map(f => ({
                 full: sentenceTokenSet(f?.value || ''),
@@ -2205,7 +2272,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             const reqId = (Array.isArray(requirements) && requirements[0]?.id) || 'r1';
             const headlineItems = [];
             for (const src of finalSources) {
-                if (directPassages.length + headlineItems.length >= 15) break;
+                if (directPassages.length + headlineItems.length >= (localScope ? 4 : 15)) break;
                 if (!src?.id || usedIds.has(Number(src.id))) continue;
                 const rawTitle = clean(String(src.title || '').replace(/\s+[-|]\s+[^-|]{2,40}$/, ''));
                 if (rawTitle.length < 24 || rawTitle.split(/\s+/).filter(Boolean).length < 4) continue;
@@ -2213,6 +2280,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 if (/^(?:latest news|top news|india news|breaking news|world news|home ?page|live updates?)$/i.test(rawTitle)) continue;
                 if (EXTRACTIVE_BOILERPLATE_RE.test(rawTitle)) continue;
                 if (emergencyEntityTerms.length && !matchesEntityTokens(rawTitle, emergencyEntityTerms)) continue;
+                if (localScope && !isLocalCurrentFact({ value: rawTitle, quote: rawTitle }, localScope, src)) continue;
                 const cleanTitle = rawTitle.replace(/\s+\b(?:and|or|the|of|to|in|with|for|at|by|from)\s*$/i, '').trim();
                 const tokens = sentenceTokenSet(cleanTitle);
                 const lead = leadSentenceTokenSet(cleanTitle);

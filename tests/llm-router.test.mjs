@@ -266,7 +266,7 @@ test('routeWithLlm handles slash command bypass, configurable timeouts, Groq->Ge
     });
     assert.equal(exhausted.source, 'minimal_fallback');
     assert.equal(exhausted.strategy, 'document_rag');
-    assert.equal(exhausted.apiCalls, 2);
+    assert.equal(exhausted.apiCalls, 3, 'primary providers plus one compact semantic retry inside the total budget');
 
     const minFallback = minimalDeterministicFallbackRoute('Analyze photo', { images: ['abc'], webMode: 'force' });
     assert.equal(minFallback.strategy, 'vision_qa');

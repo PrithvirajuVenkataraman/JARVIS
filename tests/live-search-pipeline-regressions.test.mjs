@@ -1026,7 +1026,7 @@ test('news roundup pipeline raises RSS limits, evidence cap to 18, and synthesis
     assert.match(searchSrc, /rssOtherLimit = isNewsRoundupQuery \? Math\.max\(limit, 10\)/);
     assert.match(searchSrc, /rssBingLimit = isNewsRoundupQuery \? Math\.max\(limit, 10\)/);
     assert.match(engineSrc, /const maxEvidenceSources = isNewsRoundup \? Math\.min\(18, RESEARCH_LIMITS\.MAX_ANSWER_SOURCES\)/);
-    assert.match(engineSrc, /const rescueMaxPassages = isNewsRoundupRescue \? 16 : 12;/);
+    assert.match(engineSrc, /const rescueMaxPassages = localScope \? 4 : isNewsRoundupRescue \? 16 : 12;/);
     assert.match(answerSrc, /10 to 15 distinct dated items/);
     assert.match(answerSrc, /3 to 5 items, newest first/);
 
@@ -1667,4 +1667,66 @@ test('searchGeminiGrounding uses per-model cooldown and includes gemini-3.5-flas
     assert.ok(src.includes("'gemini-3.5-flash-lite'"), 'Must include gemini-3.5-flash-lite in candidateModels');
     assert.ok(src.includes("provider: 'gemini_grounding', model, reason: 'quota_exhausted'"), 'Must report failing model in diagnostic');
     assert.ok(src.includes("if (response.status === 429) break;"), '429 on a model must skip alternate tool variant for that model');
+});
+
+test('local-current research scopes subject+place+time and rejects worldwide synthesis', async () => {
+    const route = {
+        source: 'llm_router', intent: 'local flooding check', intents: ['local flooding check'],
+        strategy: 'live_web', answerScope: 'narrow_fact', requiredTools: ['web_search'],
+        retrievalRequired: true, freshness: 'current', temporalWindow: 'day',
+        locationDependent: false, standaloneQuery: 'flooding near me today',
+        searchQueries: ['flooding near me today'], slots: { location: 'Bengaluru, Karnataka, India' },
+        localCurrentRequest: { isLocalCurrentRequest: true, confidence: 0.95, domain: 'hazard',
+            subject: 'flooding', place: '', userArea: true, timeScope: 'today' },
+        localCurrentResolved: { domain: 'hazard', subject: 'flooding',
+            placeLabel: 'Bengaluru, Karnataka, India', temporalWindow: 'day' }
+    };
+    const searched = [];
+    const localText = 'Flooding closed underpasses across Bengaluru in Karnataka after overnight rain on Thursday, the city corporation said. Waterlogging slowed traffic near Bengaluru junctions while crews cleared drains through the morning.';
+    const globalText = 'Flooding affected 40 countries worldwide this year according to a global disaster statistics report covering every continent and ocean basin.';
+    const result = await runResearch('Is it flooding near me today?', {
+        timeoutMs: 20000, precomputedRoute: route, timeZone: 'Asia/Kolkata',
+        userLocation: { latitude: 12.972, longitude: 77.594, city: 'Bengaluru', state: 'Karnataka', country: 'India', label: 'Bengaluru, Karnataka, India' }
+    }, {
+        search: async query => {
+            searched.push(query);
+            return [
+                { title: 'Bengaluru flooding update', url: 'https://news.example.org/bengaluru-flooding',
+                  snippet: localText, fullArticleText: localText, publishedAt: new Date().toISOString() },
+                { title: 'Global flooding statistics', url: 'https://news.example.org/global-flooding',
+                  snippet: globalText, fullArticleText: globalText, publishedAt: new Date().toISOString() }
+            ];
+        },
+        extract: async url => ({ bodyText: url.includes('global') ? globalText : localText, url }),
+        generate: async () => ({
+            facts: [
+                { id: 'f1', requirementId: 'r1', value: 'Flooding closed underpasses across Bengaluru in Karnataka after overnight rain on Thursday, the city corporation said.',
+                  quote: 'Flooding closed underpasses across Bengaluru in Karnataka after overnight rain on Thursday, the city corporation said.', sourceId: 1 },
+                { id: 'f2', requirementId: 'r1', value: 'Flooding affected 40 countries worldwide this year according to a global disaster statistics report.',
+                  quote: 'Flooding affected 40 countries worldwide this year according to a global disaster statistics report covering every continent and ocean basin.', sourceId: 2 }
+            ],
+            gaps: []
+        })
+    });
+    assert.ok(searched.length >= 1, 'scoped search ran');
+    for (const q of searched) {
+        assert.doesNotMatch(q, /near me|my location|nearby/i, q);
+        assert.match(q, /bengaluru/i, q);
+    }
+    assert.match(result.content, /Bengaluru/);
+    assert.doesNotMatch(result.content, /40 countries worldwide/);
+    assert.ok((result.facts || []).every(f => !/worldwide/.test(f.value)), JSON.stringify(result.facts));
+
+    // User-area with no location gates before any search.
+    let gateSearched = false;
+    const gated = await runResearch('Is it flooding near me today?', {
+        timeoutMs: 5000, timeZone: 'Asia/Kolkata',
+        precomputedRoute: { ...route, slots: { location: '' }, localCurrentResolved: undefined }
+    }, {
+        search: async () => { gateSearched = true; return []; },
+        generate: async () => ({ facts: [], gaps: [] })
+    });
+    assert.equal(gateSearched, false);
+    assert.equal(gated.answerStatus, 'needs_location');
+    assert.match(gated.content, /need your location/);
 });
