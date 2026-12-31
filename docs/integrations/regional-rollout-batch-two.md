@@ -1,6 +1,6 @@
 # Regional expansion, batch two
 
-The 11 new adapters are distinct from the enabled provider inventory. State catalogs are distinct government publishers but are not nationwide Australian coverage. All use the existing read-only integration_lookup gateway and outbound privacy, URL, rate-limit and failure policies. They return metadata or inspection records, not guaranteed answer facts.
+This is the historical batch-two validation record. At the time of this batch, the 11 new adapters were distinct from the earlier enabled provider inventory. They are now included in the [current catalog](../../MCP.md). State catalogs are distinct government publishers but are not nationwide Australian coverage. All use the existing read-only integration_lookup gateway and outbound privacy, URL, rate-limit and failure policies. They return metadata or inspection records, not guaranteed answer facts.
 
 ## Live operations (2026-12-30)
 

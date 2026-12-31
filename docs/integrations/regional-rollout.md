@@ -2,6 +2,24 @@
 
 Target: at least 150 distinct external registry providers and legacy MCP servers, then at least 10 country-scoped providers per priority country. The priority countries are India, United States, United Kingdom, Canada, Germany, Singapore, United Arab Emirates, Australia and New Zealand. Global services remain available where relevant but do not satisfy a country-specific target simply by being global. Dataset catalogs retrieve metadata, not necessarily the underlying observations. Neither multiple tools on one adapter nor discovery-only candidates count toward the target.
 
+## Current country coverage (31 December 2026)
+
+Counts below derive from enabled registry entries. Country scope and subnational scope are distinct; a city or state provider is not nationwide coverage. The 10-provider target is shown against country-scoped providers only, including providers scoped to several named countries. Global providers are not counted. This is a code inventory, not a production diagnostic.
+
+| Country | Country-scoped | Subnational | Gap to 10 country-scoped |
+| --- | ---: | ---: | ---: |
+| IN | 5 | 0 | 5 |
+| US | 9 | 8 | 1 |
+| GB | 6 | 2 | 4 |
+| CA | 4 | 8 | 6 |
+| DE | 3 | 2 | 7 |
+| SG | 2 | 0 | 8 |
+| AE | 0 | 0 | 10 |
+| AU | 0 | 6 | 10 |
+| NZ | 2 | 0 | 8 |
+
+The overall target of 150 external providers is met in the repository (151). Country targets remain incomplete. See [current catalog](../../MCP.md), [inventory](provider-inventory.md) and [consolidated rollout](consolidated-rollout.md). The validation and candidate sections below are historical records, not current activation status.
+
 ## First batch validation (2026-12-30)
 
 Anonymous GET requests from the development environment returned JSON. The actual adapter request builder and response normalizer were run against the downloaded JSON. Fixtures are not live verification. Production egress and the full Quality workflow still require separate checks.

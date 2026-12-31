@@ -1,4 +1,12 @@
-# JARVIS free integration release
+# JARVIS free integration operations
+
+## Current inventory (31 December 2026)
+
+151 enabled external providers (142 public APIs and 9 remote MCP servers, including two legacy servers). The registry also contains one enabled local utility and 11 disabled candidates. There are 11 server tools. See the [MCP catalog](../../MCP.md) and [runtime provider inventory](provider-inventory.md) for use cases, data scope and current status. No paid services or credentials are required for the enabled registry operations. Production reachability and uptime are distinct from development validation.
+
+## Historical initial release snapshot
+
+The following release counts and coverage table record the original expansion, before the regional and consolidated rollouts. They are preserved as historical evidence, not the current inventory.
 
 The release enables 55 external providers through the existing MCP executor and live research engine. Seven use remote MCP and 48 use public APIs. The music utility works locally in the browser and through the existing server tool. All enabled operations are anonymous reads. The release provisions no credentials, subscriptions, model services, storage, or additional hosting.
 
@@ -11,7 +19,7 @@ The release enables 55 external providers through the existing MCP executor and 
 | Local music | Chords, intervals, scales, modes, progressions, key estimates, pitch, metronome timing, swaras, tala and numbered Melakarta scales |
 | Media | Music catalog links, open audio metadata, licensed Commons video discovery, PeerTube search and click-to-load YouTube and Vimeo players |
 
-There are nine configured remote MCP servers including the two legacy servers, eleven advertised server tools and eight browser tools. Fourteen tool names are unique across the server and browser. The baseline 13 live source profiles and seven latest feeds are counted separately. Ownership and documented rate limits remain with each provider.
+At the initial release there were nine enabled remote MCP servers including the two legacy servers, eleven advertised server tools and eight browser tools. Fourteen tool names are unique across the server and browser. The baseline 13 live source profiles and seven latest feeds are counted separately. Ownership and documented rate limits remain with each provider.
 
 The [provider inventory](provider-inventory.md) lists every reviewed runtime candidate. The [architecture audit](architecture-audit.md) covers existing search, model routing, quota coordination, storage, location, voice, files and deployment. The [candidate inventory](candidate-inventory.json) records proposed labels, aliases, reasons, and validation evidence. The [discovery index](research-discovery-index.json) records leads for later review. Discovery alone cannot activate a provider.
 
@@ -37,7 +45,9 @@ Run `npm run test:integrations`, `npm run check`, `npm run build` and `npm run t
 
 The existing Vercel production integration deploys `main`. Smoke checks cover the home page, `/api/diagnostics`, `tools/list`, offline `music_theory`, Tamil Nadu CPI and a World Bank comparison. Use `JARVIS_INTEGRATIONS_ENABLED=false` to suspend new external providers on redeploy. The existing tools, research engine and local music remain available. Revert the release commits for a complete rollback.
 
-## Excluded candidates
+## Initial release exclusions (historical)
+
+These reasons describe the initial validation pass. Later validation re-enabled Europe PMC, UK flood monitoring and MET Norway; consult the current inventory for all activation decisions.
 
 - **Access and licensing.** openFDA documents API key access. Twelveswaras and some WHO data have noncommercial terms. AniList terms are revenue-dependent. TheMealDB's key 1 is for development and educational use. JPL requires deployment conditions that have not been established. Dunya recording access and rights vary by item. MusicBrainz separates noncommercial free API access from commercial access.
 - **Operation or citation failures.** Europe PMC, UK flood monitoring and SEC filing search did not yield usable results within validation conditions. deps.dev exceeded the response limit for the tested package. The Svelte MCP sample lacked an attributable section URL. MET Norway did not pass the supported geographic lookup. Federal Register already exists in live search.
