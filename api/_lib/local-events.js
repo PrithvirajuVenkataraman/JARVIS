@@ -543,7 +543,7 @@ export async function resolveLocalCurrentTurn({
 // Scope gate for synthesis/extractive facts on a local-current turn:
 // a fact must be about the resolved place, must not be a worldwide /
 // global statistic, and (for time-sensitive domains) must not be old.
-const TIME_SENSITIVE_DOMAINS = new Set(['earthquake', 'hazard', 'traffic', 'outage', 'local_news', 'events']);
+const TIME_SENSITIVE_DOMAINS = new Set(['earthquake', 'hazard', 'traffic', 'outage', 'local_news', 'events', 'other']);
 const WORLDWIDE_RE = /\b(?:worldwide|globally|global|across the world|around the world|every continent)\b/i;
 
 export function localCurrentPlaceTerms(placeLabel) {
