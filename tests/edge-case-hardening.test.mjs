@@ -1373,7 +1373,8 @@ test('Edge 56: sparse verified facts start directly and report limited coverage'
     const article = formatVerifiedFactsMarkdown({ facts: twoFacts, gaps: [] }, 'What happened in the 2019 Pulwama attack?');
     assert.ok(article.startsWith(twoFacts[0].value));
     assert.match(article, /Coverage was limited/);
-    assert.equal((article.match(/^- /gm) || []).length, 1);
+    assert.equal((article.match(/^- /gm) || []).length, 0, 'sparse facts render as flowing prose, not bullet blocks');
+    assert.ok(article.includes(twoFacts[1].value));
 
     const brief = formatVerifiedFactsMarkdown({ facts: twoFacts, gaps: [] }, 'Explain the 2019 Pulwama attack briefly');
     assert.doesNotMatch(brief, /^# /m, 'Must omit headline when user explicitly requests brevity');

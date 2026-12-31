@@ -603,7 +603,9 @@ test('expanded router schema sanitizes strictly and derives legacy fields', () =
     }, 'near me latest weather and price', { webMode: 'auto' });
     const d = checked.decision;
     assert.deepEqual(d.structuredVerticals, ['weather', 'finance']);
-    assert.deepEqual(d.requiredTools, ['weather', 'markets']);
+    assert.deepEqual(d.requiredTools, ['web_search', 'weather', 'markets']);
+    assert.equal(d.localCurrentRequest?.domain, 'weather');
+    assert.equal(d.localCurrentRequest?.place, 'Fixture City');
     assert.equal(d.toolRequests[0].terminal, true);
     assert.deepEqual(d.toolRequests[0].args, { location: 'Fixture City' });
     assert.deepEqual(d.integration.categories, ['weather', 'economics']);
