@@ -1259,6 +1259,7 @@ async function handler(req, res) {
                     isWebForced: hadForcedWebMode,
                     placesContext: sanitizePlacesContext(req.body?.placesContext),
                     timeoutMs: routerBudgetMs,
+                    userLocationAvailable: hasValidUserCoords,
                     isInternalSummary,
                     intent,
                     preferGemini: isGoogleChatModel(preferences?.selectedModel),
