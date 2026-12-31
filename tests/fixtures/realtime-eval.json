@@ -1,0 +1,1105 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "rt-001",
+      "domain": "weather",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "weather right now in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-002",
+      "domain": "weather",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "will it rain today in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-003",
+      "domain": "weather",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "temperature this evening in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-004",
+      "domain": "weather",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "humidity now in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-005",
+      "domain": "weather",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "wind speed today in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-006",
+      "domain": "weather",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "forecast tomorrow in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-007",
+      "domain": "weather",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "rain chance today in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-008",
+      "domain": "weather",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "feels like temperature in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-009",
+      "domain": "air_quality",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "AQI right now in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-010",
+      "domain": "air_quality",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "PM2.5 level today in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-011",
+      "domain": "air_quality",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "air pollution now in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-012",
+      "domain": "air_quality",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "is air safe today in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-013",
+      "domain": "air_quality",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "AQI forecast today in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-014",
+      "domain": "air_quality",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "PM10 now in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-015",
+      "domain": "air_quality",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "ozone level today in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-016",
+      "domain": "air_quality",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "air quality this evening in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-017",
+      "domain": "earthquake",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "earthquake today near me in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-018",
+      "domain": "earthquake",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "tremor this morning in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-019",
+      "domain": "earthquake",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "quake in last 24 hours in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-020",
+      "domain": "earthquake",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "magnitude 4 quake today in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-021",
+      "domain": "earthquake",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "seismic activity today in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-022",
+      "domain": "earthquake",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "aftershock today in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-023",
+      "domain": "earthquake",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "earthquake last night in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-024",
+      "domain": "hazard",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "flooding today in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-025",
+      "domain": "hazard",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "waterlogging now in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-026",
+      "domain": "hazard",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "storm damage today in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-027",
+      "domain": "hazard",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "landslide warning in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-028",
+      "domain": "hazard",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "fire incident today in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-029",
+      "domain": "hazard",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "heatwave warning in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-030",
+      "domain": "hazard",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "cyclone update in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-031",
+      "domain": "traffic",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "traffic right now in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-032",
+      "domain": "traffic",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "road closure today in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-033",
+      "domain": "traffic",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "congestion on main road in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-034",
+      "domain": "traffic",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "diversion today in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-035",
+      "domain": "traffic",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "accident traffic update in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-036",
+      "domain": "traffic",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "metro delay today in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-037",
+      "domain": "traffic",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "traffic this evening in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-038",
+      "domain": "outage",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "power outage now in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-039",
+      "domain": "outage",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "water supply cut today in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-040",
+      "domain": "outage",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "internet outage today in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-041",
+      "domain": "outage",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "electricity restoration time in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-042",
+      "domain": "outage",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "power cut this evening in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-043",
+      "domain": "outage",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "network down now in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-044",
+      "domain": "outage",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "outage update today in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-045",
+      "domain": "local_news",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "local news today in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-046",
+      "domain": "local_news",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "top headlines city today in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-047",
+      "domain": "local_news",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "what happened today in city in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-048",
+      "domain": "local_news",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "latest city update in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-049",
+      "domain": "local_news",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "breaking local news in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-050",
+      "domain": "local_news",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "city council news today in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-051",
+      "domain": "local_news",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "local incident today in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-052",
+      "domain": "events",
+      "place": "Delhi",
+      "timeScope": "scheduled",
+      "query": "events tonight in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-053",
+      "domain": "events",
+      "place": "Hyderabad",
+      "timeScope": "scheduled",
+      "query": "concert this weekend in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-054",
+      "domain": "events",
+      "place": "Pune",
+      "timeScope": "scheduled",
+      "query": "exhibition today in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-055",
+      "domain": "events",
+      "place": "Kochi",
+      "timeScope": "scheduled",
+      "query": "festival this week in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-056",
+      "domain": "events",
+      "place": "Jaipur",
+      "timeScope": "scheduled",
+      "query": "sports event tickets in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-057",
+      "domain": "events",
+      "place": "Bengaluru",
+      "timeScope": "scheduled",
+      "query": "theatre show tonight in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-058",
+      "domain": "events",
+      "place": "Chennai",
+      "timeScope": "scheduled",
+      "query": "food festival date in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-059",
+      "domain": "prices",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "petrol price today in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-060",
+      "domain": "prices",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "diesel price today in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-061",
+      "domain": "prices",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "gold price today in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-062",
+      "domain": "prices",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "vegetable prices today in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-063",
+      "domain": "prices",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "ticket price today in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-064",
+      "domain": "prices",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "gas cylinder price in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-065",
+      "domain": "prices",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "milk price today in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-066",
+      "domain": "opening_hours",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "pharmacy open now in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-067",
+      "domain": "opening_hours",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "mall opening hours in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-068",
+      "domain": "opening_hours",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "bank hours today in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-069",
+      "domain": "opening_hours",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "museum open today in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-070",
+      "domain": "opening_hours",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "library closing time in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-071",
+      "domain": "opening_hours",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "post office hours in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-072",
+      "domain": "opening_hours",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "clinic open now in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-073",
+      "domain": "sports",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "live cricket score in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-074",
+      "domain": "sports",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "football result today in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-075",
+      "domain": "sports",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "match score now in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-076",
+      "domain": "sports",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "league standings today in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-077",
+      "domain": "sports",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "next match schedule in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-078",
+      "domain": "sports",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "tennis result today in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-079",
+      "domain": "sports",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "race winner today in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-080",
+      "domain": "finance",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "stock price now in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-081",
+      "domain": "finance",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "index level today in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-082",
+      "domain": "finance",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "exchange rate now in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-083",
+      "domain": "finance",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "crypto price today in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-084",
+      "domain": "finance",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "share price live in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-085",
+      "domain": "finance",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "currency rate today in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-086",
+      "domain": "finance",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "market close today in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-087",
+      "domain": "transport",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "train status today in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-088",
+      "domain": "transport",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "flight delay now in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-089",
+      "domain": "transport",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "bus schedule today in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-090",
+      "domain": "transport",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "metro timing now in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-091",
+      "domain": "transport",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "airport disruption today in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-092",
+      "domain": "transport",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "train running late in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-093",
+      "domain": "transport",
+      "place": "Hyderabad",
+      "timeScope": "today",
+      "query": "ferry status today in Hyderabad",
+      "expect": {
+        "place": "Hyderabad",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-094",
+      "domain": "other",
+      "place": "Pune",
+      "timeScope": "today",
+      "query": "school closed today in Pune",
+      "expect": {
+        "place": "Pune",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-095",
+      "domain": "other",
+      "place": "Kochi",
+      "timeScope": "today",
+      "query": "office holiday today in Kochi",
+      "expect": {
+        "place": "Kochi",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-096",
+      "domain": "other",
+      "place": "Jaipur",
+      "timeScope": "today",
+      "query": "water level reservoir in Jaipur",
+      "expect": {
+        "place": "Jaipur",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-097",
+      "domain": "other",
+      "place": "Bengaluru",
+      "timeScope": "today",
+      "query": "dam release today in Bengaluru",
+      "expect": {
+        "place": "Bengaluru",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-098",
+      "domain": "other",
+      "place": "Chennai",
+      "timeScope": "today",
+      "query": "election result local in Chennai",
+      "expect": {
+        "place": "Chennai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-099",
+      "domain": "other",
+      "place": "Mumbai",
+      "timeScope": "today",
+      "query": "exam postponed today in Mumbai",
+      "expect": {
+        "place": "Mumbai",
+        "maxSnippetDump": false
+      }
+    },
+    {
+      "id": "rt-100",
+      "domain": "other",
+      "place": "Delhi",
+      "timeScope": "today",
+      "query": "court hearing today in Delhi",
+      "expect": {
+        "place": "Delhi",
+        "maxSnippetDump": false
+      }
+    }
+  ]
+}

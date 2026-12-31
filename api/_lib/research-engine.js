@@ -26,6 +26,7 @@ import { isStrictSourceOnlyRequest } from './source-policy.js';
 export { isStrictSourceOnlyRequest };
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
 import { localCurrentRequestOf, buildLocalCurrentSearchQueries, localCurrentTimeLabel, localCurrentPlaceTerms, isLocalCurrentFact } from './local-events.js';
+import { planRealtimeRequest, rankRealtimeEvidence } from './realtime-engine.js';
 
 // Effective per-query provider budget. RESEARCH_LIMITS.PROVIDER_MS (3500ms in
 // app/search/research-contract.mjs) killed working providers in production
@@ -1494,7 +1495,9 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && !plan.historicalAttribution
             && !plan.narrowDate;
         const maxEvidenceSources = isNewsRoundup ? Math.min(18, RESEARCH_LIMITS.MAX_ANSWER_SOURCES) : RESEARCH_LIMITS.MAX_SOURCES;
-        const ranked = rankResearchEvidence(plan, eligible, maxEvidenceSources);
+        const realtimePlan = localScope ? planRealtimeRequest(routerRoute, { placeLabel: localScope.placeLabel, hasCoords: Boolean(userLocation?.latitude) }) : null;
+        const realtimeEligible = realtimePlan ? rankRealtimeEvidence(eligible, realtimePlan, { nowMs: start }) : eligible;
+        const ranked = rankResearchEvidence(plan, realtimeEligible, maxEvidenceSources);
         const selected = ranked.map(source => ({ ...source, id: sourceIds.get(researchUrlDedupKey(source.url) || source.url) }));
         // Cited sources first, then ranked fill, under the same
         // MAX_ANSWER_SOURCES cap the client persists (P1-06): a citation

@@ -41,8 +41,13 @@ function includesName(query, name) {
     return new RegExp(`(?:^|[^\\p{L}\\p{N}])${pattern}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(query);
 }
 
-const countryMatchers = [...countryAliases].sort(([a], [b]) => b.length - a.length).map(([alias, code]) => ({
-    code, expression: new RegExp(`(?<![\\p{L}\\p{N}])${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu')
+// One longest-first alternation instead of ~300 unicode-lookbehind regexes:
+// compiling those on first use cost ~1s of cold-start research budget.
+const escapeName = name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const countryExpression = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...countryAliases.keys()].sort((a, b) => b.length - a.length)
+    .map(escapeName).join('|')})(?![\\p{L}\\p{N}])`, 'giu');
+const regionMatchers = [...regionAliases].map(([alias, region]) => ({
+    region, expression: new RegExp(`(?:^|[^\\p{L}\\p{N}])${escapeName(alias)}(?=$|[^\\p{L}\\p{N}])`, 'iu')
 }));
 const countryCodes = new Set(ISO);
 const ambiguousCodes = new Set(['AM', 'AS', 'AT', 'BE', 'BY', 'DO', 'IN', 'IS', 'IT', 'ME', 'MY', 'NO', 'SO', 'TO']);
@@ -59,13 +64,9 @@ export function extractIntegrationGeography(text = '') {
     const countries = new Set();
     const regions = new Set();
     const occupied = [];
-    for (const { code, expression } of countryMatchers) {
-        for (const match of query.matchAll(expression)) {
-            const start = match.index;
-            const end = start + match[0].length;
-            if (occupied.some(span => start < span.end && end > span.start)) continue;
-            occupied.push({ start, end, code });
-        }
+    for (const match of query.matchAll(countryExpression)) {
+        const code = countryAliases.get(match[0].toLowerCase());
+        if (code) occupied.push({ start: match.index, end: match.index + match[0].length, code });
     }
     for (const span of occupied.sort((a, b) => a.start - b.start)) countries.add(span.code);
     // Uppercase US is an explicit country abbreviation; lowercase 'us' is a pronoun.
@@ -86,8 +87,8 @@ export function extractIntegrationGeography(text = '') {
     if (!countries.size && /\b(?:uk\s+postcode|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/i.test(query)) {
         countries.add('GB');
     }
-    for (const [alias, region] of regionAliases) {
-        if (includesName(query, alias)) {
+    for (const { region, expression } of regionMatchers) {
+        if (expression.test(query)) {
             regions.add(region);
             countries.add(region.slice(0, 2));
         }

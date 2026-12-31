@@ -1,6 +1,7 @@
 import { geocodeArea } from './places.js';
 import { normalizeUserLocation } from './user-location.js';
 import { fetchPublicResource } from './public-web-url.js';
+import { REALTIME_DOMAINS, planRealtimeRequest } from './realtime-engine.js';
 
 const USGS_QUERY_URL = 'https://earthquake.usgs.gov/fdsnws/event/1/query';
 const DAY_MS = 86_400_000;
@@ -334,12 +335,8 @@ export function buildLocalCurrentSearchQueries(request, placeLabel, { route = nu
         `${subject} ${place} ${time}`,
         `${subject} in ${place} ${time.split(' ').slice(-3).join(' ')}`
     ];
-    if (['hazard', 'traffic', 'outage', 'local_news'].includes(request?.domain)) {
-        queries.push(`${place} ${subject} latest update ${time}`);
-    } else if (request?.domain === 'opening_hours' || request?.domain === 'prices') {
-        queries.push(`${subject} ${place} official ${time}`);
-    } else if (request?.domain === 'events') {
-        queries.push(`${subject} ${place} ${time} tickets venue`);
+    for (const suffix of REALTIME_DOMAINS[request?.domain]?.querySuffixes || []) {
+        queries.push(`${subject} ${place} ${suffix} ${time}`);
     }
     return [...new Set(queries.map(q => q.replace(/\s+/g, ' ').trim()).filter(q => q && !new RegExp(RELATIVE_PLACE_RE.source, 'i').test(q)))].slice(0, 3);
 }
@@ -486,7 +483,7 @@ const DOMAIN_LABELS = {
     weather: 'the weather', air_quality: 'air quality', earthquake: 'earthquakes',
     hazard: 'that local hazard', traffic: 'traffic', outage: 'that outage',
     local_news: 'local news', events: 'local events', prices: 'that local price',
-    opening_hours: 'those opening hours', other: 'that local fact'
+    opening_hours: 'those opening hours', sports: 'that live score', finance: 'that live price', transport: 'that transport status', other: 'that local fact'
 };
 
 export async function resolveLocalCurrentTurn({
@@ -535,6 +532,7 @@ export async function resolveLocalCurrentTurn({
         placeLabel: target.label,
         target: { label: target.label, source: target.source },
         searchQueries,
+        realtimePlan: planRealtimeRequest(route, { placeLabel: target.label, hasCoords: Boolean(validCoords(target)) }),
         standaloneQuery: searchQueries[0],
         needsLocation: false
     };
@@ -543,7 +541,7 @@ export async function resolveLocalCurrentTurn({
 // Scope gate for synthesis/extractive facts on a local-current turn:
 // a fact must be about the resolved place, must not be a worldwide /
 // global statistic, and (for time-sensitive domains) must not be old.
-const TIME_SENSITIVE_DOMAINS = new Set(['earthquake', 'hazard', 'traffic', 'outage', 'local_news', 'events', 'other']);
+const TIME_SENSITIVE_DOMAINS = new Set(Object.entries(REALTIME_DOMAINS).filter(([, c]) => c.maxEvidenceAgeMs <= 4 * DAY_MS).map(([id]) => id));
 const WORLDWIDE_RE = /\b(?:worldwide|globally|global|across the world|around the world|every continent)\b/i;
 
 export function localCurrentPlaceTerms(placeLabel) {
