@@ -66,7 +66,7 @@ export function earthquakeWindow(query, route, { nowMs = Date.now(), timeZone = 
     return { startMs: todayStart, endMs: nowMs, label: 'today' };
 }
 
-export function earthquakeArguments(query, route) {
+export function earthquakeArguments(query, _route) {
     const text = String(query || '');
     const radiusMatch = text.match(/\bwithin\s+(\d{1,4}(?:\.\d+)?)\s*(km|kilomet(?:er|re)s?|mi|miles?)\b/i)
         || text.match(/\b(\d{1,4}(?:\.\d+)?)\s*(km|kilomet(?:er|re)s?|mi|miles?)\s+(?:of|from|around|near)\b/i);
