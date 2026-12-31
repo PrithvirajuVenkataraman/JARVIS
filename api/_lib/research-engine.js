@@ -913,7 +913,14 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
         }
         if (!modelText && options.onPresentationFallback) options.onPresentationFallback();
         if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity, sources: data.results })) {
-            const body = normalizeReplyText(modelText.trim());
+            let body = normalizeReplyText(modelText.trim());
+            if (!explicitFormat && !wantsRecentSearchNews(question)) {
+                // Final presentation is flowing prose: a model bullet
+                // wall becomes paragraphs unless a list was requested
+                // or the content is a news roundup.
+                body = body.split(/\n{2,}/).map(block => block.split('\n')
+                    .map(line => line.replace(/^\s*[-*\u2022]\s+/, '').trim()).filter(Boolean).join(' ')).join('\n\n');
+            }
             const count = new Set(facts.map(fact => fact.sourceId)).size;
             const limited = count < 3 && !/coverage (?:was|is) limited/iu.test(body) ? '\n\nCoverage was limited to the qualifying results.' : '';
             const note = gaps.length && !options.suppressGapNote ? `\n\n*Note: Live sources did not confirm ${formatPublicResearchGaps(gaps)}.*` : '';
