@@ -314,7 +314,7 @@ test('diagnostics capabilities and saved-key readiness are reported without secr
     assert.ok(!JSON.stringify(value).includes('PRIVATE KEY'));
 });
 
-test('provider fallback uses at most two total attempts and honors explicit provider selection', async () => {
+test('explicit provider selection keeps bounded fallback instead of the Automatic recovery sweep', async () => {
     const original = globalThis.fetch;
     const gemini = process.env.GEMINI_API_KEY;
     try {
@@ -338,7 +338,7 @@ test('Configured Gemini-first chat uses everyday Flash, reserves Groq fallback, 
             globalThis.fetch = async (input, init) => { calls.push({ url: String(input), body: JSON.parse(init.body) }); return Response.json({}, { status: 503 }); };
             const run = selected => streaming ? chat.streamModelWithFallback('Actor Example Person', {}, () => {}, selected, undefined, keys) : chat.runModelWithFallback('Actor Example Person', {}, selected, undefined, keys);
             const automatic = await run(null);
-            assert.equal(calls.length, 4); assert.match(calls[0].url, /models\/gemini-3\.8-flash:/); assert.match(calls[1].url, /models\/gemini-3\.6-flash:/); assert.match(calls[2].url, /models\/gemini-3\.5-flash-lite:/); assert.match(calls[3].url, /groq\.com/);
+            assert.ok(calls.length >= 8, `Automatic recovery sweep exhausts the chain (${calls.length})`); assert.match(calls[0].url, /models\/gemini-3\.8-flash:/); assert.match(calls[1].url, /models\/gemini-3\.6-flash:/); assert.match(calls[2].url, /models\/gemini-3\.5-flash-lite:/); assert.match(calls[3].url, /groq\.com/);
             assert.equal(automatic.payload.upstreamAttempts[0].provider, 'gemini');
             assert.equal(automatic.payload.upstreamAttempts[0].status, 503);
             assert.equal(calls[0].body.tools, undefined, 'Automatic chat does not enable billed Google Search tools');

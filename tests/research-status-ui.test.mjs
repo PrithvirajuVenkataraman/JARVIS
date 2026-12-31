@@ -81,13 +81,13 @@ test('no-sources and error terminate cleanly, never after answer starts', () => 
     assert.equal(answering.phase, 'answering', 'late error cannot regress a visible answer');
 });
 
-test('DOM wiring: one component, blinker suppressed, placeholders become favicons', () => {
+test('DOM wiring: one static label component, blinker suppressed, no favicons before final answer', () => {
     assert.match(runtime, /advanceResearchPhase/, 'phase reducer wired in legacy');
     assert.match(runtime, /__jarvisResearchStatusActive/, 'blinker suppression flag');
-    assert.match(runtime, /phaseHeaderHtml\(phaseLabel\)/, 'placeholder label follows the phase, not always Searching');
+    assert.match(runtime, /research-phase-active/, 'one static phase label');
     assert.match(runtime, /phaseName === 'reading'[\s\S]{0,120}'Reading live sources…'/, 'placeholder reading label');
     assert.ok(!runtime.includes('phaseDetail'), 'invisible detail cannot bust the render signature');
-    assert.match(runtime, /updateLogosHeaderInPlace/, 'aria-live header updated in place, not recreated');
+    assert.match(runtime, /phase-only:/, 'status render signature is label-only');
     assert.ok(!/setTimeout\(\(\) => showConsultedSources/.test(runtime), 'no unbounded consulted-sources retry');
     assert.match(runtime, /finishResearchStatus\(assistantMessageId, 'no_sources'/, 'NO_SOURCES rendered');
     assert.match(runtime, /finishResearchStatus\(assistantMessageId, 'aborted'/, 'abort cleaned up');
@@ -115,7 +115,12 @@ test('label lifecycle guards wired', () => {
     assert.match(runtime, /Synthesizing label disappears the moment answer starts/);
     const status = fs.readFileSync('app/search/research-status.mjs', 'utf8');
     assert.match(status, /Detail-only update: invisible in the header/, 'detail cannot discard a held phase or reset its clock');
-    assert.match(runtime, /consulted logos hold for 1s/, 'bounded first token starts the consulted-logo hold');
+    assert.ok(!runtime.includes('research-source-logo-orb'), 'no orbiting source favicons in runtime');
+    assert.ok(!runtime.includes('Sources Consulted'), 'no Sources row before the answer is generated');
+    assert.match(runtime, /Sources are final-answer furniture only/, 'Sources gated to completed answers');
+    assert.match(runtime, /finishResearchStatus\(recoveryMessageId, 'clear'/, 'reconnect clears stale Sources');
+    const stylesText = fs.readFileSync('styles.css', 'utf8');
+    assert.ok(!stylesText.includes('researchLogoOrbit'), 'orbit keyframes removed');
     assert.match(runtime, /stream reset|Regeneration reuses this message id/, 'reset clears the old phase');
 });
 

@@ -1,6 +1,6 @@
 import { fetchWithLifecycle as fetch } from './request-lifecycle.js';
 import { normalizeGeminiGenerationConfig } from './model-failure.js';
-import { isGoogleChatModel, getModelCapabilities } from '../../app/model-capabilities.js';
+import { isGoogleChatModel, getModelCapabilities, GEMMA_CHAT_MODELS } from '../../app/model-capabilities.js';
 import { createHash } from 'node:crypto';
 import { researchTimeoutSignal, RESEARCH_LIMITS } from '../../app/search/research-contract.mjs';
 import { createSseDecoder } from '../../app/sse-decoder.js';
@@ -105,7 +105,7 @@ export function researchModelProviders(options = {}) {
     const selected = String(options.selectedModel || '').trim();
     const configuredGemini = String(process.env.GEMINI_MODEL || '').trim();
     const allowedGroq = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
-    const allowedGemini = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-pro'];
+    const allowedGemini = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-3.5-flash', 'gemini-2.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-pro', ...GEMMA_CHAT_MODELS];
 
     const isAnswerStage = ['initial_answer', 'final_answer', 'fluent_answer', 'hybrid_supplement'].includes(options?.stage);
     const qualitySynthesis = options.qualitySynthesis === true && isAnswerStage;
@@ -121,7 +121,11 @@ export function researchModelProviders(options = {}) {
             useSelected && allowedGemini.includes(selected) ? selected : '',
             ...defaultGeminiOrder,
             configuredGemini.startsWith('gemini-') && allowedGemini.includes(configuredGemini) ? configuredGemini : '',
-            'gemini-4-hydrogen'
+            'gemini-4-hydrogen',
+            'gemini-2.5-flash',
+            'gemini-3.5-flash',
+            'gemini-2.5-flash-lite',
+            ...GEMMA_CHAT_MODELS
         ].filter(Boolean))]
         : [];
     const defaultGroqOrder = isFastResearch
@@ -232,7 +236,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         }
         if (geminiKeyForHealth) {
             kvKeys.push(providerHealthKey({ name: 'gemini', key: geminiKeyForHealth }));
-            for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-4-hydrogen']) {
+            for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-4-hydrogen', ...GEMMA_CHAT_MODELS]) {
                 kvKeys.push(modelHealthKey({ name: 'gemini', key: geminiKeyForHealth, model }));
             }
         }
@@ -249,7 +253,9 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
     let networkAttempts = 0;
     let fastRejections = 0;
     let fastServerErrors = 0;
-    const maxLoopIterations = Math.max(allowance, 6);
+    // Fast quota/local rejections do not consume networkAttempts, so the
+    // loop must be able to skip past every busy model to a viable one.
+    const maxLoopIterations = Math.max(allowance, 16);
     for (let index = 0; index < maxLoopIterations && networkAttempts < allowance; index++) {
         if (signal?.aborted || ledger.calls >= ledger.maxCalls - reserveAttempts) break;
         const available = deadline - Date.now();

@@ -33,7 +33,7 @@ import { isSemanticLocalCurrentRoute, localCurrentRequestOf, resolveLocalCurrent
 import { planAndRunMcpToolsForQuery } from './_lib/mcp-tools.js';
 import { isPublicWebUrl, fetchPublicPage } from './_lib/public-web-url.js';
 import { computePrefixCacheFingerprint, getOrCreateGeminiCachedContent, invalidateGeminiCachedContent, isExplicitGeminiCacheEnabled } from './_lib/prompt-cache.js';
-import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, currentRequestCompletion, allowGenerationAttempts, allowAnswerContinuation, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates, noteCacheMetadata } from './_lib/request-lifecycle.js';
+import { withRequestLifecycle, fetchWithLifecycle as fetch, runWithSignal, currentRequestSignal, currentRequestDeadline, currentRequestCompletion, allowGenerationAttempts, allowAnswerContinuation, setRequestTokenProfile, completionMetadata, noteAnswerRouting, noteAnswerCandidates, noteCacheMetadata } from './_lib/request-lifecycle.js';
 import { answerInferenceMode, responseRequirements } from './_lib/token-budget.js';
 export const config = { maxDuration: 60 };
 import { applyApiSecurity, unsealSecret } from './_lib/security.js';
@@ -4028,6 +4028,26 @@ async function handler(req, res) {
         return normalized;
     }
 
+    // Primary routing stays fast (2-3 attempts). Only when every primary
+    // attempt fails retryably do we sweep the remaining configured
+    // models/providers, so "AI service unavailable" means the chain was
+    // actually exhausted, not that the first two models were busy.
+    function modelRecoveryWorthTrying(failures = [], { hasImages = false, userSelectedModel = null } = {}) {
+        // Explicit model choice and vision keep their bounded primary
+        // fallback; the full sweep is for Automatic text turns.
+        if (hasImages || userSelectedModel) return false;
+        if (!failures.length) return true;
+        const deadline = currentRequestDeadline();
+        if (Number.isFinite(deadline) && deadline - Date.now() < 2500) return false;
+        return failures.some(failure => {
+            const row = failure?.upstream || failure || {};
+            const status = Number(row.status || failure?.status) || 0;
+            return status === 400 || status === 404 || status === 410 || status === 429 || status >= 500
+                || ['AbortError', 'TimeoutError'].includes(row.name || failure?.name)
+                || ['timeout', 'network_error', 'model_empty', 'empty_response', 'incomplete_response', 'attempt_budget_exhausted'].includes(row.reasonCode || row.code || failure?.code || failure?.failure);
+        });
+    }
+
     async function runModelWithFallback(finalPrompt, lengthPolicy = {}, userSelectedModel = null, images = undefined, options = {}) {
         const temp = Number.isFinite(Number(lengthPolicy?.temperature)) ? Number(lengthPolicy.temperature) : 0.7;
         const hasImages = Array.isArray(images) && images.length > 0;
@@ -4106,6 +4126,8 @@ async function handler(req, res) {
             } catch (error) { failures.push({ name: error?.name, code: error?.code }); throw error; }
         };
 
+        const triedGroqRunModels = new Set();
+        const authFailedGroqRunKeys = new Set();
         const tryRunGroq = async () => {
             const effectiveGroqKey = String(options?.customGroqKey || '').trim();
             const keys = getAllGroqApiKeys(effectiveGroqKey);
@@ -4160,8 +4182,11 @@ async function handler(req, res) {
 
             noteAnswerCandidates('groq', groqCandidates);
             for (const key of keys) {
+                if (authFailedGroqRunKeys.has(key)) continue;
                 for (const model of groqCandidates) {
+                    if (triedGroqRunModels.has(`${key}:${model}`)) continue;
                     if (attemptsRemaining <= 0 || providerCalls.groq >= providerLimits.groq) return null;
+                    triedGroqRunModels.add(`${key}:${model}`);
                     let messages = Array.isArray(groqStructured) && groqStructured.length > 0
                         ? groqStructured.map(m => ({ ...m }))
                         : [{ role: 'user', content: groqPrompt }];
@@ -4216,6 +4241,10 @@ async function handler(req, res) {
                         }, {
                             timeoutMs: clampInt(lengthPolicy?.timeoutMs, options.tokenProfile.complexity === 'deep' ? MODEL_FETCH_TIMEOUT_MS : options.tokenProfile.complexity === 'instant' ? FAST_FAILOVER_TIMEOUT_MS : 12000, 1000, MODEL_FETCH_TIMEOUT_MS)
                         });
+                        if (response.status === 401 || response.status === 403) {
+                            authFailedGroqRunKeys.add(key);
+                            break;
+                        }
                         if (response.ok) {
                             const data = await response.json();
                             const answer = providerJsonAnswer('groq', model, data, visionModel, options.workAttributionFormat);
@@ -4362,6 +4391,22 @@ async function handler(req, res) {
             attemptIndex++;
         }
 
+        if (modelRecoveryWorthTrying(failures, { hasImages, userSelectedModel })) {
+            providerLimits.gemini = hasGemini ? 12 : 0;
+            providerLimits.groq = hasGroq ? 12 : 0;
+            attemptsRemaining = Math.max(attemptsRemaining, 8);
+            allowGenerationAttempts(8);
+            for (const fn of providerFns) {
+                const recovered = await fn();
+                if (recovered && recovered.ok && recovered.parsedResponse?.response && recovered.parsedResponse.response !== 'I could not generate a response this time. Please try again.') {
+                    recovered.upstreamAttempts = upstreamAttemptSummary(failures);
+                    recovered.quotaDisclosure = quotaFallbackDisclosure(failures, recovered.provider);
+                    recovered.failover = true;
+                    return recovered;
+                }
+            }
+        }
+
         if (hasImages && hasGemini && !isExplicitGroq && !failures.some(f => [429, 401, 403].includes(f?.status || f?.upstream?.status))) {
             providerLimits.gemini += 1;
             attemptsRemaining += 1;
@@ -4464,6 +4509,8 @@ async function handler(req, res) {
         };
         let attemptsRemaining = (hasGroq && hasGemini) ? (allowTwoGeminiStreamAttempts ? 3 : 2) : 2;
         if (attemptsRemaining > 2) allowGenerationAttempts(attemptsRemaining);
+        const triedGroqStreamModels = new Set();
+        const authFailedGroqStreamKeys = new Set();
         const tryStreamGroq = async () => {
             const effectiveGroqKey = String(options?.customGroqKey || '').trim();
             const keys = getAllGroqApiKeys(effectiveGroqKey);
@@ -4530,8 +4577,11 @@ async function handler(req, res) {
                 : streamProviderLimits.groq;
             noteAnswerCandidates('groq', groqCandidates);
             for (const key of keys) {
+                if (authFailedGroqStreamKeys.has(key)) continue;
                 for (const model of groqCandidates) {
+                    if (triedGroqStreamModels.has(`${key}:${model}`)) continue;
                     if (groqAttempts >= maxGroqAttempts) break;
+                    triedGroqStreamModels.add(`${key}:${model}`);
                     groqAttempts++;
                     let currentModelDeltasEmitted = false;
                     const perModelDelta = (delta) => {
@@ -4562,6 +4612,7 @@ async function handler(req, res) {
                         options: groqOptions
                     });
                     if (result?.upstream?.localRejection) { attemptsRemaining++; groqAttempts--; }
+                    if ([401, 403].includes(result?.status || result?.upstream?.status)) authFailedGroqStreamKeys.add(key);
                     if (!result?.ok) failures.push(result || {});
                     if (result?.ok && !isRawToolCallJson(result?.text)) {
                         advanceGroqKeyRotation();
@@ -4676,6 +4727,22 @@ async function handler(req, res) {
                 return result;
             }
             streamAttemptIndex++;
+        }
+
+        if (!options.continuationOf && modelRecoveryWorthTrying(failures, { hasImages, userSelectedModel })) {
+            streamProviderLimits.gemini = hasGemini ? 12 : 0;
+            streamProviderLimits.groq = hasGroq ? 12 : 0;
+            attemptsRemaining = Math.max(attemptsRemaining, 8);
+            allowGenerationAttempts(8);
+            for (const fn of streamFns) {
+                const recovered = await fn();
+                if (recovered) {
+                    recovered.upstreamAttempts = upstreamAttemptSummary(failures);
+                    recovered.quotaDisclosure = quotaFallbackDisclosure(failures, recovered.provider);
+                    recovered.failover = true;
+                    return recovered;
+                }
+            }
         }
 
         if (!options.continuationOf && hasImages && hasGemini && !isExplicitGroqStream && !failures.some(f => [429, 401, 403].includes(f?.status || f?.upstream?.status))) {

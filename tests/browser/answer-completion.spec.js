@@ -38,13 +38,17 @@ for (const mode of ['off', 'force']) test(`explanation uses ${mode === 'force' ?
     await page.evaluate(() => { window.explanationSubmission = window.sendTextInput({ text: 'How does an electric motor work?', source: 'text' }); });
     await expect(page.locator('.assistant-message-text').last()).toContainText('mechanical motion');
     await expect(page.locator('.research-status-pulse')).toHaveCount(0);
-    if (mode === 'force') await expect(page.locator('.research-status-header').last()).toContainText('6 Sources Consulted');
+    if (mode === 'force') {
+        await expect(page.locator('.sources-toggle')).toHaveCount(0);
+        await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
+    }
     await page.evaluate(() => window.finishExplanation());
     await page.evaluate(() => window.explanationSubmission);
     expect(await page.evaluate(() => window.JarvisInteractionState.isBusy())).toBe(false);
     expect(await page.evaluate(() => window.explanationCancelled)).toBe(true);
     await expect(page.locator('#chat-thinking-indicator')).toHaveCount(0);
     await expect(page.locator('.research-status-pulse')).toHaveCount(0);
+    if (mode === 'force') await expect(page.locator('.sources-toggle').last()).toContainText('Sources');
     const requests = await page.evaluate(() => window.completionRequests.filter(item => item.payload.stream));
     expect(requests).toHaveLength(1);
     expect(requests[0].endpoint).toBe('/api/chat-groq');

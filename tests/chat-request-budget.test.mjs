@@ -105,3 +105,48 @@ test('chat reserves both model attempts for the answer instead of consuming them
 test('an exhausted application budget is never reported as an upstream network failure', () => {
     assert.deepEqual(upstreamAttemptSummary([{ code: 'attempt_budget_exhausted' }]), [{ status: 0, reasonCode: 'attempt_budget_exhausted' }]);
 });
+
+test('recovery sweep reaches later models after primary Gemini and Groq attempts are rate-limited', async () => {
+    chatApi.resetModelAvailabilityCache();
+    const names = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'LIVE_RETRIEVAL_ENABLED', 'CHAT_ROUTER_MODE', 'JARVIS_CHAT_PROVIDER_ORDER'];
+    const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+    const original = globalThis.fetch;
+    process.env.GROQ_API_KEY = 'fixture' + '-groq'; process.env.GEMINI_API_KEY = 'fixture' + '-gemini'; process.env.LIVE_RETRIEVAL_ENABLED = 'true'; process.env.CHAT_ROUTER_MODE = 'llm'; delete process.env.JARVIS_CHAT_PROVIDER_ORDER;
+    try {
+        for (const stream of [false, true]) {
+            resetTokenBudgetState(); chatApi.resetModelAvailabilityCache();
+            const generations = [];
+            globalThis.fetch = async (input, init = {}) => {
+                const url = new URL(input);
+                const body = JSON.parse(init.body || '{}');
+                const systemText = String(body?.messages?.[0]?.content || body?.system_instruction?.parts?.[0]?.text || '');
+                if (systemText.includes("JARVIS's centralized semantic router")) {
+                    const routeJson = JSON.stringify({ intent: 'general chat', intents: ['chat'], strategy: 'direct_chat', answerScope: 'narrow_fact', entities: [], requiredTools: [], retrievalRequired: false, freshness: 'none', temporalWindow: 'none', verticalHint: 'general', slots: { location: '', assetOrTicker: '', league: '', make: '', model: '' }, documentScope: 'none', visionLane: 'none', complexity: 'standard', standaloneQuery: 'Say ready', searchQueries: [], clarification: '' });
+                    return url.hostname === 'generativelanguage.googleapis.com'
+                        ? Response.json({ candidates: [{ content: { parts: [{ text: routeJson }] } }] })
+                        : Response.json({ choices: [{ message: { content: routeJson } }] });
+                }
+                const model = url.hostname === 'api.groq.com' ? body.model : decodeURIComponent(url.pathname.split('/models/')[1]?.split(':')[0] || '');
+                generations.push(model);
+                if (url.hostname === 'generativelanguage.googleapis.com') return Response.json({ error: { message: 'quota' } }, { status: 429 });
+                if (model !== 'qwen/qwen3.8-27b') return Response.json({ error: { message: 'capacity' } }, { status: 429 });
+                return body.stream
+                    ? new Response('data: {"choices":[{"delta":{"content":"ready"}}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+                    : Response.json({ choices: [{ message: { content: 'ready' } }] });
+            };
+            const req = Object.assign(new EventEmitter(), { method: 'POST', headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, body: { message: 'Say ready', intent: 'chat', stream, webMode: 'off', preferences: { selectedModel: 'auto' } } });
+            const res = response(); await handler(req, res);
+            const payload = stream ? res.chunks.flatMap(chunk => String(chunk).split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))).find(row => row.success === true) : res.data;
+            assert.equal(payload.provider, 'groq', `stream=${stream} generations=${generations.join(',')} payload=${JSON.stringify(payload).slice(0,500)}`);
+            assert.match(payload.response, /ready/i);
+            assert.ok(generations.includes('qwen/qwen3.8-27b'), `later Groq model reached: ${generations.join(',')}`);
+            assert.equal(new Set(generations).size, generations.length, 'no model repeated in recovery sweep');
+            assert.ok(payload.upstreamAttempts.length >= 3, 'safe attempt diagnostics retained');
+            assert.ok(!JSON.stringify(payload.upstreamAttempts).includes('fixture-'), 'diagnostics never leak keys');
+        }
+    } finally {
+        chatApi.resetModelAvailabilityCache();
+        globalThis.fetch = original;
+        for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
+    }
+});

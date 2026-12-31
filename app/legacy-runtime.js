@@ -4512,6 +4512,7 @@ async function streamChatCompletion(payload, options = {}) {
             : signal?.aborted || isAbortError(error) ? 'cancelled' : 'interrupted');
         if (isTransientNetDrop(error) && !donePayload && options?._streamNetRetried !== true) {
             clearTimeout(deadlineTimer);
+            if (assistantMessageId && typeof finishResearchStatus === 'function') finishResearchStatus(assistantMessageId, 'clear', []);
             boundedStream.cleanup();
             await new Promise(resolve => setTimeout(resolve, 600));
             if (!signal?.aborted) {
@@ -4729,6 +4730,7 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         const recoveryMessageId = String(partial?.assistantMessageId || error?.assistantMessageId || '').trim();
         const recoveryRow = recoveryMessageId ? findAssistantMessageRow(recoveryMessageId) : null;
         noteComposerProgress(recoveryTimeout + 6000);
+        if (recoveryMessageId && typeof finishResearchStatus === 'function') finishResearchStatus(recoveryMessageId, 'clear', []);
         showThinkingIndicator('Reconnecting…');
         const progress = setInterval(() => noteComposerProgress(), 5000);
         try {
@@ -10722,7 +10724,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     ? buildThinkingProcessHtml(thoughtContent, thoughtSteps, elapsedSeconds, isThinkingStreaming, selfHealing, modelInfo)
                     : '';
 
-                const topSourcesCarouselHtml = (!allowEmptyAssistant && Array.isArray(sourcePresentation?.sources) && sourcePresentation.sources.length > 0)
+                const topSourcesCarouselHtml = (!allowEmptyAssistant && !meta?.streaming && Array.isArray(sourcePresentation?.sources) && sourcePresentation.sources.length > 0)
                     ? buildSourcesTopCarouselHtml(sourcePresentation.sources)
                     : '';
 
@@ -11199,6 +11201,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (row.dataset.responseState !== 'thinking') {
                 const sources = Array.isArray(meta.sources) ? meta.sources : (existingThoughtMeta.sources || []);
                 if (isStreaming && sources.length) {
+                    // Answer still generating: Sources stay hidden until
+                    // this same update path runs with streaming:false.
                     showConsultedSources(messageId, sources);
                 } else if (isStreaming && Array.isArray(meta.sources)) {
                     // Explicit empty sources retire the pulse (a terminal
@@ -13552,85 +13556,27 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             return activeSourceExpandTimers.has(String(messageId || '').trim());
         }
 
-        // End the reading indicator on the first token. Keep the consulted
-        // logo strip for a full 1s hold before expanding the source cards,
-        // without restarting the timer when more source data arrives. The
-        // hold starts at the first token itself: bounded research withholds
-        // the provisional answer text until validation, so waiting for
-        // visible text here previously spun an unbounded, uncancellable
-        // 50ms retry whose stale closure could overwrite the completed
-        // cards. The single stored timer is cancellable and identity-
-        // checked, so a cancelled/superseded hold can never render.
+        // Sources are final-answer furniture only. During Searching,
+        // Reading, Synthesizing, streaming and reconnect/retry the row
+        // shows one professional status label and no source favicons;
+        // the collapsed Sources row appears below the completed answer.
         function showConsultedSources(messageId, sources) {
             const key = String(messageId || '').trim();
             if (!key) return;
-            const list = Array.isArray(sources) ? sources : [];
-            if (!list.length) {
-                cancelResearchSourcesExpand(key);
-                expandedResearchSourceIds.delete(key);
-                renderResearchSourcesBar(key, [], false, { clearResearchBar: true });
-                return;
-            }
-            const pending = activeSourceExpandTimers.get(key);
-            if (pending) {
-                // Newer sources update the held strip; the 1s clock and the
-                // timer identity stay with the original first token.
-                pending.sources = list;
-                renderResearchSourcesBar(key, list, false, { consultedLogos: true, holdConsultedLogos: true });
-                return;
-            }
+            cancelResearchSourcesExpand(key);
+            expandedResearchSourceIds.delete(key);
             const row = findAssistantMessageRow(key);
-            if (expandedResearchSourceIds.has(key) && row?.dataset.responseState !== 'complete') {
-                renderResearchSourcesBar(key, list);
-                return;
-            }
             if (row?.dataset.responseState === 'complete') {
-                // No hold was started while streaming (answer landed in one
-                // piece): expand now and keep no per-message state behind.
-                expandedResearchSourceIds.delete(key);
-                renderResearchSourcesBar(key, list);
-                return;
+                renderResearchSourcesBar(key, Array.isArray(sources) ? sources : [], false, { finalAnswer: true });
             }
-            renderResearchSourcesBar(key, list, false, { consultedLogos: true, holdConsultedLogos: true });
-            const hold = { sources: list, timer: null };
-            hold.timer = setTimeout(() => {
-                if (activeSourceExpandTimers.get(key) !== hold) return;
-                activeSourceExpandTimers.delete(key);
-                const currentRow = findAssistantMessageRow(key);
-                if (!currentRow) {
-                    expandedResearchSourceIds.delete(key);
-                    return;
-                }
-                if (currentRow.dataset.responseState === 'complete') {
-                    expandedResearchSourceIds.delete(key);
-                } else {
-                    expandedResearchSourceIds.add(key);
-                }
-                renderResearchSourcesBar(key, hold.sources);
-            }, 1000);
-            activeSourceExpandTimers.set(key, hold);
         }
 
-        // Final sources for a completed/partial answer: respect a hold that
-        // is still running (completion must not expand the cards early),
-        // otherwise expand immediately and drop per-message state.
         function renderFinalResearchSources(messageId, sources, renderOptions = {}) {
             const key = String(messageId || '').trim();
             if (!key) return;
-            const list = Array.isArray(sources) ? sources : [];
-            if (!list.length) {
-                cancelResearchSourcesExpand(key);
-                expandedResearchSourceIds.delete(key);
-                renderResearchSourcesBar(key, [], false, renderOptions);
-                return;
-            }
-            if (hasPendingResearchSourcesExpand(key)) {
-                showConsultedSources(key, list);
-                return;
-            }
             cancelResearchSourcesExpand(key);
             expandedResearchSourceIds.delete(key);
-            renderResearchSourcesBar(key, list, false, { logosOnly: false });
+            renderResearchSourcesBar(key, Array.isArray(sources) ? sources : [], false, { ...renderOptions, finalAnswer: true });
         }
 
         function mergeReadingLogoSources(readingUrls, existing = []) {
@@ -13728,7 +13674,8 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 const state = advanceResearchPhase(key, { type: 'error' }, phase => {
                     cancelResearchSourcesExpand(key);
                     expandedResearchSourceIds.delete(key);
-                    if (list.length) renderResearchSourcesBar(key, list, false, { logosOnly: false, phase });
+                    const hasAnswerText = Boolean(findAssistantMessageRow(key)?.querySelector('.assistant-message-text')?.textContent?.trim());
+                    if (list.length && hasAnswerText) renderResearchSourcesBar(key, list, false, { finalAnswer: true, phase });
                     else renderResearchSourcesBar(key, [], false, { clearResearchBar: true, phase });
                 });
                 if (state?.phase === 'answering') {
@@ -13839,108 +13786,38 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 }
                 return;
             }
-            const consultedLogos = Boolean(renderOptions.consultedLogos)
-                && (row.dataset.responseState !== 'complete' || renderOptions.holdConsultedLogos === true);
-            // An explicit logos-only render must never expand the cards,
-            // even if it lands after the answer has started generating;
-            // only completion (or the hold timer) expands them.
-            const logosOnly = consultedLogos
-                || (row.dataset.responseState !== 'complete' && Boolean(renderOptions?.logosOnly))
-                || (isReading && isSearching);
-            const hasSources = Array.isArray(sources) && sources.length > 0;
             const phaseName = typeof renderOptions?.phase === 'string'
                 ? renderOptions.phase : (renderOptions?.phase?.phase || '');
             if (phaseName) bar.dataset.researchPhase = phaseName;
-            const phaseHeaderHtml = activeLabel => {
-                return `<div class="research-status-header" aria-live="polite"><span class="research-phase-active">${escapeHtml(activeLabel)}</span></div>`;
-            };
-            const phaseLabel = (typeof renderOptions?.overrideLabel === 'string' && renderOptions.overrideLabel.trim())
-                ? renderOptions.overrideLabel.trim()
-                : phaseName === 'reading'
-                    ? 'Reading live sources…'
-                    : phaseName === 'synthesizing'
-                        ? 'Synthesizing…'
-                        : 'Searching…';
-            // Label-only transitions update the existing aria-live header
-            // in place: recreating it (and the logo strip) on every phase
-            // or detail change flickered the orbs and dropped the live
-            // region announcement. The invisible detail line is therefore
-            // deliberately absent from every render signature below.
-            const updateLogosHeaderInPlace = (logoSignature, signature, headerLabel, consulted) => {
-                if (bar.dataset.logoSignature !== logoSignature || bar.querySelector('.research-source-logos-strip')?.classList.contains('is-orbiting') === consulted) return false;
-                const header = bar.querySelector('.research-status-header');
-                const labelEl = header?.querySelector('.research-phase-active');
-                if (!header || !labelEl || !bar.querySelector('.research-source-logos-strip')) return false;
-                if (labelEl.textContent !== headerLabel) labelEl.textContent = headerLabel;
-                header.querySelector('.research-status-pulse')?.remove();
-                bar.classList.add('is-logos-only');
-                bar.dataset.renderSignature = signature;
-                return true;
-            };
-
-            if (logosOnly && !hasSources) {
+            const answerGenerated = row.dataset.responseState === 'complete'
+                || renderOptions?.finalAnswer === true;
+            if (!answerGenerated) {
+                // One static, professional status label only. Source
+                // favicons never orbit, pop in, or appear as a Sources
+                // row before the answer has been generated.
+                if (phaseName === 'answering' || phaseName === 'done') {
+                    bar.remove();
+                    return;
+                }
+                const phaseLabel = (typeof renderOptions?.overrideLabel === 'string' && renderOptions.overrideLabel.trim())
+                    ? renderOptions.overrideLabel.trim()
+                    : phaseName === 'reading'
+                        ? 'Reading live sources…'
+                        : phaseName === 'synthesizing'
+                            ? 'Synthesizing…'
+                            : 'Searching…';
                 const signature = 'phase-only:' + phaseName + ':' + phaseLabel;
-                bar.classList.add('is-logos-only');
-                if (bar.dataset.renderSignature === signature) return;
-                bar.dataset.renderSignature = signature;
-                delete bar.dataset.logoSignature;
-                bar.innerHTML = phaseHeaderHtml(phaseLabel);
+                bar.classList.add('is-status-only');
+                bar.classList.remove('is-logos-only');
+                if (bar.dataset.renderSignature !== signature) {
+                    bar.dataset.renderSignature = signature;
+                    delete bar.dataset.logoSignature;
+                    bar.innerHTML = `<div class="research-status-header" aria-live="polite"><span class="research-phase-active">${escapeHtml(phaseLabel)}</span></div>`;
+                }
                 return;
             }
-
-            if (logosOnly && hasSources) {
-                // A publisher may have several articles. Show one real logo per domain;
-                // keep all articles and their citation IDs in the final source cards.
-                const domains = new Set();
-                const visibleSources = sources.filter(source => {
-                    let domain = String(source?.domain || '').trim().toLowerCase();
-                    if (!domain) {
-                        try { domain = new URL(source.url).hostname; } catch { return false; }
-                    }
-                    domain = domain.replace(/^www\./i, '');
-                    if (!domain || domain === 'web' || domains.has(domain)) return false;
-                    domains.add(domain);
-                    return true;
-                });
-                const headerLabel = consultedLogos
-                    ? `${sources.length} Source${sources.length === 1 ? '' : 's'} Consulted`
-                    : phaseName
-                        ? phaseLabel
-                        : 'Reading live sources…';
-                const logoSignature = visibleSources.map((s) => String(s?.domain || '').trim().toLowerCase() + '@' + String(s?.url || '').trim().toLowerCase()).join('|');
-                const signature = consultedLogos
-                    ? 'consulted:' + logoSignature + ':' + sources.length
-                    : 'logos:' + phaseName + ':' + headerLabel + ':' + logoSignature;
-                bar.classList.add('is-logos-only');
-                if (bar.dataset.renderSignature === signature) return;
-                if (updateLogosHeaderInPlace(logoSignature, signature, headerLabel, consultedLogos)) return;
-                bar.dataset.renderSignature = signature;
-                bar.dataset.logoSignature = logoSignature;
-                bar.innerHTML = `
-                    ${consultedLogos
-                        ? `<div class="research-status-header" aria-live="polite"><span class="research-phase-active">${headerLabel}</span></div>`
-                        : phaseHeaderHtml(headerLabel)}
-                    <div class="research-source-logos-strip is-animating${consultedLogos ? '' : ' is-orbiting'}" role="list" aria-label="${consultedLogos ? 'Consulted source logos' : 'Source logos'}">
-                        ${visibleSources.map((s, i) => {
-                            const sourceId = Number.isInteger(s.id) ? s.id : i + 1;
-                            let rawDomain = s.domain || '';
-                            if (!rawDomain && s.url) {
-                                try { rawDomain = new URL(s.url).hostname.replace(/^www\./i, ''); } catch { rawDomain = 'web'; }
-                            }
-                            const domain = escapeHtml(rawDomain || 'web');
-                            const title = escapeHtml(s.title || domain);
-                            const rawFavicon = /^(?:https?:\/\/|\/api\/|data:image\/)/i.test(String(s.favicon || '')) ? s.favicon : `/api/favicon?domain=${encodeURIComponent(rawDomain || 'web')}`;
-                            const favicon = escapeHtml(rawFavicon);
-                            const url = escapeHtml(/^https?:\/\//i.test(String(s.url || '')) ? s.url : '#');
-                            const fallbackSvg = globalThis.JarvisMarkdownRenderer?.getDomainMonogramSvg ? globalThis.JarvisMarkdownRenderer.getDomainMonogramSvg(rawDomain || 'web') : '';
-                            return `
-                                <a href="${url}" target="_blank" rel="noopener noreferrer" class="research-source-logo-orb" style="--logo-index:${i};--orbit-delay:${-6400 * i / Math.max(1, visibleSources.length)}ms" data-source-id="${sourceId}" data-domain="${domain}" title="${domain}: ${title}" role="listitem">
-                                    <img class="research-source-logo-img" data-domain="${domain}" width="20" height="20" src="${favicon}" alt="${domain}" ${window.JarvisTrustedUI.bindUiEvent("error", function(event) { if (fallbackSvg && this.getAttribute('data-fallback-applied') !== '1') { this.setAttribute('data-fallback-applied', '1'); this.src=(String(fallbackSvg)); } })} />
-                                </a>
-                            `;
-                        }).join('')}
-                    </div>
-                `;
+            if (!Array.isArray(sources) || sources.length === 0) {
+                bar.remove();
                 return;
             }
 
@@ -13948,7 +13825,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             if (bar.dataset.renderSignature === expandedSignature) return;
             bar.dataset.renderSignature = expandedSignature;
             delete bar.dataset.logoSignature;
-            bar.classList.remove('is-logos-only');
+            bar.classList.remove('is-logos-only', 'is-status-only');
             bar.innerHTML = buildCollapsedSourcesHtml(sources);
         }
 
@@ -22372,9 +22249,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                         controller.__generationStarted = true;
                         window.JarvisInteractionState?.transition?.('GENERATING', researchState);
                         // First token: Synthesizing disappears and the
-                        // consulted logos hold for 1s before the source
-                        // cards expand below the answer. Expanding here
-                        // (the old behaviour) skipped the hold entirely.
+                        // status label retires and Sources stay hidden
+                        // until the completed answer renders below.
                         const advanceFn = typeof advanceResearchPhase === 'function' ? advanceResearchPhase : window.advanceResearchPhase;
                         if (typeof advanceFn === 'function') {
                             advanceFn(assistantMessageId, { type: 'token' }, phase =>
@@ -22425,9 +22301,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                             row.dataset.boundedResearchTerminal = 'true';
                         }
                         if (hasSources && typeof renderFinalResearchSources === 'function') {
-                            // Respect a consulted-logo hold still running
-                            // from the first token; completion alone does
-                            // not expand the cards early.
+                            // onComplete is terminal; the completion update
+                            // below renders Sources after the answer text.
                             renderFinalResearchSources(assistantMessageId, sources);
                         } else if (hasSources && typeof renderResearchSourcesBar === 'function') {
                             renderResearchSourcesBar(assistantMessageId, sources, false, { logosOnly: false });
@@ -22475,10 +22350,8 @@ async function handleBoundedLiveResearchQuery(cleanText, rawUserText, options = 
                 }
             }
         }).then(async (result) => {
-            // Never cancel a running consulted-logo hold for the
-            // current turn: completion can land inside the 1s hold
-            // and the timer owns expansion. A superseded turn's hold
-            // is cancelled so it cannot expand over the new turn.
+            // A superseded turn must not render Sources over the new
+            // turn; the current terminal answer owns final Sources.
             if (result?.aborted) {
                 const currentRow = getRow();
                 if (!isCurrentResearch()) {

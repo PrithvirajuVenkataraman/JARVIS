@@ -2090,7 +2090,7 @@ test('universal UI/catalog filter, comparison subject grouping/table, and hyper-
         { sourceId: 2, value: 'Beta EV offers a 55 kWh battery and starts at a lower price.' }
     ];
     const groupedCmp = formatVerifiedFactsMarkdown({ facts: cmpFacts, gaps: [] }, 'Compare Alpha EV vs Beta EV specs and price', cmpSources);
-    assert.match(groupedCmp, /### Alpha EV[\s\S]*59 kWh[\s\S]*### Beta EV[\s\S]*55 kWh/);
+    assert.match(groupedCmp, /\*\*Alpha EV:\*\*[\s\S]*59 kWh[\s\S]*\*\*Beta EV:\*\*[\s\S]*55 kWh/);
     const tableCmp = formatVerifiedFactsMarkdown({ facts: cmpFacts, gaps: [] }, 'Compare Alpha EV vs Beta EV in a table', cmpSources);
     assert.match(tableCmp, /\| Alpha EV \| Beta EV \|/);
 

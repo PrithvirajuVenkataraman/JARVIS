@@ -7,7 +7,7 @@ import { bindUiEvent } from './trusted-ui.js';
  * - T + 0ms: Start live search mode, dispatch providers in parallel.
  * - T + 0..2500ms: Independent fetch with AbortControllers.
  * - T + 2500ms: Search cutoff. Abort pending search requests. Normalize sources, assign IDs [1]..[N].
- * - T + 2500..2800ms: Render Sources UI immediately. Start LLM streaming synthesis with verified grounding.
+ * - T + 2500..2800ms: Keep Sources hidden. Start LLM streaming synthesis with verified grounding.
  * - T + 8500ms: Trigger forced fallback preparation.
  * - T + 9000ms: HARD APPLICATION DEADLINE. Abort stream. Render verified snippet answer. Lock turn state.
  */
@@ -1004,6 +1004,9 @@ export function parseCitationsInHtml(html = '') {
  */
 export function renderOrUpdateSourcesCarousel(rowElement, sources = []) {
     if (!rowElement || !Array.isArray(sources) || !sources.length) return;
+    // Final-answer only: never mount Sources while searching,
+    // synthesizing, streaming, or reconnecting.
+    if (rowElement.dataset?.responseState && rowElement.dataset.responseState !== 'complete') return;
     const bubble = rowElement.querySelector('.chat-bubble-assistant') || rowElement.querySelector('.min-w-0');
     if (!bubble) return;
     let carousel = bubble.querySelector('.chat-source-carousel');

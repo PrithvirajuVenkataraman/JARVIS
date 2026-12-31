@@ -1740,11 +1740,11 @@ test('real 429 responses exhaust available credentials honestly without model-me
         const result = await runResearch(question, { ...keys, timeoutMs: 2000 }, {
             search: async () => [record('United States', us)], extract: async url => ({ url, bodyText: us })
         });
-        assert.equal(calls, 7, 'realtime router (3 fresh attempts) + bounded research ledger (4)');
+        assert.equal(calls, 9, 'realtime router (3 fresh attempts) + bounded research recovery ledger (6)');
         assert.equal(result.answerStatus, 'unavailable');
         assert.equal(result.verified, false);
         assert.equal(result.facts.length, 0);
-        assert.deepEqual(result.research.modelAttempts.map(a => a.outcome), Array(4).fill('rate_limited'));
+        assert.deepEqual(result.research.modelAttempts.map(a => a.outcome), Array(6).fill('rate_limited'));
         assert.ok(result.research.modelAttempts.every(a => a.stage === 'final_answer'));
         assert.match(result.content, /temporarily unavailable/);
         assert.ok(result.sources.length > 0);
@@ -2378,7 +2378,7 @@ test('Domain diversity cap prevents single-site monopoly, fluent prose handles l
     assert.equal(verifyFluentProseAgainstFacts(structuredProse, facts, 'Orion Alpha'), true, 'Ordered lists and word-number equivalents like six decades->60 must verify cleanly');
 
     const grouped = formatVerifiedFactsMarkdown({ facts, gaps: [] });
-    assert.match(grouped, /^Orion Alpha spent six decades leading Nova Labs\. \[1\]\n\n- Orion Alpha pledged 50 percent to public research\. \[2\]\n- Orion Alpha stepped down in 2025\. \[3\]\n- Orion Alpha focused on open science\. \[4\]/);
+        assert.match(grouped, /^Orion Alpha spent six decades leading Nova Labs\. \[1\]\n\nOrion Alpha pledged 50 percent to public research\. \[2\]\n\nOrion Alpha stepped down in 2025\. \[3\]\n\nOrion Alpha focused on open science\. \[4\]/);
     for (const fact of facts) assert.equal(grouped.split(`${fact.value} [${fact.sourceId}]`).length - 1, 1);
 
     clearResearchModelHealth(); resetTokenBudgetState();

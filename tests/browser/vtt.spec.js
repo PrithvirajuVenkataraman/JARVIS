@@ -786,7 +786,7 @@ test('Converse pauses mic during TTS, recovers quickly when TTS stalls, and comp
     await longPressArcReactor(page);
 });
 
-test('live web search renders animated circular source logos continuously and holds T-1s after text starts before expanding', async ({ page }) => {
+test('live web search shows one static status label, no favicons, and Sources only after the answer completes', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
         const origFetch = window.fetch.bind(window);
@@ -845,61 +845,35 @@ test('live web search renders animated circular source logos continuously and ho
         };
     });
 
-    await page.evaluate(() => {
-        window.__sourceTiming = { textAt: null, cardsAt: null, logosAtText: false };
-        const check = () => {
-            const timing = window.__sourceTiming;
-            const text = document.querySelector('.assistant-message-text')?.textContent || '';
-            if (timing.textAt === null && text.includes('Live search answer begins')) {
-                timing.textAt = performance.now();
-                timing.logosAtText = Boolean(document.querySelector('.research-source-logos-strip.is-animating'))
-                    && document.querySelectorAll('.research-source-link').length === 0;
-            }
-            if (timing.cardsAt === null && document.querySelectorAll('.research-source-link').length > 0) {
-                timing.cardsAt = performance.now();
-            }
-            if (timing.textAt !== null && timing.cardsAt !== null) observer.disconnect();
-        };
-        const observer = new MutationObserver(check);
-        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-        check();
-    });
     await page.locator('#text-input').fill('Explain JavaScript async generators');
     await page.locator('#text-input').press('Enter');
 
-    // Stage 1a: no invented source icons before discovery
-    await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
+    // Searching: one static label, no favicons or Sources.
+    await expect(page.locator('.research-status-header').first()).toContainText('Searching…');
     await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
+    await expect(page.locator('.sources-toggle')).toHaveCount(0);
     await expect(page.locator('.research-source-link')).toHaveCount(0);
 
-    // Stage 1b: As soon as readingUrls stream in during SEARCHING, real domain favicon logos appear before sources/done arrive
-    await page.evaluate(() => window.dispatchEvent(new Event('test:chat-reading'))); await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=reuters.com"]').first()).toBeVisible({ timeout: 2000 });
-    await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=bbc.com"]').first()).toBeVisible();
-    await expect(page.locator('.research-source-logos-strip.is-orbiting')).toBeVisible();
-    expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoOrbit');
-    await expect(page.locator('.research-source-link')).toHaveCount(0);
+    // Reading: still label-only even though readingUrls are known.
+    await page.evaluate(() => window.dispatchEvent(new Event('test:chat-reading')));
+    await expect(page.locator('.research-status-header').first()).toContainText('Reading live sources…');
+    await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
+    await expect(page.locator('.sources-toggle')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:chat-sources')));
-    await expect(page.locator('.research-source-link')).toHaveCount(0);
 
-    // Stage 2/3: Record the transition in-page instead of racing Playwright
-    // assertions against the 1s hold on a loaded CI runner. The observer
-    // proves logos were shown when text started and cards only expanded
-    // after the hold; the stream stays open until the test releases it.
+    // Streaming answer: Sources stay hidden until done.
     await expect(page.locator('.assistant-message-text').first()).toContainText('Live search answer begins');
     await expect(page.locator('.research-status-pulse')).toHaveCount(0);
-    await expect(page.locator('.research-status-header').first()).toContainText('3 Sources Consulted');
-    await expect(page.locator('.research-source-link')).toHaveCount(3, { timeout: 3000 });
-    await expect(page.locator('.research-source-logos-strip')).toHaveCount(0);
-    const timing = await page.evaluate(() => window.__sourceTiming);
-    expect(timing.logosAtText).toBe(true);
-    expect(timing.textAt).not.toBeNull();
-    expect(timing.cardsAt).not.toBeNull();
-    expect(timing.cardsAt - timing.textAt).toBeGreaterThanOrEqual(850);
+    await expect(page.locator('.sources-toggle')).toHaveCount(0);
+    await expect(page.locator('.research-source-link')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:chat-finish')));
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    await expect(page.locator('.sources-toggle').first()).toContainText('Sources');
+    await page.locator('.sources-toggle').first().click();
+    await expect(page.locator('.research-source-link')).toHaveCount(3);
 });
 
-test('bounded live research renders animated circular source logos through SEARCHING and holds T-1s before expanding', async ({ page }) => {
+test('bounded live research shows Searching Reading Synthesizing labels and Sources only after completion', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => {
         const origFetch = window.fetch.bind(window);
@@ -934,9 +908,8 @@ test('bounded live research renders animated circular source logos through SEARC
                         sendEvent('sources', { sources, provenance: 'web_grounded' });
                         sendEvent('status', { state: 'SEARCHING', stage: 'synthesizing', label: 'Synthesizing…' });
                         await advance('test:research-token');
-                        // Server contract is delta { text }: the first delta
-                        // must retire Synthesizing and start the 1s consulted
-                        // logo hold, not expand the cards immediately.
+                        // First delta retires Synthesizing; Sources remain
+                        // hidden until the done event completes the answer.
                         sendEvent('delta', { text: 'Bounded research synthesis ' });
                         await advance('test:research-finish');
                         sendEvent('delta', { text: 'with verified sources.' });
@@ -959,57 +932,33 @@ test('bounded live research renders animated circular source logos through SEARC
         };
     });
 
-    await page.evaluate(() => {
-        window.__boundedTiming = { consultedAt: null, cardsAt: null, cardsAtConsulted: null, logosAtConsulted: false };
-        const check = () => {
-            const timing = window.__boundedTiming;
-            const header = document.querySelector('.research-status-header')?.textContent || '';
-            if (timing.consultedAt === null && header.includes('2 Sources Consulted')) {
-                timing.consultedAt = performance.now();
-                timing.cardsAtConsulted = document.querySelectorAll('.research-source-link').length;
-                timing.logosAtConsulted = Boolean(document.querySelector('.research-source-logos-strip.is-animating'));
-            }
-            if (timing.cardsAt === null && document.querySelectorAll('.research-source-link').length > 0) {
-                timing.cardsAt = performance.now();
-            }
-            if (timing.consultedAt !== null && timing.cardsAt !== null) observer.disconnect();
-        };
-        const observer = new MutationObserver(check);
-        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-        check();
-    });
     await page.evaluate(() => window.setWebSearchMode?.('force'));
     await page.locator('#text-input').fill('What is the current weather in Tokyo');
     await page.locator('#text-input').press('Enter');
 
-    await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
     await expect(page.locator('.research-status-header').first()).toContainText('Searching…');
     await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-reading')));
     await expect(page.locator('.research-status-header').first()).toContainText('Reading live sources…');
-    await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=developer.mozilla.org"]').first()).toBeVisible({ timeout: 2000 });
+    await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
+    await expect(page.locator('.sources-toggle')).toHaveCount(0);
     await expect(page.locator('.research-source-link')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-sources')));
     await expect(page.locator('.research-status-header').first()).toContainText('Synthesizing…');
     await expect(page.locator('.research-source-link')).toHaveCount(0);
 
-    // First token: Synthesizing disappears, consulted logos hold for 1s
-    // (recorded in-page so a loaded runner cannot race the assertions),
-    // then the cards expand while the stream is still open.
+    // First token: Synthesizing disappears, answer streams, and
+    // Sources still do not appear before completion.
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-token')));
-    await expect(page.locator('.research-status-header').first()).toContainText('2 Sources Consulted');
+    await expect(page.locator('.assistant-message-text').first()).toContainText('Bounded research synthesis');
     await expect(page.locator('.research-status-pulse')).toHaveCount(0);
-    await expect(page.locator('.research-source-link')).toHaveCount(2, { timeout: 3000 });
-    await expect(page.locator('.research-source-logos-strip')).toHaveCount(0);
-    const timing = await page.evaluate(() => window.__boundedTiming);
-    expect(timing.consultedAt).not.toBeNull();
-    expect(timing.cardsAt).not.toBeNull();
-    expect(timing.cardsAtConsulted).toBe(0);
-    expect(timing.logosAtConsulted).toBe(true);
-    expect(timing.cardsAt - timing.consultedAt).toBeGreaterThanOrEqual(850);
+    await expect(page.locator('.sources-toggle')).toHaveCount(0);
+    await expect(page.locator('.research-source-link')).toHaveCount(0);
 
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-finish')));
     await expect(page.locator('.assistant-message-text').first()).toContainText('Bounded research synthesis');
+    await expect(page.locator('.sources-toggle').first()).toContainText('Sources');
+    await page.locator('.sources-toggle').first().click();
     await expect(page.locator('.research-source-link')).toHaveCount(2);
     expect(await page.evaluate(() => window.__jarvisResearchStatusActive)).toBe(false);
     const sourcesBelowAnswer = await page.evaluate(() => {
@@ -1289,19 +1238,18 @@ test('Think mode streams Chain of Thought card for explainer queries and keeps i
     expect(reqBody?.stream).toBe(true);
 });
 
-test('research publisher orbit keeps eight logos in bounds on desktop and mobile, with a reduced-motion layout', async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await page.setViewportSize({ width: 1000, height: 800 });
+test('research status is one static label with no orbiting favicons, Sources only on final answer', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => {
         const row = document.createElement('div');
         row.className = 'chat-row';
-        row.id = 'orbit-layout-fixture';
-        row.dataset.messageId = 'orbit-layout-fixture';
+        row.id = 'status-layout-fixture';
+        row.dataset.messageId = 'status-layout-fixture';
         row.dataset.responseState = 'pending';
-        Object.assign(row.style, { position: 'fixed', top: '10px', left: '10px', width: '500px', zIndex: '2000', display: 'block' });
+        Object.assign(row.style, { position: 'fixed', top: '10px', left: '10px', width: '350px', zIndex: '2000', display: 'block' });
         const bubble = document.createElement('div');
         bubble.className = 'chat-bubble-assistant';
-        Object.assign(bubble.style, { width: '100%', maxWidth: 'none' });
+        bubble.innerHTML = '<div class="assistant-message-text">Answer text</div>';
         row.append(bubble);
         document.body.append(row);
         const sources = Array.from({ length: 8 }, (_, i) => ({
@@ -1309,46 +1257,23 @@ test('research publisher orbit keeps eight logos in bounds on desktop and mobile
             domain: 'publisher-' + (i + 1) + '.example.org',
             url: 'https://publisher-' + (i + 1) + '.example.org/article'
         }));
+        window.__statusSources = sources;
         window.renderResearchSourcesBar(row.id, sources, true, { logosOnly: true, phase: 'synthesizing' });
     });
-    const strip = page.locator('#orbit-layout-fixture .research-source-logos-strip');
-    const logos = strip.locator('.research-source-logo-orb');
-    await expect(logos).toHaveCount(8);
-    expect(await logos.evaluateAll(nodes => new Set(nodes.map(node => getComputedStyle(node).animationDelay)).size)).toBe(8);
-    for (const width of [500, 220, 160]) {
-        if (width < 500) await page.setViewportSize({ width: 390, height: 844 });
-        const geometry = await strip.evaluate((el, w) => {
-            el.closest('.chat-row').style.width = w + 'px';
-            const bar = el.closest('.research-dossier-bar');
-            const header = bar.querySelector('.research-status-header');
-            const nodes = [...el.querySelectorAll('.research-source-logo-orb')];
-            const animations = nodes.flatMap(node => node.getAnimations());
-            animations.forEach(a => a.pause());
-            const overlaps = [];
-            let outside = 0;
-            let distinct = true;
-            for (let i = 0; i < 16; i++) {
-                animations.forEach(a => { a.currentTime = 400 * i; });
-                const bounds = el.getBoundingClientRect();
-                const boxes = nodes.map(node => node.getBoundingClientRect());
-                if (new Set(boxes.map(box => Math.round(box.x) + ':' + Math.round(box.y))).size !== 8) distinct = false;
-                outside += boxes.filter(box => box.left < bounds.left - 1 || box.right > bounds.right + 1
-                    || box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1).length;
-                const h = header.getBoundingClientRect();
-                overlaps.push(h.right > bounds.left + 1 && h.bottom > bounds.top + 1 && bounds.bottom > h.top + 1);
-            }
-            return { outside, distinct, overlap: overlaps.some(Boolean), animationCount: animations.length };
-        }, width);
-        expect(geometry.animationCount).toBe(8);
-        expect(geometry.outside, 'orbit overflow at width ' + width).toBe(0);
-        expect(geometry.distinct).toBe(true);
-        expect(geometry.overlap).toBe(false);
-    }
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await expect.poll(() => logos.evaluateAll(nodes => nodes.every(node => getComputedStyle(node).animationName === 'none'))).toBe(true);
-    const reduced = await logos.evaluateAll(nodes => nodes.map(node => {
-        const r = node.getBoundingClientRect();
-        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
-    }));
-    expect(reduced.every((a, i) => reduced.every((b, j) => i === j || a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top))).toBe(true);
+    await expect(page.locator('#status-layout-fixture .research-status-header')).toHaveText('Synthesizing…');
+    await expect(page.locator('#status-layout-fixture .research-source-logo-orb')).toHaveCount(0);
+    await expect(page.locator('#status-layout-fixture .sources-toggle')).toHaveCount(0);
+    const overflow = await page.evaluate(() => {
+        const bar = document.querySelector('#status-layout-fixture .research-dossier-bar');
+        return bar.scrollWidth > bar.clientWidth + 1;
+    });
+    expect(overflow).toBe(false);
+    await page.evaluate(() => {
+        const row = document.getElementById('status-layout-fixture');
+        row.dataset.responseState = 'complete';
+        window.renderResearchSourcesBar(row.id, window.__statusSources, false, { finalAnswer: true });
+    });
+    await expect(page.locator('#status-layout-fixture .sources-toggle')).toContainText('Sources');
+    await expect(page.locator('#status-layout-fixture .sources-favicon')).toHaveCount(5);
 });
+
