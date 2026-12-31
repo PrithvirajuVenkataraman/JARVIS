@@ -4,6 +4,8 @@ Audit date: 2026-12-11. Baseline: `491248d707cdde95ea28d91c2e643acbb36a577d`.
 
 This is a code inventory and implementation boundary assessment. A configured endpoint is not a verified operational integration. Current inventories are in `baseline-inventory.json` and `candidate-inventory.json`; the requested scope is preserved in `requirements.md`.
 
+This audit is a historical pre-expansion baseline, not a description of the current deployment. For current counts and enabled capabilities see the [MCP catalog](../../MCP.md), [inventory](provider-inventory.md) and [operations](operations.md).
+
 ## Existing execution paths
 
 | Area | Existing implementation | Extension boundary |

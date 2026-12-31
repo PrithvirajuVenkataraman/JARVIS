@@ -1,5 +1,7 @@
 # JARVIS: Global MCP and Free API Integration Framework
 
+This is the original requirements document, not an implementation status report. Refer to the [MCP catalog](../../MCP.md) and [regional rollout](regional-rollout.md) for current enabled providers, supported operations, data coverage and remaining gaps.
+
 ## 1. Objective
 
 Research, design, implement, test and integrate a comprehensive MCP and public API ecosystem into the existing JARVIS application.
