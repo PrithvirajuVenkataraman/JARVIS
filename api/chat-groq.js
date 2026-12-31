@@ -1840,7 +1840,10 @@ async function handler(req, res) {
                     }
                     return res.status(200).json(fallbackWorkResult);
                 }
-                const payload = { ...result, requestId, routing: { strategy: 'evidence_first', reason: 'factual_evidence_required' } };
+                const payload = { ...result, requestId, routing: { strategy: 'evidence_first', reason: 'factual_evidence_required',
+                    routerSource: llmRoute?.source || '', routerIntent: llmRoute?.intent || '',
+                    routerVertical: llmRoute?.verticalHint || '', routerCategories: llmRoute?.integration?.categories || [],
+                    routerLocationDependent: llmRoute?.locationDependent === true } };
                 if (streaming) {
                     writeSse(res, 'sources', { sources: payload.sources || [] });
                     writeSse(res, 'delta', { text: payload.response });

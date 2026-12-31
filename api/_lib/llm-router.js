@@ -481,7 +481,9 @@ export function validateRoutingDecision(raw, message, options = {}) {
     // verification showed the category alone was too fragile a gate.
     const routerIntentText = [intent, ...intents].join(' ');
     if ((structuredVerticals.includes('disasters') || verticalHint === 'disasters'
-        || requiredTools.includes('integration_lookup'))
+        || requiredTools.includes('integration_lookup')
+        || raw.locationDependent === true || cleanText(raw.slots?.location, 100)
+        || ['current', 'recent'].includes(freshness))
         && /\b(?:earthquakes?|seismic|tremors?|ground shaking)\b/i.test(routerIntentText)
         && !integration.categories.includes('earthquakes')) {
         integration.categories.push('earthquakes');
