@@ -7,7 +7,10 @@ import { asksForLyricist, classifyWorkAttribution, lyricistEvidence } from './wo
 import { normalizeOfficeholderRole, officeholderRoleNames, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { EVENT_QUERY_RE, CREATIVE_WORK_INTENT_RE, CREATIVE_ADAPTATION_SOURCE_RE } from './visual-answer-engine.js';
 
-const STOP = new Set(('a an the and or to of in on at for from by with without as is are was were be been being do does did can could would should will may how what which who where when why tell me please explain compare comparison between versus vs give list name names people persons three two four five six seven eight nine ten official documentation docs information details overview latest current today yesterday recent news updates year').split(' '));
+// Relational scope words (near/nearby/around) frame where an answer
+// applies; they are never the subject. Keeping them as research terms
+// let any page containing "near" pass relevance for "earthquake near me".
+const STOP = new Set(('a an the and or to of in on at for from by with without as is are was were be been being do does did can could would should will may how what which who where when why tell me please explain compare comparison between versus vs give list name names people persons three two four five six seven eight nine ten official documentation docs information details overview latest current today yesterday recent news updates year near nearby around').split(' '));
 
 const NUMBER_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
 const SPACE = /\s+/g;

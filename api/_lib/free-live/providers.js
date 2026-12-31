@@ -3,6 +3,8 @@ import { cleanQueryTarget, extractQueryTargetMetadata } from '../query-target-cl
 import { cleanSnippetText, decodeHtmlEntities } from '../snippet-sanitizer.js';
 import { classifyTemporalScope, resolveRegionFromTimeZone, temporalPlanFromRoute } from '../temporal-query-planner.js';
 import { parseDocumentDateWithOrigin, formatDocumentDate, sourceDateLabel } from '../hybrid-reranker.js';
+import { earthquakeArguments, earthquakeWindow, haversineKm } from '../local-events.js';
+import { normalizeUserLocation } from '../user-location.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
@@ -1969,7 +1971,7 @@ export async function runFreeLiveSearch(query, route = {}, options = {}) {
         const quotes = await searchYahooFinanceQuotes(query, { limit, slots }).catch(() => []);
         if (quotes.length) return summary(quotes, 'yahoo_finance', 'finance', []);
     }
-    if (category === 'disasters') return searchDisasters(query, { limit });
+    if (category === 'disasters') return searchDisasters(query, { ...options, limit, precomputedRoute: pre || null });
     if (category === 'sports') return searchSports(query, { limit, slots });
     if (category === 'transportation_itineraries') {
         const transportResults = await searchTransportAndItineraries(query, { limit, timeoutMs: options.timeoutMs, signal: options.signal });
@@ -2164,27 +2166,68 @@ export async function searchCrypto(query, options = {}) {
 
 async function searchUsgsEarthquakes(query, options = {}) {
     const limit = clampInt(options.limit, 6, 1, 15);
-    const timeoutMs = Math.min(Number(options.timeoutMs) || 2200, 2600);
+    const timeoutMs = Math.min(Number(options.timeoutMs) || 3500, 5000);
+    const route = options.precomputedRoute || options.route || null;
+    const location = normalizeUserLocation(options.userLocation);
+    const hasCoords = location && Number.isFinite(location.latitude) && Number.isFinite(location.longitude);
+    const localCheck = route?.locationDependent === true || hasCoords;
+    if (route?.locationDependent === true && !hasCoords) return [];
+    const window = earthquakeWindow(query, route, { timeZone: options.timeZone || 'UTC' });
+    const { radiusKm, minMagnitude } = earthquakeArguments(query, route);
     try {
-        const url = `https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&limit=${limit}&minmagnitude=4.5&orderby=time`;
-        const response = await fetchWithTimeout(url, { headers: { Accept: 'application/json' }, signal: options.signal }, timeoutMs);
+        const url = new URL('https://earthquake.usgs.gov/fdsnws/event/1/query');
+        url.searchParams.set('format', 'geojson');
+        url.searchParams.set('limit', String(Math.max(limit, 20)));
+        url.searchParams.set('minmagnitude', String(minMagnitude));
+        url.searchParams.set('orderby', 'time');
+        url.searchParams.set('starttime', new Date(window.startMs).toISOString());
+        url.searchParams.set('endtime', new Date(window.endMs).toISOString());
+        if (hasCoords) {
+            url.searchParams.set('latitude', String(location.latitude));
+            url.searchParams.set('longitude', String(location.longitude));
+            url.searchParams.set('maxradiuskm', String(radiusKm));
+        }
+        const response = await fetchWithTimeout(url.toString(), { headers: { Accept: 'application/json' }, signal: options.signal }, timeoutMs);
         if (!response.ok) return [];
         const data = await response.json();
         const features = Array.isArray(data?.features) ? data.features : [];
-        const placeFilterTokens = tokenize(String(query || '').replace(/\b(?:recent|latest|today|earthquake|earthquakes|quake|quakes|seismic|tremor|tremors|magnitude)\b/gi, ' '));
-        const filtered = placeFilterTokens.length
+        const placeFilterTokens = hasCoords ? [] : tokenize(String(query || '')
+            .replace(/\b(?:recent|latest|today|yesterday|earthquake|earthquakes|quake|quakes|seismic|tremor|tremors|magnitude|near|around|in|at|for|me|my|location|area|city)\b/gi, ' '));
+        // A named-place filter that matches nothing is a zero result.
+        // Falling back to worldwide events was how a local question got
+        // global statistics instead of a local answer.
+        const rows = (placeFilterTokens.length
             ? features.filter(f => matchesTerms(String(f?.properties?.place || f?.properties?.title || ''), placeFilterTokens))
-            : features;
-        const rows = (filtered.length ? filtered : features).slice(0, limit);
+            : features).slice(0, limit);
+        if (!rows.length && localCheck) {
+            const placeLabel = location?.label || location?.city || 'your location';
+            const desc = `USGS recorded no M${minMagnitude.toFixed(1)}+ earthquake within ${radiusKm} km of ${placeLabel} ${window.label}. Smaller tremors can be missed by the catalogue.`;
+            return [normalizeResult({
+                title: `USGS catalogue — no M${minMagnitude.toFixed(1)}+ earthquake within ${radiusKm} km of ${placeLabel} ${window.label}`,
+                description: desc,
+                snippet: desc,
+                url: url.toString(),
+                source: 'USGS Earthquake Hazards',
+                sourceType: 'free_disaster_event',
+                date: new Date().toISOString(),
+                freshness: 'open_event',
+                trusted: true,
+                qualitySignals: ['free_public_api', 'natural_event_tracker', 'structured_zero_result'],
+                position: 1,
+                query
+            })];
+        }
         return rows.map((feature, index) => {
             const p = feature?.properties || {};
             const mag = Number.isFinite(Number(p.mag)) ? `M${Number(p.mag).toFixed(1)}` : 'M?';
             const place = String(p.place || p.title || 'Unknown location').trim();
             const isoTime = Number.isFinite(Number(p.time)) ? new Date(Number(p.time)).toISOString().replace(/\.\d{3}Z$/, ' UTC') : '';
-            const depthKm = Array.isArray(feature?.geometry?.coordinates) && Number.isFinite(Number(feature.geometry.coordinates[2]))
-                ? `${Number(feature.geometry.coordinates[2]).toFixed(1)} km depth`
+            const coords = Array.isArray(feature?.geometry?.coordinates) ? feature.geometry.coordinates : [];
+            const depthKm = Number.isFinite(Number(coords[2])) ? `${Number(coords[2]).toFixed(1)} km depth` : '';
+            const distanceKm = hasCoords && Number.isFinite(Number(coords[0])) && Number.isFinite(Number(coords[1]))
+                ? `${Math.round(haversineKm(location, { latitude: Number(coords[1]), longitude: Number(coords[0]) }))} km away`
                 : '';
-            const desc = [mag, place, depthKm, isoTime ? `Observed: ${isoTime}` : ''].filter(Boolean).join(' | ');
+            const desc = [mag, place, distanceKm, depthKm, isoTime ? `Observed: ${isoTime}` : ''].filter(Boolean).join(' | ');
             return normalizeResult({
                 title: `${mag} Earthquake — ${place}`,
                 description: desc,
@@ -2207,10 +2250,17 @@ async function searchUsgsEarthquakes(query, options = {}) {
 
 export async function searchDisasters(query, options = {}) {
     const source = FREE_LIVE_SOURCES.eonet;
-    const isQuakeQuery = /\b(?:earthquake|earthquakes|quake|quakes|seismic|tremor|tremors)\b/i.test(String(query || ''));
+    const route = options.precomputedRoute || options.route || null;
+    const semanticEarthquake = route?.source === 'llm_router'
+        && (route.integration?.categories?.includes('earthquakes')
+            || route.integration?.providerHint === 'usgs-earthquakes');
+    // Keyword form is router-down provider selection only; a routed
+    // turn carries the semantic category above.
+    const isQuakeQuery = semanticEarthquake
+        || (!route && /\b(?:earthquake|earthquakes|quake|quakes|seismic|tremor|tremors)\b/i.test(String(query || '')));
     const limit = clampInt(options.limit, 8, 1, 20);
     const [eonetRes, usgsQuakes] = await Promise.all([
-        (async () => {
+        semanticEarthquake ? Promise.resolve([]) : (async () => {
             const url = new URL(EONET_EVENTS_URL);
             url.searchParams.set('status', 'open');
             url.searchParams.set('limit', String(limit));
@@ -2239,7 +2289,7 @@ export async function searchDisasters(query, options = {}) {
                 query
             }));
         })(),
-        isQuakeQuery ? searchUsgsEarthquakes(query, { limit, timeoutMs: options.timeoutMs, signal: options.signal }) : Promise.resolve([])
+        isQuakeQuery ? searchUsgsEarthquakes(query, { ...options, limit }) : Promise.resolve([])
     ]);
     const results = isQuakeQuery ? [...usgsQuakes, ...eonetRes].slice(0, limit) : eonetRes;
     return summary(results, isQuakeQuery && usgsQuakes.length ? 'usgs+eonet' : 'nasa-eonet', 'disasters', results.length ? [] : ['No matching open natural disaster event was found.']);

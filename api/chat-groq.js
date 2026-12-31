@@ -29,6 +29,7 @@ import { buildClarification, interpretClarification, reconstructClarification } 
 import { trimPromptSection, recordLatency } from './_lib/latency.js';
 import { routeWithLlm, isLlmRouterEnabled, isLlmRouterShadowEnabled, compareRouterVsLegacy } from './_lib/llm-router.js';
 import { decidePlacesAction, resolvePlacesTurn, sanitizePlaceRequest, sanitizePlacesContext } from './_lib/places.js';
+import { isSemanticEarthquakeRoute, resolveEarthquakeTurn } from './_lib/local-events.js';
 import { planAndRunMcpToolsForQuery } from './_lib/mcp-tools.js';
 import { isPublicWebUrl, fetchPublicPage } from './_lib/public-web-url.js';
 import { computePrefixCacheFingerprint, getOrCreateGeminiCachedContent, invalidateGeminiCachedContent, isExplicitGeminiCacheEnabled } from './_lib/prompt-cache.js';
@@ -1193,21 +1194,33 @@ async function handler(req, res) {
             // from the needs-location turn is reused directly - no
             // duplicate user turn and no router rerun.
             const placesResumeRequest = sanitizePlaceRequest(req.body?.placesResumePlaceRequest);
+            // The same location chip resumes a local-event turn: the
+            // structured marker (set by the server on the needs-location
+            // turn) restores the earthquake route without a router rerun
+            // or a places misclassification.
+            const isLocalEventResume = req.body?.placesResumePlaceRequest?.localEvent === 'earthquake';
             const hasValidUserCoords = Boolean(userLocation
                 && userLocation.latitude !== null && userLocation.longitude !== null
                 && Number.isFinite(userLocation.latitude) && Number.isFinite(userLocation.longitude));
-            const isPlacesResume = Boolean(placesResumeRequest?.isLocalPlaceRequest
+            const isPlacesResume = Boolean(!isLocalEventResume && placesResumeRequest?.isLocalPlaceRequest
                 && placesResumeRequest.confidence >= 0.4 && !userWebOff && hasValidUserCoords
                 && !hasAttachmentContent && !hasRequestImages && !isInternalSummary);
             // Tier-1 latency: when web is forced and no attachment/image
             // grounding is involved, start live retrieval in parallel with
             // semantic routing. Discarded if router decides places,
             // self-location, clarify or no-search (never cached/reused).
-            const speculativeSearchPromise = (hadForcedWebMode && !hasPreloadedHybridEvidence && !(grounding?.sources?.length) && !isPlacesResume && !hasAttachmentContent && !hasRequestImages && !isInternalSummary && !needsContextClarification)
+            const speculativeSearchPromise = (hadForcedWebMode && !hasPreloadedHybridEvidence && !(grounding?.sources?.length) && !isPlacesResume && !isLocalEventResume && !hasAttachmentContent && !hasRequestImages && !isInternalSummary && !needsContextClarification)
                 ? buildLiveRagContext(routingMessage, req, context, null).catch(() => null)
                 : null;
             const routeStartedAt = Date.now();
-            let llmRoute = isPlacesResume
+            let llmRoute = isLocalEventResume && hasValidUserCoords && !hasAttachmentContent && !hasRequestImages && !isInternalSummary
+                ? { source: 'local_event_resume', intent: 'local earthquake check', intents: ['local earthquake check'],
+                    strategy: 'live_web', requiredTools: ['integration_lookup'], retrievalRequired: true,
+                    locationDependent: true, temporalWindow: 'day',
+                    integration: { categories: ['earthquakes'], providerHint: 'usgs-earthquakes' },
+                    structuredVerticals: ['disasters'], slots: { location: '' },
+                    selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 } }
+                : isPlacesResume
                 ? { source: 'places_resume', intent: 'nearby places', intents: ['nearby places'],
                     strategy: 'live_web', requiredTools: ['nearby_places'], retrievalRequired: true,
                     placeRequest: placesResumeRequest,
@@ -1320,6 +1333,8 @@ async function handler(req, res) {
             const selfLocationWins = selfLocationConf >= 0.7 && selfLocationConf > placeConf;
             const selfLocationAlso = selfLocationConf >= 0.7 && placeConf >= selfLocationConf;
             const placesAction = attachmentSearchPolicy && !attachmentSearchPolicy.search
+                ? 'chat'
+                : isSemanticEarthquakeRoute(llmRoute)
                 ? 'chat'
                 : (llmRoute?.source === 'llm_router' || llmRoute?.source === 'places_resume')
                     && llmRoute?.strategy !== 'clarify' && !selfLocationWins
@@ -1558,6 +1573,75 @@ async function handler(req, res) {
                     } else if (!multiIntentPlaces) {
                         return res.status(200).json(publicAnswer(completionMetadata(payload)));
                     }
+                }
+            }
+            // Semantic local-event execution: an earthquake check is a
+            // structured catalogue query (place + radius + window), not
+            // a web-page synthesis task. Answering it from search
+            // snippets produced page-UI copy and worldwide statistics
+            // instead of a local yes/no. Multi-intent turns fall through
+            // to the normal pipeline with integration evidence.
+            if (isSemanticEarthquakeRoute(llmRoute) && !hasAttachmentContent && !isAttachmentGrounding
+                && !hasRequestImages && !isInternalSummary && !needsContextClarification) {
+                const streamingEvent = req.body?.stream === true;
+                if (streamingEvent) {
+                    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                    res.setHeader('Cache-Control', 'no-cache, no-transform');
+                    res.setHeader('Connection', 'keep-alive');
+                    writeSse(res, 'meta', { requestId });
+                    writeSse(res, 'status', { state: 'SEARCHING', stage: 'searching', label: 'Searching…' });
+                }
+                const eventResult = await resolveEarthquakeTurn({
+                    query: sanitizedMessage,
+                    route: llmRoute,
+                    userLocation,
+                    geographicPreference: preferences?.personalizationEnabled !== false ? preferences?.geographicPreference || '' : '',
+                    timeZone: String(req.body?.timeZone || 'UTC').trim() || 'UTC',
+                    webOff: userWebOff,
+                    signal: currentRequestSignal()
+                }).catch(() => null);
+                if (eventResult) {
+                    const payload = {
+                        success: true,
+                        requestId,
+                        response: eventResult.response,
+                        spokenSummary: eventResult.spokenSummary,
+                        sources: eventResult.sources || [],
+                        needsLocation: eventResult.needsLocation === true,
+                        ...(eventResult.needsLocation === true ? {
+                            placeRequest: { isLocalPlaceRequest: true, confidence: 1, category: 'generic',
+                                localEvent: 'earthquake', originalQuery: sanitizedMessage }
+                        } : {}),
+                        intent: 'local_earthquake',
+                        provider: 'usgs_earthquakes',
+                        modelUsed: '',
+                        completionStatus: 'complete',
+                        verified: eventResult.action === 'answer' && !userWebOff,
+                        verificationScope: eventResult.action === 'answer' && !userWebOff ? 'structured_source' : 'none',
+                        routing: { strategy: 'search', reason: 'semantic_earthquake_catalogue', action: eventResult.action }
+                    };
+                    if (res.destroyed || res.writableEnded) return;
+                    if (streamingEvent) {
+                        writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources…' });
+                        if (payload.sources.length) writeSse(res, 'sources', { sources: payload.sources });
+                        writeSse(res, 'status', { state: 'SYNTHESIZING', stage: 'synthesizing', label: 'Synthesizing…' });
+                        writeSse(res, 'done', payload);
+                        return res.end();
+                    }
+                    return res.status(200).json(publicAnswer(completionMetadata(payload)));
+                }
+                if (streamingEvent) {
+                    // Catalogue unavailable: headers are already sent, so
+                    // finish honestly instead of falling into a second
+                    // response writer.
+                    const response = 'I could not reach the USGS earthquake catalogue just now, so I cannot confirm whether there was an earthquake near you. Please try again shortly.';
+                    writeSse(res, 'status', { state: 'READING', stage: 'reading', label: 'Reading live sources…' });
+                    writeSse(res, 'status', { state: 'SYNTHESIZING', stage: 'synthesizing', label: 'Synthesizing…' });
+                    writeSse(res, 'done', { success: true, requestId, response, spokenSummary: response, sources: [],
+                        intent: 'local_earthquake', provider: 'usgs_earthquakes', modelUsed: '',
+                        completionStatus: 'complete', verified: false, verificationScope: 'none',
+                        routing: { strategy: 'search', reason: 'semantic_earthquake_catalogue_unavailable' } });
+                    return res.end();
                 }
             }
             if (isPlacesResume && !placesHandled && llmRoute?.source === 'places_resume') {

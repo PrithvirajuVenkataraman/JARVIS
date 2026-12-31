@@ -611,7 +611,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         seen.add(key);
         return true;
     });
-    const cleanUniqueFacts = uniqueFacts.filter(fact => !EXTRACTIVE_BOILERPLATE_RE.test(String(fact.value || '')));
+    const cleanUniqueFacts = uniqueFacts.filter(fact => !EXTRACTIVE_BOILERPLATE_RE.test(String(fact.value || '')) && !EXTRACTIVE_UI_RE.test(String(fact.value || '').trim()) && !EXTRACTIVE_MARKDOWN_RE.test(String(fact.value || '')));
     const renderFacts = cleanUniqueFacts.length > 0 ? cleanUniqueFacts : uniqueFacts;
     const sourceById = new Map(_sources.map(source => [Number(source.id), source]));
     const isNewsRoundup = wantsRecentSearchNews(_question);
@@ -1019,6 +1019,45 @@ export function selectReadPageCandidates(candidates, query = '', maxCount = 5) {
 const EXTRACTIVE_BOILERPLATE_RE = /\b(?:subscribe|newsletter|sign\s+in|log\s+in|create\s+an?\s+account|cookie(?:s|\s+policy|\s+preferences)?|privacy\s+policy|terms\s+of\s+(?:use|service)|all\s+rights\s+reserved|copyright\s*(?:©|\(c\)|&copy;|\b(?:19|20)\d{2}\b)|advertisement|sponsored\s+content|click\s+here|read\s+more|share\s+this|follow\s+us\s+on|download\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|get\s+(?:the|our)\s+[\w\s]{0,24}\bapp\b|stay\s+updated!|it\s+has\s+come\s+to\s+our\s+attention\s+that|soliciting\s+funds\s+on\s+the\s+false\s+promise|assured\s+returns\s+on\s+their\s+investments|representing\s+themselves\s+as\s+affiliates\s+of|obtain\s+personal\s+finance\s+insights|tax\s+queries,?\s+and\s+expert\s+opinions|also\s+read\s*:|enable\s+javascript|javascript\s+is\s+(?:disabled|not\s+available)|list\s+of\s+supported\s+browsers|in\s+this\s+(?:episode|newsletter|issue|edition|podcast|column)|\d+\s+(?:stories|articles|headlines|updates)\s+updated\s+automatically|updated\s+automatically\s+from\s+trusted\s+sources|get\s+the\s+latest\s+[\w\s]{0,24}\s+headlines?\s+here|follow\s+the\s+latest\s+[\w\s]{0,32}\s+(?:news|developments|updates|headlines)|chief\s+content\s+producer|digital\s+newsroom\s+experience|high[\s-]engagement\s+storytelling|about\s+the\s+author|author\s+bio|views\s+expressed\s+are\s+personal|table\s+of\s+contents)\b|\b(?:pick|select|choose|enter)\s+(?:a|an|your)\s+(?:date|location|city|time|station|airport|check[\s-]in|check[\s-]out|guests?|passengers?)\s+(?:to|and)\s+(?:see|view|check|find|book|get)\b|\b(?:complete|full|browse\s+(?:our|the)|explore\s+(?:our|the))\s+(?:catalog(?:ue)?|archive|index|directory|library)\s+of\b|\b(?:book\s+(?:your\s+)?tickets?\s+(?:now|online|here)|view\s+(?:the\s+)?full\s+menu|add\s+to\s+(?:bag|cart|wishlist)|showing\s+\d+\s+of\s+\d+\s+results?|page\s+\d+\s+of\s+\d+)\b|\b(?:his|her|their)\s+(?:reporting|coverage|beats?|writing|journalism)\s+(?:spans?|covers?|focuses?\s+on|includes?)\b|\bwrites?\s+(?:human[\s-]interest|feature|opinion)\s+stories\b|\b(?:journalist|reporter|editor|correspondent|columnist|producer|staff\s+writer|content\s+writer)\b[^.]{0,80}\b(?:with\s+over|has\s+over|\d+\+?\s+years?\s+(?:of\s+)?(?:experience|journalism|reporting|newsroom))|(?:©|&copy;)\s*(?:19|20)\d{2}\b/i;
 const EXTRACTIVE_DANGLING_LEAD_RE = /^(?:the\s+(?:veteran|former|late|young|senior|other|same)\s+(?:politician|leader|minister|official|man|woman|actor|person)\b|this\s+(?:week|month|year)\s*,?\s*(?:we|they|it)\b|(?:we|they)\s+(?:sensed|felt|thought|believe|noticed|spoke|talked|chatted|discussed)\b)/i;
 const EXTRACTIVE_EDITORIAL_WE_RE = /\bwe\s+(?:sensed|felt|thought|noticed|chatted)\b/i;
+// Page UI / service copy is not evidence, whatever the topic: imperative
+// instructions to the page reader and first-person service descriptions
+// ("We show all ... within your chosen radius") must never be quoted as
+// facts. Generic speech-act shape, not domain phrases.
+const EXTRACTIVE_UI_RE = /^(?:check|select|choose|enter|use|view|see|find|browse|explore|click|tap|scroll|zoom|filter|sort|show|hide|adjust|set)\b[^.!?]{0,90}\b(?:map|timestamp|date|time|location|radius|results?|list|table|chart|page|above|below|shown|displayed|options?|settings?)\b|^we\s+(?:show|display|list|track|monitor|provide|offer|collect|record)\b|^you\s+can\s+(?:check|view|see|select|choose|find|browse|explore|filter|adjust)\b/i;
+const EXTRACTIVE_MARKDOWN_RE = /#{1,6}\s|\[[^\]]+\]\([^)]+\)|\|[^|]+\|/;
+const EXTRACTIVE_FIRST_PERSON_RE = /^["“']?(?:i|we)\s+(?:saw|heard|felt|think|thought|asked|tried|love|hate|took|found|noticed|believe|changed|argue|realised|realized|learned|learnt)\b/i;
+
+function stemToken(token = '') {
+    return String(token).toLowerCase().replace(/(?:ing|edly|edly|ed|es|s)$/u, '');
+}
+function termMatchesTokens(term, tokens) {
+    if (tokens.has(term)) return true;
+    // Compound names carry the subject as a suffix (OpenAI -> ai).
+    if (term.length === 2) {
+        for (const token of tokens) if (token.length > term.length && token.endsWith(term)) return true;
+    }
+    const stem = stemToken(term);
+    if (stem.length < 4) return false;
+    for (const token of tokens) {
+        const other = stemToken(token);
+        if (other.length >= 4 && (other === stem || other.startsWith(stem) || stem.startsWith(other))) return true;
+    }
+    return false;
+}
+function buildScopeTermList(plan, { regionLabel = '', userLocation = null, locationDependent = false } = {}) {
+    const terms = [];
+    for (const entity of Array.isArray(plan?.entities) ? plan.entities : []) {
+        const type = String(entity?.type || '').toLowerCase();
+        if (['place', 'location', 'city', 'state', 'country', 'region', 'area'].includes(type)) {
+            terms.push(...researchTerms(entity.name || ''));
+        }
+    }
+    if (locationDependent) {
+        terms.push(...researchTerms(regionLabel));
+        terms.push(...researchTerms([userLocation?.city, userLocation?.state].filter(Boolean).join(' ')));
+    }
+    return [...new Set(terms)];
+}
 
 function sentenceTokenSet(text = '') {
     return new Set(researchTerms(text));
@@ -1103,9 +1142,18 @@ function isBareSocialAuthorTitle(title = '', source = null) {
  * Zero-hallucination extractive rescue: selects diverse, verbatim, boilerplate-free sentences
  * from fetched articles when LLM extraction fails or returns too few facts (<4) on a detailed query.
  */
-export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12, entityTerms = [], specialty = null, supplement = false) {
+export function extractVerifiedPassagesFallback(query, sources = [], requirements = [], existingFacts = [], maxPassages = 12, entityTerms = [], specialty = null, supplement = false, options = {}) {
     const req = Array.isArray(requirements) && requirements.length ? requirements[0] : { id: 'r1', type: 'explanation', query };
     const queryTerms = researchTerms(query);
+    // Explicit place scope in the (grounded) query: capitalized place
+    // names after a locative preposition, plus caller-supplied scope
+    // from the router/location. Scope is a required facet, not just
+    // another query term a worldwide sentence can outscore.
+    const explicitScopeTerms = [...String(query || '').matchAll(/\b(?:near|in|at|for|within|around)\s+([\p{Lu}][\p{L}\p{M}]+(?:\s+[\p{Lu}][\p{L}\p{M}]+){0,2})/gu)]
+        .flatMap(match => researchTerms(match[1]));
+    const scopeTerms = [...new Set([...(options.scopeTerms || []), ...explicitScopeTerms]
+        .map(term => String(term).toLowerCase()).filter(term => queryTerms.includes(term)))];
+    const subjectTerms = scopeTerms.length ? queryTerms.filter(term => !scopeTerms.includes(term)) : queryTerms;
     const seenSets = (Array.isArray(existingFacts) ? existingFacts : []).map(f => ({
         full: sentenceTokenSet(f?.value || ''),
         lead: leadSentenceTokenSet(f?.value || '')
@@ -1139,7 +1187,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
 
             const completeSentences = rawText.split(/(?<=[.!?])\s+(?=[A-Z"'(\[])|\n+/)
                 .map(s => s.replace(/\s+/g, ' ').trim().replace(/^(?:#{1,6}\s+|[-*•]\s+)/, '').replace(/\s+[-–|]\s+[A-Z][\w.&'’\s]{1,34}$/, '').trim())
-                .filter(s => s.length >= (specialty ? 25 : 40) && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
+                .filter(s => s.length >= (specialty ? 25 : 40) && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !EXTRACTIVE_UI_RE.test(s) && !EXTRACTIVE_MARKDOWN_RE.test(s) && !EXTRACTIVE_FIRST_PERSON_RE.test(s) && !/\?$/.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
             // Last-resort fragment pass: only reached when no complete
             // passage exists anywhere. The ellipsis stays visible so a
             // truncated snippet is never presented as a complete claim.
@@ -1163,13 +1211,44 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
                 localSeen.add(norm);
                 const sTokens = sentenceTokenSet(sentence);
                 if (sTokens.size < 5) return;
-                const matchedTerms = queryTerms.filter(t => sTokens.has(t)).length;
+                const matchedTerms = queryTerms.filter(t => termMatchesTokens(t, sTokens)).length;
                 const overlap = queryTerms.length ? matchedTerms / queryTerms.length : 0;
                 if (isSocialPost && queryTerms.length && matchedTerms === 0) return;
-                if (entityTerms.length && !matchesEntityTokens(`${source?.title || ''} ${sentence}`, entityTerms)) return;
-                if ((useSnippets || supplement) && queryTerms.length && !specialty) {
+                // Entity/scope must occur in the passage itself; a title
+                // mention does not make every body sentence relevant.
+                if (entityTerms.length && !matchesEntityTokens(sentence, entityTerms)) return;
+                if (queryTerms.length && !specialty) {
+                    // Broad dated news roundups legitimately carry stories
+                    // that never repeat the roundup subject ("Latest India
+                    // news" -> a railways story). That exception needs a
+                    // roundup-shaped query and a freshly dated source;
+                    // every other article/snippet/supplement passage must
+                    // actually be about the subject.
+                    const pubRaw0 = source?.publishedAt || source?.published || source?.date || '';
+                    const pubTs0 = pubRaw0 ? Date.parse(String(pubRaw0)) : NaN;
+                    const roundupException = wantsRecentSearchNews(query)
+                        && queryTerms.length <= 2
+                        && /\b(?:news|headlines|updates)\b/i.test(String(query || ''))
+                        && Number.isFinite(pubTs0) && (Date.now() - pubTs0) <= 7 * 86_400_000;
+                    const subjectMatched = subjectTerms.filter(t => termMatchesTokens(t, sTokens)).length;
+                    // Adjacent-context continuation: a sentence that never
+                    // repeats the subject ("The Bombay High Court upheld
+                    // his death sentence...") is evidence when its
+                    // neighbours in the same article name the subject.
+                    // Standalone zero-overlap buckets (arguments article,
+                    // meme quote) have no such neighbour and stay out.
+                    const contextTokens0 = sentenceTokenSet([rawSentences[idx - 1], rawSentences[idx + 1]].filter(Boolean).join(' '));
+                    const adjacentSubject = !useSnippets && subjectTerms.some(t => termMatchesTokens(t, contextTokens0));
+                    if (!roundupException && subjectTerms.length && subjectMatched === 0 && !adjacentSubject) return;
+                    if (scopeTerms.length && !roundupException) {
+                        const contextText = [rawSentences[idx - 1], sentence, rawSentences[idx + 1]].filter(Boolean).join(' ');
+                        const contextTokens = sentenceTokenSet(contextText);
+                        const scopeMatched = scopeTerms.some(t => termMatchesTokens(t, contextTokens));
+                        const subjectInContext = subjectTerms.some(t => termMatchesTokens(t, contextTokens));
+                        if (!scopeMatched || !subjectInContext) return;
+                    }
                     const minOverlap = allowTruncatedFragment ? 0.25 : 0.15;
-                    if (overlap < minOverlap && matchedTerms < 2) return;
+                    if (!roundupException && !adjacentSubject && overlap < minOverlap && matchedTerms < 2 && queryTerms.length > 7) return;
                     if (allowTruncatedFragment && sTokens.size < 8) return;
                 }
                 const isRecentQuery = wantsRecentSearchNews(query);
@@ -1845,7 +1924,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         const rescueThreshold = isNewsRoundupRescue ? 10 : 4;
         const rescueMaxPassages = isNewsRoundupRescue ? 16 : 12;
         if (allowExtractiveRescue && validation.facts.length < rescueThreshold && finalSources.some(s => String(s?.fullArticleText || s?.extract || '').length >= 120 || String(s?.snippet || s?.description || '').length >= 50)) {
-            const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, rescueMaxPassages, buildEntityTermList(plan));
+            const rescued = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, validation.facts, rescueMaxPassages, buildEntityTermList(plan), null, false, { scopeTerms: buildScopeTermList(plan, { regionLabel, userLocation, locationDependent: routerRoute?.locationDependent === true }) });
             if (rescued.length > 0) {
                 const mergedFacts = [...validation.facts, ...rescued];
                 validation = {
@@ -1868,7 +1947,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             && needsEvidenceDepth(validation.facts, target) && validation.facts.length > 0) {
             const additions = extractVerifiedPassagesFallback(plan.query, finalSources, requirements,
                 validation.facts, Math.max(0, target.facts + 2 - validation.facts.length),
-                buildEntityTermList(plan), specialty, true);
+                buildEntityTermList(plan), specialty, true, { scopeTerms: buildScopeTermList(plan, { regionLabel, userLocation, locationDependent: routerRoute?.locationDependent === true }) });
             if (additions.length) {
                 const candidates = additions.map((fact, index) => ({ ...fact, id: `depth${index + 1}` }));
                 const checked = validateResearchAnswer({ facts: candidates }, requirements, finalSources);
@@ -2117,7 +2196,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             // Never show a dead "I found N sources, but answer service is unavailable"
             // wall when live retrieved sources (SearXNG, Bluesky, RSS, crawlers) exist.
             const emergencyEntityTerms = buildEntityTermList(plan);
-            const directPassages = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, [], 15, emergencyEntityTerms);
+            const directPassages = extractVerifiedPassagesFallback(plan.query, finalSources, requirements, [], 15, emergencyEntityTerms, null, false, { scopeTerms: buildScopeTermList(plan, { regionLabel, userLocation, locationDependent: routerRoute?.locationDependent === true }) });
             const usedIds = new Set(directPassages.map(f => Number(f.sourceId)));
             const seenSets = directPassages.map(f => ({
                 full: sentenceTokenSet(f?.value || ''),

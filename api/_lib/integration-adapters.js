@@ -10,6 +10,7 @@ import { cleanSnippetText } from './snippet-sanitizer.js';
 import { inspectPromptSecurity } from './prompt-guard.js';
 import { inspectInputSafety } from './safety-guard.js';
 import { isLocationDependentQuery } from './user-location.js';
+import { earthquakeArguments, earthquakeWindow, haversineKm } from './local-events.js';
 
 const health = new Map();
 const flights = new Map();
@@ -83,7 +84,7 @@ function extractSearchTopic(query, stripWords = '') {
 // any place the source knows works, and unknown/ambiguous places fail
 // honestly instead of silently using device coordinates.
 function extractNamedPlacePhrase(query, options = {}) {
-    const match = String(query || '').match(/\b(?:sunrise|sunset|solar noon|forecast|weather|aqi|air quality|pm2\.5|pm25|pm10|air pollution)\b[^?\n]*?\b(?:in|near|at|for)\s+(.+?)\s*[?.!]*$/iu);
+    const match = String(query || '').match(/\b(?:sunrise|sunset|solar noon|forecast|weather|aqi|air quality|pm2\.5|pm25|pm10|air pollution|earthquakes?|seismic|tremors?)\b[^?\n]*?\b(?:in|near|at|for)\s+(.+?)\s*[?.!]*$/iu);
     const rawPhrase = match ? match[1] : (options.allowBareTopic
         ? extractSearchTopic(query, 'air quality aqi pm2.5 pm25 pm10 pollution smog current live today now in near at for')
         : '');
@@ -386,20 +387,34 @@ export function buildIntegrationRequestSpec(entry, query, options = {}) {
         return spec;
     }
     if (entry.id === 'usgs-earthquakes') {
-        // Geographic country/named-place queries continue through location-aware official live search fallback
-        if (/\b(?:in|near|around)\s+[a-zA-Z]/i.test(q) && !/\b(?:in|near)\s+me\b/i.test(q)) {
-            throw new Error('A geographic filter is needed; use the existing official-source live search fallback.');
+        const target = validCoordinateTarget(options.resolvedCoordinateTarget)
+            || resolveCoordinateTarget(q, options);
+        if (!target && (extractNamedPlacePhrase(q) || options.locationDependent === true)) {
+            throw new Error('A location is needed for a local earthquake catalogue query.');
         }
-        const daysMatch = q.match(/\blast\s+(\d{1,2})\s+days?\b/i);
-        const days = daysMatch ? Math.min(30, Math.max(1, Number(daysMatch[1]))) : 1;
-        const magMatch = q.match(/\bmagnitude\s*(?:>=|>|above|over)?\s*(\d(?:\.\d)?)/i);
+        const route = options.route || options.precomputedRoute || null;
+        const window = earthquakeWindow(q, route, {
+            nowMs: Number(options.nowMs) || Date.now(),
+            timeZone: options.timeZone || 'UTC'
+        });
+        const { radiusKm, minMagnitude } = earthquakeArguments(q, route);
         const u = new URL(entry.endpoint);
         u.searchParams.set('format', 'geojson');
-        u.searchParams.set('limit', '5');
+        u.searchParams.set('limit', '20');
         u.searchParams.set('orderby', 'time');
-        u.searchParams.set('starttime', new Date(Date.now() - days * 86400000).toISOString());
-        if (magMatch?.[1]) u.searchParams.set('minmagnitude', magMatch[1]);
+        u.searchParams.set('starttime', new Date(window.startMs).toISOString());
+        u.searchParams.set('endtime', new Date(window.endMs).toISOString());
+        u.searchParams.set('minmagnitude', String(minMagnitude));
+        if (target) {
+            u.searchParams.set('latitude', String(target.lat));
+            u.searchParams.set('longitude', String(target.lon));
+            u.searchParams.set('maxradiuskm', String(radiusKm));
+        }
         spec.url = u.href;
+        spec.earthquakeTarget = target;
+        spec.earthquakeWindow = window;
+        spec.earthquakeRadiusKm = radiusKm;
+        spec.earthquakeMinMagnitude = minMagnitude;
         return spec;
     }
     if (entry.id === 'nasa-media') {
@@ -871,7 +886,45 @@ export function normalizeIntegrationResponse(id, data, _options = {}) {
     } else if (id === 'crates-io' && Array.isArray(data?.crates)) {
         records = data.crates.slice(0, 4).map(c => ({ title: clean(`${c.id} v${c.max_stable_version || c.newest_version || ''}`), url: `https://crates.io/crates/${encodeURIComponent(c.id)}`, date: c.updated_at || null, summary: `${clean(c.description, 260)} (Downloads: ${c.downloads}).` }));
     } else if (id === 'usgs-earthquakes' && Array.isArray(data?.features)) {
-        records = data.features.slice(0, 5).map(item => ({ title: clean(item.properties?.title), url: item.properties?.url, magnitude: item.properties?.mag, date: Number.isFinite(item.properties?.time) ? new Date(item.properties.time).toISOString() : null, scope: 'global events in selected window' }));
+        const target = validCoordinateTarget(_options.resolvedCoordinateTarget)
+            || resolveCoordinateTarget(_options.query || '', _options);
+        const radiusKm = Number(_options.earthquakeRadiusKm) || 300;
+        const minMagnitude = Number(_options.earthquakeMinMagnitude) || 2.5;
+        const windowLabel = _options.earthquakeWindow?.label || 'in the selected window';
+        const placeLabel = target?.label || 'the selected area';
+        records = data.features.slice(0, 5).map(item => {
+            const coords = Array.isArray(item.geometry?.coordinates) ? item.geometry.coordinates : [];
+            const distanceKm = target && Number.isFinite(Number(coords[0])) && Number.isFinite(Number(coords[1]))
+                ? Math.round(haversineKm(
+                    { latitude: target.lat, longitude: target.lon },
+                    { latitude: Number(coords[1]), longitude: Number(coords[0]) }
+                ))
+                : null;
+            const magnitude = Number(item.properties?.mag);
+            const place = clean(item.properties?.place || item.properties?.title, 180);
+            return {
+                title: clean(item.properties?.title || `M${magnitude.toFixed(1)} earthquake — ${place}`),
+                url: item.properties?.url,
+                magnitude: item.properties?.mag,
+                date: Number.isFinite(item.properties?.time) ? new Date(item.properties.time).toISOString() : null,
+                distanceKm,
+                summary: clean(`M${Number.isFinite(magnitude) ? magnitude.toFixed(1) : '?'} earthquake — ${place}${distanceKm === null ? '' : `, about ${distanceKm} km from ${placeLabel}`}.`, 320),
+                scope: target ? `within ${radiusKm} km of ${placeLabel} ${windowLabel}` : 'global events in selected window'
+            };
+        });
+        if (!records.length) {
+            // Zero is an answer, not a provider failure: returning no
+            // records used to discard the catalogue result and fall back
+            // to unrelated web snippets.
+            records = [{
+                title: clean(`USGS earthquake catalogue — no M${minMagnitude.toFixed(1)}+ event ${target ? `within ${radiusKm} km of ${placeLabel}` : 'worldwide'} ${windowLabel}`),
+                url: 'https://earthquake.usgs.gov/earthquakes/search/',
+                date: new Date().toISOString(),
+                summary: clean(`USGS recorded no M${minMagnitude.toFixed(1)}+ earthquake ${target ? `within ${radiusKm} km of ${placeLabel}` : 'worldwide'} ${windowLabel}. Smaller tremors can be missed by the catalogue.`, 320),
+                scope: target ? `within ${radiusKm} km of ${placeLabel} ${windowLabel}` : 'global events in selected window',
+                eventCount: 0
+            }];
+        }
     } else if (id === 'nasa-media' && Array.isArray(data?.collection?.items)) {
         records = data.collection.items.slice(0, 4).map(item => {
             const a = item.data?.[0] || {};
@@ -1277,14 +1330,21 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
             iso3ByCountry = { ...iso3ByCountry, ...await resolveIso3Countries(geography.countries, options).catch(() => ({})) };
         }
         let resolvedCoordinateTarget = validCoordinateTarget(options.resolvedCoordinateTarget);
-        if (!resolvedCoordinateTarget && ['sunrise-sunset', 'met-norway', 'open-meteo-aqi'].includes(entry.id)) {
+        if (!resolvedCoordinateTarget && ['sunrise-sunset', 'met-norway', 'open-meteo-aqi', 'usgs-earthquakes'].includes(entry.id)) {
             resolvedCoordinateTarget = await geocodeNamedPlace(query, { ...options, allowBareTopic: entry.id === 'open-meteo-aqi' }).catch(() => null);
+        }
+        if (!resolvedCoordinateTarget && entry.id === 'usgs-earthquakes' && options.locationDependent === true
+            && !resolveCoordinateTarget(query, options) && String(options.geographicPreference || '').trim()) {
+            resolvedCoordinateTarget = await geocodeNamedPlace(
+                `earthquake near ${String(options.geographicPreference).trim().slice(0, 80)}`,
+                options
+            ).catch(() => null);
         }
         const requestSpec = entry.type === 'public_api' && entry.id !== 'world-bank'
             ? buildIntegrationRequestSpec(entry, query, { ...options, geography, resolvedCoordinateTarget, iso3ByCountry }) : null;
         const cacheKey = buildCacheKey('integration-v2', query, {
             provider: entry.id, countries: geography.countries, regions: geography.regions,
-            ...(['sunrise-sunset', 'met-norway', 'open-meteo-aqi'].includes(entry.id) ? { coordinateTarget: requestSpec.url } : {})
+            ...(['sunrise-sunset', 'met-norway', 'open-meteo-aqi', 'usgs-earthquakes'].includes(entry.id) ? { coordinateTarget: requestSpec.url } : {})
         });
         const useCache = false; // Realtime policy: integration data fetched live every turn.
         if (useCache && !options.skipCache) {
@@ -1344,7 +1404,10 @@ export async function executeIntegrationLookup(args = {}, options = {}) {
                         throw new Error(`Provider HTTP ${response.status}`);
                     }
                     records = normalizeIntegrationResponse(entry.id, await response.json(), {
-                        ...options, query, geography, iso3ByCountry, indicator: /\binflation\b|\bcpi\b/i.test(query) ? 'PCPIPCH' : 'NGDP_RPCH',
+                        ...options, query, geography, iso3ByCountry, resolvedCoordinateTarget,
+                        earthquakeTarget: spec.earthquakeTarget, earthquakeWindow: spec.earthquakeWindow,
+                        earthquakeRadiusKm: spec.earthquakeRadiusKm, earthquakeMinMagnitude: spec.earthquakeMinMagnitude,
+                        indicator: /\binflation\b|\bcpi\b/i.test(query) ? 'PCPIPCH' : 'NGDP_RPCH',
                         years: [...new Set(query.match(/\b(?:20\d\d)\b/g) || [])]
                     });
                     sources = recordSources(entry, records);

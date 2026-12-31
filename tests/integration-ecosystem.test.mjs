@@ -288,7 +288,7 @@ test('new adapters normalize attributed records and redact outbound credentials'
     assert.equal(getIntegrationHealth('datacite').status, 'healthy');
     assert.ok((await executeIntegrationLookup({ provider: 'mospi', query: 'CPI' })).isError);
     assert.ok((await executeIntegrationLookup({ provider: 'datacite', query: 'climate' }, { webMode: 'off' })).isError);
-    assert.throws(() => buildIntegrationRequest(getIntegration('usgs-earthquakes'), 'earthquakes in Japan'), /filter/);
+    assert.throws(() => buildIntegrationRequest(getIntegration('usgs-earthquakes'), 'earthquakes in Japan'), /location is needed/);
 });
 
 test('provider rate reservations, malformed responses and Retry-After backoff fail safely', async () => {

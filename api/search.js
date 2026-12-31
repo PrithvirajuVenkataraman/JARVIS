@@ -446,7 +446,13 @@ export async function searchResearchSources(query, options = {}) {
     const results = [];
     const limit = Math.min(8, options.limit || 8);
     const topicOptions = { topicQuery: options.originalQuery || query, entities: options.entities || options.precomputedRoute?.entities };
-    const relevant = () => dedupeSearchResults(results).filter(s => (assessSourceRelevance(query, s, topicOptions).relevant || (options.originalQuery && assessSourceRelevance(options.originalQuery, s, topicOptions).relevant)) && !isUnrelatedSoftwareIncident(options.originalQuery || query, s) && matchesComparisonAttribute(options.originalQuery || query, s));
+    // A location-dependent turn grounded to a place must not admit
+    // sources through the ungrounded original ("earthquake near me"):
+    // that OR bypassed the place scope and let worldwide/relational
+    // pages in. Other turns keep the original-query rescue.
+    const groundedLocal = options.precomputedRoute?.locationDependent === true
+        && options.originalQuery && options.originalQuery !== query;
+    const relevant = () => dedupeSearchResults(results).filter(s => (assessSourceRelevance(query, s, topicOptions).relevant || (!groundedLocal && options.originalQuery && assessSourceRelevance(options.originalQuery, s, topicOptions).relevant)) && !isUnrelatedSoftwareIncident(options.originalQuery || query, s) && matchesComparisonAttribute(options.originalQuery || query, s));
     // Dedup by provider + normalized query (A2): the same provider must run
     // again for a refined query (official-docs / comparison subjects), while
     // an identical provider+query pair still runs only once.
@@ -476,6 +482,8 @@ export async function searchResearchSources(query, options = {}) {
                     const items = await search(candidateQuery, {
                         limit, timeoutMs: budgetMs, signal: stageScope.signal,
                         precomputedRoute: options.precomputedRoute || null,
+                        userLocation: options.userLocation || null,
+                        originalQuery: options.originalQuery || query,
                         ...(options.timeZone ? { timeZone: options.timeZone } : {}),
                         onDiagnostic: diagnostic => {
                             specificReason = String(diagnostic.reason || 'provider_error');
