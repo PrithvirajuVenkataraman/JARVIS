@@ -1867,7 +1867,10 @@ async function handler(req, res) {
                 const payload = { ...result, requestId, routing: { strategy: 'evidence_first', reason: 'factual_evidence_required',
                     routerSource: llmRoute?.source || '', routerIntent: llmRoute?.intent || '',
                     routerVertical: llmRoute?.verticalHint || '', routerCategories: llmRoute?.integration?.categories || [],
-                    routerLocationDependent: llmRoute?.locationDependent === true } };
+                    routerLocationDependent: llmRoute?.locationDependent === true,
+                    routerIntents: llmRoute?.intents || [], localCurrentDomain: llmRoute?.localCurrentRequest?.domain || '',
+                    routerRetry: llmRoute?.routerRetry || '', routerFallbackReason: llmRoute?.fallbackReason || '',
+                    routerAttempts: (llmRoute?.attempts || []).map(a => `${a.provider}:${a.outcome}`) } };
                 if (streaming) {
                     writeSse(res, 'sources', { sources: payload.sources || [] });
                     writeSse(res, 'delta', { text: payload.response });

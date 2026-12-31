@@ -598,8 +598,12 @@ export function validateRoutingDecision(raw, message, options = {}) {
         && businessFactRequest.confidence > (placeRequest?.confidence || 0);
     const localCurrentActionable = Boolean(localCurrentRequest
         && !(businessFactActionable && businessFactRequest.confidence > localCurrentRequest.confidence)
-        && !hasImages && !hasAttachments && finalStrategy !== 'clarify'
+        && !hasImages && !hasAttachments
         && answerScope !== 'creative');
+    // A local-current request is never a clarification: a named place
+    // runs directly, a user-area request resolves device/saved
+    // location downstream or gates with the location chip.
+    if (localCurrentActionable && finalStrategy === 'clarify') finalStrategy = 'live_web';
     if (localCurrentActionable) {
         if (!['current', 'recent', 'scheduled'].includes(freshness)) freshness = 'current';
         if (temporalWindow === 'none') temporalWindow = 'day';
@@ -797,7 +801,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
             workAttribution: raw.workAttribution === true,
             standaloneQuery,
             searchQueries,
-            clarification,
+            clarification: finalStrategy === 'clarify' ? clarification : '',
             clarificationOptions: finalStrategy === 'clarify' ? clarificationCandidates(raw.clarificationOptions) : [],
             interpretation: resolution,
             queryInterpretation: ['corrected', 'assumption'].includes(interpretation.action) && !pending ? interpretation.action : '',

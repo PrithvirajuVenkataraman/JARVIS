@@ -476,3 +476,20 @@ test('compact semantic retry recovers inside total budget; router-down invents n
     assert.ok(!down.requiredTools.includes('integration_lookup'));
     assert.ok(down.attempts.some(a => a.outcome.startsWith('compact_')));
 });
+
+test('local-current clarify decision converts to live lookup with location gate downstream', async () => {
+    const { validateRoutingDecision } = await import('../api/_lib/llm-router.js');
+    const checked = validateRoutingDecision({
+        intent: 'local air quality check', intents: ['local air quality check'],
+        strategy: 'clarify', clarification: 'Which city?',
+        answerScope: 'narrow_fact', requiredTools: [], retrievalRequired: false,
+        freshness: 'current', temporalWindow: 'day', locationDependent: true,
+        standaloneQuery: 'AQI near user now', searchQueries: [],
+        localCurrentRequest: { isLocalCurrentRequest: true, confidence: 0.9, domain: 'air_quality',
+            subject: 'air quality', place: '', userArea: true, timeScope: 'now' }
+    }, 'What is the AQI near me right now?');
+    assert.equal(checked.decision.strategy, 'live_web');
+    assert.equal(checked.decision.clarification, '');
+    assert.equal(checked.decision.localCurrentRequest.domain, 'air_quality');
+    assert.equal(checked.decision.locationDependent, true);
+});
