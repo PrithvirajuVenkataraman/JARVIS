@@ -493,3 +493,18 @@ test('local-current clarify decision converts to live lookup with location gate 
     assert.equal(checked.decision.localCurrentRequest.domain, 'air_quality');
     assert.equal(checked.decision.locationDependent, true);
 });
+
+test('local-current domain other plus earthquakes category normalizes to catalogue domain', async () => {
+    const { validateRoutingDecision } = await import('../api/_lib/llm-router.js');
+    const checked = validateRoutingDecision({
+        intent: 'local_current', intents: ['local_current'], strategy: 'live_web',
+        answerScope: 'narrow_fact', requiredTools: ['web_search'], retrievalRequired: true,
+        freshness: 'current', temporalWindow: 'day', locationDependent: true,
+        integration: { categories: ['earthquakes'], providerHint: '', geography: { countries: [], regions: [], source: 'none' } },
+        standaloneQuery: 'earthquake near user today', searchQueries: [],
+        localCurrentRequest: { isLocalCurrentRequest: true, confidence: 0.9, domain: 'other',
+            subject: 'earthquake', place: '', userArea: true, timeScope: 'today' }
+    }, 'Was there any earthquake today, near me?');
+    assert.equal(checked.decision.localCurrentRequest.domain, 'earthquake');
+    assert.ok(checked.decision.requiredTools.includes('integration_lookup'));
+});

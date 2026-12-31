@@ -507,6 +507,12 @@ export function validateRoutingDecision(raw, message, options = {}) {
         && !integration.categories.includes('earthquakes')) {
         integration.categories.push('earthquakes');
     }
+    // Router sometimes emits domain="other" while its own integration
+    // category names the structured domain; normalize from that
+    // structured field so the catalogue route still runs.
+    if (localCurrentRequest?.domain === 'other' && integration.categories.includes('earthquakes')) {
+        localCurrentRequest.domain = 'earthquake';
+    }
     if (integration.categories.includes('earthquakes') || integration.providerHint === 'usgs-earthquakes') {
         if (!structuredVerticals.includes('disasters')) structuredVerticals.push('disasters');
         if (!requiredTools.includes('integration_lookup')) requiredTools.push('integration_lookup');
