@@ -724,15 +724,15 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
                 ];
                 return normalizeReplyText([
                     tableLines.join('\n'),
-                    bucketShared.length ? `**Shared / Additional Context**\n${bucketShared.map(x => `- ${x}`).join('\n')}` : '',
+                    bucketShared.length ? bucketShared.join(' ') : '',
                     distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
                     details ? `*Note: Live sources did not confirm ${details}.*` : ''
                 ].filter(Boolean).join('\n\n'));
             }
             const sections = [];
-            sections.push(`### ${subjA}\n${bucketA.length ? bucketA.map(x => `- ${x}`).join('\n') : '- Not confirmed in the retrieved sources.'}`);
-            sections.push(`### ${subjB}\n${bucketB.length ? bucketB.map(x => `- ${x}`).join('\n') : '- Not confirmed in the retrieved sources.'}`);
-            if (bucketShared.length) sections.push(`### Other Relevant Details\n${bucketShared.map(x => `- ${x}`).join('\n')}`);
+            sections.push(`**${subjA}:** ${bucketA.length ? bucketA.join(' ') : 'Not confirmed in the retrieved sources.'}`);
+            sections.push(`**${subjB}:** ${bucketB.length ? bucketB.join(' ') : 'Not confirmed in the retrieved sources.'}`);
+            if (bucketShared.length) sections.push(bucketShared.join(' '));
             return normalizeReplyText([
                 sections.join('\n\n'),
                 distinctSources < 3 ? 'Coverage was limited to the qualifying results.' : '',
@@ -803,16 +803,18 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         const date = source ? sourceDateLabel(source) : '';
         if (shouldAppendSourceDate(lead, date)) lead += ` (${date})`;
     }
+    const explicitBullets = detectExplicitFormatRequest(_question) === 'bullets';
     const items = groups.filter(([, values]) => values.length).map(([id, values]) => {
         const source = sourceById.get(Number(id));
         const date = source ? sourceDateLabel(source) : '';
         const text = values.join(' ');
-        return `- ${text}${shouldAppendSourceDate(text, date) ? ` (${date})` : ''}`;
+        const dated = `${text}${shouldAppendSourceDate(text, date) ? ` (${date})` : ''}`;
+        return explicitBullets ? `- ${dated}` : dated;
     });
     const details = formatPublicResearchGaps(gaps);
     const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && uniqueFacts.every(fact => fact.label);
     return normalizeReplyText([
-        lead, items.join('\n'),
+        lead, items.join(explicitBullets ? '\n' : '\n\n'),
         !fullyAnsweredSpecificFacts && groups.length < 3 ? 'Coverage was limited to the qualifying results.' : '',
         practicalThinNote(groups.length),
         details ? `*Note: Live sources did not confirm ${details}.*` : ''

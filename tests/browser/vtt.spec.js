@@ -853,9 +853,9 @@ test('live web search renders animated circular source logos continuously and ho
             if (timing.textAt === null && text.includes('Live search answer begins')) {
                 timing.textAt = performance.now();
                 timing.logosAtText = Boolean(document.querySelector('.research-source-logos-strip.is-animating'))
-                    && document.querySelectorAll('.research-source-card').length === 0;
+                    && document.querySelectorAll('.research-source-link').length === 0;
             }
-            if (timing.cardsAt === null && document.querySelectorAll('.research-source-card').length > 0) {
+            if (timing.cardsAt === null && document.querySelectorAll('.research-source-link').length > 0) {
                 timing.cardsAt = performance.now();
             }
             if (timing.textAt !== null && timing.cardsAt !== null) observer.disconnect();
@@ -870,16 +870,16 @@ test('live web search renders animated circular source logos continuously and ho
     // Stage 1a: no invented source icons before discovery
     await expect(page.locator('.research-dossier-bar.is-logos-only').first()).toBeVisible();
     await expect(page.locator('.research-source-logo-orb')).toHaveCount(0);
-    await expect(page.locator('.research-source-card')).toHaveCount(0);
+    await expect(page.locator('.research-source-link')).toHaveCount(0);
 
     // Stage 1b: As soon as readingUrls stream in during SEARCHING, real domain favicon logos appear before sources/done arrive
     await page.evaluate(() => window.dispatchEvent(new Event('test:chat-reading'))); await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=reuters.com"]').first()).toBeVisible({ timeout: 2000 });
     await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=bbc.com"]').first()).toBeVisible();
     await expect(page.locator('.research-source-logos-strip.is-orbiting')).toBeVisible();
     expect(await page.locator('.research-source-logo-orb').first().evaluate(el => getComputedStyle(el).animationName)).toContain('researchLogoOrbit');
-    await expect(page.locator('.research-source-card')).toHaveCount(0);
+    await expect(page.locator('.research-source-link')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:chat-sources')));
-    await expect(page.locator('.research-source-card')).toHaveCount(0);
+    await expect(page.locator('.research-source-link')).toHaveCount(0);
 
     // Stage 2/3: Record the transition in-page instead of racing Playwright
     // assertions against the 1s hold on a loaded CI runner. The observer
@@ -888,7 +888,7 @@ test('live web search renders animated circular source logos continuously and ho
     await expect(page.locator('.assistant-message-text').first()).toContainText('Live search answer begins');
     await expect(page.locator('.research-status-pulse')).toHaveCount(0);
     await expect(page.locator('.research-status-header').first()).toContainText('3 Sources Consulted');
-    await expect(page.locator('.research-source-card')).toHaveCount(3, { timeout: 3000 });
+    await expect(page.locator('.research-source-link')).toHaveCount(3, { timeout: 3000 });
     await expect(page.locator('.research-source-logos-strip')).toHaveCount(0);
     const timing = await page.evaluate(() => window.__sourceTiming);
     expect(timing.logosAtText).toBe(true);
@@ -966,10 +966,10 @@ test('bounded live research renders animated circular source logos through SEARC
             const header = document.querySelector('.research-status-header')?.textContent || '';
             if (timing.consultedAt === null && header.includes('2 Sources Consulted')) {
                 timing.consultedAt = performance.now();
-                timing.cardsAtConsulted = document.querySelectorAll('.research-source-card').length;
+                timing.cardsAtConsulted = document.querySelectorAll('.research-source-link').length;
                 timing.logosAtConsulted = Boolean(document.querySelector('.research-source-logos-strip.is-animating'));
             }
-            if (timing.cardsAt === null && document.querySelectorAll('.research-source-card').length > 0) {
+            if (timing.cardsAt === null && document.querySelectorAll('.research-source-link').length > 0) {
                 timing.cardsAt = performance.now();
             }
             if (timing.consultedAt !== null && timing.cardsAt !== null) observer.disconnect();
@@ -988,10 +988,10 @@ test('bounded live research renders animated circular source logos through SEARC
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-reading')));
     await expect(page.locator('.research-status-header').first()).toContainText('Reading live sources…');
     await expect(page.locator('.research-source-logo-orb img.research-source-logo-img[src*="domain=developer.mozilla.org"]').first()).toBeVisible({ timeout: 2000 });
-    await expect(page.locator('.research-source-card')).toHaveCount(0);
+    await expect(page.locator('.research-source-link')).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-sources')));
     await expect(page.locator('.research-status-header').first()).toContainText('Synthesizing…');
-    await expect(page.locator('.research-source-card')).toHaveCount(0);
+    await expect(page.locator('.research-source-link')).toHaveCount(0);
 
     // First token: Synthesizing disappears, consulted logos hold for 1s
     // (recorded in-page so a loaded runner cannot race the assertions),
@@ -999,7 +999,7 @@ test('bounded live research renders animated circular source logos through SEARC
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-token')));
     await expect(page.locator('.research-status-header').first()).toContainText('2 Sources Consulted');
     await expect(page.locator('.research-status-pulse')).toHaveCount(0);
-    await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 3000 });
+    await expect(page.locator('.research-source-link')).toHaveCount(2, { timeout: 3000 });
     await expect(page.locator('.research-source-logos-strip')).toHaveCount(0);
     const timing = await page.evaluate(() => window.__boundedTiming);
     expect(timing.consultedAt).not.toBeNull();
@@ -1010,7 +1010,7 @@ test('bounded live research renders animated circular source logos through SEARC
 
     await page.evaluate(() => window.dispatchEvent(new Event('test:research-finish')));
     await expect(page.locator('.assistant-message-text').first()).toContainText('Bounded research synthesis');
-    await expect(page.locator('.research-source-card')).toHaveCount(2);
+    await expect(page.locator('.research-source-link')).toHaveCount(2);
     expect(await page.evaluate(() => window.__jarvisResearchStatusActive)).toBe(false);
     const sourcesBelowAnswer = await page.evaluate(() => {
         const text = document.querySelector('.assistant-message-text');
@@ -1065,7 +1065,7 @@ test('bounded live research NO_SOURCES renders its label, clears the pulse and f
     await expect(page.locator('.assistant-message-text').first()).toContainText('did not return usable evidence');
     await expect(page.locator('.research-status-header').first()).toContainText('No live sources found');
     await expect(page.locator('.research-status-pulse')).toHaveCount(0);
-    await expect(page.locator('.research-source-card')).toHaveCount(0);
+    await expect(page.locator('.research-source-link')).toHaveCount(0);
     expect(await page.evaluate(() => window.__jarvisResearchStatusActive)).toBe(false);
     expect(await page.evaluate(() => window.__noSourcesSearchHits || 0)).toBe(0);
 });
@@ -1225,7 +1225,7 @@ test('Web Search Off sends the toggle verbatim and Auto permits an explicit look
     await page.locator('#text-input').fill('Search the web for news today');
     await page.locator('#text-input').press('Enter');
 
-    await expect(page.locator('.research-source-card')).toHaveCount(2, { timeout: 5000 });
+    await expect(page.locator('.research-source-link')).toHaveCount(2, { timeout: 5000 });
     await expect(page.locator('.assistant-message-text').last()).toContainText('Top updates today');
     expect(chatRequests.at(-1)?.message).toBe('Search the web for news today');
     expect(chatRequests.at(-1)?.webMode).toBe('auto');

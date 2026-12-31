@@ -128,7 +128,7 @@ test('unverified source links remain available without a second ungrounded answe
     await page.locator('#text-input').press('Enter');
     await expect(page.locator('.assistant-message-text').last()).toContainText('I couldn’t verify the current officeholder');
     await expect(page.locator('#request-status')).toHaveText('An answer was unavailable. Use Regenerate to retry.');
-    await expect(page.locator('.research-source-card')).toHaveCount(1);
+    await expect(page.locator('.research-source-link')).toHaveCount(1);
     expect(searches).toBe(0);
     expect(generations).toBe(1);
 });

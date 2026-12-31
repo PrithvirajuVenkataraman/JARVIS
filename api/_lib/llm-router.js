@@ -498,7 +498,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const userDirective = VALID_USER_DIRECTIVES.has(raw.userDirective) ? raw.userDirective : 'none';
     const structuredVerticals = sanitizeEnumList(raw.structuredVerticals, VALID_STRUCTURED_VERTICALS, 5);
     const integration = sanitizeIntegration(raw.integration);
-    const localCurrentRequest = sanitizeLocalCurrentRequest(raw.localCurrentRequest);
+    let localCurrentRequest = sanitizeLocalCurrentRequest(raw.localCurrentRequest);
     // Semantic-category normalization only: the router's structured
     // local-current domain (or its earthquakes integration category)
     // is the decision; redundant vertical/tool fields follow from it.
@@ -561,6 +561,24 @@ export function validateRoutingDecision(raw, message, options = {}) {
         }
     };
 
+    // Recovery from the router's OWN structured fields only: when it
+    // omitted localCurrentRequest but emitted a current vertical +
+    // place + freshness, the semantic decision is already made; map
+    // vertical/category to domain data-drivenly. No user wording read.
+    if (!localCurrentRequest && ['current', 'recent', 'scheduled'].includes(freshness)
+        && slots.location) {
+        const recoveredDomain = integration.categories.includes('earthquakes') ? 'earthquake'
+            : verticalHint === 'weather' || structuredVerticals.includes('weather') ? 'weather'
+            : verticalHint === 'disasters' || structuredVerticals.includes('disasters') ? 'hazard'
+            : verticalHint === 'sports' || structuredVerticals.includes('sports') ? 'sports'
+            : verticalHint === 'finance' || structuredVerticals.includes('finance') ? 'finance'
+            : '';
+        if (recoveredDomain) {
+            localCurrentRequest = { isLocalCurrentRequest: true, confidence: 0.8,
+                domain: recoveredDomain, subject: recoveredDomain.replace(/_/g, ' '),
+                place: slots.location, userArea: false, timeScope: 'current' };
+        }
+    }
     if (localCurrentRequest?.place && !slots.location) slots.location = localCurrentRequest.place;
     const clarification = finalStrategy === 'clarify'
         ? (cleanText(raw.clarification, 280) || 'Could you clarify which subject or context you are referring to?')

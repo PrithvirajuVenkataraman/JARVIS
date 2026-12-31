@@ -1006,66 +1006,38 @@ export function renderOrUpdateSourcesCarousel(rowElement, sources = []) {
     if (!rowElement || !Array.isArray(sources) || !sources.length) return;
     const bubble = rowElement.querySelector('.chat-bubble-assistant') || rowElement.querySelector('.min-w-0');
     if (!bubble) return;
-
     let carousel = bubble.querySelector('.chat-source-carousel');
-    const cardsHtml = sources.map((s) => {
+    const seen = new Set();
+    const favicons = [];
+    const linksHtml = sources.map((s) => {
         const domain = s.domain || 'web';
         const title = s.title || domain;
         const favicon = /^(?:https?:\/\/|\/api\/|data:image\/)/i.test(String(s.favicon || '')) ? s.favicon : `/api/favicon?domain=${encodeURIComponent(domain)}`;
         const dateLabel = s.dateLabel || s.date || '';
         const url = /^https?:\/\//i.test(String(s.url || '')) ? String(s.url) : '#';
-        const safeDomain = escapeHtmlText(domain);
-        const safeTitle = escapeHtmlText(title);
-        const safeFavicon = escapeHtmlText(favicon);
-        const safeUrl = escapeHtmlText(url);
-        const safeId = escapeHtmlText(String(s.id ?? ''));
-        return `
-            <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="source-card-pill" data-source-id="${safeId}" title="${safeTitle}">
-                <img class="source-card-favicon" src="${safeFavicon}" alt="" loading="lazy" ${bindUiEvent("error", function(event) { this.style.display='none' })} />
-                <div class="source-card-info">
-                    <span class="source-card-domain">${dateLabel ? `${safeDomain} • ${escapeHtmlText(dateLabel)}` : safeDomain}</span>
-                    <span class="source-card-title">${safeTitle}</span>
-                </div>
-            </a>
-        `;
+        if (!seen.has(domain.toLowerCase()) && favicons.length < 5) {
+            seen.add(domain.toLowerCase());
+            favicons.push(`<img class="sources-favicon" src="${escapeHtmlText(favicon)}" alt="" loading="lazy" ${bindUiEvent("error", function(event) { this.style.display='none' })} />`);
+        }
+        return `<a href="${escapeHtmlText(url)}" target="_blank" rel="noopener noreferrer" class="research-source-link" data-source-id="${escapeHtmlText(String(s.id ?? ''))}" title="${escapeHtmlText(title)}"><span class="research-source-link-title">${escapeHtmlText(title)}</span><span class="research-source-link-meta">${dateLabel ? `${escapeHtmlText(domain)} \u2022 ${escapeHtmlText(dateLabel)}` : escapeHtmlText(domain)}</span></a>`;
     }).join('');
-
-    const newCarouselHtml = `
-        <div class="source-carousel-header">
-            <span class="source-carousel-title">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                    <circle cx="12" cy="12" r="10"></circle>
-                    <line x1="2" y1="12" x2="22" y2="12"></line>
-                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1-4-10z"></path>
-                </svg>
-                Sources
-            </span>
-            <span class="source-carousel-count">${sources.length} sources</span>
-        </div>
-        <div class="source-carousel-track">
-            ${cardsHtml}
-        </div>
-    `;
-
+    const html = `<div class="sources-collapsed">
+        <button type="button" class="sources-toggle" aria-expanded="false" aria-label="Show ${sources.length} sources" ${bindUiEvent("click", function(event) { const list=this.closest('.sources-collapsed')?.querySelector('.sources-link-list'); if(!list) return; const open=list.hidden; list.hidden=!open; this.setAttribute('aria-expanded', String(open)); })}>
+            <span class="sources-favicons" aria-hidden="true">${favicons.join('')}</span><span class="sources-toggle-label">Sources</span>
+        </button>
+        <div class="sources-link-list" hidden>${linksHtml}</div>
+    </div>`;
     const textEl = bubble.querySelector('.assistant-message-text');
-
     if (carousel) {
-        carousel.innerHTML = newCarouselHtml;
-        if (textEl && textEl.nextSibling !== carousel) {
-            textEl.after(carousel);
-        }
+        carousel.innerHTML = html;
+        if (textEl && textEl.nextSibling !== carousel) textEl.after(carousel);
     } else {
-        const newCarousel = document.createElement('div');
-        newCarousel.className = 'chat-source-carousel';
-        newCarousel.setAttribute('role', 'region');
-        newCarousel.setAttribute('aria-label', 'Web Sources');
-        newCarousel.innerHTML = newCarouselHtml;
-
-        if (textEl) {
-            textEl.after(newCarousel);
-        } else {
-            bubble.appendChild(newCarousel);
-        }
+        carousel = document.createElement('div');
+        carousel.className = 'chat-source-carousel';
+        carousel.setAttribute('role', 'region');
+        carousel.setAttribute('aria-label', 'Web Sources');
+        carousel.innerHTML = html;
+        if (textEl) textEl.after(carousel); else bubble.appendChild(carousel);
     }
 }
 
@@ -1075,8 +1047,10 @@ export function renderOrUpdateSourcesCarousel(rowElement, sources = []) {
 export function highlightSourceCard(sourceId, container = document) {
     if (!sourceId) return;
     const escapedId = globalThis.CSS?.escape ? globalThis.CSS.escape(String(sourceId)) : String(sourceId).replace(/["\\]/g, '\\$&');
-    const cards = container.querySelectorAll(`.source-card-pill[data-source-id="${escapedId}"]`);
+    const cards = container.querySelectorAll(`.research-source-link[data-source-id="${escapedId}"], .source-card-pill[data-source-id="${escapedId}"]`);
     cards.forEach(card => {
+        const list = card.closest('.sources-link-list');
+        if (list?.hidden) { list.hidden = false; card.closest('.sources-collapsed')?.querySelector('.sources-toggle')?.setAttribute('aria-expanded', 'true'); }
         card.classList.add('is-highlighted');
         try {
             card.scrollIntoView({ behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest', inline: 'center' });

@@ -13494,45 +13494,45 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         window.buildPlaceCardsHtml = buildPlaceCardsHtml;
         window.applyPlaceCards = applyPlaceCards;
 
-        function buildSourcesTopCarouselHtml(sources) {
+        // Final presentation (Prithvi, 2027-01-01 screenshot): flowing
+        // prose, then ONE compact row — overlapping source favicons +
+        // "Sources" — collapsed by default. Expanding shows plain text
+        // links (dotted underline), never source cards block-by-block.
+        function buildCollapsedSourcesHtml(sources) {
             if (!Array.isArray(sources) || sources.length === 0) return '';
-            return `
-                <div class="chat-source-carousel" role="region" aria-label="Web Sources">
-                    <div class="source-carousel-header">
-                        <span class="source-carousel-title">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                                <circle cx="12" cy="12" r="10"></circle>
-                                <line x1="2" y1="12" x2="22" y2="12"></line>
-                                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-                            </svg>
-                            Sources
-                        </span>
-                        <span class="source-carousel-count">${sources.length} sources</span>
-                    </div>
-                    <div class="source-carousel-track">
-                        ${sources.map((s, i) => {
-                            const domain = escapeHtml(s.domain || getHost(s.url) || 'web');
-                            const title = escapeHtml(s.title || domain);
-                            const rawFavicon = /^(?:https?:\/\/|\/api\/|data:image\/)/i.test(String(s.favicon || '')) ? s.favicon : `/api/favicon?domain=${encodeURIComponent(domain)}`;
-                            const favicon = escapeHtml(rawFavicon);
-                            const url = escapeHtml(/^https?:\/\//i.test(String(s.url || '')) ? s.url : '#');
-                            const dateLabel = escapeHtml(s.dateLabel || s.date || '');
-                            const domainText = dateLabel ? `${domain} • ${dateLabel}` : domain;
-                            const fullTitle = dateLabel ? `[${dateLabel}] ${title}` : title;
-                            const fallbackSvg = globalThis.JarvisMarkdownRenderer?.getDomainMonogramSvg ? globalThis.JarvisMarkdownRenderer.getDomainMonogramSvg(domain) : '';
-                            return `
-                                <a href="${url}" target="_blank" rel="noopener noreferrer" class="source-card-pill" data-source-id="${Number.isInteger(s.id) ? s.id : i + 1}" title="${fullTitle}">
-                                    <img class="source-card-favicon" src="${favicon}" alt="" loading="lazy" ${window.JarvisTrustedUI.bindUiEvent("error", function(event) { this.onerror=null;this.src=(String(fallbackSvg)); })} />
-                                    <div class="source-card-info">
-                                        <span class="source-card-domain">${domainText}</span>
-                                        <span class="source-card-title">${title}</span>
-                                    </div>
-                                </a>
-                            `;
-                        }).join('')}
-                    </div>
-                </div>
-            `;
+            const seenDomains = new Set();
+            const favicons = [];
+            const links = sources.map((s, i) => {
+                const sourceId = Number.isInteger(s.id) ? s.id : i + 1;
+                let rawDomain = s.domain || '';
+                if (!rawDomain && s.url) {
+                    try { rawDomain = new URL(s.url).hostname.replace(/^www\./i, ''); } catch { rawDomain = 'web'; }
+                }
+                rawDomain = rawDomain || 'web';
+                const domain = escapeHtml(rawDomain);
+                const title = escapeHtml(s.title || rawDomain);
+                const rawFavicon = /^(?:https?:\/\/|\/api\/|data:image\/)/i.test(String(s.favicon || '')) ? s.favicon : `/api/favicon?domain=${encodeURIComponent(rawDomain)}`;
+                const favicon = escapeHtml(rawFavicon);
+                const url = escapeHtml(/^https?:\/\//i.test(String(s.url || '')) ? s.url : '#');
+                const dateLabel = escapeHtml(s.dateLabel || s.date || '');
+                const fallbackSvg = globalThis.JarvisMarkdownRenderer?.getDomainMonogramSvg ? globalThis.JarvisMarkdownRenderer.getDomainMonogramSvg(rawDomain) : '';
+                const domainKey = rawDomain.toLowerCase();
+                if (!seenDomains.has(domainKey) && favicons.length < 5) {
+                    seenDomains.add(domainKey);
+                    favicons.push(`<img class="sources-favicon" src="${favicon}" alt="" loading="lazy" ${window.JarvisTrustedUI.bindUiEvent("error", function(event) { this.onerror=null;this.src=(String(fallbackSvg)); })} />`);
+                }
+                return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="research-source-link" data-source-id="${sourceId}" title="${title}"><span class="research-source-link-title">${title}</span><span class="research-source-link-meta">${dateLabel ? `${domain} \u2022 ${dateLabel}` : domain}</span></a>`;
+            }).join('');
+            return `<div class="sources-collapsed">
+                <button type="button" class="sources-toggle" aria-expanded="false" aria-label="Show ${sources.length} sources" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { const wrap=this.closest('.sources-collapsed'); const list=wrap?.querySelector('.sources-link-list'); if(!list) return; const open=list.hidden; list.hidden=!open; this.setAttribute('aria-expanded', String(open)); })}>
+                    <span class="sources-favicons" aria-hidden="true">${favicons.join('')}</span><span class="sources-toggle-label">Sources</span>
+                </button>
+                <div class="sources-link-list" hidden>${links}</div>
+            </div>`;
+        }
+
+        function buildSourcesTopCarouselHtml(sources) {
+            return buildCollapsedSourcesHtml(sources);
         }
 
         const activeSourceExpandTimers = new Map();
@@ -13944,66 +13944,27 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 return;
             }
 
-            const maxVisible = 8;
-            const overflowCount = Math.max(0, sources.length - maxVisible);
-            const expandedSignature = 'expanded:' + sources.map(source => JSON.stringify([source.id, source.url, source.title, source.domain, source.favicon, source.dateLabel, source.date])).join('|');
+            const expandedSignature = 'collapsed:' + sources.map(source => JSON.stringify([source.id, source.url, source.title, source.domain, source.favicon, source.dateLabel, source.date])).join('|');
             if (bar.dataset.renderSignature === expandedSignature) return;
             bar.dataset.renderSignature = expandedSignature;
             delete bar.dataset.logoSignature;
             bar.classList.remove('is-logos-only');
-            bar.innerHTML = `
-                <div class="research-status-header">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10"></circle>
-                        <line x1="2" y1="12" x2="22" y2="12"></line>
-                        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-                    </svg>
-                    <span>${sources.length} Source${sources.length === 1 ? '' : 's'} Consulted</span>
-                </div>
-                <div class="research-sources-carousel is-expanding">
-                    ${sources.map((s, i) => {
-                        const sourceId = Number.isInteger(s.id) ? s.id : i + 1;
-                        let rawDomain = s.domain || '';
-                        if (!rawDomain && s.url) {
-                            try { rawDomain = new URL(s.url).hostname.replace(/^www\./i, ''); } catch { rawDomain = 'web'; }
-                        }
-                        const domain = escapeHtml(rawDomain || 'web');
-                        const title = escapeHtml(s.title || domain);
-                        const rawFavicon = /^(?:https?:\/\/|\/api\/|data:image\/)/i.test(String(s.favicon || '')) ? s.favicon : `/api/favicon?domain=${encodeURIComponent(rawDomain || 'web')}`;
-                        const favicon = escapeHtml(rawFavicon);
-                        const url = escapeHtml(/^https?:\/\//i.test(String(s.url || '')) ? s.url : '#');
-                        const dateLabel = escapeHtml(s.dateLabel || s.date || '');
-                        const fallbackSvg = globalThis.JarvisMarkdownRenderer?.getDomainMonogramSvg ? globalThis.JarvisMarkdownRenderer.getDomainMonogramSvg(rawDomain || 'web') : '';
-                        const overflowClass = i >= maxVisible ? ' is-overflow-hidden' : '';
-                        return `
-                            <a href="${url}" target="_blank" rel="noopener noreferrer" class="source-card-pill research-source-card${overflowClass}" data-source-id="${sourceId}" title="${title}">
-                                <div class="research-source-card-header">
-                                    <img class="research-source-card-favicon" src="${favicon}" alt="" loading="lazy" ${window.JarvisTrustedUI.bindUiEvent("error", function(event) { this.onerror=null;this.src=(String(fallbackSvg)); })} />
-                                    <span class="research-source-card-domain">${dateLabel ? `${domain} • ${dateLabel}` : domain}</span>
-                                    <span class="research-source-card-index">${sourceId}</span>
-                                </div>
-                                <div class="research-source-card-title">${title}</div>
-                            </a>
-                        `;
-                    }).join('')}
-                    ${overflowCount > 0 ? `
-                        <button type="button" class="research-source-card research-source-overflow-btn" aria-label="Show ${overflowCount} more sources" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { const c=this.closest('.research-sources-carousel');if(c){c.querySelectorAll('.is-overflow-hidden').forEach(el=>el.classList.remove('is-overflow-hidden'));}this.remove(); })}>
-                            <span style="font-size:0.78rem;font-weight:700;color:#38bdf8;">+${overflowCount} more</span>
-                            <span style="font-size:0.66rem;color:#94a3b8;">sources</span>
-                        </button>
-                    ` : ''}
-                </div>
-            `;
+            bar.innerHTML = buildCollapsedSourcesHtml(sources);
         }
 
         function highlightResearchSourceCard(sourceId, scopeEl = null) {
             if (!sourceId) return;
             const root = scopeEl && typeof scopeEl.querySelectorAll === 'function' ? scopeEl : document;
-            let cards = Array.from(root.querySelectorAll(`.research-source-card[data-source-id="${sourceId}"], .source-card-pill[data-source-id="${sourceId}"]`));
+            let cards = Array.from(root.querySelectorAll(`.research-source-link[data-source-id="${sourceId}"], .research-source-card[data-source-id="${sourceId}"], .source-card-pill[data-source-id="${sourceId}"]`));
             if (cards.length > 1 && root === document) {
                 cards = [cards[cards.length - 1]];
             }
             cards.forEach(card => {
+                const collapsedList = card.closest('.sources-link-list');
+                if (collapsedList?.hidden) {
+                    collapsedList.hidden = false;
+                    card.closest('.sources-collapsed')?.querySelector('.sources-toggle')?.setAttribute('aria-expanded', 'true');
+                }
                 if (card.classList.contains('is-overflow-hidden')) {
                     const carousel = card.closest('.research-sources-carousel');
                     if (carousel) {

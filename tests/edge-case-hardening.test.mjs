@@ -1248,7 +1248,7 @@ test('Edge 52: formatVerifiedFactsMarkdown starts directly and groups verified f
     const rendered = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'What happened in the 2019 Pulwama attack?');
     assert.ok(rendered.startsWith(facts[0].value));
     assert.doesNotMatch(rendered, /^#/m);
-    assert.equal((rendered.match(/^- /gm) || []).length, 3);
+    assert.equal((rendered.match(/^- /gm) || []).length, 0, 'default final answer is flowing prose, not bullet blocks');
     for (const fact of facts) assert.ok(rendered.includes(`${fact.value} [${fact.sourceId}]`));
 
     const bulleted = formatVerifiedFactsMarkdown({ facts, gaps: [] }, 'List the 2019 Pulwama attack facts in bullet points');

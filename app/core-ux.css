@@ -1319,3 +1319,19 @@ body .assistant-message-text .assistant-md-table :is(th,td) { padding:10px 12px;
 .settings-stt-busy::before { content: ''; display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; margin-inline-end: 6px; vertical-align: -2px; animation: stt-spin .8s linear infinite; }
 @keyframes stt-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .settings-stt-busy::before { animation: none; } }
+
+/* Live-search final presentation: flowing prose, dotted inline links,
+   one collapsed favicon + Sources row (no source cards). */
+body .assistant-message-text a:not(.citation-badge):not(.citation-source-logo) { color:inherit; text-decoration:underline dotted; text-decoration-thickness:1px; text-underline-offset:3px; }
+body .sources-collapsed { margin-top:10px; }
+body .sources-toggle { display:inline-flex; align-items:center; gap:8px; min-height:44px; padding:6px 4px; border:0; background:transparent; color:var(--core-muted); font:inherit; font-size:14px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+body .sources-favicons { display:inline-flex; align-items:center; }
+body .sources-favicon { width:18px; height:18px; border-radius:50%; object-fit:cover; background:#fff; border:2px solid var(--core-canvas,#000); margin-inline-start:-6px; }
+body .sources-favicon:first-child { margin-inline-start:0; }
+body:not(.dark) .sources-favicon { border-color:#fff; }
+body .sources-link-list { display:flex; flex-direction:column; gap:2px; padding:2px 0 4px; }
+body .sources-link-list[hidden] { display:none !important; }
+body .research-source-link { display:flex; flex-direction:column; gap:1px; padding:7px 4px; color:inherit; text-decoration:none; border-radius:8px; }
+body .research-source-link-title { text-decoration:underline dotted; text-underline-offset:3px; font-size:14px; line-height:1.45; }
+body .research-source-link-meta { color:var(--core-muted); font-size:12px; }
+body .research-source-link.is-highlighted { background:rgba(56,189,248,0.14); }
