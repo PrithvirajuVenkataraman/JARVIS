@@ -235,3 +235,19 @@ test('router earthquake category normalizes to disasters integration and never p
     assert.ok(!checked.decision.requiredTools.includes('nearby_places'));
     assert.equal(checked.decision.locationDependent, true);
 });
+
+test('router disasters vertical plus seismic intent label normalizes category', async () => {
+    const { validateRoutingDecision } = await import('../api/_lib/llm-router.js');
+    const checked = validateRoutingDecision({
+        intent: 'check recent earthquakes near the user',
+        intents: ['check recent earthquakes near the user'],
+        strategy: 'live_web', answerScope: 'narrow_fact',
+        requiredTools: ['web_search'], retrievalRequired: true,
+        freshness: 'current', temporalWindow: 'day', locationDependent: true,
+        verticalHint: 'disasters', structuredVerticals: ['disasters'],
+        integration: { categories: [], providerHint: '', geography: { countries: [], regions: [], source: 'none' } },
+        standaloneQuery: 'Was there any earthquake today near me?', searchQueries: []
+    }, 'Was there any earthquake today, Near me?');
+    assert.ok(checked.decision.integration.categories.includes('earthquakes'));
+    assert.ok(checked.decision.requiredTools.includes('integration_lookup'));
+});
