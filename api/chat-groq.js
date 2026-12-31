@@ -1189,7 +1189,7 @@ async function handler(req, res) {
             const routerBudgetMs = isVoiceConverse && !hadForcedWebMode && !pendingClarification
                 && !isAttachmentGrounding && !hasRequestImages && !needsContextClarification
                 && req.body?.tier !== 'deep' && req.body?.forceReasoning !== true
-                && intent !== 'deep_reasoning' ? 900 : undefined;
+                && intent !== 'deep_reasoning' ? 1400 : undefined;
             // "Use my location" chip resume: the structured placeRequest
             // from the needs-location turn is reused directly - no
             // duplicate user turn and no router rerun.

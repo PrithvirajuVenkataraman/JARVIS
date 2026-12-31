@@ -1104,10 +1104,10 @@ export async function routeWithLlm(message, options = {}) {
     // one compact semantic retry, so a slow full-prompt router still
     // gets a second, cheaper semantic decision inside the same cap
     // instead of a keyword-invented fallback.
-    const configuredTimeout = Number(options.timeoutMs || process.env.JARVIS_ROUTER_TIMEOUT_MS || 1600);
-    const timeoutMs = Math.max(250, Math.min(8000, Number.isFinite(configuredTimeout) ? configuredTimeout : 1600));
+    const configuredTimeout = Number(options.timeoutMs || process.env.JARVIS_ROUTER_TIMEOUT_MS || 2400);
+    const timeoutMs = Math.max(250, Math.min(8000, Number.isFinite(configuredTimeout) ? configuredTimeout : 2400));
     const routerDeadlineAt = startedAt + timeoutMs;
-    const retryReserveMs = timeoutMs >= 700 ? Math.floor(timeoutMs * 0.32) : 0;
+    const retryReserveMs = timeoutMs >= 700 ? Math.floor(timeoutMs * 0.4) : 0;
     const primaryDeadlineAt = routerDeadlineAt - retryReserveMs;
 
     let apiCalls = 0;
@@ -1118,7 +1118,7 @@ export async function routeWithLlm(message, options = {}) {
         const remainingMs = primaryDeadlineAt - Date.now();
         if (remainingMs < 50) break;
         const isLastProvider = providerIndex === effectiveProviders.length - 1;
-        const attemptTimeoutMs = isLastProvider
+        const attemptTimeoutMs = isLastProvider || retryReserveMs > 0
             ? remainingMs
             : Math.max(50, Math.floor(remainingMs * 0.6));
         apiCalls++;
@@ -1158,7 +1158,10 @@ export async function routeWithLlm(message, options = {}) {
     const retryRemainingMs = routerDeadlineAt - Date.now();
     if (retryReserveMs > 0 && retryRemainingMs >= 200 && !options.signal?.aborted && attempts.length) {
         const rateLimited = new Set(attempts.filter(a => a.outcome === 'rate_limited').map(a => a.provider));
-        const provider = effectiveProviders.find(candidate => !rateLimited.has(candidate.name)) || effectiveProviders[0];
+        const attempted = new Set(attempts.map(a => a.provider));
+        const provider = effectiveProviders.find(candidate => !attempted.has(candidate.name) && !rateLimited.has(candidate.name))
+            || effectiveProviders.find(candidate => !rateLimited.has(candidate.name))
+            || effectiveProviders[0];
         const compactPrompt = JSON.stringify({
             currentUtcDate: todayIso,
             modelKnowledgeCutoff,
