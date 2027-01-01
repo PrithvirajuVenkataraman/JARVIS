@@ -1,0 +1,77 @@
+import { test, expect } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+const out = process.env.JARVIS_UI_SHOTS || '';
+if (out) mkdirSync(out, { recursive: true });
+const viewports = [
+    ['phone', 390, 844],
+    ['tablet', 820, 1180],
+    ['desktop', 1440, 900]
+];
+async function shot(page, name) {
+    if (out) await page.screenshot({ path: `${out}/${name}.png`, animations: 'disabled' });
+}
+async function rects(page, selectors) {
+    return page.evaluate(list => list.map(selector => {
+        const el = document.querySelector(selector);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { selector, x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom, centerY: r.y + r.height / 2 };
+    }), selectors);
+}
+for (const [name, width, height] of viewports) {
+    test(`production UI geometry ${name}`, async ({ page }) => {
+        await page.addInitScript(() => {
+            localStorage.setItem('jarvis_permission_intro_v1', 'true');
+            localStorage.setItem('jarvis_theme_mode', 'light');
+        });
+        await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+        await page.setViewportSize({ width, height });
+        await page.goto('/');
+        await expect(page.locator('#text-input')).toBeVisible();
+        // Dark is the intentional exclusive product theme, even on a light OS.
+        await expect(page.locator('body.dark')).toHaveCount(1);
+        expect(await page.evaluate(() => document.documentElement.style.colorScheme)).toBe('dark');
+        await shot(page, `${name}-home-dark`);
+        const greeting = await page.locator('.home-greeting').boundingBox();
+        expect(Math.abs((greeting.y + greeting.height / 2) - height * 0.42)).toBeLessThan(height * 0.18);
+
+        const controls = await rects(page, ['#composer-plus-btn', '#web-search-toggle-btn', '#composer-think-btn', '#voice-to-text-btn', '#send-message-btn']);
+        expect(controls.every(Boolean)).toBeTruthy();
+        for (const control of controls) {
+            expect(control.width, control.selector).toBeGreaterThanOrEqual(40);
+            expect(control.height, control.selector).toBeGreaterThanOrEqual(40);
+            expect(Math.abs(control.centerY - controls[0].centerY), control.selector).toBeLessThanOrEqual(2);
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy();
+
+        await page.locator('#chat-sidebar-toggle').click();
+        await expect(page.locator('#chat-sidebar-panel')).toBeVisible();
+        await page.waitForTimeout(350);
+        await shot(page, `${name}-sidebar-dark`);
+        const nav = await rects(page, ['.chat-sidebar-nav-item:nth-child(1) span', '.chat-sidebar-nav-item:nth-child(2) span', '.chat-sidebar-nav-item:nth-child(3) span', '.chat-sidebar-nav-item:nth-child(4) span', '.chat-sidebar-nav-item:nth-child(5) span']);
+        for (const item of nav) expect(Math.abs(item.x - nav[0].x)).toBeLessThanOrEqual(2);
+
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await expect(page.locator('#help-modal')).toBeVisible();
+        await page.waitForTimeout(350);
+        await shot(page, `${name}-settings-dark`);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy();
+
+        await page.locator('.help-modal-ok-btn:visible').first().click();
+        await page.locator('#text-input').fill('Explain this clearly');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.assistant-message-text').last()).toContainText('substitution', { timeout: 10000 });
+        await page.evaluate(() => {
+            const host = document.querySelector('.assistant-message-text:last-of-type') || document.querySelector('.assistant-message-text');
+            host.insertAdjacentHTML('beforeend', `<div class="assistant-table-scroll-container"><table class="assistant-md-table"><thead><tr><th>Company</th><th>Latest model</th><th>Released</th><th>Source</th></tr></thead><tbody><tr><td>Example</td><td>Model</td><td>2027</td><td>Official</td></tr></tbody></table></div><div class="sources-collapsed"><button class="sources-toggle" type="button"><span class="sources-favicons"><img class="sources-favicon" alt="" src="/api/favicon?domain=example.com"></span>Sources</button></div>`);
+            document.getElementById('chat-empty-state')?.classList.add('hidden');
+        });
+        await shot(page, `${name}-chat-dark`);
+        const rails = await rects(page, ['.assistant-message-text', '.sources-toggle', '#input-bar-inner']);
+        expect(Math.abs(rails[0].x - rails[1].x)).toBeLessThanOrEqual(2);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy();
+        const reactor = await rects(page, ['#send-message-btn', '.arc-reactor-icon']);
+        expect(Math.abs((reactor[0].x + reactor[0].width / 2) - (reactor[1].x + reactor[1].width / 2))).toBeLessThanOrEqual(2);
+        expect(await page.locator('text=Interrupted').count()).toBe(0);
+    });
+}

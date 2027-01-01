@@ -48,19 +48,9 @@
         <div class="sidebar-drag-handle" id="sidebar-drag-handle" aria-hidden="true"></div>
         <div class="chat-sidebar-header">
             <div class="chat-sidebar-brand" aria-hidden="true">
-                <svg class="jarvis-sidebar-logo" width="36" height="36" viewBox="6 6 52 52" fill="none" aria-hidden="true">
-                    <circle cx="32" cy="32" r="17.2" stroke="#baf5ff" stroke-width="3.3"></circle>
-                    <circle cx="32" cy="32" r="22.8" stroke="#0ea5e9" stroke-width="1.3" opacity="0.95"></circle>
-                    <path d="M18.7 23.3a23 23 0 0 1 12.1-5.1" stroke="#1fb6ff" stroke-width="2.3" stroke-linecap="round"></path>
-                    <path d="M40.7 18.8a23 23 0 0 1 7.7 5.6" stroke="#40dfff" stroke-width="2.3" stroke-linecap="round"></path>
-                    <path d="M47.2 39.8a23 23 0 0 1-7.7 5.5" stroke="#40dfff" stroke-width="2.3" stroke-linecap="round"></path>
-                    <path d="M29 45.8a23 23 0 0 1-11-6" stroke="#1fb6ff" stroke-width="2.3" stroke-linecap="round"></path>
-                    <path d="M23 19.8h7.8" stroke="#63e8ff" stroke-width="3.6" stroke-linecap="butt"></path>
-                    <path d="M33.7 18.2h8" stroke="#63e8ff" stroke-width="3.6" stroke-linecap="butt" transform="rotate(28 33.7 18.2)"></path>
-                    <path d="M45.2 31h6.6" stroke="#63e8ff" stroke-width="3.6" stroke-linecap="butt" transform="rotate(83 45.2 31)"></path>
-                    <path d="M34.4 45.6h8.2" stroke="#20d8f6" stroke-width="3.6" stroke-linecap="butt"></path>
-                    <path d="M13.7 32.5h6.7" stroke="#63e8ff" stroke-width="3.6" stroke-linecap="butt" transform="rotate(95 13.7 32.5)"></path>
-                    <text x="32" y="35.5" text-anchor="middle" fill="#dffaff" font-size="8.2" font-family="Arial, Helvetica, sans-serif" font-weight="700" letter-spacing="1.1">JARVIS</text>
+                <svg class="jarvis-sidebar-logo" width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                    <circle cx="16" cy="16" r="13" stroke="currentColor" stroke-width="1.6" opacity=".45"></circle>
+                    <circle cx="16" cy="16" r="4.5" fill="currentColor"></circle>
                 </svg>
             </div>
             <button type="button" class="chat-sidebar-close"  aria-label="Close chat history" data-ui-static="shell-2">
@@ -199,7 +189,10 @@
         <!-- Main Chat Stream Viewport -->
         <main id="chat-main" class="chat-main flex-1 overflow-y-auto custom-scrollbar">
             <div id="chat-center-column" class="chat-center-column max-w-3xl mx-auto w-full px-4 sm:px-6 pt-4 pb-36">
-                <section id="chat-empty-state" class="chat-empty-state positioning-hero" aria-label="New chat"></section>
+                <section id="chat-empty-state" class="chat-empty-state positioning-hero" aria-label="New chat">
+                    <h1 class="home-greeting">What can I check for you?</h1>
+                    <p class="home-greeting-sub">Ask anything. JARVIS searches live and shows its sources.</p>
+                </section>
 
                 <!-- Chat History Feed -->
                 <div id="chat-container" class="chat-container space-y-4"></div>
