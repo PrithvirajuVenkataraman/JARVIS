@@ -6123,7 +6123,7 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         function updateComposerPlaceholder() {
             const input = document.getElementById('text-input');
             if (!input) return;
-            input.placeholder = 'Ask Jarvis...';
+            input.placeholder = 'Ask JARVIS…';
         }
 
 

@@ -56,10 +56,10 @@ test('desktop Think stays functional as an aligned 44-pixel icon control', async
     }
     expect(metrics[2].x - metrics[1].x - metrics[1].width).toBeLessThanOrEqual(4);
     const input = page.locator('#text-input');
-    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
+    await expect(input).toHaveAttribute('placeholder', 'Ask JARVIS…');
     await think.click();
     await expect(think).toHaveAttribute('aria-pressed', 'true');
-    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
+    await expect(input).toHaveAttribute('placeholder', 'Ask JARVIS…');
     await expect(page.locator('.composer-mode-chip-think')).toHaveCount(0);
     const thinkGlow = await page.evaluate(() => {
         const btn = document.getElementById('composer-think-btn');
@@ -73,7 +73,7 @@ test('desktop Think stays functional as an aligned 44-pixel icon control', async
     await input.press('Enter');
     expect((await request).postDataJSON().forceReasoning).toBe(true);
     await expect(page.locator('#request-status')).toHaveText('Response finished.');
-    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
+    await expect(input).toHaveAttribute('placeholder', 'Ask JARVIS…');
     await expect(page.locator('.composer-mode-chip-think')).toHaveCount(0);
 });
 
@@ -248,7 +248,7 @@ test('without Web Audio the static indicator works and disconnection releases th
     await expect(page.locator('.voice-bar-waveform')).toBeVisible();
     await expect(page.locator('#voice-bar-placeholder')).toHaveText('Listening…');
     await expect(page.locator('#speech-input-status')).toHaveText('');
-    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
+    await expect(input).toHaveAttribute('placeholder', 'Ask JARVIS…');
     await page.evaluate(() => {
         window.__lastTrack.readyState = 'ended';
         window.__lastTrack.dispatchEvent(new Event('ended'));
@@ -665,7 +665,7 @@ test('primary action button morphs between Converse and Send on typing and runs 
     await expect(page.locator('#converse-arc-reactor')).toHaveCount(0);
     await expect(sendBtn.locator('.arc-reactor-icon')).toBeVisible();
     await expect(page.locator('#speech-input-status')).toHaveText('');
-    await expect(input).toHaveAttribute('placeholder', 'Ask Jarvis...');
+    await expect(input).toHaveAttribute('placeholder', 'Ask JARVIS…');
     await expect(sendBtn).toHaveClass(/is-converse-active/);
     expect(await page.evaluate(() => getComputedStyle(document.getElementById('send-message-btn'), '::before').animationName)).toBe('converse-btn-blink');
     await expect.poll(() => page.evaluate(() => Boolean(window.JarvisSpeechInput?.getState?.().listening))).toBe(true);

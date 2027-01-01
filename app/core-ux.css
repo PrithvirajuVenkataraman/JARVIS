@@ -1551,3 +1551,7 @@ body #chat-main:has(#chat-empty-state:not(.hidden)) #chat-container:empty {
 @media (min-width:641px) and (max-width:1024px) {
     body #chat-center-column { max-width:720px !important; }
 }
+body #help-modal .settings-section-label { text-transform:none; letter-spacing:.02em; font-size:13px; }
+body .composer-wrap { max-width:720px; }
+@media (min-width:641px) and (max-width:1024px) { body .composer-wrap { max-width:680px; } }
+@media (max-width:640px) { body .composer-wrap { max-width:100%; } }

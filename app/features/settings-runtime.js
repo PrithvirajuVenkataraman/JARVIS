@@ -313,7 +313,7 @@ function showHelpModal() {
                         <div class="help-modal-body custom-scrollbar">
 
                             <!-- Section 0: AI MODEL & ROUTING -->
-                            <div class="settings-section-label">AI MODEL &amp; LIMITS</div>
+                            <div class="settings-section-label">AI model &amp; limits</div>
                             <div class="settings-group-card">
                                 <!-- Model Selector Row -->
                                 <div class="settings-row">
@@ -361,7 +361,7 @@ function showHelpModal() {
                             </div>
 
                             <!-- Section: VOICE & AUDIO -->
-                            <div class="settings-section-label">VOICE &amp; AUDIO</div>
+                            <div class="settings-section-label">Voice &amp; audio</div>
                             <div class="settings-group-card">
                                 <div class="settings-row">
                                     <div class="settings-row-left">
@@ -524,7 +524,7 @@ function showHelpModal() {
                             </div>
 
                             <!-- Section 1: PERSONALIZATION & BEHAVIOR -->
-                            <div class="settings-section-label">PERSONALIZATION &amp; BEHAVIOR</div>
+                            <div class="settings-section-label">Personalization &amp; behavior</div>
                             <div class="settings-group-card">
                                 <!-- Custom Instructions Row -->
                                 <button type="button" class="settings-row settings-row-interactive" id="settings-row-custom-instructions" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('custom_instructions') })} aria-label="Custom Instructions">
@@ -685,7 +685,7 @@ function showHelpModal() {
                             </div>
 
                             <!-- Section 2: TOOLS & ARCHIVES -->
-                            <div class="settings-section-label">TOOLS &amp; ARCHIVES</div>
+                            <div class="settings-section-label">Tools &amp; archives</div>
                             <div class="settings-group-card">
                                 <!-- Export Conversation Row -->
                                 <div class="settings-row" style="flex-wrap: wrap; gap: 10px;">
@@ -730,7 +730,7 @@ function showHelpModal() {
                             </div>
 
                             <!-- Section 3: SAFETY & DATA -->
-                            <div class="settings-section-label">SAFETY &amp; DATA</div>
+                            <div class="settings-section-label">Safety &amp; data</div>
                             <div class="settings-group-card">
                                 <!-- Privacy & Safety Row -->
                                 <button type="button" class="settings-row settings-row-interactive" id="settings-row-compliance" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('compliance') })} aria-label="Privacy and Safety">
@@ -803,7 +803,7 @@ function showHelpModal() {
                             </div>
 
                             <!-- Section 4: ABOUT -->
-                            <div class="settings-section-label">ABOUT</div>
+                            <div class="settings-section-label">About</div>
                             <div class="settings-group-card">
                                 <button type="button" class="settings-row settings-row-interactive" id="settings-row-architecture-info" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('architecture_info') })} aria-label="About JARVIS">
                                     <div class="settings-row-left">
@@ -935,7 +935,7 @@ function showHelpModal() {
                                 <span id="compliance-policy-badge" class="compliance-badge personal">Personal</span>
                             </div>
 
-                            <div class="settings-section-label">AUTOMATIC PROTECTION</div>
+                            <div class="settings-section-label">Automatic protection</div>
                             <div class="settings-group-card mb-4">
                                 <div class="settings-row" title="Always active for your safety">
                                     <div class="settings-row-left">
@@ -974,7 +974,7 @@ function showHelpModal() {
                                 </div>
                             </div>
 
-                            <div class="settings-section-label">ACTIVITY &amp; TROUBLESHOOTING</div>
+                            <div class="settings-section-label">Activity &amp; troubleshooting</div>
                             <div class="settings-group-card mb-4">
                                 <div class="settings-row">
                                     <div class="settings-row-left">
