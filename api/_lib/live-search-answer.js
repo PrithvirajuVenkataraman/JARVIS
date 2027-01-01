@@ -43,24 +43,21 @@ export function wantsRecentSearchNews(question = '') {
 // repeat the subject, while news about named subject(s) must actually
 // be about them and reads as a fluent summary, not headline bullets.
 const NAMED_SUBJECT_TYPES = new Set([
-    'person', 'people', 'politician', 'celebrity', 'athlete', 'author', 'actor', 'executive', 'leader',
-    'organization', 'org', 'company', 'corporation', 'institution', 'agency', 'startup', 'brand', 'team', 'university',
-    'product', 'software', 'app', 'device', 'model', 'drug', 'vehicle', 'aircraft', 'ship',
+    'person', 'people', 'politician', 'celebrity', 'athlete', 'author', 'actor', 'executive', 'leader', 'artist', 'band', 'duo',
+    'organization', 'org', 'company', 'corporation', 'institution', 'agency', 'startup', 'brand', 'team', 'university', 'group', 'label', 'studio', 'network', 'publication',
+    'product', 'software', 'app', 'device', 'model', 'drug', 'vehicle', 'aircraft', 'ship', 'framework', 'library', 'platform', 'service',
     'event', 'incident', 'attack', 'work', 'film', 'movie', 'book', 'album', 'song', 'show', 'game'
 ]);
-export function namedSubjectEntities(entities = []) {
-    return (Array.isArray(entities) ? entities : []).filter(entity => {
-        const name = String(entity?.name || '').trim();
-        const type = String(entity?.type || '').toLowerCase().trim();
-        return name.length >= 2 && (!type ? /^[A-Z]/u.test(name) : NAMED_SUBJECT_TYPES.has(type));
-    });
-}
-export function isSubjectNews(question = '', entities = []) {
-    return wantsRecentSearchNews(question) && namedSubjectEntities(entities).length > 0;
-}
-export function isBroadNewsRoundup(question = '', entities = []) {
-    return wantsRecentSearchNews(question) && namedSubjectEntities(entities).length === 0;
-}
+// A bare initialism can be a resolved subject only when the router
+// typed it as an organisation/product-like entity (a company or agency
+// genuinely named by its initials). A person typed with a bare
+// initialism name is unresolved shorthand: gating on it inverts the
+// subject gate, passing every acronym namesake that repeats the
+// initials and dropping the joint source that names the people in full.
+const INITIALISM_SUBJECT_TYPES = new Set([
+    'organization', 'org', 'company', 'corporation', 'institution', 'agency', 'startup', 'brand', 'team', 'university', 'group', 'label', 'studio', 'network', 'publication',
+    'product', 'software', 'app', 'device', 'model', 'framework', 'library', 'platform', 'service', 'band'
+]);
 const normalizeMatchText = value => ` ${String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 // Generic role/organisation words that may ride along in a resolved
 // entity name ("Director <Name>", "<Name> Technologies") are shared by
@@ -76,6 +73,131 @@ export function subjectDistinctiveTokens(entity = {}) {
     const tokens = normalizeMatchText(entity?.name).trim().split(' ').filter(Boolean);
     return [...new Set(tokens.filter(token => !GENERIC_NAME_TOKENS.has(token)
         && (token.length >= 4 || (token.length >= 3 && /\d/u.test(token)))))];
+}
+const isBareInitialismName = name => /^[A-Z][A-Z0-9-]{1,7}$/u.test(String(name || '').trim())
+    && !/[a-z]/u.test(String(name || ''));
+export function isResolvedSubjectEntity(entity = {}) {
+    const name = String(entity?.name || '').trim();
+    const type = String(entity?.type || '').toLowerCase().trim();
+    if (name.length < 2) return false;
+    if (!subjectDistinctiveTokens(entity).length) {
+        return isBareInitialismName(name) && INITIALISM_SUBJECT_TYPES.has(type);
+    }
+    if (NAMED_SUBJECT_TYPES.has(type)) return true;
+    if (!type) return /^[A-Z]/u.test(name);
+    // Router/planner "other" is where expanded proper names land when
+    // the model does not commit to a type (and where string entities
+    // are normalised to). A capitalised multiword name with a
+    // distinctive token is a named subject; places and concepts are
+    // topics, never subjects, however they are capitalised.
+    if (type === 'other' || type === 'unknown') {
+        const tokens = name.split(/\s+/u).filter(Boolean);
+        return tokens.length >= 2 && tokens.filter(token => /^[A-Z]/u.test(token)).length >= 2;
+    }
+    return false;
+}
+export function namedSubjectEntities(entities = []) {
+    return (Array.isArray(entities) ? entities : []).filter(isResolvedSubjectEntity);
+}
+// Entities the router/planner emitted but did not resolve: a person (or
+// untyped/other entity) named only by shorthand, initials or a role
+// word. They carry no distinctive identity to gate evidence on.
+export function unresolvedSubjectEntities(entities = []) {
+    return (Array.isArray(entities) ? entities : []).filter(entity => {
+        const name = String(entity?.name || '').trim();
+        const type = String(entity?.type || '').toLowerCase().trim();
+        return name.length >= 2 && !isResolvedSubjectEntity(entity)
+            && (NAMED_SUBJECT_TYPES.has(type) || !type || type === 'other' || type === 'unknown')
+            && !['place', 'concept', 'topic'].includes(type);
+    });
+}
+export function isSubjectNews(question = '', entities = []) {
+    return wantsRecentSearchNews(question) && namedSubjectEntities(entities).length > 0;
+}
+export function isBroadNewsRoundup(question = '', entities = []) {
+    return wantsRecentSearchNews(question) && namedSubjectEntities(entities).length === 0;
+}
+
+// Proper-name phrases in an expanded standalone/search query. When the
+// router/planner expanded shorthand into full names in its query text
+// but left entities absent, untyped or still shorthand, the expanded
+// names are the resolved subjects the evidence gate needs; without
+// them the turn degrades to a broad roundup and acronym namesakes
+// leak in as extractive headlines. Generic news/role/relationship
+// words and bare initialisms never form a recovered subject.
+const RECOVERY_STOP_TOKENS = new Set([
+    ...GENERIC_NAME_TOKENS,
+    'news', 'latest', 'recent', 'recently', 'today', 'tonight', 'breaking', 'headlines', 'headline',
+    'updates', 'update', 'combo', 'collaboration', 'collaborate', 'collaborates', 'duo', 'pairing',
+    'reunion', 'team', 'up', 'together', 'joint', 'project', 'film', 'movie', 'song', 'album',
+    'announces', 'announced', 'announce', 'will', 'with', 'about', 'for', 'of', 'in', 'on', 'at',
+    'to', 'from', 'by', 'vs', 'versus', 'what', 'who', 'when', 'where', 'why', 'how', 'is', 'are',
+    'was', 'were', 'has', 'have', 'had', 'new', 'next', 'first', 'second', 'third', 'whats',
+    'search', 'find', 'tell', 'give', 'show', 'please', 'current', 'currently', 'live'
+]);
+function properNamePhrases(text = '') {
+    const tokens = String(text || '').split(/[^\p{L}\p{N}.'’-]+/u).filter(Boolean);
+    const phrases = [];
+    let current = [];
+    const flush = () => {
+        if (current.length >= 2) {
+            const name = current.join(' ');
+            if (subjectDistinctiveTokens({ name }).length) phrases.push(name);
+        }
+        current = [];
+    };
+    for (const rawToken of tokens) {
+        const token = rawToken.replace(/^[.'’-]+|[.'’-]+$/gu, '');
+        if (!token) { flush(); continue; }
+        const lower = token.toLowerCase().replace(/\.$/u, '');
+        const isInitial = /^[A-Z]\.$/u.test(token) || /^[A-Z]$/u.test(token);
+        const isCapitalisedWord = /^[A-Z]/u.test(token) && /[a-z]/u.test(token);
+        if (RECOVERY_STOP_TOKENS.has(lower) || (!isInitial && !isCapitalisedWord)) { flush(); continue; }
+        // An initial after a complete name starts the next person
+        // ("<First> <Last> A. R. <Last>" in a keyword search query).
+        if (isInitial && current.length >= 2) flush();
+        current.push(isInitial && !token.endsWith('.') ? `${token}.` : token);
+    }
+    flush();
+    return phrases;
+}
+export function recoverResolvedSubjects(entities = [], texts = []) {
+    const list = Array.isArray(entities) ? entities : [];
+    const resolved = namedSubjectEntities(list);
+    const resolvedTokens = new Set(resolved.flatMap(entity => subjectDistinctiveTokens(entity)));
+    const recovered = [];
+    const seen = new Set();
+    for (const text of Array.isArray(texts) ? texts : []) {
+        for (const name of properNamePhrases(text)) {
+            const key = normalizeMatchText(name).trim();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const tokens = subjectDistinctiveTokens({ name });
+            // Already covered by a resolved entity (same surname), or
+            // a shorter/longer variant of a phrase already recovered.
+            if (tokens.some(token => resolvedTokens.has(token))) continue;
+            if (recovered.some(entity => subjectDistinctiveTokens(entity).some(token => tokens.includes(token)))) continue;
+            recovered.push({ name, type: 'other', roleOrContext: 'expanded subject name from the resolved query' });
+        }
+    }
+    if (!recovered.length) return list;
+    // Unresolved shorthand entities are superseded by the expanded
+    // names; keeping them would re-poison the gate and the prompt.
+    const unresolved = new Set(unresolvedSubjectEntities(list));
+    return [...list.filter(entity => !unresolved.has(entity)), ...recovered];
+}
+// Bare initialisms in the request that no resolved subject explains:
+// the shorthand a namesake page repeats. Tokens explained by a
+// resolved entity's name or roleOrContext (the expansion record) and
+// generic topic acronyms are not unresolved subjects.
+const GENERIC_ACRONYMS = new Set(['ai', 'tv', 'us', 'uk', 'uae', 'eu', 'un', 'it', 'hr', 'ceo', 'ipo', 'gdp', 'news', 'live']);
+export function unresolvedShorthandTokens(question = '', entities = []) {
+    const explained = new Set((Array.isArray(entities) ? entities : [])
+        .filter(isResolvedSubjectEntity)
+        .flatMap(entity => normalizeMatchText(`${entity?.name || ''} ${entity?.roleOrContext || ''}`).trim().split(' ')));
+    const tokens = String(question || '').match(/\b[A-Z][A-Z]{1,5}\b/gu) || [];
+    return [...new Set(tokens.filter(token => !GENERIC_ACRONYMS.has(token.toLowerCase())
+        && !explained.has(token.toLowerCase())))];
 }
 // A text names a resolved subject when it carries the full name, the
 // surname/last distinctive token (sources routinely shorten a person

@@ -8,6 +8,7 @@ import { sanitizePlaceRequest, sanitizePlacesContext, PLACES_EXECUTE_CONFIDENCE 
 import { groqApiKeys } from './groq-keys.js';
 import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
 import { isEntityOnlyRealtimeDomain } from './realtime-engine.js';
+import { recoverResolvedSubjects, wantsRecentSearchNews } from './live-search-answer.js';
 
 export const REGISTERED_TOOLS = Object.freeze([
     'web_search',
@@ -488,7 +489,7 @@ export function validateRoutingDecision(raw, message, options = {}) {
         : [intent];
     if (!intents.length) intents.push(intent);
 
-    const entities = Array.isArray(raw.entities)
+    let entities = Array.isArray(raw.entities)
         ? raw.entities
             .filter(e => e && (typeof e === 'string' || typeof e === 'object'))
             .map(e => typeof e === 'string'
@@ -555,6 +556,15 @@ export function validateRoutingDecision(raw, message, options = {}) {
     const searchQueries = Array.isArray(raw.searchQueries)
         ? [...new Set(raw.searchQueries.map(q => cleanText(q, 240)).filter(q => q && !hasConjecturedName(q)))].slice(0, 4)
         : [];
+    // The router sometimes expands shorthand into full names in its
+    // standalone/search queries but leaves entities absent, untyped or
+    // still shorthand. Recover the expanded subjects from its own
+    // query text so downstream evidence gates have identities to bind
+    // to instead of degrading subject news into a broad roundup.
+    if (!historicalAttribution && (wantsRecentSearchNews(message) || wantsRecentSearchNews(standaloneQuery)
+        || ['current', 'recent'].includes(freshness))) {
+        entities = recoverResolvedSubjects(entities, [standaloneQuery, ...searchQueries]);
+    }
 
     const rawSlots = raw.slots && typeof raw.slots === 'object' ? raw.slots : {};
     const rawOffice = rawSlots.office && typeof rawSlots.office === 'object' ? rawSlots.office : {};

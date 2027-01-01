@@ -7,7 +7,7 @@ import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMat
 import { asksForLyricist, classifyWorkAttribution, lyricistEvidence } from './work-attribution.js';
 import { normalizeOfficeholderRole, officeholderRoleNames, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { EVENT_QUERY_RE, CREATIVE_WORK_INTENT_RE, CREATIVE_ADAPTATION_SOURCE_RE } from './visual-answer-engine.js';
-import { sourceMentionsSubject, textMentionsSubject } from './live-search-answer.js';
+import { sourceMentionsSubject, textMentionsSubject, namedSubjectEntities } from './live-search-answer.js';
 
 // Relational scope words (near/nearby/around) frame where an answer
 // applies; they are never the subject. Keeping them as research terms
@@ -402,10 +402,12 @@ function matchesNamedTopic(query, source, options = {}) {
     // (initials resolved to people) to anchor relevance. A source
     // about a namesake sharing only the abbreviation or a generic
     // word does not name the resolved subject and stays out.
-    const namedEntities = (Array.isArray(options.entities) ? options.entities : [])
-        .filter(entity => entity?.name && entity.name.length >= 3
-            && (containsTopicName(question, entity.name)
-                || ['person', 'people', 'company', 'organization', 'org', 'institution', 'agency', 'startup', 'product', 'software', 'app', 'device', 'model', 'event', 'incident', 'work', 'film', 'movie', 'book', 'album', 'song', 'show', 'game', 'team', 'brand', 'university'].includes(String(entity.type || '').toLowerCase())));
+    // Only resolved subjects anchor relevance. An unresolved shorthand
+    // entity (a person named by bare initials) must not anchor on the
+    // initials themselves: that passes acronym namesakes and drops the
+    // source naming the people in full. Untyped/other expanded names
+    // recovered from the resolved query do anchor.
+    const namedEntities = namedSubjectEntities(options.entities);
     const comparison = isComparison(query) || isComparison(original);
     const comparisonNames = comparison ? [...comparisonParts(query).entities, ...comparisonParts(original).entities] : [];
     const anchors = identifiers.length && !comparison ? identifiers : [...identifiers, ...comparisonNames];

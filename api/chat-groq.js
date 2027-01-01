@@ -21,7 +21,7 @@ import { readStreamChunk, releaseStreamReader } from '../app/stream-reader.js';
 import { normalizeUserInstructions, userPreferenceDirective, conversationalVoiceDirective, contextReferenceDirective, bindServerConversation, bindAnswerConversation } from './_lib/answer-preferences.js';
 import { answerEvidencePolicy, factualAnswer, enforceHybridCitationPolicy } from './_lib/factual-answer.js';
 import { runVerifierDeciderLoop } from './_lib/verifier-decider.js';
-import { selectAnswerSources, sourceMentionsSubject, namedSubjectEntities } from './_lib/live-search-answer.js';
+import { selectAnswerSources, sourceMentionsSubject, namedSubjectEntities, recoverResolvedSubjects } from './_lib/live-search-answer.js';
 import { annotateDateOrigin } from './_lib/hybrid-reranker.js';
 import { includesSongCredit, classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './_lib/work-attribution.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
@@ -2394,7 +2394,7 @@ async function handler(req, res) {
                 if (!isAttachmentGrounding && Array.isArray(liveRag.sources) && liveRag.sources.length) {
                     const enforced = await applyVerifierDecider(finalParsed.response, routingMessage,
                         liveRag.sources.map((source, index) => ({ ...source, id: source.id ?? source.sourceNumber ?? index + 1 })),
-                        { customGroqKey, customGeminiKey, entities: llmRoute?.entities || [] });
+                        { customGroqKey, customGeminiKey, entities: recoverResolvedSubjects(llmRoute?.entities || [], [llmRoute?.standaloneQuery, ...(llmRoute?.searchQueries || [])]) });
                     if (enforced.sources?.length) liveRag = { ...liveRag, sources: enforced.sources };
                     if (enforced.text !== finalParsed.response) {
                         finalParsed = { ...finalParsed, response: enforced.text };
@@ -3402,7 +3402,7 @@ async function handler(req, res) {
             if (typeof finalText === 'string' && finalText && Array.isArray(liveRag.sources) && liveRag.sources.length) {
                 const enforcedStream = await applyVerifierDecider(finalText, options?.routingMessage || effectiveMessage,
                     liveRag.sources.map((source, index) => ({ ...source, id: source.id ?? source.sourceNumber ?? index + 1 })),
-                    { customGroqKey, customGeminiKey, entities: options?.routeDecision?.llmRoute?.entities || options?.llmRoute?.entities || [] });
+                    { customGroqKey, customGeminiKey, entities: recoverResolvedSubjects(options?.routeDecision?.llmRoute?.entities || options?.llmRoute?.entities || [], [(options?.routeDecision?.llmRoute || options?.llmRoute)?.standaloneQuery, ...((options?.routeDecision?.llmRoute || options?.llmRoute)?.searchQueries || [])]) });
                 finalText = enforcedStream.text;
                 if (enforcedStream.sources?.length) liveRag = { ...liveRag, sources: enforcedStream.sources };
             }
@@ -5922,7 +5922,7 @@ async function handler(req, res) {
         // policy — for latest/recent requests only sources with a
         // published date inside the recency window qualify; inferred or
         // event dates never make a stale page "latest".
-        const resolvedEntities = llmRoute?.entities || [];
+        const resolvedEntities = recoverResolvedSubjects(llmRoute?.entities || [], [llmRoute?.standaloneQuery, ...(llmRoute?.searchQueries || [])]);
         const eligibleUrls = new Set(selectAnswerSources(message, ranked, { entities: resolvedEntities }).map(item => item.url));
         const eligible = ranked.filter(item => eligibleUrls.has(item.url));
         // If nothing qualifies as fresh, keep the ranked sources as

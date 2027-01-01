@@ -616,6 +616,103 @@ test('live shorthand combo: acronym namesake and solo sources/facts dropped, joi
     assert.deepEqual(data.results.map(r => r.sourceId), [3]);
 });
 
+test('live route shape: absent/untyped/shorthand entities never leak acronym namesakes', async () => {
+    // Regression for the live leak after the joint-subject gate: the
+    // gate only triggers with resolved entities, but live router/
+    // planner output arrives with entities absent, typed "other", or
+    // still shorthand, and a standalone that may drop the news
+    // wording. Drive the real runResearch route shape (precomputed
+    // route in, search/generate injected) for each variant.
+    const { namedSubjectEntities, recoverResolvedSubjects } = await import('../api/_lib/live-search-answer.js');
+    assert.deepEqual(namedSubjectEntities([{ name: 'VP', type: 'person' }, { name: 'ARR', type: 'person' }]), [],
+        'a person named by bare initials is unresolved shorthand, not a gate identity');
+    assert.equal(namedSubjectEntities([{ name: 'Venkat Prabhu', type: 'other' }]).length, 1,
+        'an expanded proper name typed other is a resolved subject');
+    assert.equal(namedSubjectEntities([{ name: 'Climate Change', type: 'concept' }]).length, 0,
+        'a concept is a topic, never a subject');
+    assert.deepEqual(
+        recoverResolvedSubjects([], ['Latest news about Venkat Prabhu and A. R. Rahman collaboration']).map(e => e.name),
+        ['Venkat Prabhu', 'A. R. Rahman']);
+
+    const publishedDate = new Date().toISOString();
+    const sources = [
+        { title: 'American Rare Earths appoints new Director', url: 'https://mining.example.com/american-rare-earths-director', publishedDate, pageFetched: true,
+            snippet: 'American Rare Earths appointed a new director to its board this week, the company announced in a filing.',
+            fullArticleText: 'American Rare Earths appointed a new director to its board this week, the company announced in a filing. The combo of news about the director and VP and ARR roles drew investor attention this week.' },
+        { title: 'Luxury Presence crosses $100M ARR with new VPs', url: 'https://business.example.com/luxury-presence-arr', publishedDate, pageFetched: true,
+            snippet: 'Luxury Presence crossed $100M in ARR as its director team added new VPs across sales and marketing.',
+            fullArticleText: 'Luxury Presence crossed $100M in ARR as its director team added new VPs across sales and marketing. The combo news highlighted director hiring, VP appointments and ARR growth across the company.' },
+        { title: 'A. R. Rahman announces solo concert tour', url: 'https://music.example.com/rahman-tour', publishedDate, pageFetched: true,
+            snippet: 'Composer A. R. Rahman announced a solo concert tour with dates across three cities this winter.',
+            fullArticleText: 'Composer A. R. Rahman announced a solo concert tour with dates across three cities this winter. Tickets for the Rahman tour go on sale next week.' },
+        { title: 'Venkat Prabhu and A. R. Rahman team up for VP13', url: 'https://cinema.example.com/vp13', publishedDate, pageFetched: true,
+            snippet: 'Director Venkat Prabhu will collaborate with composer A. R. Rahman on VP13, the makers announced this week.',
+            fullArticleText: 'Director Venkat Prabhu will collaborate with composer A. R. Rahman on VP13, the makers announced this week. The combo news was confirmed by the makers, who said shooting begins soon.' }
+    ];
+    const baseRoute = { source: 'llm_router', strategy: 'live_web', answerScope: 'narrow_fact', freshness: 'recent', retrievalRequired: true };
+    const runRoute = (route, extraDeps = {}) => runResearch('Director VP - ARR combo news',
+        { productionMode: true, fluentSynthesis: true, finalOnly: true, timeoutMs: 15000, precomputedRoute: route, allowExtractiveFallback: true },
+        {
+            search: async () => sources.map(source => ({ ...source })),
+            extract: async () => null,
+            // Extraction model leaks every selected source as a fact;
+            // the subject gate, not the model, must keep namesakes out.
+            generate: async ({ sources: selected }) => ({
+                facts: selected.map((source, index) => ({ id: `f${index + 1}`, requirementId: 'r1', sourceId: source.id, value: source.snippet, quote: source.snippet }))
+            }),
+            synthesizeText: async () => null,
+            ...extraDeps
+        });
+    const assertJointOnly = (result, label) => {
+        assert.match(result.content, /Venkat Prabhu will collaborate with composer A\. R\. Rahman on VP13/, `${label}:\n${result.content}`);
+        assert.doesNotMatch(result.content, /American Rare Earths|Luxury Presence|\$100M|solo concert|Coverage was limited/, `${label} leaked:\n${result.content}`);
+        assert.doesNotMatch(result.content, /^- /m, `${label} must be prose, not extractive bullets:\n${result.content}`);
+        assert.deepEqual(result.sources.map(source => source.title), ['Venkat Prabhu and A. R. Rahman team up for VP13'], label);
+    };
+
+    assertJointOnly(await runRoute({ ...baseRoute,
+        standaloneQuery: 'Latest news about Venkat Prabhu and A. R. Rahman collaboration',
+        searchQueries: ['Venkat Prabhu A. R. Rahman collaboration latest news'], entities: [] }), 'entities absent, standalone expanded');
+    assertJointOnly(await runRoute({ ...baseRoute,
+        standaloneQuery: 'Venkat Prabhu and A. R. Rahman collaboration VP13',
+        searchQueries: ['Venkat Prabhu A. R. Rahman VP13'],
+        entities: [{ name: 'Venkat Prabhu', type: 'other' }, { name: 'A. R. Rahman', type: 'other' }] }), 'entities other, standalone dropped news wording');
+    assertJointOnly(await runRoute({ ...baseRoute,
+        standaloneQuery: 'Director VP - ARR combo news',
+        searchQueries: ['Venkat Prabhu A. R. Rahman collaboration latest news'],
+        entities: [{ name: 'VP', type: 'person' }, { name: 'ARR', type: 'person' }] }), 'entities shorthand, search queries expanded');
+
+    // Nothing expanded anywhere: one semantic resolution attempt
+    // before searching, then the same joint-only answer.
+    let resolutionCalls = 0;
+    assertJointOnly(await runRoute({ ...baseRoute,
+        standaloneQuery: 'Director VP - ARR combo news',
+        searchQueries: ['Director VP ARR combo news'], entities: [] }, {
+        plan: async (_query, _context, options) => {
+            assert.equal(options.subjectResolution, true);
+            resolutionCalls++;
+            return { standaloneQuery: 'Latest news about Venkat Prabhu and A. R. Rahman collaboration',
+                searchQueries: ['Venkat Prabhu A. R. Rahman collaboration latest news'],
+                entities: [{ name: 'Venkat Prabhu', type: 'person', roleOrContext: 'VP, director' },
+                    { name: 'A. R. Rahman', type: 'person', roleOrContext: 'ARR, composer' }] };
+        }
+    }), 'entities absent, standalone raw, resolution recovers');
+    assert.equal(resolutionCalls, 1);
+
+    // Resolution unavailable: clarify, never publish the namesake mix
+    // as partial extractive coverage.
+    const unresolved = await runRoute({ ...baseRoute,
+        standaloneQuery: 'Director VP - ARR combo news',
+        searchQueries: ['Director VP ARR combo news'],
+        entities: [{ name: 'VP', type: 'person' }, { name: 'ARR', type: 'person' }] }, {
+        plan: async () => null
+    });
+    assert.equal(unresolved.answerStatus, 'clarification');
+    assert.match(unresolved.content, /VP and ARR/);
+    assert.doesNotMatch(unresolved.content, /American Rare Earths|Luxury Presence|Coverage was limited/);
+    assert.deepEqual(unresolved.sources, []);
+});
+
 test('summarizer quota failures walk Gemini 3.5, Qwen and Gemma, with 2.5 last', async () => {
     const { callResearchModel, clearResearchModelHealth } = await import('../api/_lib/research-model.js');
     const prevFetch = globalThis.fetch;
