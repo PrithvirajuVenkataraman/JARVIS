@@ -1345,7 +1345,7 @@ body .research-source-link.is-highlighted { background:rgba(56,189,248,0.14); }
     --core-border:rgba(255,255,255,.09);
     --core-text:#f4f4f5;
     --core-muted:#a8a8b3;
-    --core-faint:#7c7c88;
+    --core-faint:#92929e;
     --core-radius:12px;
     --space-1:4px; --space-2:8px; --space-3:12px; --space-4:16px;
     --space-5:20px; --space-6:24px; --space-8:32px;
@@ -1496,11 +1496,16 @@ body #help-modal .settings-icon-badge {
     width:36px; height:36px; flex-basis:36px; border-radius:10px;
     background:rgba(255,255,255,.06); border:0; color:#d6d6de;
 }
-body #help-modal .settings-select,
-body #help-modal #model-selector.settings-select {
+body #help-modal .settings-select {
     height:48px; min-height:48px; padding:0 40px 0 14px;
     border-radius:12px; background-color:#22232a;
     font-size:14px; text-align:left; text-align-last:left;
+}
+/* Model selector stays centred with symmetric padding so the
+   selected label (e.g. Automatic) sits in the middle of the control,
+   clear of the chevron; other settings selects remain left-aligned. */
+body #help-modal #model-selector.settings-select {
+    padding:0 40px; text-align:center; text-align-last:center;
 }
 body #help-modal :is(.settings-action-btn,.settings-chip-btn,.settings-preset-chip,.settings-ghost-btn) {
     min-height:44px; border-radius:999px; background:#22232a; border:0;
