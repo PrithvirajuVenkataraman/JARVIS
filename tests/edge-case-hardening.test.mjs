@@ -1354,12 +1354,13 @@ test('Edge 55: extractVerifiedPassagesFallback rescues sparse (<4 facts) or fail
         {
             search: async () => sources.map(s => ({ ...s, snippet: s.fullArticleText })),
             extract: async url => ({ url, bodyText: url.includes('wikipedia') ? wikiBody : newsBody, extractor: 'html' }),
-            generate: async () => null
+            generate: async () => null,
+            synthesizeText: async ({ prompt }) => JSON.parse(prompt).verifiedFacts.map(fact => `${fact.value.replace(/\.$/, '')} [${fact.sourceId}].`).join(' ')
         }
     );
     const words = res.content.split(/\s+/).filter(Boolean).length;
     assert.ok(words >= 120, `Expected supported extractive rescue (>=120 words) when LLM fails, got ${words} words:\n${res.content}`);
-    assert.ok(res.content.startsWith(res.facts[0].value));
+    assert.ok(res.content.startsWith(res.facts[0].value.replace(/\.$/, '')));
     assert.doesNotMatch(res.content, /^#/m);
     assert.doesNotMatch(res.content, /Coverage was limited/);
 });
@@ -1557,7 +1558,7 @@ test('Edge 62: sparse (<100 words) non-brevity narrow_fact follow-up triggers ex
                 }],
                 gaps: []
             }),
-            synthesizeText: async () => null
+            synthesizeText: async ({ prompt }) => 'Kasab was executed [1]. ' + JSON.parse(prompt).verifiedFacts.map(fact => `${fact.value.replace(/\.$/, '')} [${fact.sourceId}].`).join(' ')
         }
     );
     const words = res.content.split(/\s+/).filter(Boolean).length;
@@ -1588,7 +1589,7 @@ test('Edge 62: sparse (<100 words) non-brevity narrow_fact follow-up triggers ex
             }],
             extract: async url => ({ url, bodyText: body, extractor: 'html' }),
             generate: async () => null,
-            synthesizeText: async () => null
+            synthesizeText: async ({ prompt }) => 'Kasab was executed [1]. ' + JSON.parse(prompt).verifiedFacts.map(fact => `${fact.value.replace(/\.$/, '')} [${fact.sourceId}].`).join(' ')
         }
     );
     const zeroWords = zeroFactRes.content.split(/\s+/).filter(Boolean).length;
@@ -1750,7 +1751,7 @@ test('Edge 65: eight truncated snippets still answer; no unavailable double excu
     const res = await engine.runResearch(
         'Tell me about Acme Robotics',
         { productionMode: true, finalOnly: true, timeoutMs: 8000 },
-        { search: async () => sources, extract: async () => null, generate: async () => null }
+        { search: async () => sources, extract: async () => null, generate: async () => null, synthesizeText: async ({ prompt }) => JSON.parse(prompt).verifiedFacts.map(fact => `${fact.value.replace(/\.$/, '')} [${fact.sourceId}].`).join(' ') }
     );
     assert.equal(res.sources.length, 8);
     assert.ok(res.facts.length >= 1, 'answer generated from retrieved sources');

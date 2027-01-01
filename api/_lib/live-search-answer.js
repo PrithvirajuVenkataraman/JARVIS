@@ -1,8 +1,9 @@
 import { specialtyIntent, matchesSpecialtySubject } from './specialty-intent.js';
 import { requestedResearchSource, matchesRequestedResearchSource } from './research-source-target.js';
 import { parseDocumentDateWithOrigin, publishedDocumentTime, sourceDateLabel } from './hybrid-reranker.js';
+import { sanitizeSourceText, hasRawMarkup } from './snippet-sanitizer.js';
 
-export const LIVE_SEARCH_ANSWER_RULES = `You answer the user's question using only the search results and verified facts provided.
+export const LIVE_SEARCH_ANSWER_RULES = `Summarize the scraped evidence for the user's prompt. Answer only from the evidence pack and verified facts provided; never add facts from memory. Social-media posts are weak evidence: attribute them as posts and do not treat an uncorroborated social claim as established fact.
 
 Selecting sources
 - Use only results that directly answer the question.
@@ -132,9 +133,28 @@ export function liveSearchPresentationData(question, facts, sources, options = {
         .sort((a, b) => sourceOrder.get(Number(a.sourceId)) - sourceOrder.get(Number(b.sourceId))) : facts;
     let currentDate = new Date(now).toISOString().slice(0, 10);
     try { currentDate = new Intl.DateTimeFormat('en-CA', { timeZone: options.timeZone || 'UTC' }).format(new Date(now)); } catch { /* Keep the UTC date. */ }
+    const evidencePack = eligible.map(source => {
+        const scraped = sanitizeSourceText(
+            source.fullArticleText || source.extract || source.text || source.snippet || source.description || '',
+            { preserveLines: true }
+        ).replace(/\s+/g, ' ').trim();
+        return {
+            sourceId: source.id,
+            title: source.title,
+            sourceType: source.sourceType || null,
+            publishedDate: searchPublicationTime(source) ? new Date(searchPublicationTime(source)).toISOString().slice(0, 10) : null,
+            // Scraped context for summarisation. Verified facts below remain
+            // the claim authority; raw markup never reaches the model.
+            text: hasRawMarkup(scraped) ? '' : scraped.slice(0, 1400)
+        };
+    }).filter(item => item.text);
     return {
+        task: 'summarize',
+        instruction: 'Summarize the evidence pack to answer the user prompt in your own words. Use only supported claims, cite every factual claim, and do not paste social-media posts or scraped fragments as the answer.',
         current_date: currentDate,
+        userPrompt: question,
         question,
+        evidencePack,
         results: eligible.map(source => ({
             sourceId: source.id, title: source.title, url: source.url,
             // Honest date labelling: publishedDate is set only for a real

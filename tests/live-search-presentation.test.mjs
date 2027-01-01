@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LIVE_SEARCH_ANSWER_RULES, selectAnswerSources, liveSearchPresentationData, latestWindowCutoff, renumberAnswerCitations } from '../api/_lib/live-search-answer.js';
-import { composeFluentGroundedResponse, runResearch } from '../api/_lib/research-engine.js';
+import { composeFluentGroundedResponse, runResearch, LEGACY_EXTRACTIVE_SUMMARIZER } from '../api/_lib/research-engine.js';
 import { normalizeReplyText } from '../app/reply-style.js';
 import { renderMarkdown } from '../app/markdown-renderer.js';
 import { __test as chat } from '../api/chat-groq.js';
@@ -246,9 +246,15 @@ test('eight eligible sources can enrich a one-fact extraction with distinct cite
             return { facts: [{ requirementId: requirements[0].id, sourceId: source.id, value: source.snippet, quote: source.snippet }], gaps: [] };
         },
         synthesizeText: async ({ prompt }) => {
-            const fact = JSON.parse(prompt).verifiedFacts[0];
-            // A fluent rewrite attempts to collapse the evidence to a single fact.
-            return fact.value + ' [' + fact.sourceId + ']';
+            const payload = JSON.parse(prompt);
+            assert.equal(payload.task, 'summarize');
+            assert.equal(payload.userPrompt, question);
+            assert.ok(payload.evidencePack.length >= 6);
+            if (!payload.retry) {
+                const fact = payload.verifiedFacts[0];
+                return fact.value + ' [' + fact.sourceId + ']';
+            }
+            return payload.verifiedFacts.map(fact => `${fact.value} [${fact.sourceId}]`).join(' ');
         }
     });
     assert.ok(result.sources.length >= 6);
@@ -277,10 +283,14 @@ test('explicit brevity keeps the same eight-source lookup focused', async () => 
 test('a broad fluent rewrite must not discard rich verified details', async () => {
     const facts = depthPassages.map((value, i) => ({ sourceId: i + 1, value, quote: value }));
     const question = 'Explain orbital telescope calibration techniques';
+    let attempts = 0;
     const response = await composeFluentGroundedResponse(question, { facts, gaps: [] }, depthSources, {
         answerScope: 'overview',
-        synthesizeText: async () => depthPassages[0] + ' [1]'
+        synthesizeText: async () => ++attempts === 1
+            ? depthPassages[0] + ' [1]'
+            : facts.map(fact => `${fact.value} [${fact.sourceId}]`).join(' ')
     });
+    assert.equal(attempts, 2);
     assert.ok(response.includes('[8]'), response);
     assert.ok(response.split(/\s+/).length > 100);
 });
@@ -297,7 +307,9 @@ test('production-style extraction makes a bounded second pass when a complete br
             return { facts: sources.slice(0, stage === 'initial_answer' ? 1 : 6).map(source => ({
                 requirementId: requirements[0].id, sourceId: source.id, value: source.snippet, quote: source.snippet
             })), gaps: [] };
-        }
+        },
+        synthesizeText: async ({ prompt }) => JSON.parse(prompt).verifiedFacts
+            .map(fact => `${fact.value} [${fact.sourceId}]`).join(' ')
     });
     assert.deepEqual(attempts.map(attempt => attempt.stage), ['initial_answer', 'final_answer']);
     assert.match(attempts[1].prompt.coverageNote, /left useful evidence unaddressed/);
@@ -305,17 +317,17 @@ test('production-style extraction makes a bounded second pass when a complete br
     assert.ok(result.content.split(/\s+/).length >= 85);
 });
 
-test('a short deadline skips the optional writer and returns all verified facts', async () => {
+test('a short deadline skips the writer and legacy summarizer stays null', async () => {
     const facts = depthPassages.map((value, i) => ({ sourceId: i + 1, value, quote: value }));
     const answer = await composeFluentGroundedResponse('Explain orbital telescope calibration techniques', { facts, gaps: [] }, depthSources, {
         answerScope: 'overview', timeLeftMs: 300,
         synthesizeText: () => assert.fail('No time for an optional rewrite')
     });
-    for (let i = 1; i <= facts.length; i++) assert.ok(answer.includes('[' + i + ']'));
-    assert.ok(answer.split(/\s+/).length > 100);
+    assert.equal(LEGACY_EXTRACTIVE_SUMMARIZER, null);
+    assert.equal(answer, null);
 });
 
-test('an uncooperative final writer is cancelled before the hard deadline and the complete verified answer is emitted', async () => {
+test('an uncooperative final writer is cancelled and returns retryable unavailable without raw fragments', async () => {
     const events = [];
     let writerAborted = false;
     const timeoutMs = 3000;
@@ -339,8 +351,10 @@ test('an uncooperative final writer is cancelled before the hard deadline and th
     assert.equal(result.research.timeBudgetMs, timeoutMs);
     assert.ok(result.research.finalizationReserveMs > 0);
     assert.ok(result.research.diagnostics.some(d => d.reason === 'complete_verified_rendering_fallback'));
-    assert.ok(result.content.split(/\s+/).length > 100);
-    assert.ok(result.facts.every(fact => result.content.includes('[' + fact.sourceId + ']')));
+    assert.equal(result.answerStatus, 'unavailable');
+    assert.equal(result.retryable, true);
+    assert.match(result.content, /temporarily unavailable/);
+    assert.doesNotMatch(result.content, /reference stars|dark exposures|flat-field/);
     assert.equal(events.at(-1)[0], 'done');
     assert.equal(events.filter(([event]) => event === 'done').length, 1);
     assert.equal(events.filter(([event]) => event === 'token').map(([, data]) => data.token).join(''), result.content);
@@ -479,4 +493,35 @@ test('identity placeholder note never stacks under a sufficient sourced answer',
     assert.equal(missing.gaps[0].publicDetail, 'the lyricist');
     assert.equal(missing.gaps[0].explicit, true);
     assert.equal(hasSufficientCoverage({ facts, sources, gaps: missing.gaps }), false);
+});
+
+test('evidence summarizer receives scraped social evidence plus user prompt and never falls back to raw post', async () => {
+    const sources = [
+        { id: 1, title: 'Fan post', url: 'https://bsky.app/profile/fan/post/1', sourceType: 'social_discussion',
+            snippet: 'OMG Magale is sung by Harini and Sai Abhyankkar and Karthik Netha wrote it!! best song ever' },
+        { id: 2, title: 'Magale credits', url: 'https://example.com/magale', sourceType: 'news',
+            fullArticleText: 'Magale is sung by Harini and Sai Abhyankkar. Karthik Netha wrote the lyrics for Magale.' }
+    ];
+    const facts = [
+        { sourceId: 2, value: 'Magale is sung by Harini and Sai Abhyankkar.', quote: 'Magale is sung by Harini and Sai Abhyankkar.' },
+        { sourceId: 2, value: 'Karthik Netha wrote the lyrics for Magale.', quote: 'Karthik Netha wrote the lyrics for Magale.' }
+    ];
+    const prompts = [];
+    const answer = await composeFluentGroundedResponse('Magale song', { facts, gaps: [] }, sources, {
+        synthesizeText: async ({ system, prompt }) => {
+            prompts.push(JSON.parse(prompt));
+            assert.match(system, /Summarize the scraped evidence/);
+            assert.match(system, /Social-media posts are weak evidence/);
+            return prompts.length === 1
+                ? 'OMG best song ever, trust me [1].'
+                : 'Magale is sung by Harini and Sai Abhyankkar [2]. Karthik Netha wrote the lyrics for Magale [2].';
+        }
+    });
+    assert.equal(prompts.length, 2);
+    assert.equal(prompts[0].task, 'summarize');
+    assert.equal(prompts[0].userPrompt, 'Magale song');
+    assert.ok(prompts[0].evidencePack.some(item => item.sourceType === 'social_discussion' && /OMG Magale/.test(item.text)));
+    assert.equal(prompts[1].retry, true);
+    assert.doesNotMatch(answer, /OMG|best song ever/);
+    assert.match(answer, /Harini and Sai Abhyankkar/);
 });

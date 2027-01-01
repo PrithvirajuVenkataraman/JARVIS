@@ -325,7 +325,10 @@ test('Gemini JSON mode, prose-wrapped drafts, combined quoted clues, and online 
                         if (excerptBody) quote = excerptBody.slice(0, 400);
                     }
                 } catch {}
-                const answerPayload = userText.includes('"sourceExcerpts"')
+                const parsedSummary = (() => { try { return JSON.parse(userText); } catch { return null; } })();
+                const answerPayload = parsedSummary?.task === 'summarize'
+                    ? parsedSummary.verifiedFacts.map(fact => `${fact.value.replace(/\.$/, '')} [${fact.sourceId}].`).join(' ')
+                    : userText.includes('"sourceExcerpts"')
                     ? JSON.stringify({
                         facts: reqIds.map((requirementId, idx) => ({
                             id: `f${idx + 1}`,
@@ -424,7 +427,10 @@ test('Tamil Kural quote on Groq GPT-OSS 120B sets reasoning_effort low and escal
                     if (excerptBody) quote = excerptBody.slice(0, 400);
                 }
             } catch {}
-            const answerPayload = userText.includes('"sourceExcerpts"')
+            const parsedSummary = (() => { try { return JSON.parse(userText); } catch { return null; } })();
+            const answerPayload = parsedSummary?.task === 'summarize'
+                ? parsedSummary.verifiedFacts.map(fact => `${fact.value.replace(/\.$/, '')} [${fact.sourceId}].`).join(' ')
+                : userText.includes('"sourceExcerpts"')
                 ? JSON.stringify({ facts: reqIds.map((requirementId, idx) => ({ id: `f${idx + 1}`, requirementId, value: quote, quote, sourceId })), gaps: [] })
                 : 'Thirukkural by Thiruvalluvar.';
             return u.hostname === 'api.groq.com'
@@ -485,6 +491,13 @@ test('streaming direct chat tries LLM first and auto-triggers web search when LL
                 const userText = u.hostname === 'generativelanguage.googleapis.com'
                     ? (body?.contents?.[body.contents.length - 1]?.parts?.[0]?.text || '')
                     : (body?.messages?.[body.messages.length - 1]?.content || '');
+                const parsedSummary = (() => { try { return JSON.parse(userText); } catch { return null; } })();
+                if (parsedSummary?.task === 'summarize') {
+                    const payload = parsedSummary.verifiedFacts.map(fact => `${fact.value.replace(/\.$/, '')} [${fact.sourceId}].`).join(' ');
+                    return u.hostname === 'generativelanguage.googleapis.com'
+                        ? Response.json({ candidates: [{ content: { parts: [{ text: payload }] }, finishReason: 'STOP' }] })
+                        : Response.json({ choices: [{ message: { content: payload }, finish_reason: 'stop' }] });
+                }
                 if (userText.includes('"sourceExcerpts"')) {
                     const parsedPrompt = JSON.parse(userText);
                     const reqIds = (parsedPrompt.requirements || []).map(r => r.id).filter(Boolean);

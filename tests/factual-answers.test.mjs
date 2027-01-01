@@ -84,6 +84,9 @@ test('automatic officeholder lookup and streaming web follow-up share the verifi
         if (url.hostname === 'api.groq.com') {
             const model = JSON.parse(init.body);
             const prompt = JSON.parse(model.messages.at(-1).content);
+            if (prompt.task === 'summarize') {
+                return Response.json({ choices: [{ message: { content: prompt.verifiedFacts.map(fact => `${fact.value.replace(/\.$/, '')} [${fact.sourceId}].`).join(' ') } }] });
+            }
             assert.ok(prompt.sourceExcerpts, 'These turns should use evidence synthesis directly');
             const sourceId = Number(prompt.sourceExcerpts.match(/^\[(\d+)\]/)?.[1]);
             const office = Boolean(prompt.requirements[0].officeholder);

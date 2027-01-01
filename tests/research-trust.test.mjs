@@ -22,13 +22,17 @@ test('claim validator: good grounded answer passes', () => {
         facts, 'Orion Framework 4.2'), true);
 });
 
-test('claim validator: invented name fails and falls back to extractive', async () => {
+test('claim validator: invented name fails, summarizer retries, legacy extractive stays null', async () => {
     assert.equal(verifyFluentProseAgainstFacts(
         'Orion Framework launched version 4.2 [1], and Zara Quinn praised the release [1].',
         facts, 'Orion Framework 4.2'), false);
+    let attempts = 0;
     const out = await composeFluentGroundedResponse('Orion Framework 4.2', { facts, gaps: [] }, [], {
-        synthesizeText: async () => 'Orion Framework launched version 4.2 [1], and Zara Quinn praised the release [1].'
+        synthesizeText: async () => ++attempts === 1
+            ? 'Orion Framework launched version 4.2 [1], and Zara Quinn praised the release [1].'
+            : 'Orion Framework released version 4.2 on May 12, 2026 [1]. It reduces memory overhead by 18% [2].'
     });
+    assert.equal(attempts, 2);
     assert.ok(!out.includes('Zara Quinn'), 'invented name must not reach the answer');
     assert.ok(out.includes('[1]'));
 });

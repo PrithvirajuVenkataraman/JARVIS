@@ -1758,9 +1758,14 @@ const ragLeaderTitle = `${ragCitySubject} official page lists ${ragLeaderName} a
 function researchFixtureModel(init = {}) {
     const body = JSON.parse(String(init.body || '{}'));
     const system = body.system_instruction?.parts?.map(p => p.text || '').join(' ') || '';
+    const prompt = JSON.parse(body.contents.flatMap(item => item.parts || []).map(part => part.text || '').join(''));
+    if (prompt.task === 'summarize') {
+        assert.match(system, /Summarize the scraped evidence/);
+        ragGeminiCalls++;
+        return okJson({ candidates: [{ content: { parts: [{ text: prompt.verifiedFacts.map(fact => `${fact.quote.replace(/\.$/, '')} [${fact.sourceId}].`).join(' ') }] }, finishReason: 'STOP' }] });
+    }
     assert.match(system, /Each value must be wholly inside its quote/);
     assert.equal(body.generationConfig?.responseMimeType, 'application/json');
-    const prompt = JSON.parse(body.contents.flatMap(item => item.parts || []).map(part => part.text || '').join(''));
     assert.equal(prompt.question, ragLeaderQuestion);
     const requirement = prompt.requirements.find(item => item.type === 'names');
     assert.ok(requirement, 'The engine must request the named civic leader');
@@ -1809,7 +1814,7 @@ assert.equal(verifiedRagSearch.body.category, 'web_rag');
 assert.equal(verifiedRagSearch.body.provider, 'web_rag');
 assert.equal(verifiedRagSearch.body.verified, true, JSON.stringify(verifiedRagSearch.body));
 assert.equal(verifiedRagSearch.body.answerStatus, 'complete');
-assert.equal(ragGeminiCalls, 1, 'An ordinary lookup should need one answer generation without mandatory planner/reviewer calls');
+assert.equal(ragGeminiCalls, 2, 'An ordinary lookup uses one evidence extraction and one evidence summarisation, without mandatory planner/reviewer calls');
 assert.equal(verifiedRagSearch.body.answerProvider, 'web_rag_grounded');
 assert.match(verifiedRagSearch.body.answer, new RegExp(ragLeaderName));
 assert.ok(verifiedRagSearch.body.evidenceUsed.some(item => item.url === 'https://www.example.gov/leader'));
@@ -1824,7 +1829,7 @@ assert.equal(groundedChat.body.routing.strategy, 'evidence_first');
 assert.match(groundedChat.body.response, new RegExp(ragLeaderName));
 assert.doesNotMatch(groundedChat.body.response, /different leader/);
 assert.equal(groundedChat.body.verificationScope, 'retrieved_passages');
-assert.equal(ragGeminiCalls, 2, 'Each factual chat/search turn generates once, without a planner or post-stream critic');
+assert.equal(ragGeminiCalls, 4, 'Each factual chat/search turn extracts evidence then summarises it, without a planner or post-stream critic');
 globalThis.fetch = ORIGINAL_FETCH; resetTokenBudgetState();
 delete process.env.GEMINI_API_KEY;
 

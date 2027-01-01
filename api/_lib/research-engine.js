@@ -901,6 +901,11 @@ export function detectExplicitFormatRequest(query = '') {
     return '';
 }
 
+// The old extractive presentation summarizer is retired (null): final
+// live-search prose must come from the evidence summariser below, or the
+// turn is honestly retryable. Structured tables/news keep their renderer.
+export const LEGACY_EXTRACTIVE_SUMMARIZER = null;
+
 export async function composeFluentGroundedResponse(question, validation, _sources = [], options = {}) {
     const data = liveSearchPresentationData(question, Array.isArray(validation?.facts) ? validation.facts : [], _sources, options);
     const facts = data.verifiedFacts;
@@ -909,10 +914,10 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
     const synthesizeFn = options.synthesizeText;
     const hasHardBlocker = Boolean(options.ledger?.attempts?.some(a => a.outcome === 'no_available_credentials'))
         || (Boolean(options.ledger?.attempts?.length) && options.ledger.attempts.every(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials'));
-    const presentationLedger = options.presentationLedger || (options.ledger ? { calls: 0, maxCalls: 2, attempts: [] } : null);
+    const presentationLedger = options.presentationLedger || (options.ledger ? { calls: 0, maxCalls: 4, attempts: [] } : null);
     const presentationMs = Math.min(18000, Math.max(0, (options.timeLeftMs ?? 9000) - 100));
     const canCallModel = presentationMs > 1800 && (Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && !hasHardBlocker && presentationLedger && presentationLedger.calls < presentationLedger.maxCalls));
-    if (canCallModel && (facts.length >= 2 || gaps.length > 0 || String(facts[0]?.value || '').length > 40 || options.forceFluentModel === true)) {
+    if (canCallModel && facts.length > 0) {
         const wantsBrevity = options.wantsBrevity === true || detectExplicitBrevityRequest(question);
         const explicitFormat = detectExplicitFormatRequest(question);
         const history = Array.isArray(options.conversationHistory) ? options.conversationHistory.slice(-10).filter(t => t && t.text) : [];
@@ -928,28 +933,40 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             && ['timeout', 'model_failure', 'http_503', 'http_504'].includes(a.outcome)
         ));
         const preferFastRewrite = wantsBrevity || heavyGeminiDegraded;
-        const modelText = await bounded(signal => (synthesizeFn
-            ? synthesizeFn({ system, prompt, signal })
-            : callResearchModel({
-                system,
-                prompt,
-                json: false,
-                budget: presentationLedger,
-                stage: 'fluent_answer',
-                complexity: preferFastRewrite ? 'instant' : 'standard',
-                preferSpeed: preferFastRewrite,
-                timeoutMs: presentationMs,
-                deadlineAware: true,
-                qualitySynthesis: !preferFastRewrite && options.answerScope !== 'narrow_fact',
-                preferGeminiRecovery: heavyGeminiDegraded,
-                maxOutputTokens: wantsBrevity ? 2048 : 8192,
-                maxAttempts: 2,
-                customGroqKey: options.customGroqKey,
-                customGeminiKey: options.customGeminiKey,
-                selectedModel: options.selectedModel,
-                signal
-            })
-        ), presentationMs, options.signal).catch(() => null);
+        let modelText = null;
+        const startedAt = Date.now();
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const remainingMs = presentationMs - (Date.now() - startedAt);
+            if (remainingMs <= 1800 || options.signal?.aborted) break;
+            if (!synthesizeFn && presentationLedger && presentationLedger.calls >= presentationLedger.maxCalls) break;
+            const attemptMs = attempt === 0 ? Math.min(remainingMs, Math.max(2200, Math.floor(presentationMs * 0.62))) : remainingMs;
+            const attemptSystem = attempt === 0 ? system : `${system}\n\nThe previous draft was unavailable or failed grounding verification. Summarize again from the evidence pack and verified facts only. Cite every factual claim with its sourceId, preserve names/dates/numbers exactly, attribute social posts, and do not paste scraped fragments.`;
+            const attemptPrompt = attempt === 0 ? prompt : JSON.stringify({ ...data, task: 'summarize', retry: true, ...(history.length ? { conversationHistory: history } : {}) });
+            modelText = await bounded(signal => (synthesizeFn
+                ? synthesizeFn({ system: attemptSystem, prompt: attemptPrompt, signal })
+                : callResearchModel({
+                    system: attemptSystem,
+                    prompt: attemptPrompt,
+                    json: false,
+                    budget: presentationLedger,
+                    stage: 'fluent_answer',
+                    complexity: preferFastRewrite ? 'instant' : 'standard',
+                    preferSpeed: preferFastRewrite,
+                    timeoutMs: attemptMs,
+                    deadlineAware: true,
+                    qualitySynthesis: !preferFastRewrite && options.answerScope !== 'narrow_fact',
+                    preferGeminiRecovery: heavyGeminiDegraded,
+                    maxOutputTokens: wantsBrevity ? 2048 : 8192,
+                    maxAttempts: 2,
+                    customGroqKey: options.customGroqKey,
+                    customGeminiKey: options.customGeminiKey,
+                    selectedModel: options.selectedModel,
+                    signal
+                })
+            ), attemptMs, options.signal).catch(() => null);
+            if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity, sources: data.results })) break;
+            modelText = null;
+        }
         if (options.ledger && presentationLedger?.attempts?.length) {
             options.ledger.attempts.push(...presentationLedger.attempts);
             options.ledger.calls += presentationLedger.calls;
@@ -982,7 +999,10 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             return body + limited + note;
         }
     }
-    return normalizeReplyText(options.fallbackContent || formatVerifiedFactsMarkdown({ ...validation, facts }, question, _sources));
+    // Legacy extractive summarizer is null: never publish scraped
+    // fragments as the final answer when summarisation fails.
+    if (options.allowLegacyExtractiveFallback === true && options.fallbackContent) return normalizeReplyText(options.fallbackContent);
+    return null;
 }
 
 export const MODEL_KNOWLEDGE_FALLBACK_LABEL = "I couldn't verify this from live sources, so here's what I know:";
@@ -2293,7 +2313,7 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 ledger,
                 preferences: options.preferences,
                 forceFluentModel: hasCustomInstructions,
-                fallbackContent: content,
+                fallbackContent: LEGACY_EXTRACTIVE_SUMMARIZER,
                 now: start,
                 sourceTarget,
                 timeZone: options.timeZone,
@@ -2309,7 +2329,18 @@ export async function runResearch(query, options = {}, dependencies = {}) {
                 signal: scope.signal,
                 synthesizeText: dependencies.synthesizeText
             }).catch(() => null);
-            if (fluent) content = fluent;
+            if (fluent) {
+                content = fluent;
+            } else if (!detectExplicitFormatRequest(plan.query) && !wantsRecentSearchNews(plan.query) && !localScope && !exactDateAnswer) {
+                // Evidence summariser failed after model retries. The old
+                // extractive summarizer is null, so do not publish scraped
+                // social/snippet fragments as if they were the answer.
+                content = `I found ${finalSources.length} source${finalSources.length === 1 ? '' : 's'}, but the answer service is temporarily unavailable, so I could not turn them into a verified answer. The source links are below, please retry in a moment.`;
+                answerStatus = 'unavailable';
+                verified = false;
+                provenanceOverride = 'synthesis_fallback';
+                warnings.add('evidence_summarizer_unavailable');
+            }
         }
         const isMedical = /\b(?:heart\s+attacks?|cardiac|stroke|diabetes|hypertension|blood\s+pressure|cholesterol|symptoms?|diagnosis|disease|illness|treatment|medicine|drugs?|patient|doctor|physician|syndrome|infection|health\s+issue|medical)\b/i.test(plan.query);
         const MEDICAL_DISCLAIMER = "*Disclaimer: Please consult a doctor for confirmed diagnosis and personalized evaluation. This information is provided to give you a basic idea and educational overview.*";
@@ -2325,7 +2356,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         }
         const visualData = completedVisuals;
         enrichment.abort();
-        if (!specialty && (isProductionRetrieval || options.allowExtractiveFallback === true)
+        if (!specialty && (localScope || wantsRecentSearchNews(plan.query) || detectExplicitFormatRequest(plan.query))
+            && (isProductionRetrieval || options.allowExtractiveFallback === true)
             && answerStatus === 'unavailable'
             && !validation.facts.length
             && finalSources.length >= 1
@@ -2472,8 +2504,8 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             // outcomes (no sources, insufficient coverage, quota,
             // missing credentials) are terminal, not retryable.
             retryable: answerStatus === 'unavailable' && !scope.signal.aborted
-                && ledger.attempts.some(attempt => ['timeout', 'network_error', 'service_error', 'provider_error', 'model_failure'].includes(attempt.outcome)
-                    || /^http_5\d\d$/.test(String(attempt.outcome || ''))),
+                && (warnings.has('evidence_summarizer_unavailable') || ledger.attempts.some(attempt => ['timeout', 'network_error', 'service_error', 'provider_error', 'model_failure'].includes(attempt.outcome)
+                    || /^http_5\d\d$/.test(String(attempt.outcome || '')))),
             failureCode: answerStatus === 'unavailable' ? 'research_unavailable' : undefined,
             verified,
             verificationScope: 'retrieved_passages',

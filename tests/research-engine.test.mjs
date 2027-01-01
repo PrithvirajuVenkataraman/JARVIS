@@ -2299,10 +2299,14 @@ test('Fluent grounded synthesis validates citations/numbers, emits live search t
     assert.equal(verifyFluentProseAgainstFacts('Orion Framework launched version 4.2 [1] with 99% faster builds [2].', facts, 'Orion Framework 4.2'), false, 'Hallucinated statistic 99 must be rejected');
     assert.equal(verifyFluentProseAgainstFacts('Orion Framework launched version 4.2 [9].', facts, 'Orion Framework 4.2'), false, 'Unknown citation [9] must be rejected');
 
+    let summaryAttempts = 0;
     const safeProse = await composeFluentGroundedResponse('Orion Framework 4.2', { facts, gaps: [] }, [], {
-        synthesizeText: async () => 'Orion Framework shipped version 4.2 with 99% gains [1].'
+        synthesizeText: async () => ++summaryAttempts === 1
+            ? 'Orion Framework shipped version 4.2 with 99% gains [1].'
+            : 'Orion Framework released version 4.2 on May 12, 2026 [1]. It reduces memory overhead by 18% [2].'
     });
-    assert.ok(safeProse.includes('4.2') && safeProse.includes('[1]') && !safeProse.includes('99%'), 'Failed model prose must fall back cleanly to verified Markdown bullets');
+    assert.equal(summaryAttempts, 2);
+    assert.ok(safeProse.includes('4.2') && safeProse.includes('[1]') && !safeProse.includes('99%'), 'Failed model prose must retry summarisation, never fall back to scraped fragments');
 
     const traceEvents = [];
     const seenSearchConfigs = [];
