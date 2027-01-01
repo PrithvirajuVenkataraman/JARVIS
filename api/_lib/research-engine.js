@@ -4,7 +4,7 @@ import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { allowGenerationAttempts, currentRequestDeadline } from './request-lifecycle.js';
 import { getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
-import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, researchUrlDedupKey, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, extractExplicitEventDates, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps } from './research-evidence.js';
+import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, researchUrlDedupKey, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, extractExplicitEventDates, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps, specificResearchGaps } from './research-evidence.js';
 import { callResearchModel } from './research-model.js';
 import { hasPresupposedPastParticipant, hashCacheKeyPayload } from './llm-router.js';
 import { classifySearchIntent } from './query-rewriter.js';
@@ -612,16 +612,25 @@ export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', 
 export function hasSufficientCoverage({ facts = [], sources = [], answerStatus = '', gaps = [] } = {}) {
     const factList = Array.isArray(facts) ? facts.filter(f => String(f?.value || '').trim()) : [];
     if (!factList.length) return false;
-    if (Array.isArray(gaps) && gaps.length) return false;
+    // A named missing detail keeps the answer partial (and is named
+    // narrowly instead of a blanket note). A generic gap names
+    // nothing the user asked for, so it cannot by itself make an
+    // otherwise well-sourced answer "limited".
+    if (specificResearchGaps(gaps).length) return false;
     if (answerStatus === 'complete') return true;
     const distinct = new Set(factList.map(f => Number(f.sourceId)).filter(Number.isInteger)).size;
     const totalSources = Array.isArray(sources) ? sources.length : 0;
+    const factChars = factList.reduce((sum, f) => sum + String(f.value).trim().length, 0);
     if (factList.length >= 3 && distinct >= 2) return true;
     if (totalSources >= 3 && factList.length >= 2 && distinct >= 2) return true;
     if (factList.length >= 4 && totalSources >= 3) return true;
+    // Six or more qualifying sources behind a substantive verified
+    // fact is ample retrieval; that the cited facts happen to come
+    // from one of those sources is not limited coverage.
+    if (totalSources >= 6 && distinct >= 1 && (factList.length >= 2 || factChars >= 40)) return true;
     return false;
 }
-const coverageNote = (validation, facts, sources) => (validation?.gaps?.length
+const coverageNote = (validation, facts, sources) => (specificResearchGaps(validation?.gaps).length
     || hasSufficientCoverage({ facts, sources, answerStatus: validation?.answerStatus, gaps: validation?.gaps || [] }))
     ? '' : 'Coverage was limited to the qualifying results.';
 
@@ -951,12 +960,21 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 body = body.split(/\n{2,}/).map(block => block.split('\n')
                     .map(line => line.replace(/^\s*[-*\u2022]\s+/, '').trim()).filter(Boolean).join(' ')).join('\n\n');
             }
-            if (hasSufficientCoverage({ facts, sources: _sources, answerStatus: validation?.answerStatus, gaps })) {
+            const specificGaps = specificResearchGaps(gaps);
+            const sufficient = hasSufficientCoverage({ facts, sources: _sources, answerStatus: validation?.answerStatus, gaps });
+            // Never stack a blanket coverage disclaimer on a narrow
+            // missing-detail note, and never publish a generic
+            // "remaining details" note at all.
+            body = body
+                .replace(/\s*\*?Note: Live sources did not confirm (?:the )?remaining (?:details|information)\.?\*?/giu, '')
+                .trim();
+            if (sufficient || specificGaps.length) {
                 body = body.replace(/\s*Coverage was limited to the qualifying results\.?/giu, '').trim();
             }
-            const limited = !hasSufficientCoverage({ facts, sources: _sources, answerStatus: validation?.answerStatus, gaps })
+            const limited = !sufficient && !specificGaps.length
                 && !/coverage (?:was|is) limited/iu.test(body) ? '\n\nCoverage was limited to the qualifying results.' : '';
-            const note = gaps.length && !options.suppressGapNote ? `\n\n*Note: Live sources did not confirm ${formatPublicResearchGaps(gaps)}.*` : '';
+            const details = formatPublicResearchGaps(specificGaps);
+            const note = details && !options.suppressGapNote ? `\n\n*Note: Live sources did not confirm ${details}.*` : '';
             return body + limited + note;
         }
     }

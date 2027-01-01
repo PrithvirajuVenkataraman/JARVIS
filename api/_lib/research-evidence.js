@@ -1070,8 +1070,25 @@ function publicGapDetail(requirement, countOnly) {
     return 'the remaining details';
 }
 
+// A generic gap names no missing detail the user asked for; it only
+// says a broad requirement was not fully saturated. Publishing it as
+// "did not confirm the remaining details" is a blanket disclaimer in
+// narrow-note clothing, so public notes name specific gaps only.
+export function isGenericResearchGap(gap) {
+    const label = String(gap?.publicDetail || '').trim().toLowerCase().replace(/[.!?]+$/, '');
+    return !label || [
+        'the remaining details', 'remaining details',
+        'the requested details', 'requested details',
+        'the remaining information', 'remaining information'
+    ].includes(label);
+}
+
+export function specificResearchGaps(gaps = []) {
+    return (Array.isArray(gaps) ? gaps : []).filter(gap => !isGenericResearchGap(gap));
+}
+
 export function formatPublicResearchGaps(gaps = []) {
-    const labels = [...new Set(gaps.map(gap => gap?.publicDetail || 'the remaining details'))];
+    const labels = [...new Set(specificResearchGaps(gaps).map(gap => gap.publicDetail))];
     return labels.join(', ');
 }
 
@@ -1225,8 +1242,8 @@ export function validateResearchAnswer(data, requirements, sources) {
     if (gaps.length) {
         const details = formatPublicResearchGaps(gaps);
         if (!content) {
-            content = `I couldn't verify ${details} from the sources available.`;
-        } else if (hasUnmetCountClaim || hasUnmetExplicitRequirement || requested.length === 1) {
+            content = `I couldn't verify ${details || 'the requested information'} from the sources available.`;
+        } else if (details && (hasUnmetCountClaim || hasUnmetExplicitRequirement || requested.length === 1)) {
             content = `${content}\n\nStill unverified: ${details}.`;
         }
     }

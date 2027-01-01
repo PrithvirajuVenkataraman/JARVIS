@@ -421,4 +421,23 @@ test('ample qualifying sources answer confidently without blanket coverage discl
     assert.match(withGap, /did not confirm the exact release date/);
     const sparse = formatVerifiedFactsMarkdown({ facts: facts.slice(0, 2), gaps: [] }, 'Magale song', sources.slice(0, 1));
     assert.match(sparse, /Coverage was limited/);
+    // Live Magale shape: one substantive cited fact, eight qualifying
+    // sources, and only a generic gap. That is confident coverage:
+    // no blanket disclaimer and no vague "remaining details" note.
+    const richFact = [{ sourceId: 1, value: 'Magale is a Tamil song sung by Harini and Sai Abhyankkar, with lyrics by Karthik Netha.' }];
+    const genericGap = [{ detail: 'more background', publicDetail: 'the remaining details' }];
+    assert.equal(hasSufficientCoverage({ facts: richFact, sources, gaps: genericGap }), true);
+    const generic = formatVerifiedFactsMarkdown({ facts: richFact, gaps: genericGap, answerStatus: 'partial' }, 'Magale song', sources);
+    assert.doesNotMatch(generic, /Coverage was limited|remaining details|did not confirm/);
+    assert.equal(hasSufficientCoverage({ facts, sources, gaps: [{ publicDetail: 'the exact release date' }] }), false);
+    const sparseGeneric = formatVerifiedFactsMarkdown({ facts: facts.slice(0, 2), gaps: genericGap }, 'Magale song', sources.slice(0, 1));
+    assert.match(sparseGeneric, /Coverage was limited/);
+    assert.doesNotMatch(sparseGeneric, /remaining details|did not confirm/);
+    // The fluent-prose path must not stack blanket + generic notes
+    // on top of a model answer either.
+    const { composeFluentGroundedResponse } = await import('../api/_lib/research-engine.js');
+    const fluent = await composeFluentGroundedResponse('Magale song',
+        { facts: richFact, gaps: genericGap, answerStatus: 'partial' }, sources,
+        { synthesizeText: async () => `${richFact[0].value} [1]\n\nCoverage was limited to the qualifying results.\n\n*Note: Live sources did not confirm the remaining details.*` });
+    assert.doesNotMatch(fluent, /Coverage was limited|remaining details|did not confirm/);
 });
