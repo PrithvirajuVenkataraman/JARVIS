@@ -138,3 +138,23 @@ test('status label white shimmer sweeps left to right, reduced motion static', a
     const reduced = await page.evaluate(() => getComputedStyle(document.querySelector('.research-phase-active')).animationName);
     expect(reduced).toBe('none');
 });
+
+
+test('home greeting is only Hi there and dismisses while composing or uploading', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('jarvis_permission_intro_v1', 'true'));
+    await page.setViewportSize({ width: 390, height: 500 });
+    await page.goto('/');
+    const greeting = page.locator('#chat-empty-state');
+    await expect(greeting).toBeVisible();
+    await expect(greeting.locator('.home-greeting')).toHaveText('Hi there!');
+    await expect(greeting.locator('.home-greeting-sub')).toHaveCount(0);
+    const box = await greeting.boundingBox();
+    const composer = await page.locator('#input-bar-inner').boundingBox();
+    expect(box.y + box.height).toBeLessThanOrEqual(composer.y + 1);
+    await page.locator('#text-input').fill('S');
+    await expect(greeting).toBeHidden();
+    await page.locator('#text-input').fill('');
+    await expect(greeting).toBeVisible();
+    await page.locator('#composer-file-input').setInputFiles({ name: 'ocr.txt', mimeType: 'text/plain', buffer: Buffer.from('OCR content') });
+    await expect(greeting).toBeHidden();
+});

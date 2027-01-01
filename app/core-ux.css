@@ -1387,11 +1387,6 @@ body .home-greeting {
     line-height:1.15; font-weight:600; letter-spacing:-.04em;
     color:var(--core-text); text-wrap:balance;
 }
-body .home-greeting-sub {
-    margin:var(--space-3) 0 0; max-width:42ch;
-    font-size:var(--text-base); line-height:1.55; color:var(--core-muted);
-    text-wrap:balance;
-}
 body #chat-empty-state.positioning-hero { padding:var(--space-6) var(--space-2); }
 
 /* Reading column and composer share one measure per device class. */
@@ -1682,4 +1677,20 @@ body .synthesizing-blinker-text {
         -webkit-text-fill-color: currentColor;
         color: #d4d4dc;
     }
+}
+
+
+/* Home greeting: just Hi there!, dismissed as soon as composing starts. */
+body #chat-empty-state.positioning-hero {
+    transition:opacity .18s ease, transform .18s ease;
+}
+body #chat-empty-state.positioning-hero.is-dismissing {
+    opacity:0; transform:translateY(-6px); pointer-events:none;
+}
+body.is-keyboard-open #chat-empty-state.positioning-hero {
+    justify-content:flex-start;
+    padding-top:clamp(24px, 10dvh, 72px);
+}
+@media (prefers-reduced-motion:reduce) {
+    body #chat-empty-state.positioning-hero { transition:none; }
 }

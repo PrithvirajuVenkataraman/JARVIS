@@ -81,7 +81,8 @@ assert.ok(indexHtml.includes('function toggleAppTheme('), 'toggleAppTheme must b
 assert.ok(indexHtml.includes('function setAppTheme('), 'setAppTheme must be defined');
 assert.ok(indexHtml.includes("'system'") && indexHtml.includes("jarvis_theme_mode"), 'Theme selector supports dark, light, and system modes');
 assert.ok(indexHtml.includes('function updateChatEmptyStateVisibility('), 'updateChatEmptyStateVisibility must be defined');
-assert.ok(indexHtml.includes('const hasRealUserTurn = userMessages.length > 0;'), 'Empty state stays visible until real user interaction occurs');
+assert.ok(indexHtml.includes('<h1 class="home-greeting">Hi there!</h1>') && !indexHtml.includes('home-greeting-sub'), 'Home greeting is only Hi there');
+assert.ok(indexHtml.includes('const hasComposerContent = Boolean(input?.value?.trim())'), 'Greeting dismisses when composing or uploading');
 assert.ok(indexHtml.includes('useStarterPrompt('), 'useStarterPrompt must be defined');
 assert.ok(indexHtml.includes("'document_ocr'"), 'OCR starter prompt card must route to document_ocr action');
 assert.ok(indexHtml.includes('triggerComposerFilePicker'), 'OCR action must invoke triggerComposerFilePicker');

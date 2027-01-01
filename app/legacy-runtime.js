@@ -6089,21 +6089,32 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
             document.querySelectorAll('.empty-state-pill[data-capability="code_math"]').forEach(el => el.remove());
         } catch (_) {}
 
+        let _homeGreetingHideTimer = null;
         function updateChatEmptyStateVisibility(forceHide = false) {
             const emptyState = document.getElementById('chat-empty-state');
             if (!emptyState) return;
-            if (forceHide === true) {
-                emptyState.classList.add('hidden');
+            const chatContainer = document.getElementById('chat-container');
+            const hasConversation = Boolean(chatContainer?.querySelector('.chat-bubble-user, [data-role="user"], .chat-bubble-assistant, .assistant-bubble, #chat-thinking-indicator'));
+            const input = document.getElementById('text-input');
+            const hasComposerContent = Boolean(input?.value?.trim()) || window.JarvisAttachments?.hasPendingAttachments?.() === true;
+            const shouldHide = forceHide === true || hasConversation || hasComposerContent;
+            if (!shouldHide) {
+                if (_homeGreetingHideTimer) clearTimeout(_homeGreetingHideTimer);
+                _homeGreetingHideTimer = null;
+                emptyState.classList.remove('hidden', 'is-dismissing');
+                emptyState.removeAttribute('aria-hidden');
                 return;
             }
-            const chatContainer = document.getElementById('chat-container');
-            if (!chatContainer) return;
-            // The empty state hero stays visible until the user actually sends a message or a real conversation is loaded
-            const userMessages = chatContainer.querySelectorAll('.chat-bubble-user, [data-role="user"]');
-            const hasRealUserTurn = userMessages.length > 0;
-            const hasAssistantBubble = chatContainer.querySelector('.chat-bubble-assistant, .assistant-bubble, #chat-thinking-indicator');
-            const shouldHide = hasRealUserTurn || !!hasAssistantBubble;
-            emptyState.classList.toggle('hidden', shouldHide);
+            if (emptyState.classList.contains('hidden')) return;
+            emptyState.classList.add('is-dismissing');
+            emptyState.setAttribute('aria-hidden', 'true');
+            if (_homeGreetingHideTimer) clearTimeout(_homeGreetingHideTimer);
+            const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+            _homeGreetingHideTimer = setTimeout(() => {
+                emptyState.classList.add('hidden');
+                emptyState.classList.remove('is-dismissing');
+                _homeGreetingHideTimer = null;
+            }, reduced ? 0 : 180);
         }
 
         function initDragAndDropFileUpload() {
@@ -7232,6 +7243,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
         }
 
         function toggleSendButton() {
+            try { updateChatEmptyStateVisibility(); } catch (_) {}
             try { scheduleComposerStaleRecoveryCheck(); } catch (_) {}
             const input = document.getElementById('text-input');
             const sendBtn = document.getElementById('send-message-btn');
