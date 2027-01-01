@@ -774,27 +774,30 @@ function showHelpModal() {
                                     </div>
                                 </button>
 
-                                <!-- Local Storage & Privacy Row -->
-                                <div class="settings-row">
+                                <!-- Saved Chats & History Row -->
+                                <div class="settings-row settings-saved-chats-row">
                                     <div class="settings-row-left">
-                                        <div class="settings-icon-badge settings-icon-cyan" aria-hidden="true">
-                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                                        <div class="settings-icon-badge settings-saved-chats-icon" aria-hidden="true">
+                                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+                                                <path d="M3 3v5h5"/>
+                                                <path d="M12 7v5l3 2"/>
                                             </svg>
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">Saved Chats &amp; History</h3>
                                             <p class="settings-row-desc">Kept privately in this browser only</p>
-                                            <div id="privacy-data-summary" class="settings-privacy-summary">
+                                            <div id="privacy-data-summary" class="settings-privacy-summary" aria-label="Saved data summary">
                                                 ${typeof buildPrivacyDataSummaryHtml === 'function' ? buildPrivacyDataSummaryHtml() : ''}
                                             </div>
                                         </div>
                                     </div>
-                                    <div class="settings-row-right">
-                                        <button type="button" class="settings-danger-btn" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { promptClearAllDataConfirmation() })}>
-                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                                <polyline points="3 6 5 6 21 6"/>
-                                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                                    <div class="settings-row-right settings-saved-chats-actions">
+                                        <button type="button" class="settings-danger-btn settings-remove-data-btn" aria-label="Remove saved data" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { promptClearAllDataConfirmation() })}>
+                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M3 6h18"/>
+                                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
+                                                <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
                                             </svg>
                                             <span>Remove Data</span>
                                         </button>

@@ -57,6 +57,47 @@ for (const [name, width, height] of viewports) {
         await shot(page, `${name}-settings-dark`);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBeTruthy();
 
+        const savedChats = page.locator('.settings-saved-chats-row');
+        await savedChats.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(150);
+        await expect(savedChats).toBeVisible();
+        await expect(savedChats.locator('.settings-data-count')).toHaveCount(2);
+        await expect(savedChats.locator('.settings-data-count').first()).toContainText('memory items');
+        await expect(savedChats.locator('.settings-data-count').nth(1)).toContainText('chat records');
+        await expect(savedChats.locator('.settings-saved-chats-icon path[d^="M3 12a9"]')).toHaveCount(1);
+        await expect(savedChats.locator('.settings-saved-chats-icon path[d^="M12 22s8"]')).toHaveCount(0);
+        const savedGeometry = await page.evaluate(() => {
+            const row = document.querySelector('.settings-saved-chats-row');
+            const title = row.querySelector('.settings-row-title');
+            const summary = row.querySelector('.settings-privacy-summary');
+            const remove = row.querySelector('.settings-remove-data-btn');
+            const privacyChevron = document.querySelector('#settings-row-compliance .settings-chevron');
+            const box = el => {
+                const r = el.getBoundingClientRect();
+                return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
+            };
+            return {
+                row: box(row), title: box(title), summary: box(summary),
+                remove: box(remove), privacyChevron: box(privacyChevron),
+                chips: [...row.querySelectorAll('.settings-data-count')].map(box)
+            };
+        });
+        expect(savedGeometry.remove.height).toBeGreaterThanOrEqual(44);
+        expect(savedGeometry.remove.right).toBeLessThanOrEqual(savedGeometry.row.right + 1);
+        expect(savedGeometry.summary.x).toBeCloseTo(savedGeometry.title.x, 0);
+        for (const chip of savedGeometry.chips) {
+            expect(chip.x).toBeGreaterThanOrEqual(savedGeometry.row.x);
+            expect(chip.right).toBeLessThanOrEqual(savedGeometry.row.right + 1);
+            expect(chip.bottom).toBeLessThanOrEqual(savedGeometry.row.bottom + 1);
+        }
+        if (width <= 640) {
+            expect(savedGeometry.remove.x).toBeCloseTo(savedGeometry.title.x, 0);
+            expect(savedGeometry.remove.y).toBeGreaterThanOrEqual(savedGeometry.summary.bottom);
+        } else {
+            expect(Math.abs(savedGeometry.remove.right - savedGeometry.privacyChevron.right)).toBeLessThanOrEqual(2);
+        }
+        await shot(page, `${name}-settings-saved-chats-dark`);
+
         await page.locator('.help-modal-ok-btn:visible').first().click();
         await page.locator('#text-input').fill('Explain this clearly');
         await page.keyboard.press('Enter');

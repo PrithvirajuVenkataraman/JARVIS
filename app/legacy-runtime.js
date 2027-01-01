@@ -22723,9 +22723,9 @@ function buildPrivacyDataSummaryHtml() {
     const memoryCount = Object.keys(memoryStore || {}).filter(key => key !== 'name').length;
     const historyCount = Array.isArray(conversationHistory) ? conversationHistory.length : 0;
     return [
-        `Memory: ${memoryCount} item${memoryCount === 1 ? '' : 's'}`,
-        `Chat history: ${historyCount} record${historyCount === 1 ? '' : 's'}`
-    ].map(line => `<div>${escapeHtml(line)}</div>`).join('');
+        { count: memoryCount, label: `memory item${memoryCount === 1 ? '' : 's'}` },
+        { count: historyCount, label: `chat record${historyCount === 1 ? '' : 's'}` }
+    ].map(item => `<span class="settings-data-count"><strong>${escapeHtml(String(item.count))}</strong><span>${escapeHtml(item.label)}</span></span>`).join('');
 }
 
 function refreshPrivacyDataSummary() {

@@ -1550,7 +1550,7 @@ assert.ok(indexHtml.includes('Saved Memories'), 'Saved Memories row must exist')
 assert.equal(indexHtml.includes('Image Gallery'), false, 'Image Gallery row must be removed');
 assert.ok(indexHtml.includes('Export Conversation'), 'Export Conversation row must exist');
 assert.equal(indexHtml.includes('id="sos-contact-modal"'), false, 'Emergency SOS modal must be removed');
-assert.ok(indexHtml.includes('Local Storage & Privacy'), 'Local Storage & Privacy row must exist');
+assert.ok(indexHtml.includes('Saved Chats &amp; History'), 'Saved Chats & History row must exist');
 assert.ok(indexHtml.includes('promptClearAllDataConfirmation()'), 'Clear All Data confirmation must be hooked up');
 console.log('  [PASS] 5.1 Grouped rows, semantic buttons, section titles, and switch accessibility verified');
 

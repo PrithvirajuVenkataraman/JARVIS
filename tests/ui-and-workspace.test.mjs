@@ -1034,6 +1034,8 @@ console.log('\n--- Test 5: Groq Model Candidate Realness & Non-Llama Assurance -
     assert.ok(coreUxCss.includes('.settings-row.settings-permissions-row { display:flex;'), 'Device permissions action must stay on the same row as its title');
     assert.ok(coreUxCss.includes('#model-selector.settings-select { padding:0 40px; text-align:center; text-align-last:center; }'), 'Model selector must stay centred with symmetric padding inside the grouped-list design');
     assert.ok(coreUxCss.includes('body #help-modal .settings-row { padding:12px 10px; gap:6px; }'), 'Narrow settings rows must give the text column room beside same-row actions');
+    assert.ok(settingsRuntimeJs.includes('settings-saved-chats-row') && settingsRuntimeJs.includes('settings-saved-chats-icon') && settingsRuntimeJs.includes('M3 12a9 9 0 1 0 3-6.7L3 8'), 'Saved Chats must use a distinct history icon, not the Privacy shield');
+    assert.ok(coreUxCss.includes('.settings-data-count') && coreUxCss.includes('.settings-remove-data-btn'), 'Saved Chats counts and quiet destructive action must keep production styling');
     assert.ok(settingsRuntimeJs.includes('compliance-policy-row') && settingsRuntimeJs.includes('compliance-diagnostics-header'), 'Settings runtime must apply responsive compliance row classes');
 
     assert.ok(coreUxCss.includes('#composer-think-btn') && coreUxCss.includes('touch-action:manipulation'), 'Think button must opt into crisp mobile tap handling and elevated stacking');
