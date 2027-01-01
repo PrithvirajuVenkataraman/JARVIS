@@ -839,6 +839,10 @@ test(`location handoff handles ${scenario}`, async ({ page }) => {
 }
 });
 
+test.describe('structured retry interception', () => {
+// WebKit service-worker fetch handling can bypass page.route for the
+// streamed fixture; block SWs so interception is deterministic.
+test.use({ serviceWorkers: 'block' });
 test('structured retryable dead end retries once and preserves sources; honest unavailable does not', async ({ page }) => {
     const source = { id: 1, title: 'Orbital Telescope Source', url: 'https://example.org/telescope' };
     let streamCalls = 0;
@@ -879,4 +883,5 @@ test('structured retryable dead end retries once and preserves sources; honest u
     await page.waitForTimeout(1500);
     expect(streamCalls).toBe(2);
     expect(recoveryCalls).toBe(1);
+});
 });

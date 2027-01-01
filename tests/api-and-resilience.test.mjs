@@ -3241,7 +3241,7 @@ console.log('  [PASS] 4.1 Assistant message bubble preserved in DOM upon stream 
 
 // The browser 503 regression verifies that the client does not automatically
 // resend a turn after the server has exhausted its provider fallback.
-assert.ok(indexHtml.includes('shouldRecoverEmptyStream(error, controller.signal)'), 'Retry must be limited to eligible empty transport failures');
+assert.ok(indexHtml.includes('shouldRecoverEmptyStream(error, manualStop ? controller.signal : undefined)'), 'Retry must be limited to eligible empty transport failures');
 assert.ok(indexHtml.includes('streamRecoveryTimeout(requestPayload') && indexHtml.includes('timeoutMs: recoveryTimeout'), 'Retry must use a bounded timeout based on the remaining turn budget');
 console.log('  [PASS] 4.2 Eligible transport retries have a bounded, request-aware timeout');
 

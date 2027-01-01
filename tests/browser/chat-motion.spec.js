@@ -41,6 +41,11 @@ for (const method of ['Enter', 'Send']) {
                 const overlay = document.querySelector('.prompt-flight');
                 if (!overlay) return;
                 observer.disconnect();
+                // Capture the initial position synchronously, before
+                // the animation advances: under CI load the first rAF
+                // sample can land >100px into the flight (Q508).
+                const initial = overlay.getBoundingClientRect();
+                window.flight.frames.push({ time: performance.now(), left: initial.left, top: initial.top });
                 const animation = overlay.getAnimations()[0];
                 window.flight.duration = animation.effect.getTiming().duration;
                 // Slow the visual transition so even a low CI frame rate can capture

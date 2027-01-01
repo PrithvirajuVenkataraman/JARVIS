@@ -116,3 +116,25 @@ for (const [name, width, height] of viewports) {
         expect(await page.locator('text=Interrupted').count()).toBe(0);
     });
 }
+
+test('status label white shimmer sweeps left to right, reduced motion static', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('jarvis_permission_intro_v1', 'true'));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.goto('/');
+    await expect(page.locator('#text-input')).toBeVisible();
+    const style = await page.evaluate(() => {
+        const el = document.createElement('span');
+        el.className = 'research-phase-active';
+        el.textContent = 'Searching…';
+        document.body.append(el);
+        const cs = getComputedStyle(el);
+        return { animationName: cs.animationName, backgroundImage: cs.backgroundImage, fill: cs.webkitTextFillColor };
+    });
+    expect(style.animationName).toBe('jarvis-status-shimmer');
+    expect(style.backgroundImage).toContain('linear-gradient');
+    expect(style.backgroundImage).toContain('255, 255, 255');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const reduced = await page.evaluate(() => getComputedStyle(document.querySelector('.research-phase-active')).animationName);
+    expect(reduced).toBe('none');
+});

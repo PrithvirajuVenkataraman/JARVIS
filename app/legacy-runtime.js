@@ -4541,7 +4541,11 @@ async function streamChatCompletion(payload, options = {}) {
         if (isConverseStream) {
             stopStreamSpeech('stream_error');
         }
-        if (accumulated.trim()) return preservePartial(streamTimedOut || error?.name === 'TimeoutError' ? 'timeout'
+        // A completed done payload outranks any later read/cleanup
+        // error (WebKit can reject the read after done): falling
+        // through returns it with retryable/sources intact instead
+        // of masking it as an interrupted partial.
+        if (!donePayload && accumulated.trim()) return preservePartial(streamTimedOut || error?.name === 'TimeoutError' ? 'timeout'
             : signal?.aborted || isAbortError(error) ? 'cancelled' : 'interrupted');
         if (isTransientNetDrop(error) && !donePayload && options?._streamNetRetried !== true) {
             clearTimeout(deadlineTimer);
@@ -4552,9 +4556,9 @@ async function streamChatCompletion(payload, options = {}) {
                 return streamChatCompletion(payload, { ...options, assistantMessageId, _streamNetRetried: true });
             }
         }
-        if (signal?.aborted && assistantMessageId && options?.preserveMessageOnAbort !== true) {
+        if (!donePayload && signal?.aborted && assistantMessageId && options?.preserveMessageOnAbort !== true) {
             discardStreamingAssistantMessage(assistantMessageId);
-        } else if (assistantMessageId && options?.preserveMessageOnAbort !== true
+        } else if (!donePayload && assistantMessageId && options?.preserveMessageOnAbort !== true
             && typeof finishResearchStatus === 'function') {
             // Error/abort with no partial answer: retire the pulse and the
             // research-status flag instead of leaving them stuck.
@@ -4570,7 +4574,7 @@ async function streamChatCompletion(payload, options = {}) {
         if (error?.code === 'service_unavailable' || error?.code === 'missing_credentials' || error?.status === 503 || /503|service_unavailable|service unavailable/i.test(String(error?.message || ''))) {
             window.__jarvisServiceUnavailable = true;
         }
-        throw error;
+        if (!donePayload) throw error;
     } finally {
         if (idleTimer) clearTimeout(idleTimer);
         if (deadlineTimer) clearTimeout(deadlineTimer);
@@ -4760,17 +4764,22 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
     // unavailable payload is a failed recovery, never a success.
     const retryStreamOnce = async (error, partial = null, terminalPayload = null) => {
         const protocol = window.JarvisResponseProtocol;
+        // Only a manual Stop cancels recovery. A watchdog/deadline
+        // abort of the original stream (WebKit Q504-Q508) must not
+        // silently kill the one structured recovery attempt.
+        const manualStop = controller.jarvisAbortReason === 'manual';
         const terminalRecovery = Boolean(terminalPayload
-            && protocol.isRetryableTerminalPayload?.(terminalPayload, controller.signal));
+            && protocol.isRetryableTerminalPayload?.(terminalPayload, manualStop ? controller.signal : undefined));
         // Single owner: a stream that already net-retried does not
         // earn a third generation from this recovery layer.
         if (error?.streamNetRetried || partial?.streamNetRetried || terminalPayload?.streamNetRetried || data?.streamNetRetried) return null;
         if (recoveryAttempted || !requestPayload || !latencyTrace.apiStartedAt
             || (!partial && !terminalRecovery && String(data?.response || data?.text || '').trim())
-            || (!terminalRecovery && !protocol.shouldRecoverEmptyStream(error, controller.signal))) return null;
-        const recoveryTimeout = protocol.streamRecoveryTimeout(requestPayload,
+            || (!terminalRecovery && !protocol.shouldRecoverEmptyStream(error, manualStop ? controller.signal : undefined))) return null;
+        const recoveryTimeout = Math.max(protocol.streamRecoveryTimeout(requestPayload,
             Math.max(0, performance.now() - latencyTrace.apiStartedAt),
-            Number(requestOptions?.timeoutMs) > 0 ? Number(requestOptions.timeoutMs) : undefined);
+            Number(requestOptions?.timeoutMs) > 0 ? Number(requestOptions.timeoutMs) : undefined),
+            terminalRecovery ? 15000 : 0);
         if (!recoveryTimeout) return null;
         recoveryAttempted = true;
         const recoveryMessageId = String(partial?.assistantMessageId || terminalPayload?.assistantMessageId || error?.assistantMessageId || '').trim();
@@ -4810,13 +4819,18 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             // models, and delaying here only races the interaction
             // watchdog / abort signal (WebKit Q504) before the
             // recovery request is ever sent.
-            if (controller.signal.aborted) { restoreTerminal(); return null; }
-            const directRes = await window.JarvisApi.postJson(
-                (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
-                { ...requestPayload, stream: false },
-                { signal: controller.signal, timeoutMs: recoveryTimeout }
-            );
-            if (controller.signal.aborted) { restoreTerminal(); return null; }
+            if (manualStop && controller.signal.aborted) { restoreTerminal(); return null; }
+            const recoverySignal = createSafeTimeoutSignal(recoveryTimeout,
+                manualStop ? controller.signal : undefined);
+            let directRes;
+            try {
+                directRes = await window.JarvisApi.postJson(
+                    (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,
+                    { ...requestPayload, stream: false },
+                    { signal: recoverySignal.signal, timeoutMs: recoveryTimeout }
+                );
+            } finally { recoverySignal.cleanup(); }
+            if (manualStop && controller.signal.aborted) { restoreTerminal(); return null; }
             const directText = String(directRes?.response || directRes?.content || directRes?.text || '').trim();
             const cleanDirect = directText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^<think>[\s\S]*$/gi, '').replace(/<\/?think>/gi, '').trim();
             const completionStatus = protocol.publicCompletion(directRes);
@@ -5158,7 +5172,8 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
             if (recovered) return recovered;
             return data;
         }
-        if (window.JarvisResponseProtocol.isRetryableTerminalPayload?.(data, controller.signal)) {
+        if (window.JarvisResponseProtocol.isRetryableTerminalPayload?.(data,
+            controller.jarvisAbortReason === 'manual' ? controller.signal : undefined)) {
             // Live search finished as a dead end ("please retry" done
             // payload). Retry once automatically, bounded by the turn
             // budget, before that text is ever the final answer.
