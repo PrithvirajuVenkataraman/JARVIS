@@ -21,6 +21,9 @@ import {
     fetchNearbyPlaces,
     buildOverpassQuery,
     countUsablePlaces,
+    detectPlaceCountConflicts,
+    extractWebPlaceCandidates,
+    filterPlacesForRequest,
     geocodeArea,
     haversineMeters,
     normalizePlaceCategory,
@@ -238,9 +241,12 @@ test('fetchNearbyPlaces widens once, never caches, and survives timeout/empty', 
         assert.match(String(init.headers['User-Agent']), /JARVIS/);
         const body = decodeURIComponent(String(init.body));
         assert.match(body, /around:\d+,12\.972,77\.595/);
+        const cafeElements = overpassFixture().elements.map(el => ({
+            ...el, tags: { ...el.tags, amenity: 'cafe' }
+        }));
         const elements = calls === 1
-            ? overpassFixture().elements.slice(0, 1)
-            : overpassFixture().elements;
+            ? cafeElements.slice(0, 1)
+            : cafeElements;
         return { ok: true, json: async () => ({ elements }) };
     };
     const widened = await fetchNearbyPlaces({ placeRequest: request, origin: ORIGIN, fetchFn: wideningFetch, now: NOW });
@@ -322,7 +328,7 @@ test('resolvePlacesTurn: execute, needs-location, named area, search-only, empty
     // Named area geocodes and wins without any device location.
     clearPlacesCache();
     const named = await resolvePlacesTurn({
-        placeRequest: { isLocalPlaceRequest: true, confidence: 0.95, category: 'coffee', constraints: [], area: 'Indiranagar' },
+        placeRequest: { isLocalPlaceRequest: true, confidence: 0.95, category: 'restaurant', constraints: [], area: 'Indiranagar' },
         userLocation: null, fetchFn, searchFn, now: NOW
     });
     assert.equal(named.action, 'execute');
@@ -1182,4 +1188,90 @@ test('bughunt H5: highest-rated place beyond the old 24-place pre-rating pool su
     assert.equal(result.places[0].name, 'Place40',
         'farthest place was outside the old nearest-24 pool, so its rating never attached');
     assert.equal(result.places[0].rating, 4.9);
+});
+
+
+test('in-area enumeration: category promotion, locality, dedupe, names and count integrity', async () => {
+    const promoted = sanitizePlaceRequest({
+        isLocalPlaceRequest: true, confidence: 0.95, category: 'generic',
+        constraints: ['theaters'], area: 'Exampletown', scope: 'in_area', exhaustive: true
+    });
+    assert.equal(promoted.category, 'cinema');
+    assert.deepEqual(promoted.constraints, []);
+    assert.equal(promoted.scope, 'in_area');
+    assert.equal(promoted.exhaustive, true);
+    assert.match(buildRouterSystemPrompt(), /scope \(in_area/);
+    assert.match(buildRouterSystemPrompt(), /never repeat the venue type itself as a constraint/);
+
+    const origin = { latitude: 11.4, longitude: 79.7, locality: 'Exampletown', localityRadiusMeters: 6000 };
+    const elements = [
+        { type: 'node', id: 1, lat: 11.396, lon: 79.6995, tags: { name: 'Lena Theater', amenity: 'cinema', 'addr:town': 'Exampletown' } },
+        { type: 'node', id: 2, lat: 11.3955, lon: 79.6988, tags: { name: 'Vadugunathan theatre', amenity: 'theatre' } },
+        { type: 'node', id: 3, lat: 11.396, lon: 79.699, tags: { name: 'Vaduganathan Teater', amenity: 'cinema', 'addr:town': 'Exampletown' } },
+        { type: 'node', id: 4, lat: 11.396, lon: 79.6992, tags: { name: 'Example Restaurant', amenity: 'restaurant', 'addr:town': 'Exampletown' } },
+        { type: 'node', id: 5, lat: 11.43, lon: 79.72, tags: { name: 'Faraway Cinema', amenity: 'cinema', 'addr:town': 'Othertown' } }
+    ];
+    const parsed = parseOverpassElements(elements, origin, promoted, NOW);
+    const filtered = filterPlacesForRequest(dedupePlaces(parsed), promoted, { locality: 'Exampletown' });
+    assert.deepEqual(filtered.map(p => p.name).sort(), ['Lena Theater', 'Vaduganathan Teater']);
+
+    let overpassCalls = 0;
+    const fetched = await fetchNearbyPlaces({
+        placeRequest: promoted, origin, now: NOW,
+        fetchFn: async () => { overpassCalls++; return { ok: true, json: async () => ({ elements }) }; }
+    });
+    assert.equal(overpassCalls, 1, 'in-area enumeration must not auto-widen into another locality');
+    assert.equal(fetched.widened, false);
+    assert.deepEqual(fetched.places.map(p => p.name).sort(), ['Lena Theater', 'Vaduganathan Teater']);
+
+    const sources = [
+        { title: 'Theatres in Exampletown', url: 'https://example.com/list', snippet: 'Exampletown has 4 cinemas. Mariyappa Theatre, Exampletown. Lena Cinemas, Exampletown.' },
+        { title: 'Exampletown cinema halls', url: 'https://example.com/pin', snippet: '3 cinemas in Exampletown: Lena Cinemas, Mariyappa Theatre and Vaduganathan Cinemas. Also listed unverified: Ghost Theatre, Exampletown.' }
+    ];
+    const webCandidates = extractWebPlaceCandidates(sources, promoted, { locality: 'Exampletown', existing: fetched.places });
+    assert.deepEqual(webCandidates.map(c => c.name), ['Mariyappa Theatre']);
+    assert.deepEqual(detectPlaceCountConflicts(sources, promoted, { locality: 'Exampletown' }), [3, 4]);
+    const answer = buildPlacesAnswer({
+        places: fetched.places, placeRequest: promoted, areaLabel: 'Exampletown',
+        webCandidates, countConflicts: [3, 4], totalFound: fetched.places.length + webCandidates.length
+    });
+    assert.match(answer.response, /I found 3 named cinemas and theatres in Exampletown:/);
+    assert.match(answer.response, /1\. \*\*Lena Theater\*\*/);
+    assert.match(answer.response, /Mariyappa Theatre/);
+    assert.doesNotMatch(answer.response, /Faraway Cinema|Example Restaurant|Ghost Theatre/);
+    assert.match(answer.response, /sources disagree on the total \(3 vs 4\)/);
+});
+
+test('nearby widening separates farther places from the primary count; geocode prefers locality', async () => {
+    const request = { isLocalPlaceRequest: true, confidence: 0.9, category: 'cinema', constraints: [], area: 'Exampletown', scope: 'nearby' };
+    let calls = 0;
+    const fetched = await fetchNearbyPlaces({
+        placeRequest: request, origin: { latitude: 11.4, longitude: 79.7 }, now: NOW,
+        fetchFn: async () => {
+            calls++;
+            const elements = calls === 1
+                ? [{ type: 'node', id: 1, lat: 11.401, lon: 79.701, tags: { name: 'Near Cinema', amenity: 'cinema' } }]
+                : [
+                    { type: 'node', id: 1, lat: 11.401, lon: 79.701, tags: { name: 'Near Cinema', amenity: 'cinema' } },
+                    { type: 'node', id: 2, lat: 11.49, lon: 79.79, tags: { name: 'Distant Cinema', amenity: 'cinema', 'addr:town': 'Othertown' } }
+                ];
+            return { ok: true, json: async () => ({ elements }) };
+        }
+    });
+    assert.equal(fetched.widened, true);
+    assert.deepEqual(fetched.places.map(p => p.name), ['Near Cinema']);
+    assert.deepEqual(fetched.fartherPlaces.map(p => p.name), ['Distant Cinema']);
+    const answer = buildPlacesAnswer({ places: fetched.places, fartherPlaces: fetched.fartherPlaces, placeRequest: request, areaLabel: 'Exampletown' });
+    assert.match(answer.response, /Here are 1 cinemas and theatres near Exampletown/);
+    assert.match(answer.response, /Farther away, not counted above:[\s\S]*Distant Cinema/);
+
+    const geocoded = await geocodeArea('Exampletown', {
+        fetchFn: async () => ({ ok: true, json: async () => ([
+            { lat: '11.392', lon: '79.703', name: 'Exampletown', display_name: 'Exampletown, Railway Road, Exampletown', class: 'railway', type: 'station', osm_type: 'node', osm_id: 1, address: { town: 'Exampletown' } },
+            { lat: '11.4', lon: '79.7', name: 'Exampletown', display_name: 'Exampletown, Tamil Nadu', class: 'place', type: 'town', osm_type: 'node', osm_id: 2, boundingbox: ['11.36', '11.44', '79.65', '79.73'], address: { town: 'Exampletown' } }
+        ]) })
+    });
+    assert.equal(geocoded.placeType, 'town');
+    assert.equal(geocoded.locality, 'Exampletown');
+    assert.ok(geocoded.localityRadiusMeters > 4000);
 });

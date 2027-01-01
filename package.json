@@ -21,7 +21,7 @@
     "test:compliance": "node --test tests/compliance-and-security.test.mjs",
     "test:multimodal": "node --test tests/image-codecs.test.mjs tests/multimodal-and-tools.test.mjs tests/python-wasm-auto.test.mjs tests/unified-document-pipeline.test.mjs tests/mcp-tools.test.mjs",
     "test:api": "node --test tests/api-and-resilience.test.mjs tests/public-access.test.mjs",
-    "test:research": "node --test tests/research-trust.test.mjs tests/research-engine.test.mjs tests/live-search-presentation.test.mjs tests/stream-completion.test.mjs tests/live-search-pipeline-regressions.test.mjs tests/research-status-ui.test.mjs tests/nearby-places.test.mjs tests/places-timezone-and-exa-token.test.mjs tests/research-source-quality.test.mjs tests/source-date.test.mjs tests/verifier-decider.test.mjs tests/evidence-presentation.test.mjs tests/second-opinion.test.mjs tests/local-events.test.mjs tests/realtime-engine.test.mjs",
+    "test:research": "node --test tests/research-trust.test.mjs tests/research-engine.test.mjs tests/live-search-presentation.test.mjs tests/stream-completion.test.mjs tests/live-search-pipeline-regressions.test.mjs tests/research-status-ui.test.mjs tests/nearby-places.test.mjs tests/places-timezone-and-exa-token.test.mjs tests/research-source-quality.test.mjs tests/source-date.test.mjs tests/verifier-decider.test.mjs tests/evidence-presentation.test.mjs tests/second-opinion.test.mjs tests/local-events.test.mjs tests/realtime-engine.test.mjs tests/eval-matrix.test.mjs",
     "test:live-search": "node tests/bounded-live-search.test.mjs && node --test tests/search-resilience-and-fuzz.test.mjs && npm run test:research",
     "test:hygiene": "node tests/hygiene-scanner.test.mjs && node --test tests/router-authority-downstream.test.mjs && node tools/hardcoded-content-scanner.mjs",
     "test:canary": "node tests/canary-live-search.mjs && node tests/canary-research-acceptance.mjs",
@@ -39,7 +39,8 @@
     "test:response-quality": "node --test tests/response-quality.test.mjs tests/chat-stream-regressions.test.mjs tests/inference-clarification.test.mjs tests/work-attribution.test.mjs tests/stream-watchdog-regressions.test.mjs tests/stream-recovery-policy.test.mjs",
     "test:budget": "node --test tests/token-budget.test.mjs",
     "test:integrations": "node --test tests/integration-ecosystem.test.mjs tests/mcp-coverage.test.mjs tests/mcp-server.test.mjs",
-    "eval:realtime": "node tests/realtime-live-eval.mjs"
+    "eval:realtime": "node tests/realtime-live-eval.mjs",
+    "eval:matrix": "node tests/eval-matrix-live.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",

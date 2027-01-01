@@ -129,7 +129,10 @@ test('named area in a different timezone uses the area zone; nearby area keeps c
         if (String(url).includes('nominatim')) {
             return { ok: true, json: async () => [{ lat: String(lat), lon: String(lon), display_name: 'Somewhere' }] };
         }
-        return { ok: true, json: async () => overpassWith('Mo-Su 09:00-23:00') };
+        const fixture = overpassWith('Mo-Su 09:00-23:00');
+        fixture.elements[0].lat = lat + 0.001;
+        fixture.elements[0].lon = lon + 0.001;
+        return { ok: true, json: async () => fixture };
     };
     // User in IST (Fri 01:30 local) asking about London (Thu 20:00):
     // the place is open by London time even though IST says closed.

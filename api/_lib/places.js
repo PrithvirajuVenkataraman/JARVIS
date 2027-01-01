@@ -91,7 +91,7 @@ const CATEGORY_ALIASES = Object.freeze({
     stay: 'hotel', lodging: 'hotel', accommodation: 'hotel',
     fitness: 'gym', workout: 'gym',
     chemist: 'pharmacy', medical: 'hospital', clinic: 'hospital',
-    movie: 'cinema', theatre: 'cinema', theater: 'cinema',
+    movie: 'cinema', movies: 'cinema', theatre: 'cinema', theatres: 'cinema', theater: 'cinema', theaters: 'cinema', cinemas: 'cinema', cinema_hall: 'cinema', cinema_halls: 'cinema',
     temple: 'place_of_worship', church: 'place_of_worship', mosque: 'place_of_worship',
     gas: 'fuel', petrol: 'fuel', ev_charging: 'fuel',
     barber: 'haircut', salon: 'haircut', hairdresser: 'haircut', hair_salon: 'haircut',
@@ -106,7 +106,8 @@ const CATEGORY_ALIASES = Object.freeze({
     kindergarten: 'childcare', daycare: 'childcare', nursery: 'childcare',
     post: 'post_office', courthouse: 'government', townhall: 'government',
     physician: 'doctor', general_practitioner: 'doctor', gp: 'doctor',
-    other: 'generic', place: 'generic', places: 'generic', venue: 'generic'
+    restaurants: 'restaurant', cafes: 'cafe', bars: 'bar', bakeries: 'bakery', parks: 'park', attractions: 'attraction', museums: 'museum', hotels: 'hotel', gyms: 'gym', pharmacies: 'pharmacy', hospitals: 'hospital', libraries: 'library', schools: 'school', universities: 'university', bookstores: 'bookstore', banks: 'bank',
+    other: 'generic', place: 'generic', places: 'generic', venue: 'generic', venues: 'generic'
 });
 
 function cleanText(value, maxLen = 120) {
@@ -144,11 +145,33 @@ export function sanitizePlaceRequest(raw) {
     const constraints = Array.isArray(raw.constraints)
         ? [...new Set(raw.constraints.map(c => stripCoordinateText(c, 40).toLowerCase()).filter(Boolean))].slice(0, 6)
         : [];
+    let category = normalizePlaceCategory(raw.category);
+    let cleanConstraints = constraints;
+    // Structured-data repair: a router constraint that itself names a
+    // known venue category is the category, not a soft preference.
+    // Leaving it as a constraint over the generic selector pool let
+    // unrelated kinds into the count/list.
+    if (category === 'generic') {
+        const promoted = cleanConstraints
+            .map(c => ({ constraint: c, category: normalizePlaceCategory(c) }))
+            .find(item => item.category !== 'generic');
+        if (promoted) {
+            category = promoted.category;
+            cleanConstraints = cleanConstraints.filter(c => c !== promoted.constraint);
+        }
+    } else {
+        cleanConstraints = cleanConstraints.filter(c => normalizePlaceCategory(c) !== category);
+    }
+    const scope = ['in_area', 'nearby', 'near_me'].includes(raw.scope)
+        ? raw.scope
+        : (raw.area ? 'nearby' : 'near_me');
     return {
         isLocalPlaceRequest: raw.isLocalPlaceRequest === true,
         confidence,
-        category: normalizePlaceCategory(raw.category),
-        constraints,
+        category,
+        constraints: cleanConstraints,
+        scope,
+        exhaustive: raw.exhaustive === true,
         area: stripCoordinateText(raw.area, 100),
         radiusMeters: Number.isFinite(radiusRaw) && radiusRaw > 0
             ? Math.round(Math.min(15000, Math.max(300, radiusRaw)))
@@ -549,6 +572,9 @@ export function parseOverpassElements(elements, origin, placeRequest = {}, now =
             longitude: roundCoord(lon, 5),
             distanceMeters: origin ? haversineMeters(origin.latitude, origin.longitude, lat, lon) : null,
             address: placeAddress(tags),
+            locality: cleanText(tags['addr:city'] || tags['addr:town'] || tags['addr:village'] || '', 80),
+            suburb: cleanText(tags['addr:suburb'] || tags['addr:neighbourhood'] || '', 80),
+            postcode: cleanText(tags['addr:postcode'] || '', 20),
             openingHours,
             ...(() => {
                 const evaluated = evaluateOpeningHours(openingHours, now, options);
@@ -585,7 +611,7 @@ export function normalizePlaceNameKey(value = '') {
 function placeNameTokens(value = '') {
     return normalizePlaceNameKey(value).split(' ').filter(Boolean);
 }
-const GENERIC_PLACE_TOKENS = new Set(['restaurant','cafe','coffee','hotel','foods','food','kitchen','bakery','bar','shop','store','the','and','of','house','point','corner','junction','nagar','road','street','centre','center','mall','plaza']);
+const GENERIC_PLACE_TOKENS = new Set(['restaurant','cafe','coffee','hotel','foods','food','kitchen','bakery','bar','shop','store','the','and','of','house','point','corner','junction','nagar','road','street','centre','center','mall','plaza','theatre','theater','teater','cinema','cinemas','cineplex','hall']);
 // One token may differ by a small edit (spelling variants of a name or dish)
 // only when the rest anchors it; short tokens must be exact.
 function fuzzyPlaceToken(a, b) {
@@ -611,17 +637,38 @@ export function placeNamesFuzzyMatch(a, b) {
     return fuzzyCount <= 1 && distinctive >= 1;
 }
 
+function venueNameVariantMatch(a, b) {
+    const ta = placeNameTokens(a); const tb = placeNameTokens(b);
+    if (!ta.length || ta.length !== tb.length || ta.length > 5) return false;
+    let distinctive = 0;
+    for (let i = 0; i < ta.length; i++) {
+        if (ta[i] === tb[i]) {
+            if (!GENERIC_PLACE_TOKENS.has(ta[i])) distinctive++;
+            continue;
+        }
+        const genericPair = GENERIC_PLACE_TOKENS.has(ta[i]) && GENERIC_PLACE_TOKENS.has(tb[i]);
+        if (!genericPair && !fuzzyPlaceToken(ta[i], tb[i])) return false;
+        if (!GENERIC_PLACE_TOKENS.has(ta[i]) && !GENERIC_PLACE_TOKENS.has(tb[i])) distinctive++;
+    }
+    return distinctive >= 1;
+}
+
 export function dedupePlaces(places) {
     const out = [];
     for (const place of places) {
         const key = place.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-        const dup = out.find(p => (p.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === key || placeNamesFuzzyMatch(p.name, place.name))
+        const dup = out.find(p => (p.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() === key || placeNamesFuzzyMatch(p.name, place.name) || venueNameVariantMatch(p.name, place.name))
             && Number.isFinite(p.distanceMeters) && Number.isFinite(place.distanceMeters)
             && Math.abs(p.distanceMeters - place.distanceMeters) < 150
             && haversineMeters(p.latitude, p.longitude, place.latitude, place.longitude) < 150);
         if (!dup) out.push(place);
         else if ((place.openingHours && !dup.openingHours) || (place.address && !dup.address)) {
             Object.assign(dup, {
+                name: place.address && !dup.address ? place.name : dup.name,
+                kind: place.kind === 'cinema' && dup.kind !== 'cinema' ? place.kind : dup.kind,
+                locality: dup.locality || place.locality || '',
+                suburb: dup.suburb || place.suburb || '',
+                postcode: dup.postcode || place.postcode || '',
                 openingHours: dup.openingHours || place.openingHours,
                 openNow: dup.openNow ?? place.openNow,
                 alwaysOpen: dup.alwaysOpen || place.alwaysOpen || false,
@@ -704,6 +751,60 @@ export function priceTier(place) {
     if (/^(very expensive|fine dining|luxury)$/.test(raw)) return 4;
     return null;
 }
+
+function categoryKinds(category) {
+    const entry = PLACE_CATEGORY_TAGS[normalizePlaceCategory(category)];
+    if (!entry) return new Set();
+    return new Set(entry.selectors.flatMap(([, values]) => values.split('|').map(v => v.replace(/_/g, ' '))));
+}
+
+export function placeMatchesCategory(place, category) {
+    const clean = normalizePlaceCategory(category);
+    if (clean === 'generic') return true;
+    const kinds = categoryKinds(clean);
+    const kind = String(place?.kind || '').toLowerCase().trim();
+    if (kinds.has(kind)) return true;
+    // Some categories are identified by a secondary tag (cuisine,
+    // sport, healthcare) rather than the primary kind.
+    const haystack = String(place?._haystack || `${place?.name || ''} ${kind} ${place?.cuisine || ''}`).toLowerCase();
+    return [...kinds].some(value => new RegExp(`(?:^|[^a-z0-9])${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[^a-z0-9])`).test(haystack));
+}
+
+function localityKey(value) {
+    return normalizePlaceNameKey(value).replace(/\b(?:city|town|village|district|municipality)\b/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function placeInLocality(place, locality) {
+    const wanted = localityKey(locality);
+    if (!wanted) return true;
+    const stated = localityKey(place?.locality || '');
+    if (!stated) return null; // unknown, not proof either way
+    return stated === wanted || ` ${stated} `.includes(` ${wanted} `) || ` ${wanted} `.includes(` ${stated} `);
+}
+
+/**
+ * Primary list integrity: category kind must match, a stated
+ * different locality is excluded from an in-area list, and when
+ * filter constraints match some places the non-matching remainder
+ * is not counted/shown as if it matched. Unknown-locality places
+ * stay only inside the locality search radius/bbox; callers label
+ * the count as found/named, never as a proven exhaustive total.
+ */
+export function filterPlacesForRequest(places, placeRequest = {}, { locality = '' } = {}) {
+    const request = sanitizePlaceRequest(placeRequest) || placeRequest;
+    let out = (Array.isArray(places) ? places : []).filter(place => placeMatchesCategory(place, request.category));
+    if (request.scope === 'in_area' && locality) {
+        out = out.filter(place => placeInLocality(place, locality) !== false);
+    }
+    const filterConstraints = (request.constraints || [])
+        .filter(c => !constraintTokens([c]).some(t => CONSTRAINT_SORT[t]));
+    if (filterConstraints.length) {
+        const matching = out.filter(place => constraintMatchScore(place, filterConstraints) > 0);
+        if (matching.length) out = matching;
+    }
+    return out;
+}
+
 
 export function rankPlaces(places, placeRequest = {}) {
     const constraints = placeRequest.constraints || [];
@@ -1174,11 +1275,26 @@ export async function geocodeArea(area, { fetchFn = globalThis.fetch, signal, bi
             const explicitCityMatch = explicitCityScore > 0;
             const distanceMeters = hasBias ? haversineMeters(biasLat, biasLon, lat, lon) : null;
             let score = nameScore + knownCityScore + explicitCityScore;
+            // A locality query must resolve to the locality, not a
+            // same-named station/venue inside it. Administrative
+            // areas can be a whole taluk/district, so a town/city
+            // place outranks them for an in-area enumeration.
+            const hitClass = String(hit.class || '').toLowerCase();
+            const hitType = String(hit.type || '').toLowerCase();
+            if (hitClass === 'place' && ['city', 'town', 'village', 'suburb', 'neighbourhood', 'borough', 'municipality'].includes(hitType)) score += 6;
+            else if (hitClass === 'boundary' && hitType === 'administrative') score += 2;
+            else if (['railway', 'amenity', 'tourism', 'leisure', 'shop', 'building'].includes(hitClass)) score -= 6;
             if (distanceMeters !== null) {
                 if (distanceMeters <= 10000) score += 2;
                 else if (distanceMeters <= 50000) score += 1;
             }
-            return { lat, lon, display, city, nameMatch, knownCityMatch, explicitCityMatch, distanceMeters, score };
+            const bbox = Array.isArray(hit.boundingbox) && hit.boundingbox.length === 4
+                ? hit.boundingbox.map(Number) : null;
+            return { lat, lon, display, city, nameMatch, knownCityMatch, explicitCityMatch, distanceMeters, score,
+                locality: cleanText(hit.name || city || query, 80),
+                bbox: bbox && bbox.every(Number.isFinite) ? bbox : null,
+                osmType: cleanText(hit.osm_type, 20), osmId: Number(hit.osm_id) || null,
+                placeClass: hitClass, placeType: hitType };
         }).filter(Boolean);
         if (!candidates.length) return null;
         candidates.sort((a, b) => b.score - a.score
@@ -1195,11 +1311,22 @@ export async function geocodeArea(area, { fetchFn = globalThis.fetch, signal, bi
         }
         const labelParts = best.display.split(',').map(part => part.trim()).filter(Boolean);
         const label = stripCoordinateText(labelParts.slice(0, 3).join(', '), 160) || query;
+        const localityRadiusMeters = best.bbox
+            ? Math.round(Math.min(15000, Math.max(1000,
+                haversineMeters(best.lat, best.lon, best.bbox[0], best.bbox[2]) )))
+            : null;
         return {
             latitude: roundCoord(best.lat, 3),
             longitude: roundCoord(best.lon, 3),
             label,
             city: best.city,
+            locality: best.locality || best.city || query,
+            bbox: best.bbox,
+            localityRadiusMeters,
+            osmType: best.osmType,
+            osmId: best.osmId,
+            placeClass: best.placeClass,
+            placeType: best.placeType,
             source: 'named_area'
         };
     } catch {
@@ -1260,7 +1387,12 @@ export async function fetchNearbyPlaces({
         longitude: roundCoord(origin.longitude, 3)
     };
     let radiusMeters = categoryRadiusMeters(request.category, request.radiusMeters);
-    if (origin.approximate) radiusMeters = Math.min(15000, Math.round(radiusMeters * 2));
+    if (request.scope === 'in_area' && Number.isFinite(Number(origin.localityRadiusMeters))) {
+        radiusMeters = Math.round(Math.min(15000, Math.max(radiusMeters, Number(origin.localityRadiusMeters))));
+    }
+    if (origin.approximate && request.scope !== 'in_area') radiusMeters = Math.min(15000, Math.round(radiusMeters * 2));
+    const initialRadiusMeters = radiusMeters;
+    const locality = origin.locality || origin.city || request.area || '';
     // Opening hours are evaluated in the resolved local zone, never the
     // server's. The zone is part of the cache key so one user's zone
     // cannot leak open-now verdicts into another's results.
@@ -1284,11 +1416,12 @@ export async function fetchNearbyPlaces({
     // expiry aborts the in-flight fetch rather than abandoning it.
     const mapDeadlineAt = Date.now() + 4000;
     try {
-        let places = dedupePlaces(await queryOverpass({
+        let places = filterPlacesForRequest(dedupePlaces(await queryOverpass({
             placeRequest: request, origin: roundedOrigin, radiusMeters, fetchFn, signal, now, timeZone: tzInfo.timeZone,
             timeoutMs: mapDeadlineAt - Date.now()
-        }));
-        if (countUsablePlaces(places, request) < 3 && radiusMeters < 15000 && mapDeadlineAt - Date.now() > 250) {
+        })), request, { locality });
+        let fartherPlaces = [];
+        if (request.scope !== 'in_area' && countUsablePlaces(places, request) < 3 && radiusMeters < 15000 && mapDeadlineAt - Date.now() > 250) {
             const widerRadius = Math.min(15000, radiusMeters * 2);
             try {
                 const wider = dedupePlaces(await queryOverpass({
@@ -1298,7 +1431,9 @@ export async function fetchNearbyPlaces({
                 // Merge, never discard: a wider query capped at 200
                 // elements (or partially failing) can omit places the
                 // first query already verified.
-                places = dedupePlaces([...places, ...wider]);
+                const merged = filterPlacesForRequest(dedupePlaces([...places, ...wider]), request, { locality });
+                places = merged.filter(place => !Number.isFinite(place.distanceMeters) || place.distanceMeters <= initialRadiusMeters);
+                fartherPlaces = merged.filter(place => Number.isFinite(place.distanceMeters) && place.distanceMeters > initialRadiusMeters);
                 widened = true;
                 radiusMeters = widerRadius;
             } catch {
@@ -1315,6 +1450,8 @@ export async function fetchNearbyPlaces({
             // occurrences are cached per name) while covering the
             // realistic rated set.
             places: rankPlaces(places, request).slice(0, 60),
+            fartherPlaces: rankPlaces(fartherPlaces, request).slice(0, 12),
+            initialRadiusMeters,
             radiusMeters,
             widened,
             status: places.length ? 'ok' : 'empty',
@@ -1326,7 +1463,7 @@ export async function fetchNearbyPlaces({
             }
             placesCache.set(cacheKey, { value, expiresAt: Date.now() + CACHE_TTL_MS });
         }
-        return { ...value, places: value.places.map(p => ({ ...p })) };
+        return { ...value, places: value.places.map(p => ({ ...p })), fartherPlaces: value.fartherPlaces.map(p => ({ ...p })) };
     } catch (err) {
         return {
             places: [],
@@ -1359,6 +1496,9 @@ export function sanitizePlacesContext(raw) {
             longitude,
             distanceMeters: p.distanceMeters !== null && p.distanceMeters !== undefined && Number.isFinite(Number(p.distanceMeters)) && Number(p.distanceMeters) >= 0 ? Math.round(Number(p.distanceMeters)) : null,
             address: cleanText(p.address, 160),
+            locality: cleanText(p.locality, 80),
+            suburb: cleanText(p.suburb, 80),
+            postcode: cleanText(p.postcode, 20),
             openingHours: cleanText(p.openingHours, 120),
             openNow: typeof p.openNow === 'boolean' ? p.openNow : null,
             alwaysOpen: p.alwaysOpen === true,
@@ -1393,7 +1533,10 @@ export function sanitizePlacesContext(raw) {
                 // 'named_area' origins stay anchored to that area on
                 // follow-up; device origins are recomputed from the
                 // current location instead of going stale.
-                source: cleanText(raw.origin?.source, 40)
+                source: cleanText(raw.origin?.source, 40),
+                locality: cleanText(raw.origin?.locality, 80),
+                city: cleanText(raw.origin?.city, 80),
+                localityRadiusMeters: Number.isFinite(Number(raw.origin?.localityRadiusMeters)) ? Math.min(15000, Math.max(0, Number(raw.origin.localityRadiusMeters))) : null
             }
             : null,
         // When the origin was captured; freshness is checked against
@@ -1498,6 +1641,81 @@ const CATEGORY_LABELS = Object.freeze({
     fire_station: 'fire stations', government: 'government offices', doctor: 'doctors'
 });
 
+const CATEGORY_NAME_SUFFIXES = Object.freeze({
+    cinema: ['cinemas', 'cinema', 'theatres', 'theatre', 'theaters', 'theater', 'cineplex'],
+    restaurant: ['restaurants', 'restaurant'], cafe: ['cafes', 'cafe', 'coffee'],
+    hotel: ['hotels', 'hotel', 'resorts', 'resort'], museum: ['museums', 'museum', 'gallery'],
+    hospital: ['hospitals', 'hospital', 'clinics', 'clinic'], school: ['schools', 'school'],
+    university: ['universities', 'university', 'colleges', 'college'],
+    library: ['libraries', 'library'], pharmacy: ['pharmacies', 'pharmacy'],
+    gym: ['gyms', 'gym', 'fitness'], park: ['parks', 'park', 'gardens', 'garden']
+});
+
+function sourceText(source) {
+    return [source?.title, source?.description, source?.snippet, source?.fullArticleText, source?.text]
+        .filter(Boolean).join('\n').slice(0, 30000);
+}
+
+/**
+ * Names a live source explicitly places in the requested locality
+ * but map data missed. This is deliberately conservative: the name
+ * must carry the category suffix, the locality must appear in the
+ * same local segment, and unverified/closed/nearest/outside
+ * sections never qualify. Candidates are labelled as source-named,
+ * not silently merged into map-verified cards.
+ */
+export function extractWebPlaceCandidates(sources, placeRequest = {}, { locality = '', existing = [] } = {}) {
+    const request = sanitizePlaceRequest(placeRequest) || placeRequest;
+    const suffixes = CATEGORY_NAME_SUFFIXES[request.category] || [];
+    const wanted = localityKey(locality || request.area || '');
+    if (!suffixes.length || !wanted) return [];
+    const suffixPattern = suffixes.join('|');
+    const namePattern = new RegExp(`\\b([\\p{Lu}][\\p{L}\\p{N}&'’-]*(?:\\s+(?:[\\p{Lu}][\\p{L}\\p{N}&'’-]*|of|the|and)){0,4}\\s+(?:${suffixPattern}))\\b`, 'giu');
+    const out = [];
+    for (const [sourceIndex, source] of (Array.isArray(sources) ? sources : []).entries()) {
+        const text = sourceText(source);
+        if (!text) continue;
+        for (const match of text.matchAll(namePattern)) {
+            const name = cleanText(match[1].replace(/^(?:The|All|Also|And)\s+/i, ''), 100);
+            if (!name || localityKey(name) === wanted) continue;
+            const nameTokens = normalizePlaceNameKey(name).split(' ');
+            if (nameTokens.slice(0, -1).some(token => suffixes.includes(token))) continue;
+            const segmentStart = Math.max(text.lastIndexOf('\n', match.index), text.lastIndexOf('. ', match.index), match.index - 220);
+            const segmentEndCandidates = [text.indexOf('\n', match.index), text.indexOf('. ', match.index + match[0].length)]
+                .filter(index => index >= 0);
+            const segmentEnd = Math.min(match.index + match[0].length + 260, ...(segmentEndCandidates.length ? segmentEndCandidates : [text.length]));
+            const segment = text.slice(segmentStart, segmentEnd);
+            if (!localityKey(segment).includes(wanted)) continue;
+            const segmentWords = new Set(normalizePlaceNameKey(segment).split(' '));
+            if (['unverified', 'closed', 'nearest', 'outside'].some(word => segmentWords.has(word))
+                || /not confirmed|also listed in open map data/i.test(segment)) continue;
+            if ([...existing, ...out].some(place => placeNamesFuzzyMatch(place.name, name) || venueNameVariantMatch(place.name, name)
+                || normalizePlaceNameKey(place.name) === normalizePlaceNameKey(name))) continue;
+            out.push({ name, sourceIndex, sourceTitle: cleanText(source?.title, 140), sourceUrl: safeHttpUrl(source?.url), locality: locality || request.area });
+            if (out.length >= 6) return out;
+        }
+    }
+    return out;
+}
+
+export function detectPlaceCountConflicts(sources, placeRequest = {}, { locality = '' } = {}) {
+    const request = sanitizePlaceRequest(placeRequest) || placeRequest;
+    const suffixes = CATEGORY_NAME_SUFFIXES[request.category] || [];
+    const wanted = localityKey(locality || request.area || '');
+    if (!suffixes.length || !wanted) return [];
+    const counts = new Set();
+    const pattern = new RegExp(`\\b(\\d{1,3})\\s+(?:${suffixes.join('|')})\\b`, 'gi');
+    for (const source of (Array.isArray(sources) ? sources : [])) {
+        const text = sourceText(source);
+        for (const match of text.matchAll(pattern)) {
+            const segment = text.slice(Math.max(0, match.index - 180), match.index + match[0].length + 180);
+            if (localityKey(segment).includes(wanted)) counts.add(Number(match[1]));
+        }
+    }
+    return counts.size > 1 ? [...counts].sort((a, b) => a - b) : [];
+}
+
+
 export function buildPlacesAnswer({
     places = [],
     placeRequest = {},
@@ -1505,12 +1723,18 @@ export function buildPlacesAnswer({
     approximate = false,
     disclosure = '',
     sources = [],
-    timeZoneInfo = null
+    timeZoneInfo = null,
+    fartherPlaces = [],
+    webCandidates = [],
+    countConflicts = [],
+    totalFound = null
 } = {}) {
+    const request = sanitizePlaceRequest(placeRequest) || placeRequest;
     const shown = places.slice(0, 6).map(publicPlace);
     const label = CATEGORY_LABELS[normalizePlaceCategory(placeRequest.category)] || 'places';
     const safeArea = stripCoordinateText(areaLabel, 160);
-    const where = safeArea ? ` near ${safeArea}` : ' near you';
+    const localityLabel = stripCoordinateText(request.area || safeArea.split(',')[0] || '', 100);
+    const where = request.scope === 'in_area' && localityLabel ? ` in ${localityLabel}` : safeArea ? ` near ${safeArea}` : ' near you';
     const constraints = (placeRequest.constraints || [])
         .map(c => stripCoordinateText(c, 40)).filter(Boolean);
     const filterConstraints = constraints.filter(c => !constraintTokens([c]).some(t => CONSTRAINT_SORT[t]));
@@ -1562,10 +1786,13 @@ export function buildPlacesAnswer({
         orderPhrase = 'closest first'; spokenLead = 'Closest is';
     }
     const allClosed = shown.length && shown.every(pl => pl.openNow === false);
-    const intro = shown.length
+    const namedTotal = Number.isFinite(Number(totalFound)) ? Number(totalFound) : places.length + webCandidates.length;
+    const intro = shown.length || webCandidates.length
         ? (placeRequest.openNow && allClosed
             ? `I could not find ${label}${where} that are open now; these are likely closed now, ${orderPhrase}.`
-            : `Here are ${shown.length} ${label}${where}${constraintText}, ${orderPhrase}.`)
+            : request.scope === 'in_area'
+                ? `I found ${namedTotal} named ${label}${where}${constraintText}:`
+                : `Here are ${shown.length} ${label}${where}${constraintText}, ${orderPhrase}.`)
         : `I could not find ${label}${where} in map data right now.`;
     const lines = shown.map((place, i) => {
         const bits = [
@@ -1581,6 +1808,11 @@ export function buildPlacesAnswer({
         ].filter(Boolean);
         return `${i + 1}. **${place.name}**${bits.length ? ` - ${bits.join(' · ')}` : ''}`;
     });
+    const webLines = webCandidates.map((candidate, i) => `${shown.length + i + 1}. **${candidate.name}** - named in live sources for ${localityLabel || 'this area'}; map location not verified`);
+    const fartherShown = fartherPlaces.slice(0, 3).map(publicPlace);
+    const fartherLines = fartherShown.length
+        ? ['', `Farther away, not counted above:`, ...fartherShown.map(place => `- **${place.name}**${place.distanceLabel ? ` - ${place.distanceLabel}` : ''}${place.locality ? ` · ${place.locality}` : ''}`)]
+        : [];
     const notes = [
         filterConstraints.length && shown.length && !matchedCount
             ? `I could not verify ${filterConstraints.join(', ')} for these from map data, so treat that part as unconfirmed.`
@@ -1600,12 +1832,15 @@ export function buildPlacesAnswer({
         timeZoneInfo?.approximate && timeZoneInfo?.source !== 'utc_fallback' && shown.length
             ? `Opening times use an approximate local timezone (${timeZoneInfo.label}) estimated from the search area.`
             : '',
+        countConflicts.length > 1
+            ? `Live sources disagree on the total (${countConflicts.join(' vs ')}), so I am listing the verified names rather than asserting that total.`
+            : '',
         disclosure
     ].filter(Boolean);
-    const response = [intro, ...lines, ...notes].join('\n');
+    const response = [intro, ...lines, ...webLines, ...fartherLines, ...notes].join('\n');
     const spokenTop = shown.slice(0, 3);
     const spokenSummary = shown.length
-        ? `I found ${shown.length} ${label}${where}. `
+        ? `I found ${request.scope === 'in_area' ? namedTotal : shown.length} ${label}${where}. `
             + (placeRequest.openNow && allClosed ? 'None look open now. ' : '')
             + spokenTop.map((place, i) => {
                 const bits = [
@@ -1757,7 +1992,7 @@ export async function resolvePlacesTurn({
         ...(request.constraints || []),
         label ? `in ${label}` : '',
         request.openNow ? 'open now' : '',
-        'best rated reviews ratings'
+        request.scope === 'in_area' || request.exhaustive ? 'names addresses list' : 'best rated reviews ratings'
     ].filter(Boolean).join(' ');
     let anchoredQuery = buildAnchoredQuery(areaLabel);
     const runSearch = async () => {
@@ -1875,7 +2110,7 @@ export async function resolvePlacesTurn({
             // Use the validated geocode label (city included), not
             // just the raw area text the router emitted.
             resolvedAreaLabel = geocoded.label || request.area;
-            anchoredQuery = buildAnchoredQuery(resolvedAreaLabel);
+            anchoredQuery = buildAnchoredQuery(geocoded.locality || resolvedAreaLabel);
         }
     }
     if (request.area && !origin) {
@@ -1915,15 +2150,24 @@ export async function resolvePlacesTurn({
     let places = mapResult.places;
     let rankedAll = [];
     let disclosure = disclosurePrefix;
+    const locality = origin.locality || origin.city || request.area || resolvedAreaLabel.split(',')[0];
+    const fartherPlaces = rankPlaces(attachRatingEvidence(mapResult.fartherPlaces || [], search.sources), request);
     if (places.length) {
         rankedAll = rankPlaces(attachRatingEvidence(places, search.sources), request);
         places = rankedAll.slice(0, 6);
-        if (mapResult.widened) {
+        if (mapResult.widened && fartherPlaces.length) {
             disclosure = [disclosure,
-                `Few results close by, so I widened the search to ${(mapResult.radiusMeters / 1000).toFixed(1)} km.`]
+                `Few results close by, so farther options are listed separately and not counted in the main list.`]
                 .filter(Boolean).join(' ');
         }
-    } else {
+    }
+    const webCandidates = request.scope === 'in_area' || request.exhaustive
+        ? extractWebPlaceCandidates(search.sources, request, { locality, existing: rankedAll })
+        : [];
+    const countConflicts = request.scope === 'in_area' || request.exhaustive
+        ? detectPlaceCountConflicts(search.sources, request, { locality })
+        : [];
+    if (!places.length && !webCandidates.length) {
         disclosure = [disclosure, mapResult.status === 'empty'
             ? 'Map data had nothing matching there, so I am not listing unverified names.'
             : 'Map lookup was unavailable, so I am not listing unverified names.']
@@ -1934,15 +2178,22 @@ export async function resolvePlacesTurn({
         placeRequest: request,
         areaLabel: resolvedAreaLabel,
         approximate: origin.approximate === true,
-        disclosure: places.length ? disclosure : '',
+        disclosure: places.length || webCandidates.length ? disclosure : '',
         sources: search.sources,
-        timeZoneInfo: tzInfo
+        timeZoneInfo: tzInfo,
+        fartherPlaces,
+        webCandidates,
+        countConflicts,
+        totalFound: rankedAll.length + webCandidates.length
     });
     return {
         action,
         placeRequest: request,
         ...answer,
-        disclosure: places.length ? '' : disclosure,
+        disclosure: places.length || webCandidates.length ? '' : disclosure,
+        webCandidates,
+        countConflicts,
+        fartherPlaces,
         ragText: search.ragText,
         anchoredQuery,
         radiusMeters: mapResult.radiusMeters,
@@ -1958,7 +2209,10 @@ export async function resolvePlacesTurn({
                 latitude: roundCoord(origin.latitude, 3),
                 longitude: roundCoord(origin.longitude, 3),
                 approximate: origin.approximate === true,
-                source: origin.source || ''
+                source: origin.source || '',
+                locality: origin.locality || '',
+                city: origin.city || '',
+                localityRadiusMeters: origin.localityRadiusMeters || null
             },
             originAt: now?.getTime?.() || Date.now(),
             timeZone: tzInfo.timeZone,

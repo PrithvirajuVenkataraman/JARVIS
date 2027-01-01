@@ -1185,6 +1185,24 @@ export function cleanBulletEndCitations(text, isItem = false) {
 }
 
 /** Validate exact passages before exposing any model-produced answer as a factual result. */
+function gapDetailRelevant(detail, requirement) {
+    const detailTerms = researchTerms(detail).filter(t => t.length >= 4);
+    if (!detailTerms.length) return false;
+    const askedTerms = new Set([
+        ...researchTerms(requirement?.query || ''),
+        ...researchTerms(requirement?.label || ''),
+        ...(requirement?.entities || []).flatMap(entity => researchTerms(entity))
+    ]);
+    // A model-proposed sub-detail is publishable only when it names
+    // something the user/requirement actually asked about. Otherwise
+    // it is an invented caveat (ownership/management under a venue
+    // list, background under a narrow fact) and must stay internal.
+    return detailTerms.some(term => askedTerms.has(term)
+        || [...askedTerms].some(asked => asked.length >= 5 && term.length >= 5
+            && (asked.startsWith(term.slice(0, 5)) || term.startsWith(asked.slice(0, 5)))));
+}
+
+
 export function validateResearchAnswer(data, requirements, sources) {
     const requested = Array.isArray(requirements) && requirements.length ? requirements : buildResearchRequirements('requested facts');
     const available = Array.isArray(sources) ? sources : [];
@@ -1289,7 +1307,7 @@ export function validateResearchAnswer(data, requirements, sources) {
         // "the lyricist for Magale" is actionable, "the requested
         // identity" is a blanket disclaimer. Long/instruction-like
         // details stay internal.
-        if (isGenericResearchGap({ publicDetail }) && proposedDetail.length >= 4 && proposedDetail.length <= 80
+        if (isGenericResearchGap({ publicDetail }) && gapDetailRelevant(proposedDetail, requirement) && proposedDetail.length >= 4 && proposedDetail.length <= 80
             && !/^(?:verify|identify|establish|find|determine|confirm)\b/i.test(proposedDetail)
             && !hasRawMarkup(proposedDetail) && !/[<>{}\[\]|]|:::/.test(proposedDetail)) {
             publicDetail = proposedDetail.charAt(0).toLowerCase() + proposedDetail.slice(1);

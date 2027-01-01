@@ -282,8 +282,11 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768],
         await expect(page.locator('#settings-view-main')).toBeVisible();
         await expect.poll(() => page.evaluate(() => {
             const modal = document.getElementById('help-modal');
-            return modal ? getComputedStyle(modal).opacity : '0';
-        })).toBe('1');
+            const panel = modal?.querySelector('.help-modal-enhanced');
+            return modal && panel
+                ? `${getComputedStyle(modal).opacity}/${getComputedStyle(panel).opacity}/${panel.getAnimations().filter(animation => animation.playState === 'running').length}`
+                : '0/0/1';
+        })).toBe('1/1/0');
         const errors = (await new AxeBuilder({ page }).include('#help-modal').withTags(['wcag2a', 'wcag2aa']).analyze()).violations.filter(row => ['serious', 'critical'].includes(row.impact));
         expect(errors).toEqual([]);
         const exportTrigger = page.locator('#settings-export-trigger');

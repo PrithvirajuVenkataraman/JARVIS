@@ -782,3 +782,18 @@ test('Magale-shaped fluent failure with cited facts is not a please-retry dead e
     assert.notEqual(result.answerStatus, 'unavailable');
     assert.equal(result.retryable, false);
 });
+
+
+test('model-invented gap detail not asked for never publishes as a Note', async () => {
+    const { validateResearchAnswer } = await import('../api/_lib/research-evidence.js');
+    const sources = [{ id: 1, title: 'Venue list', url: 'https://example.com/venues',
+        snippet: 'Alpha Theatre is in Exampletown. Beta Theatre is in Exampletown.' }];
+    const validation = validateResearchAnswer({
+        facts: [{ id: 'f1', requirementId: 'r1', value: 'Alpha Theatre is in Exampletown.', sourceId: 1, quote: 'Alpha Theatre is in Exampletown.' }],
+        gaps: [{ requirementId: 'r1', detail: 'exact ownership or management entities of each cinema hall' }]
+    }, [{ id: 'r1', type: 'explanation', query: 'theatres in Exampletown', description: 'List theatres in Exampletown' }], sources);
+    assert.doesNotMatch(validation.content, /ownership|management entities|Still unverified/);
+    assert.deepEqual(validation.gaps.map(g => g.publicDetail), ['the remaining details']);
+    assert.match(LIVE_SEARCH_ANSWER_RULES, /Enumeration integrity/);
+    assert.match(LIVE_SEARCH_ANSWER_RULES, /never count a same-type place in another town/);
+});
