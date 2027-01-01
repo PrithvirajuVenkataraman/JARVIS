@@ -51,7 +51,22 @@ export function lyricistEvidence(question, facts, sources) {
                 || labels.some(label => fuzzyTokenMatch(label, [word])));
         };
         if (!matchesTitle(source.title) && !matchesTitle(quote)) continue;
-        const value = cleanLabel(fact.value);
+        // Extraction may return the whole credit sentence as the fact
+        // value instead of the bare name; derive the credited person
+        // from the role pattern in the quote rather than discarding
+        // otherwise verified lyricist evidence.
+        const namePattern = String.raw`(?:[A-Z][\p{L}\p{M}'’-]+|[A-Z]\.)(?:\s+(?:[A-Z][\p{L}\p{M}'’-]+|[A-Z]\.)){0,3}`;
+        const bareName = typeof fact.value === 'string'
+            && /^[\p{L}\p{M}][\p{L}\p{M} .’'-]{0,75}$/u.test(fact.value.trim())
+            && fact.value.trim().split(/\s+/u).length <= 4
+            && !/\b(?:lyrics?|lyricists?|wrote|penned|sung|sang|composed)\b/iu.test(fact.value);
+        const derived = bareName ? '' : [
+            new RegExp(`(${namePattern})\\s+(?:wrote|penned)\\s+(?:the\\s+)?lyrics\\b`, 'u'),
+            new RegExp(`\\blyricists?\\s*(?:is|was)?\\s*[:|–-]?\\s*(${namePattern})`, 'iu'),
+            new RegExp(`\\blyrics?\\b[^.!?]{0,60}?\\b(?:written|penned)\\s+by\\s+(${namePattern})`, 'iu'),
+            new RegExp(`\\blyrics?\\s+by\\s+(${namePattern})`, 'iu')
+        ].map(pattern => pattern.exec(quote)?.[1]).find(Boolean);
+        const value = cleanLabel(derived || fact.value);
         if (!value || !/^[\p{L}\p{M}][\p{L}\p{M} .’'-]{0,75}$/u.test(value)) continue;
         const roleBefore = /(?:\blyricists?(?:\s+(?:is|was))?|\blyrics?(?:\s+(?:were|are))?(?:\s+(?:written|penned))?(?:\s+by)?|பாடலாசிரியர்|பாடல் வரிகள்)\s*[:|–-]?\s*$/iu;
         const roleAfter = /^\s+(?:wrote|penned)\s+(?:the\s+)?lyrics\b|^\s+(?:is|was)\s+the\s+lyricist\b/iu;
@@ -59,7 +74,9 @@ export function lyricistEvidence(question, facts, sources) {
             const before = quote.slice(0, at);
             const after = quote.slice(at + value.length);
             if (/[\p{L}\p{M}]$/u.test(before) || /^[\p{L}\p{M}]/u.test(after)) continue;
-            if (roleBefore.test(before) || roleAfter.test(after)) matches.set(normalizedWords(value).join(' '), fact);
+            if (derived || roleBefore.test(before) || roleAfter.test(after)) {
+                matches.set(normalizedWords(value).join(' '), derived ? { ...fact, value } : fact);
+            }
         }
     }
     return matches.size === 1 ? [...matches.values()][0] : null;

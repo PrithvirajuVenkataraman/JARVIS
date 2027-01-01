@@ -21,7 +21,7 @@ import { readStreamChunk, releaseStreamReader } from '../app/stream-reader.js';
 import { normalizeUserInstructions, userPreferenceDirective, conversationalVoiceDirective, contextReferenceDirective, bindServerConversation, bindAnswerConversation } from './_lib/answer-preferences.js';
 import { answerEvidencePolicy, factualAnswer, enforceHybridCitationPolicy } from './_lib/factual-answer.js';
 import { runVerifierDeciderLoop } from './_lib/verifier-decider.js';
-import { selectAnswerSources } from './_lib/live-search-answer.js';
+import { selectAnswerSources, sourceMentionsSubject, namedSubjectEntities } from './_lib/live-search-answer.js';
 import { annotateDateOrigin } from './_lib/hybrid-reranker.js';
 import { includesSongCredit, classifyWorkAttribution, parseWorkAttributionDraft, renderWorkAttribution, WORK_ATTRIBUTION_PROMPT } from './_lib/work-attribution.js';
 import { clarificationResponse, normalizeClarification } from '../app/conversational-clarification.js';
@@ -2081,7 +2081,8 @@ async function handler(req, res) {
                         selectedModel: preferences?.selectedModel || null,
                         customGroqKey,
                         customGeminiKey,
-                        mediaQuery: isAttachmentGrounding || hasRequestImages ? locSearchTarget || mediaQuery : ''
+                        mediaQuery: isAttachmentGrounding || hasRequestImages ? locSearchTarget || mediaQuery : '',
+                        route: hasAttachmentContent ? null : routeDecision?.llmRoute
                     })
                     : await ((speculativeSearchPromise && placesAction === 'chat' && llmRoute?.strategy !== 'clarify' && !isSemanticLocalCurrentRoute(llmRoute) && !hasAttachmentContent) ? speculativeSearchPromise.then(r => r || buildLiveRagContext(locSearchTarget || effectiveMessage, req, context, routeDecision?.llmRoute?.searchQueries, { route: routeDecision?.llmRoute })) : buildLiveRagContext(locSearchTarget || mediaQuery || (hasAttachmentContent ? '' : effectiveMessage), req, hasAttachmentContent ? [] : context, hasAttachmentContent ? [locSearchTarget].filter(Boolean) : routeDecision?.llmRoute?.searchQueries, { route: hasAttachmentContent ? null : routeDecision?.llmRoute }));
                 timing.searchMs = Date.now() - searchStart;
@@ -2393,7 +2394,7 @@ async function handler(req, res) {
                 if (!isAttachmentGrounding && Array.isArray(liveRag.sources) && liveRag.sources.length) {
                     const enforced = await applyVerifierDecider(finalParsed.response, routingMessage,
                         liveRag.sources.map((source, index) => ({ ...source, id: source.id ?? source.sourceNumber ?? index + 1 })),
-                        { customGroqKey, customGeminiKey });
+                        { customGroqKey, customGeminiKey, entities: llmRoute?.entities || [] });
                     if (enforced.sources?.length) liveRag = { ...liveRag, sources: enforced.sources };
                     if (enforced.text !== finalParsed.response) {
                         finalParsed = { ...finalParsed, response: enforced.text };
@@ -3064,7 +3065,8 @@ async function handler(req, res) {
                     selectedModel,
                     customGroqKey,
                     customGeminiKey,
-                    mediaQuery: hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent) ? streamSearchTarget || mediaQuery : ''
+                    mediaQuery: hasStreamImagesInput || isAttachmentGroundingPayload(grounding, intent) ? streamSearchTarget || mediaQuery : '',
+                    route: options?.hasAttachmentContent ? null : options?.routeDecision?.llmRoute
                 })
                 : await ((options?.speculativeSearchPromise && !options?.hasAttachmentContent) ? options.speculativeSearchPromise.then(r => r || buildLiveRagContext(streamSearchTarget || effectiveMessage, req, context, options?.routeDecision?.llmRoute?.searchQueries, { route: options?.routeDecision?.llmRoute })) : buildLiveRagContext(streamSearchTarget || mediaQuery || (options?.hasAttachmentContent ? '' : effectiveMessage), req, options?.hasAttachmentContent ? [] : context, options?.hasAttachmentContent ? [streamSearchTarget].filter(Boolean) : options?.routeDecision?.llmRoute?.searchQueries, { route: options?.hasAttachmentContent ? null : options?.routeDecision?.llmRoute }));
             timing.searchMs = Date.now() - searchStartedAt;
@@ -3400,7 +3402,7 @@ async function handler(req, res) {
             if (typeof finalText === 'string' && finalText && Array.isArray(liveRag.sources) && liveRag.sources.length) {
                 const enforcedStream = await applyVerifierDecider(finalText, options?.routingMessage || effectiveMessage,
                     liveRag.sources.map((source, index) => ({ ...source, id: source.id ?? source.sourceNumber ?? index + 1 })),
-                    { customGroqKey, customGeminiKey });
+                    { customGroqKey, customGeminiKey, entities: options?.routeDecision?.llmRoute?.entities || options?.llmRoute?.entities || [] });
                 finalText = enforcedStream.text;
                 if (enforcedStream.sources?.length) liveRag = { ...liveRag, sources: enforcedStream.sources };
             }
@@ -5920,14 +5922,20 @@ async function handler(req, res) {
         // policy — for latest/recent requests only sources with a
         // published date inside the recency window qualify; inferred or
         // event dates never make a stale page "latest".
-        const eligibleUrls = new Set(selectAnswerSources(message, ranked).map(item => item.url));
+        const resolvedEntities = llmRoute?.entities || [];
+        const eligibleUrls = new Set(selectAnswerSources(message, ranked, { entities: resolvedEntities }).map(item => item.url));
         const eligible = ranked.filter(item => eligibleUrls.has(item.url));
         // If nothing qualifies as fresh, keep the ranked sources as
         // labelled background only: they must not be presented or cited
         // as "latest" (post-generation enforcement labels/removes such
         // claims), but dropping all evidence would be worse.
-        const noFreshSources = eligible.length === 0 && ranked.length > 0;
-        const sources = (eligible.length ? eligible : ranked).slice(0, 8);
+        // Background fallback may relax freshness, never subject
+        // identity: when subjects were resolved, a source mentioning
+        // none of them is an acronym namesake, not background.
+        const subjectRanked = namedSubjectEntities(resolvedEntities).length
+            ? ranked.filter(item => sourceMentionsSubject(item, resolvedEntities, message)) : ranked;
+        const noFreshSources = eligible.length === 0 && subjectRanked.length > 0;
+        const sources = (eligible.length ? eligible : subjectRanked).slice(0, 8);
         if (noFreshSources) sources.forEach(item => { item.staleForLatest = true; });
         if (!sources.length) return { ragText: '', sources: [] };
 
@@ -6026,13 +6034,14 @@ async function handler(req, res) {
         customGeminiKey = '',
         mediaQuery = '',
         skipLlmDraft = false,
+        route = null,
         liveSearchFn = null,
         draftModelFn = null
     } = {}) {
         const searchQuery = mediaQuery || routingMessage || effectiveMessage;
         const livePromise = typeof liveSearchFn === 'function'
             ? Promise.resolve().then(() => liveSearchFn(searchQuery, req, context, precomputedQueries))
-            : buildLiveRagContext(searchQuery, req, context, precomputedQueries);
+            : buildLiveRagContext(searchQuery, req, context, precomputedQueries, { route });
 
         const canRunDraft = !skipLlmDraft
             && !isAttachmentGroundingPayload(grounding, '')
@@ -7018,10 +7027,10 @@ async function handler(req, res) {
         return [...new Set(reasons)].slice(0, 5);
     }
 
-    async function applyVerifierDecider(text, message, sources, { customGroqKey = '', customGeminiKey = '' } = {}) {
+    async function applyVerifierDecider(text, message, sources, { customGroqKey = '', customGeminiKey = '', entities = [] } = {}) {
         return runVerifierDeciderLoop({
             text, message, sources,
-            decide: (candidate, opts) => enforceHybridCitationPolicy(candidate, opts),
+            decide: (candidate, opts) => enforceHybridCitationPolicy(candidate, { ...opts, entities }),
             verifyAndRepair: async ({ text: draft, sources: srcs, reasons }) => {
                 const passages = srcs.slice(0, 8).map(src => `[${src.id}] ${String(src.title || '')} ${String(src.extract || src.fullArticleText || src.snippet || src.description || src.text || '').slice(0, 1200)}`).join('\n\n');
                 const prompt = [
@@ -7044,7 +7053,7 @@ async function handler(req, res) {
                     preferences: { webMode: 'force', isWebForced: true },
                     customGroqKey, customGeminiKey, forceLive: true, skipCache: true
                 }).catch(() => null);
-                return selectAnswerSources(message, result?.sources || []);
+                return selectAnswerSources(message, result?.sources || [], { entities });
             }
         });
     }

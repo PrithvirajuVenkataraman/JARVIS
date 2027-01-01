@@ -22,7 +22,7 @@ Writing the answer
 - Write in your own words. Do not paste fragments from the results.
 - Do not add facts, names or numbers that are not in the results. Do not invent implications or dates.
 - Say when a finding is from a lab study, preprint or company announcement.
-- If fewer than 3 results qualify, give only those and say coverage was limited. If none do, say so plainly.
+- If qualifying evidence answers the question, do not add a blanket coverage disclaimer; name only a specific missing detail. If none qualify, say so plainly.
 - Use inline [sourceId] citations, which the app renders as source links. Never invent a source ID or URL.
 - Follow the user's explicit language, brevity and format requests, including saved custom instructions, while keeping these evidence rules.
 - Never use em dashes. Use commas, periods or parentheses instead.
@@ -62,21 +62,99 @@ export function isBroadNewsRoundup(question = '', entities = []) {
     return wantsRecentSearchNews(question) && namedSubjectEntities(entities).length === 0;
 }
 const normalizeMatchText = value => ` ${String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
-// A source is about a resolved subject when it names them: the full
-// name, or a distinctive name token (surname-length, never a role word
-// or bare initialism, which namesakes and job titles also carry).
-export function sourceMentionsSubject(source = {}, entities = []) {
-    const subjects = namedSubjectEntities(entities);
-    if (!subjects.length) return true;
-    const haystack = normalizeMatchText([
+// Generic role/organisation words that may ride along in a resolved
+// entity name ("Director <Name>", "<Name> Technologies") are shared by
+// every namesake and job-title page, so they never count as naming the
+// subject. Only distinctive name tokens do.
+const GENERIC_NAME_TOKENS = new Set([
+    'director', 'composer', 'actor', 'actress', 'singer', 'producer', 'writer', 'author', 'artist',
+    'musician', 'filmmaker', 'player', 'coach', 'minister', 'president', 'chairman', 'founder',
+    'company', 'corporation', 'group', 'holdings', 'technologies', 'technology', 'systems',
+    'solutions', 'international', 'global', 'india', 'indian', 'official', 'the', 'and'
+]);
+export function subjectDistinctiveTokens(entity = {}) {
+    const tokens = normalizeMatchText(entity?.name).trim().split(' ').filter(Boolean);
+    return [...new Set(tokens.filter(token => !GENERIC_NAME_TOKENS.has(token)
+        && (token.length >= 4 || (token.length >= 3 && /\d/u.test(token)))))];
+}
+// A text names a resolved subject when it carries the full name, the
+// surname/last distinctive token (sources routinely shorten a person
+// to their surname), a single-token subject name, or at least two
+// distinctive name tokens. A lone first name, role word or bare
+// initialism is exactly what an acronym namesake shares, so it never
+// qualifies on its own.
+export function textMentionsSubject(text = '', entity = {}) {
+    const haystack = normalizeMatchText(text);
+    const name = normalizeMatchText(entity?.name).trim();
+    if (!name) return false;
+    if (haystack.includes(` ${name} `)) return true;
+    const tokens = name.split(' ').filter(Boolean);
+    const distinctive = subjectDistinctiveTokens(entity);
+    if (tokens.length === 1) return distinctive.some(token => haystack.includes(` ${token} `));
+    const last = [...tokens].reverse().find(token => distinctive.includes(token));
+    if (last && haystack.includes(` ${last} `)) return true;
+    return distinctive.filter(token => haystack.includes(` ${token} `)).length >= 2;
+}
+export function mentionedSubjects(text = '', entities = []) {
+    return namedSubjectEntities(entities).filter(entity => textMentionsSubject(text, entity));
+}
+const PROJECT_SUBJECT_TYPES = new Set(['work', 'film', 'movie', 'book', 'album', 'song', 'show', 'game', 'event', 'incident', 'product', 'software', 'app', 'device', 'model']);
+// Joint-subject qualification: news about resolved subjects together
+// (a pairing/collaboration) is evidence only when the text mentions
+// at least two of them, or their joint project/work. One subject
+// alone is solo news; an acronym namesake mentions none.
+function mentionsJointSubject(text, entities) {
+    const mentioned = mentionedSubjects(text, entities);
+    if (mentioned.length >= 2) return true;
+    return mentioned.some(entity => PROJECT_SUBJECT_TYPES.has(String(entity.type || '').toLowerCase().trim()));
+}
+function sourceIdentityText(source = {}) {
+    return [
         source.title, source.description, source.snippet, source.domain, source.url,
         String(source.fullArticleText || source.extract || source.text || '').slice(0, 6000)
-    ].filter(Boolean).join(' '));
-    return subjects.some(entity => {
-        const name = normalizeMatchText(entity.name).trim();
-        if (name && haystack.includes(` ${name} `)) return true;
-        return name.split(' ').some(token => token.length >= 4 && haystack.includes(` ${token} `));
+    ].filter(Boolean).join(' ');
+}
+export function sourceMentionsSubject(source = {}, entities = [], question = '') {
+    const subjects = namedSubjectEntities(entities);
+    if (!subjects.length) return true;
+    const text = sourceIdentityText(source);
+    if (subjects.length >= 2 && isSubjectNews(question, entities)) return mentionsJointSubject(text, entities);
+    return mentionedSubjects(text, entities).length > 0;
+}
+// Fact-level gate for subject news: an eligible source can still carry
+// an extracted namesake sentence (sidebar/other-story text sharing the
+// shorthand acronym). A fact qualifies when it mentions the joint
+// subjects/project, or mentions one subject from a source that is
+// about them jointly, or is a nameless supporting detail from such a
+// source. A nameless fact carrying a foreign initialism is the
+// acronym-namesake shape and never qualifies as a detail.
+export function filterSubjectNewsFacts(facts = [], sources = [], entities = [], question = '') {
+    const list = Array.isArray(facts) ? facts : [];
+    if (!isSubjectNews(question, entities) || !list.length) return list;
+    const subjects = namedSubjectEntities(entities);
+    const sourceById = new Map((Array.isArray(sources) ? sources : []).map(source => [Number(source.id ?? source.sourceId), source]));
+    const subjectInitialisms = new Set(subjects.flatMap(entity => normalizeMatchText(entity.name).trim().split(' ')));
+    const annotated = list.map(fact => {
+        const text = `${fact?.value || ''} ${fact?.quote || ''}`;
+        const mentioned = mentionedSubjects(text, entities);
+        const source = sourceById.get(Number(fact?.sourceId));
+        const sourceJoint = source ? (subjects.length >= 2
+            ? mentionsJointSubject(sourceIdentityText(source), entities)
+            : mentionedSubjects(sourceIdentityText(source), entities).length > 0) : false;
+        const joint = subjects.length >= 2 ? mentionsJointSubject(text, entities) : mentioned.length > 0;
+        const foreignInitialism = (String(fact?.value || '').match(/\b[A-Z][A-Z0-9]{1,}\b/gu) || [])
+            .some(token => !subjectInitialisms.has(token.toLowerCase()));
+        return { fact, mentioned: mentioned.length, joint, sourceJoint, foreignInitialism };
     });
+    const jointSourceIds = new Set(annotated.filter(item => item.joint).map(item => Number(item.fact?.sourceId)));
+    const kept = annotated.filter(item => item.joint
+        || (item.mentioned > 0 && item.sourceJoint)
+        || (item.mentioned === 0 && !item.foreignInitialism
+            && (item.sourceJoint || jointSourceIds.has(Number(item.fact?.sourceId)))));
+    if (kept.length) return kept.map(item => item.fact);
+    // No joint evidence at all: solo-subject facts still answer better
+    // than a namesake, but nameless/acronym facts never do.
+    return annotated.filter(item => item.mentioned > 0).map(item => item.fact);
 }
 
 // Publication time only (P1-05): explicit publication metadata, never a
@@ -144,7 +222,7 @@ export function selectAnswerSources(question, sources = [], { now = Date.now(), 
         // abbreviation or a generic word with the subject (a company
         // or job-title page for a person-pairing query) is not
         // evidence about the subject, whatever its date.
-        if (!sourceMentionsSubject(source, entities)) return false;
+        if (!sourceMentionsSubject(source, entities, question)) return false;
         const title = String(source.title || '');
         let path = '';
         try { path = new URL(source.url).pathname; } catch { return false; }
@@ -187,8 +265,9 @@ export function liveSearchPresentationData(question, facts, sources, options = {
     const ids = new Set(eligible.map(source => Number(source.id)));
     const sourceOrder = new Map(eligible.map((source, index) => [Number(source.id), index]));
     const validatedCount = facts.filter(fact => !fact.extractiveFallback).length;
-    const supported = sources.length ? facts.filter(fact => (validatedCount < 3 || !fact.extractiveFallback) && ids.has(Number(fact.sourceId)))
-        .sort((a, b) => sourceOrder.get(Number(a.sourceId)) - sourceOrder.get(Number(b.sourceId))) : facts.filter(fact => validatedCount < 3 || !fact.extractiveFallback);
+    const supported = filterSubjectNewsFacts(sources.length ? facts.filter(fact => (validatedCount < 3 || !fact.extractiveFallback) && ids.has(Number(fact.sourceId)))
+        .sort((a, b) => sourceOrder.get(Number(a.sourceId)) - sourceOrder.get(Number(b.sourceId))) : facts.filter(fact => validatedCount < 3 || !fact.extractiveFallback),
+    eligible, options.entities || [], question);
     let currentDate = new Date(now).toISOString().slice(0, 10);
     try { currentDate = new Intl.DateTimeFormat('en-CA', { timeZone: options.timeZone || 'UTC' }).format(new Date(now)); } catch { /* Keep the UTC date. */ }
     const evidencePack = eligible.map(source => {

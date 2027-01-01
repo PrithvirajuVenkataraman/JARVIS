@@ -4,7 +4,7 @@ import { hasPresupposedPastParticipant } from './llm-router.js';
 import { currentRequestSignal } from './request-lifecycle.js';
 import { isStrictSourceOnlyRequest } from './source-policy.js';
 import { validateClaimBindings } from './claim-validator.js';
-import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope, recentWindowCutoff } from './live-search-answer.js';
+import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope, recentWindowCutoff, isSubjectNews, sourceMentionsSubject, namedSubjectEntities } from './live-search-answer.js';
 import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
 import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
 import { sanitizeSourceText, hasRawMarkup } from './snippet-sanitizer.js';
@@ -169,9 +169,12 @@ export async function factualAnswer(message, { context = [], preferences = {}, s
  * recency window. Uncited or stale-cited table rows/bullets are
  * filtered out; failing prose is labelled, never presented as verified.
  */
-export function enforceHybridCitationPolicy(text, { message = '', sources = [], now = Date.now() } = {}) {
+export function enforceHybridCitationPolicy(text, { message = '', sources = [], now = Date.now(), entities = [] } = {}) {
     const body = String(text || '');
-    const list = (Array.isArray(sources) ? sources : []).filter(s => s && (s.id ?? s.sourceId) != null);
+    // Resolved subjects are the relevance anchor: acronym-namesake
+    // sources cannot support (or extractively become) the answer.
+    const list = (Array.isArray(sources) ? sources : []).filter(s => s && (s.id ?? s.sourceId) != null)
+        .filter(s => !namedSubjectEntities(entities).length || sourceMentionsSubject(s, entities, message));
     const recent = wantsRecentSearchNews(message);
     const hasTableRows = /^\s*\|.*\|\s*$/m.test(body);
     if ((!body.trim() || !list.length) && !wantsModelReleaseTable(message)) {
@@ -301,7 +304,9 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
         const body = wantsTable
             ? ['| Source | Date | What the source reports |', '|---|---|---|',
                 ...extractiveRows.map(row => `| ${row.title} [${row.id}] | ${row.date || 'Not stated'} | ${row.detail || row.title} |`)].join('\n')
-            : extractiveRows.map(row => `- **${row.title}**${row.detail ? ` ${row.detail}` : ''} [${row.id}]`).join('\n');
+            : isSubjectNews(message, entities)
+                ? extractiveRows.map(row => `${row.detail || row.title} [${row.id}]`).join(' ')
+                : extractiveRows.map(row => `- **${row.title}**${row.detail ? ` ${row.detail}` : ''} [${row.id}]`).join('\n');
         return {
             text: `I could not verify a clean answer table from the draft, so here is what the qualifying sources themselves report:\n\n${body}`,
             ok: false, removed: dropped, labelled: true, reasons: initial.reasons

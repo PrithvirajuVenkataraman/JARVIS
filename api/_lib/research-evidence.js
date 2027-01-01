@@ -7,6 +7,7 @@ import { normalizeQueryCompoundSplits, adjacentCompoundCandidates, fuzzyTokenMat
 import { asksForLyricist, classifyWorkAttribution, lyricistEvidence } from './work-attribution.js';
 import { normalizeOfficeholderRole, officeholderRoleNames, parseCurrentOfficeholderQuery } from '../../app/frontend-routing.js';
 import { EVENT_QUERY_RE, CREATIVE_WORK_INTENT_RE, CREATIVE_ADAPTATION_SOURCE_RE } from './visual-answer-engine.js';
+import { sourceMentionsSubject, textMentionsSubject } from './live-search-answer.js';
 
 // Relational scope words (near/nearby/around) frame where an answer
 // applies; they are never the subject. Keeping them as research terms
@@ -401,23 +402,28 @@ function matchesNamedTopic(query, source, options = {}) {
     // (initials resolved to people) to anchor relevance. A source
     // about a namesake sharing only the abbreviation or a generic
     // word does not name the resolved subject and stays out.
-    const named = (Array.isArray(options.entities) ? options.entities : [])
+    const namedEntities = (Array.isArray(options.entities) ? options.entities : [])
         .filter(entity => entity?.name && entity.name.length >= 3
             && (containsTopicName(question, entity.name)
-                || ['person', 'company', 'organization', 'product', 'event', 'work', 'team', 'brand'].includes(String(entity.type || '').toLowerCase())))
-        .map(entity => entity.name);
+                || ['person', 'people', 'company', 'organization', 'org', 'institution', 'agency', 'startup', 'product', 'software', 'app', 'device', 'model', 'event', 'incident', 'work', 'film', 'movie', 'book', 'album', 'song', 'show', 'game', 'team', 'brand', 'university'].includes(String(entity.type || '').toLowerCase())));
     const comparison = isComparison(query) || isComparison(original);
     const comparisonNames = comparison ? [...comparisonParts(query).entities, ...comparisonParts(original).entities] : [];
-    const anchors = identifiers.length && !comparison ? identifiers : [...identifiers, ...named, ...comparisonNames];
-    if (!anchors.length) return true;
+    const anchors = identifiers.length && !comparison ? identifiers : [...identifiers, ...comparisonNames];
+    if (!anchors.length && !namedEntities.length) return true;
     const identityText = [source.title, source.description, source.snippet, source.domain, source.url,
         String(source.fullArticleText || source.extract || source.text || '').slice(0, 1800)].filter(Boolean).join(' ');
-    // Full name, or a distinctive name token (surname-length): sources
-    // routinely shorten a resolved person to their surname, while a
-    // bare initialism or role word is exactly what namesakes share.
-    const identityWords = new Set(topicWords(identityText).split(' ').filter(Boolean));
+    // Resolved subjects anchor by distinctive mention (full name,
+    // surname, joint subjects/project for subject news), never by a
+    // lone first name, role word or initialism a namesake also carries.
+    // Comparison subjects stay separate: a source about one side only
+    // is still evidence for that side.
+    if (namedEntities.length && !comparison) {
+        return sourceMentionsSubject({ ...source, fullArticleText: identityText }, namedEntities, question);
+    }
+    if (namedEntities.length && comparison
+        && namedEntities.some(entity => textMentionsSubject(identityText, entity))) return true;
     return anchors.some(name => containsTopicName(identityText, name)
-        || topicWords(name).split(' ').some(token => token.length >= 4 && identityWords.has(token)));
+        || textMentionsSubject(identityText, { name }));
 }
 
 function assessSingleQueryRelevance(query, source = {}, options = {}) {

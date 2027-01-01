@@ -138,8 +138,11 @@ test('research publishes a source-backed lyricist and rejects the singer from th
             })
         });
         assert.doesNotMatch(result.content, /Robin West/);
-        assert.equal(result.verified, value === 'Casey North', result.content);
-        if (result.verified) assert.match(result.content, /Casey North.*\[1\]/);
+        // Even when extraction claims the singer, the verbatim source
+        // credit sentence rescues the true lyricist instead of a
+        // dead end; the singer is never published as lyricist.
+        assert.equal(result.verified, true, result.content);
+        assert.match(result.content, /Casey North.*\[1\]/);
     }
 });
 

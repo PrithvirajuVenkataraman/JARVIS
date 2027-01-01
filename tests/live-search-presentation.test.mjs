@@ -327,7 +327,7 @@ test('a short deadline skips the writer and legacy summarizer stays null', async
     assert.equal(answer, null);
 });
 
-test('an uncooperative final writer is cancelled and returns retryable unavailable without raw fragments', async () => {
+test('an uncooperative final writer is cancelled and cited facts still answer without please-retry', async () => {
     const events = [];
     let writerAborted = false;
     const timeoutMs = 3000;
@@ -351,10 +351,10 @@ test('an uncooperative final writer is cancelled and returns retryable unavailab
     assert.equal(result.research.timeBudgetMs, timeoutMs);
     assert.ok(result.research.finalizationReserveMs > 0);
     assert.ok(result.research.diagnostics.some(d => d.reason === 'complete_verified_rendering_fallback'));
-    assert.equal(result.answerStatus, 'unavailable');
-    assert.equal(result.retryable, true);
-    assert.match(result.content, /temporarily unavailable/);
-    assert.doesNotMatch(result.content, /reference stars|dark exposures|flat-field/);
+    assert.notEqual(result.answerStatus, 'unavailable');
+    assert.equal(result.retryable, false);
+    assert.doesNotMatch(result.content, /temporarily unavailable|please retry/i);
+    assert.match(result.content, /Orbital telescope calibration/);
     assert.equal(events.at(-1)[0], 'done');
     assert.equal(events.filter(([event]) => event === 'done').length, 1);
     assert.equal(events.filter(([event]) => event === 'token').map(([, data]) => data.token).join(''), result.content);
@@ -571,4 +571,117 @@ test('news about named subjects is a fluent prose summary, not headline bullets'
     );
     assert.equal(salvaged, 'Director Venkat Prabhu will collaborate with composer A. R. Rahman on his next film [1].',
         'initials in a name must not truncate the salvaged sentence');
+});
+
+test('live shorthand combo: acronym namesake and solo sources/facts dropped, joint prose without coverage note', async () => {
+    const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const entities = [
+        { name: 'Venkat Prabhu', type: 'person', roleOrContext: 'VP, director' },
+        { name: 'A. R. Rahman', type: 'person', roleOrContext: 'ARR, composer' }
+    ];
+    const publishedDate = new Date().toISOString();
+    const namesake = {
+        id: 1, title: 'Luxury Presence crosses $100M ARR with new VPs',
+        url: 'https://business.example.com/luxury-presence-arr', publishedDate,
+        snippet: 'Luxury Presence crossed $100M in ARR as its director team added new VPs across sales and marketing.'
+    };
+    const solo = {
+        id: 2, title: 'A. R. Rahman announces solo concert tour',
+        url: 'https://music.example.com/rahman-tour', publishedDate,
+        snippet: 'Composer A. R. Rahman announced a solo concert tour with dates across three cities this winter.'
+    };
+    const joint = {
+        id: 3, title: 'Venkat Prabhu and A. R. Rahman team up for VP13',
+        url: 'https://cinema.example.com/vp13', publishedDate,
+        snippet: 'Director Venkat Prabhu will collaborate with composer A. R. Rahman on VP13, the makers announced this week.'
+    };
+    assert.deepEqual(
+        selectAnswerSources('Director VP - ARR combo news', [namesake, solo, joint], { entities }).map(s => s.id),
+        [3], 'joint subject news keeps only sources mentioning both resolved people or their joint project');
+
+    const facts = [
+        { sourceId: 1, value: namesake.snippet, quote: namesake.snippet, extractiveFallback: true },
+        { sourceId: 3, value: joint.snippet, quote: joint.snippet },
+        { sourceId: 3, value: 'The makers announced the collaboration this week.', quote: 'The makers announced the collaboration this week.' }
+    ];
+    const rendered = formatVerifiedFactsMarkdown(
+        { facts, gaps: [], answerStatus: 'partial' },
+        'Director VP - ARR combo news', [namesake, solo, joint], { entities });
+    assert.match(rendered, /Venkat Prabhu will collaborate with composer A\. R\. Rahman on VP13/);
+    assert.doesNotMatch(rendered, /Luxury Presence|\$100M|Coverage was limited/);
+    assert.doesNotMatch(rendered, /^- /m, `subject news is fluent prose, not extractive bullets:\n${rendered}`);
+
+    const data = liveSearchPresentationData('Director VP - ARR combo news', facts, [namesake, solo, joint], { entities });
+    assert.ok(data.verifiedFacts.every(fact => fact.sourceId === 3), JSON.stringify(data.verifiedFacts));
+    assert.deepEqual(data.results.map(r => r.sourceId), [3]);
+});
+
+test('summarizer quota failures walk Gemini 3.5, Qwen and Gemma, with 2.5 last', async () => {
+    const { callResearchModel, clearResearchModelHealth } = await import('../api/_lib/research-model.js');
+    const prevFetch = globalThis.fetch;
+    const run = async (succeedOn) => {
+        clearResearchModelHealth();
+        const seen = [];
+        globalThis.fetch = async (url, init) => {
+            const href = String(url);
+            const model = href.includes('api.groq.com')
+                ? JSON.parse(init.body).model
+                : decodeURIComponent(href.split('/models/')[1].split(':')[0]);
+            seen.push(model);
+            if (model !== succeedOn) {
+                return new Response('quota', { status: 429, headers: { 'x-jarvis-error-category': 'quota_exhausted', 'retry-after': '60' } });
+            }
+            return href.includes('api.groq.com')
+                ? Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'Recovered summary.' } }] })
+                : Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'Recovered summary.' }] } }] });
+        };
+        try {
+            const out = await callResearchModel({
+                system: 'Summarize the evidence.',
+                prompt: 'evidence '.repeat(1600),
+                json: false, stage: 'fluent_answer', qualitySynthesis: true,
+                maxAttempts: 2, timeoutMs: 15000,
+                budget: { calls: 0, maxCalls: 4, attempts: [] },
+                customGroqKey: 'gsk_test_key', customGeminiKey: 'AIza_test_key', selectedModel: 'auto'
+            });
+            return { out, seen };
+        } finally {
+            globalThis.fetch = prevFetch;
+            clearResearchModelHealth();
+        }
+    };
+    const gemma = await run('gemma-4-31b-it');
+    assert.equal(gemma.out, 'Recovered summary.', `quota walk must reach Gemma, saw: ${gemma.seen.join(', ')}`);
+    assert.ok(gemma.seen.includes('gemini-3.5-flash'), gemma.seen.join(', '));
+    assert.ok(gemma.seen.includes('qwen/qwen3.8-27b'), gemma.seen.join(', '));
+    assert.ok(!gemma.seen.some(model => model.startsWith('gemini-2.5')), 'legacy 2.5 stays after Gemma');
+    const legacy = await run('gemini-2.5-flash');
+    assert.equal(legacy.out, 'Recovered summary.', `legacy last resort must be reached, saw: ${legacy.seen.join(', ')}`);
+    assert.ok(legacy.seen.indexOf('gemma-4-31b-it') < legacy.seen.indexOf('gemini-2.5-flash'), legacy.seen.join(', '));
+});
+
+test('Magale-shaped fluent failure with cited facts is not a please-retry dead end', async () => {
+    const credit = 'Magale is sung by Harini and Sai Abhyankkar, and Karthik Netha wrote the lyrics for Magale.';
+    const sources = Array.from({ length: 8 }, (_, i) => ({
+        id: i + 1, title: 'Magale song credits', url: `https://music-${i + 1}.example.com/magale`,
+        snippet: credit, fullArticleText: `${credit} The song was released as part of the film soundtrack this year.`,
+        pageFetched: true
+    }));
+    const result = await runResearch('Magale song lyricist', { finalOnly: true, allowExtractiveFallback: true, fluentSynthesis: true }, {
+        plan: async query => ({ query, queries: [query], answerScope: 'narrow_fact', ambiguous: false,
+            entities: [{ name: 'Magale', type: 'song' }] }),
+        search: async () => sources,
+        extract: async () => null,
+        generate: async ({ requirements, sources: selected }) => ({
+            facts: selected.slice(0, 2).map(source => ({
+                requirementId: requirements[0].id, sourceId: source.id, value: credit, quote: credit
+            })),
+            gaps: []
+        }),
+        synthesizeText: async () => null
+    });
+    assert.match(result.content, /Karthik Netha/);
+    assert.doesNotMatch(result.content, /please retry|temporarily unavailable/i);
+    assert.notEqual(result.answerStatus, 'unavailable');
+    assert.equal(result.retryable, false);
 });

@@ -345,16 +345,23 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
                 if (!response.ok) {
                     attempt.outcome = response.headers?.get('x-jarvis-error-category') || (response.status === 429 ? 'rate_limited' : `http_${response.status}`);
                     const isLocalRejection = response.headers?.get('x-jarvis-local-rejection') === 'true';
-                    const isSizeOrTokenQuota = attempt.outcome === 'request_too_large' || attempt.outcome === 'token_quota_exhausted';
-                    const isFastQuotaExhausted = attempt.outcome === 'quota_exhausted' && (Date.now() - started) < 2000;
+                    // A quota/rate-limit rejection says this model is
+                    // busy, not that recovery is exhausted: it must not
+                    // burn the attempt allowance while untried
+                    // candidates (next Gemini, Qwen, Gemma, legacy
+                    // last) remain. The loop bound and deadline still
+                    // cap total work.
+                    const isQuotaRejection = ['quota_exhausted', 'token_quota_exhausted', 'request_too_large', 'rate_limited'].includes(attempt.outcome)
+                        || response.status === 429;
+                    const isFastQuota = stage === 'fluent_answer' ? isQuotaRejection
+                        : (['quota_exhausted', 'token_quota_exhausted', 'request_too_large'].includes(attempt.outcome) && (Date.now() - started) < 2000);
                     const isFastUpstream503 = response.status >= 500 && (Date.now() - started) < 4000;
-                    if (isLocalRejection) {
-                        ledger.calls--;
-                    } else if ((isSizeOrTokenQuota || isFastQuotaExhausted) && fastRejections < 3) {
+                    if (isLocalRejection || (isFastQuota && (stage === 'fluent_answer' || fastRejections < 3))) {
                         fastRejections++;
                         ledger.calls--;
                     } else if (isFastUpstream503 && fastServerErrors < 2) {
                         fastServerErrors++;
+                        if (stage === 'fluent_answer') ledger.calls--;
                     } else {
                         networkAttempts++;
                     }

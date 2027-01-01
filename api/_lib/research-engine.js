@@ -17,7 +17,7 @@ import { extractIntegrationGeography, integrationGeographyLabel, resolveIntegrat
 import { normalizeReplyText, isUsefulClarification } from '../../app/reply-style.js';
 import { classifyLookupIntent, hasHistoricalOfficeholderScope, isOfficeholderIntentCandidate, isRegionalToolLookup, parseCurrentOfficeholderQuery, parsePersonCareerFollowup } from '../../app/frontend-routing.js';
 import { specialtyIntent, specialtyQueries, isSpecialtyPassage, isSpecialtyRescuePassage, matchesSpecialtySubject } from './specialty-intent.js';
-import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews, isBroadNewsRoundup, isSubjectNews, explicitYearScope, recentWindowCutoff, renumberAnswerCitations } from './live-search-answer.js';
+import { LIVE_SEARCH_ANSWER_RULES, liveSearchPresentationData, selectAnswerSources, searchPublicationTime, wantsRecentSearchNews, isBroadNewsRoundup, isSubjectNews, explicitYearScope, recentWindowCutoff, renumberAnswerCitations, filterSubjectNewsFacts, subjectDistinctiveTokens } from './live-search-answer.js';
 import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
 import { sourceDateLabel } from './hybrid-reranker.js';
 import { validateClaimBindings } from './claim-validator.js';
@@ -634,12 +634,20 @@ export function hasSufficientCoverage({ facts = [], sources = [], answerStatus =
     if (totalSources >= 6 && distinct >= 1 && (factList.length >= 2 || factChars >= 40)) return true;
     return false;
 }
-const coverageNote = (validation, facts, sources) => (specificResearchGaps(validation?.gaps).length
-    || hasSufficientCoverage({ facts, sources, answerStatus: validation?.answerStatus, gaps: validation?.gaps || [] }))
+const coverageNote = (validation, facts, sources, question = '', entities = []) => (specificResearchGaps(validation?.gaps).length
+    || hasSufficientCoverage({ facts, sources, answerStatus: validation?.answerStatus, gaps: validation?.gaps || [] })
+    // Qualifying subject-news evidence answers the question; a
+    // blanket disclaimer over it undermines a correct answer, and a
+    // specific missing detail is named via gaps instead.
+    || (facts.length > 0 && isSubjectNews(question, entities)))
     ? '' : 'Coverage was limited to the qualifying results.';
 
 export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _sources = [], options = {}) {
-    const facts = Array.isArray(validation?.facts) ? validation.facts : [];
+    // Subject news renders only facts about the resolved subject(s)/
+    // joint project; an extracted acronym-namesake sentence from an
+    // otherwise eligible source never reaches the answer.
+    const facts = filterSubjectNewsFacts(
+        Array.isArray(validation?.facts) ? validation.facts : [], _sources, options.entities || [], _question);
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
     if (!facts.length) return normalizeReplyText(String(validation?.content || '').trim());
     const seen = new Set();
@@ -770,7 +778,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
                 return normalizeReplyText([
                     tableLines.join('\n'),
                     bucketShared.length ? bucketShared.join(' ') : '',
-                    coverageNote(validation, renderFacts, _sources),
+                    coverageNote(validation, renderFacts, _sources, _question, options.entities || []),
                     details ? `*Note: Live sources did not confirm ${details}.*` : ''
                 ].filter(Boolean).join('\n\n'));
             }
@@ -780,7 +788,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
             if (bucketShared.length) sections.push(bucketShared.join(' '));
             return normalizeReplyText([
                 sections.join('\n\n'),
-                coverageNote(validation, renderFacts, _sources),
+                coverageNote(validation, renderFacts, _sources, _question, options.entities || []),
                 details ? `*Note: Live sources did not confirm ${details}.*` : ''
             ].filter(Boolean).join('\n\n'));
         }
@@ -811,7 +819,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && renderFacts.every(fact => fact.label);
         return normalizeReplyText([
             items.join('\n'),
-            fullyAnsweredSpecificFacts ? '' : coverageNote(validation, cappedFacts, _sources),
+            fullyAnsweredSpecificFacts ? '' : coverageNote(validation, cappedFacts, _sources, _question, options.entities || []),
             practicalThinNote(distinctSources),
             details ? `*Note: Live sources did not confirm ${details}.*` : ''
         ].filter(Boolean).join('\n\n'));
@@ -860,7 +868,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
     const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && uniqueFacts.every(fact => fact.label);
     return normalizeReplyText([
         lead, items.join(explicitBullets ? '\n' : '\n\n'),
-        fullyAnsweredSpecificFacts ? '' : coverageNote(validation, renderFacts, _sources),
+        fullyAnsweredSpecificFacts ? '' : coverageNote(validation, renderFacts, _sources, _question, options.entities || []),
         practicalThinNote(groups.length),
         details ? `*Note: Live sources did not confirm ${details}.*` : ''
     ].filter(Boolean).join('\n\n'));
@@ -944,11 +952,13 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
     const gaps = Array.isArray(validation?.gaps) ? validation.gaps : [];
     if (!facts.length) return null;
     const synthesizeFn = options.synthesizeText;
-    const hasHardBlocker = Boolean(options.ledger?.attempts?.some(a => a.outcome === 'no_available_credentials'))
-        || (Boolean(options.ledger?.attempts?.length) && options.ledger.attempts.every(a => a.outcome === 'rate_limited' || a.outcome === 'no_available_credentials'));
-    const presentationLedger = options.presentationLedger || (options.ledger ? { calls: 0, maxCalls: 4, attempts: [] } : null);
+    // Extraction quota/rate-limit failures are not a summarizer
+    // hard blocker: untried candidates (other Gemini models, Qwen,
+    // Gemma, legacy last) may still be viable, and callResearchModel
+    // itself returns null fast when truly no provider is available.
+    const presentationLedger = options.presentationLedger || (options.ledger ? { calls: 0, maxCalls: 12, attempts: [] } : null);
     const presentationMs = Math.min(18000, Math.max(0, (options.timeLeftMs ?? 9000) - 100));
-    const canCallModel = presentationMs > 1800 && (Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && !hasHardBlocker && presentationLedger && presentationLedger.calls < presentationLedger.maxCalls));
+    const canCallModel = presentationMs > 1200 && (Boolean(synthesizeFn) || (options.allowModelSynthesis !== false && presentationLedger && presentationLedger.calls < presentationLedger.maxCalls));
     if (canCallModel && facts.length > 0) {
         const wantsBrevity = options.wantsBrevity === true || detectExplicitBrevityRequest(question);
         const explicitFormat = detectExplicitFormatRequest(question);
@@ -967,9 +977,11 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
         const preferFastRewrite = wantsBrevity || heavyGeminiDegraded;
         let modelText = null;
         const startedAt = Date.now();
+        const avoidModels = new Set();
+        let lastProviderModel = '';
         for (let attempt = 0; attempt < 3; attempt++) {
             const remainingMs = presentationMs - (Date.now() - startedAt);
-            if (remainingMs <= 1800 || options.signal?.aborted) break;
+            if (remainingMs <= 1200 || options.signal?.aborted) break;
             if (!synthesizeFn && presentationLedger && presentationLedger.calls >= presentationLedger.maxCalls) break;
             const attemptMs = attempt === 0 ? Math.min(remainingMs, Math.max(2200, Math.floor(presentationMs * 0.5))) : attempt === 1 ? Math.min(remainingMs, Math.max(2200, Math.floor(presentationMs * 0.3))) : remainingMs;
             const attemptSystem = attempt === 0 ? system : `${system}\n\nThe previous draft was unavailable or failed grounding verification. Summarize again using verified facts as the only claims. Each factual sentence must closely paraphrase a verified fact and end with [sourceId] before the period. Preserve names/dates/numbers exactly, attribute social posts, and do not paste scraped fragments.`;
@@ -989,7 +1001,13 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                     qualitySynthesis: !preferFastRewrite,
                     preferGeminiRecovery: heavyGeminiDegraded,
                     maxOutputTokens: wantsBrevity ? 2048 : 8192,
-                    maxAttempts: 2,
+                    // Walk the recovery candidates in one call: quota
+                    // rejections do not burn allowance, so Gemini
+                    // 3.5/Qwen/Gemma/legacy-last are actually reached
+                    // instead of dying on the first busy models.
+                    maxAttempts: 10,
+                    avoidModels: [...avoidModels],
+                    onProviderSelected: providerModel => { lastProviderModel = providerModel; },
                     customGroqKey: options.customGroqKey,
                     customGeminiKey: options.customGeminiKey,
                     selectedModel: options.selectedModel,
@@ -997,6 +1015,9 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                 })
             ), attemptMs, options.signal).catch(() => null);
             if (typeof modelText === 'string' && verifyFluentProseAgainstFacts(modelText, facts, question, { answerScope: options.answerScope, wantsBrevity, sources: data.results })) break;
+            // An unverified draft must not be retried on the same
+            // model while other candidates remain.
+            if (lastProviderModel) avoidModels.add(lastProviderModel);
             // On the last attempt, salvage supported sentences rather
             // than returning unavailable for a mostly-grounded draft.
             if (attempt === 2 && typeof modelText === 'string') {
@@ -1021,7 +1042,8 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
                     .map(line => line.replace(/^\s*[-*\u2022]\s+/, '').trim()).filter(Boolean).join(' ')).join('\n\n');
             }
             const specificGaps = specificResearchGaps(gaps);
-            const sufficient = hasSufficientCoverage({ facts, sources: _sources, answerStatus: validation?.answerStatus, gaps });
+            const sufficient = hasSufficientCoverage({ facts, sources: _sources, answerStatus: validation?.answerStatus, gaps })
+                || (facts.length > 0 && isSubjectNews(question, options.entities || []));
             // Never stack a blanket coverage disclaimer on a narrow
             // missing-detail note, and never publish a generic
             // "remaining details" note at all.
@@ -1246,13 +1268,10 @@ function matchesEntityTokens(text, entityTerms = []) {
 
 function buildEntityTermList(plan) {
     const subjects = namedSubjectEntities(plan);
-    const terms = [];
-    for (const ent of subjects) {
-        const words = String(ent.name || '').toLowerCase().split(/[\s.,'’-]+/).filter(w => w.length >= 3);
-        // Prefer surnames/distinctive tokens as well as full name.
-        terms.push(...words);
-    }
-    return [...new Set(terms)];
+    // Distinctive name tokens only: a role word or bare initialism in
+    // a resolved name is what acronym namesakes share, so an
+    // extractive sentence matching only that is not about the subject.
+    return [...new Set(subjects.flatMap(ent => subjectDistinctiveTokens(ent)))];
 }
 
 function isBareSocialAuthorTitle(title = '', source = null) {
@@ -1885,7 +1904,11 @@ export async function runResearch(query, options = {}, dependencies = {}) {
         let earlyVisualPromise = null;
         if (!focusedLookup && dependencies.plan && !routerRoute && !localScope) {
             plan = await bounded(signal => dependencies.plan(query, context, { signal }), Math.min(500, workLeft()), scope.signal).catch(() => plan);
-        } else if (!focusedLookup && allowRealPlanner && !localScope && ((context.length > 0 && timeLeft() > 2200) || (query.length >= 3 && timeLeft() > 6000))) {
+        } else if (!focusedLookup && allowRealPlanner && !routerRoute && !localScope && ((context.length > 0 && timeLeft() > 2200) || (query.length >= 3 && timeLeft() > 6000))) {
+            // Router-down only: a semantic-router plan is the single
+            // intent authority. Re-planning from the raw shorthand
+            // prompt overwrote its resolved entities/query with a
+            // namesake interpretation (acronym company/job pages).
             if (!plan.ambiguous && !hasResearchReference(query) && !isFollowUpQuery(query)) {
                 earlyVisualQuery = plan.query || query;
                 earlyVisualPromise = resolveEntityVisuals(earlyVisualQuery, { signal: enrichmentSignal, timeoutMs: 4500 }).catch(() => null);
@@ -2219,7 +2242,16 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             }
         }
         const lyricLookup = requestedLyricist && requirements.length === 1 && requirements[0].lyricist;
-        const lyricCredit = lyricLookup && lyricistEvidence(plan.query, validation.facts, finalSources);
+        // If extraction claimed the wrong person (e.g. the singer) or
+        // returned the credit sentence as the value, rescue the
+        // credited name directly from verbatim source passages
+        // instead of a couldn't-verify dead end.
+        const lyricPassageFacts = lyricLookup ? finalSources.flatMap(source =>
+            String(evidenceText(source) || '').split(/(?<=[.!?])\s+/u)
+                .filter(sentence => /lyric/iu.test(sentence))
+                .map(sentence => ({ sourceId: source.id, value: sentence.trim(), quote: sentence.trim() }))) : [];
+        const lyricCredit = lyricLookup && (lyricistEvidence(plan.query, validation.facts, finalSources)
+            || lyricistEvidence(plan.query, lyricPassageFacts, finalSources));
         if (lyricLookup) {
             const facts = lyricCredit ? [lyricCredit] : [];
             validation = { ...validation, facts, claims: facts, verified: Boolean(lyricCredit),
@@ -2373,15 +2405,15 @@ export async function runResearch(query, options = {}, dependencies = {}) {
             }).catch(() => null);
             if (fluent) {
                 content = fluent;
-            } else if (!detectExplicitFormatRequest(plan.query) && !wantsRecentSearchNews(plan.query) && !localScope && !exactDateAnswer) {
-                // Evidence summariser failed after model retries. The old
-                // extractive summarizer is null, so do not publish scraped
-                // social/snippet fragments as if they were the answer.
-                content = `I found ${finalSources.length} source${finalSources.length === 1 ? '' : 's'}, but the answer service is temporarily unavailable, so I could not turn them into a verified answer. The source links are below, please retry in a moment.`;
-                answerStatus = 'unavailable';
-                verified = false;
-                provenanceOverride = 'synthesis_fallback';
+            } else {
+                // Summariser recovery exhausted its candidates, but
+                // cited verified facts exist: publish them as prose
+                // paragraphs (the formatVerifiedFactsMarkdown content
+                // already computed) instead of a please-retry dead
+                // end. Broad roundups already behaved this way; a
+                // descriptive/narrow answer must not be worse.
                 warnings.add('evidence_summarizer_unavailable');
+                diagnostic({ stage: 'presentation', reason: 'verified_facts_prose_fallback' });
             }
         }
         const isMedical = /\b(?:heart\s+attacks?|cardiac|stroke|diabetes|hypertension|blood\s+pressure|cholesterol|symptoms?|diagnosis|disease|illness|treatment|medicine|drugs?|patient|doctor|physician|syndrome|infection|health\s+issue|medical)\b/i.test(plan.query);
