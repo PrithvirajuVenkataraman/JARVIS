@@ -22,7 +22,11 @@ const cases = [
     { cls: 'local-news', query: 'latest news in Bengaluru today',
         check: a => a.response.length > 80 && !/please retry|AI services? (?:is )?not available/i.test(a.response) },
     { cls: 'notes', query: 'theatres in Chidambaram',
-        check: a => !/Note: Live sources did not confirm exact ownership/i.test(a.response) }
+        check: a => !/Note: Live sources did not confirm/i.test(a.response) && (a.places?.length || 0) >= 1 },
+    { cls: 'places-variants', query: 'which cinemas are there in Chidambaram?',
+        check: a => (a.places?.length || 0) >= 1 && !/Note: Live sources did not confirm/i.test(a.response) },
+    { cls: 'places-variants', query: 'how many theatres does Chidambaram have?',
+        check: a => (a.places?.length || 0) >= 1 && !/Note: Live sources did not confirm/i.test(a.response) }
 ];
 const byClass = {};
 for (const testCase of cases) {

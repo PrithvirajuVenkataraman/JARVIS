@@ -782,3 +782,22 @@ test('shorthand names are disambiguated semantically, never as company or job ti
     assert.equal(checked.decision.answerScope, 'narrow_fact');
     assert.equal(checked.decision.retrievalRequired, true);
 });
+
+test('venue enumeration: router places tool selection wins over contradictory placeRequest', () => {
+    assert.match(buildRouterSystemPrompt(), /bare venue-category enumeration anchored to a locality/);
+    const checked = validateRoutingDecision({
+        intent: 'venue enumeration', intents: ['venue enumeration'], strategy: 'live_web',
+        answerScope: 'overview', entities: [{ name: 'Exampletown', type: 'place', roleOrContext: '' }],
+        requiredTools: ['nearby_places', 'web_search'], retrievalRequired: true, freshness: 'current',
+        verticalHint: 'places', slots: { location: 'Exampletown' },
+        standaloneQuery: 'theaters in Exampletown', searchQueries: ['theaters in Exampletown'],
+        selfLocationRequest: { isSelfLocationRequest: false, confidence: 0 },
+        placeRequest: { isLocalPlaceRequest: false, confidence: 0.2, category: 'cinema', constraints: [], area: 'Exampletown', scope: 'in_area', exhaustive: true }
+    }, 'theaters in Exampletown', {});
+    assert.equal(checked.valid, true);
+    assert.equal(checked.decision.placeRequest.isLocalPlaceRequest, true);
+    assert.ok(checked.decision.placeRequest.confidence >= 0.4);
+    assert.equal(checked.decision.placeRequest.scope, 'in_area');
+    assert.equal(checked.decision.placeRequest.exhaustive, true);
+    assert.ok(checked.decision.requiredTools.includes('nearby_places'));
+});

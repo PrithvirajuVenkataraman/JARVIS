@@ -12,7 +12,7 @@ import {
 } from '../api/_lib/places.js';
 import { isBroadNewsRoundup, isSubjectNews, LIVE_SEARCH_ANSWER_RULES } from '../api/_lib/live-search-answer.js';
 import { REALTIME_DOMAIN_IDS, planRealtimeRequest } from '../api/_lib/realtime-engine.js';
-import { validateResearchAnswer } from '../api/_lib/research-evidence.js';
+import { validateResearchAnswer, formatPublicResearchGaps, stripModelLiveSourceNotes } from '../api/_lib/research-evidence.js';
 import { researchModelProviders } from '../api/_lib/research-model.js';
 
 // Broad class matrix: one failure names its class, so a regression is
@@ -123,4 +123,15 @@ test('eval matrix: places, entities/news, local, notes, model routing', () => {
     }
     console.log('eval-matrix classes', JSON.stringify(byClass));
     assert.deepEqual(results.filter(r => !r.ok), [], JSON.stringify(results.filter(r => !r.ok), null, 2));
+});
+
+
+test('eval matrix: fluent Note relevance', () => {
+    assert.equal(
+        stripModelLiveSourceNotes('Alpha Theatre is in Exampletown [1].\n\n*Note: Live sources did not confirm opening dates of each cinema hall.*'),
+        'Alpha Theatre is in Exampletown [1].');
+    const gaps = [{ publicDetail: 'opening dates of each cinema hall', publicDetailSource: 'proposed' },
+        { publicDetail: 'the lyricist for the song', publicDetailSource: 'proposed' }];
+    assert.equal(formatPublicResearchGaps(gaps, 'theatres in Exampletown'), '');
+    assert.equal(formatPublicResearchGaps(gaps, 'who wrote lyrics, the lyricist for the song'), 'the lyricist for the song');
 });

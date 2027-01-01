@@ -506,7 +506,10 @@ test('supports compressed ?s= shared links, share_target draft prefill, and stat
 
     await page.goto(shareUrl);
     await page.waitForFunction(() => window.__jarvisAppReady);
-    await expect(page.locator('#shared-chat-banner')).toBeVisible();
+    // App-ready can precede async shared-chat decompression/banner/
+    // row rendering (Firefox Q518): wait for the actual import state.
+    await expect(page.locator('#shared-chat-banner')).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('#btn-import-shared-chat')).toBeEnabled({ timeout: 20000 });
     await expect(page.locator('#shared-chat-banner')).toContainText('Architecture Review');
     await expect(page.locator('.chat-row[data-role="assistant"]')).toContainText('Compressed cleanly inside the URL.');
 
@@ -516,6 +519,6 @@ test('supports compressed ?s= shared links, share_target draft prefill, and stat
 
     await page.goto('/?title=Quarterly%20Update&text=Summarize%20this%20brief');
     await page.waitForFunction(() => window.__jarvisAppReady);
-    await expect(page.locator('#text-input')).toHaveValue('Quarterly Update\nSummarize this brief');
+    await expect(page.locator('#text-input')).toHaveValue('Quarterly Update\nSummarize this brief', { timeout: 20000 });
     await expect.poll(() => new URL(page.url()).search).toBe('');
 });

@@ -1142,9 +1142,33 @@ export function specificResearchGaps(gaps = []) {
     return (Array.isArray(gaps) ? gaps : []).filter(gap => !isGenericResearchGap(gap));
 }
 
-export function formatPublicResearchGaps(gaps = []) {
-    const labels = [...new Set(specificResearchGaps(gaps).map(gap => gap.publicDetail))];
+export function formatPublicResearchGaps(gaps = [], question = '') {
+    // A model-proposed sub-detail publishes only when it overlaps the
+    // user's actual question. Requirement text is planner-expanded
+    // (it invents facets), so relevance to the requirement alone let
+    // unasked caveats publish ("opening dates of each cinema hall",
+    // "ownership or management entities" under a venue list).
+    const askedTerms = new Set(researchTerms(question).filter(t => t.length >= 4));
+    const relevant = gap => {
+        if (!question || gap.publicDetailSource !== 'proposed') return true;
+        const detailTerms = researchTerms(gap.publicDetail).filter(t => t.length >= 4);
+        return detailTerms.some(term => askedTerms.has(term)
+            || [...askedTerms].some(asked => asked.length >= 5 && term.length >= 5
+                && (asked.startsWith(term.slice(0, 5)) || term.startsWith(asked.slice(0, 5)))));
+    };
+    const labels = [...new Set(specificResearchGaps(gaps).filter(relevant).map(gap => gap.publicDetail))];
     return labels.join(', ');
+}
+
+// Model-written caveats are untrusted presentation input: the fluent
+// summariser must never publish its own "Note: Live sources did not
+// confirm ..." — only the validated specific-gap note appended by
+// the application may appear, and only for a detail the user asked.
+export function stripModelLiveSourceNotes(text = '') {
+    return String(text || '')
+        .replace(/\s*\*?Note:\s*Live sources did not confirm[^.\n]*\.?\*?/giu, '')
+        .replace(/\s*\*?Still unverified:[^.\n]*\.?\*?/giu, '')
+        .trim();
 }
 
 /**
@@ -1303,6 +1327,7 @@ export function validateResearchAnswer(data, requirements, sources) {
         const countOnly = requirement.exclusiveCount && facts.filter(f => f.requirementId === requirement.id).length >= requirement.expectedCount && !hasExclusiveCountSupport(requirement, facts.filter(f => f.requirementId === requirement.id));
         const proposedDetail = cleanText(proposed?.detail).replace(/[.!?]+$/, '');
         let publicDetail = publicGapDetail(requirement, countOnly);
+        let publicDetailSource = 'requirement';
         // Prefer a concise model-named gap over a type placeholder:
         // "the lyricist for Magale" is actionable, "the requested
         // identity" is a blanket disclaimer. Long/instruction-like
@@ -1311,8 +1336,9 @@ export function validateResearchAnswer(data, requirements, sources) {
             && !/^(?:verify|identify|establish|find|determine|confirm)\b/i.test(proposedDetail)
             && !hasRawMarkup(proposedDetail) && !/[<>{}\[\]|]|:::/.test(proposedDetail)) {
             publicDetail = proposedDetail.charAt(0).toLowerCase() + proposedDetail.slice(1);
+            publicDetailSource = 'proposed';
         }
-        return { requirementId: requirement.id, detail: proposedDetail || (countOnly ? `Verify that only ${requirement.expectedCount} entities satisfy the condition; the identified examples do not establish exclusivity` : formatGapDetail(requirement)), publicDetail, explicit: Boolean(requirement.requiredExplicit || requirement.officeholder || requirement.careerPerson || ['names', 'date', 'value', 'comparison', 'attribution', 'qualification'].includes(requirement.type)), query: missingQuery(requirement, proposed?.query) };
+        return { requirementId: requirement.id, publicDetailSource, detail: proposedDetail || (countOnly ? `Verify that only ${requirement.expectedCount} entities satisfy the condition; the identified examples do not establish exclusivity` : formatGapDetail(requirement)), publicDetail, explicit: Boolean(requirement.requiredExplicit || requirement.officeholder || requirement.careerPerson || ['names', 'date', 'value', 'comparison', 'attribution', 'qualification'].includes(requirement.type)), query: missingQuery(requirement, proposed?.query) };
     });
     // Publish only complete, validated spans. Free-form `answer` and segment prose
     // are drafts, not evidence: attaching a real citation cannot validate new claims.
@@ -1330,7 +1356,7 @@ export function validateResearchAnswer(data, requirements, sources) {
     const hasUnmetCountClaim = requested.some(r => r.countIsClaim && missing.some(m => m.id === r.id));
     const hasUnmetExplicitRequirement = missing.some(m => m.requiredExplicit || m.type === 'date' || m.type === 'value' || m.type === 'names' || m.type === 'comparison' || m.type === 'attribution' || m.type === 'qualification' || m.officeholder || m.careerPerson);
     if (gaps.length) {
-        const details = formatPublicResearchGaps(gaps);
+        const details = formatPublicResearchGaps(gaps, requested[0]?.query || '');
         if (!content) {
             content = `I couldn't verify ${details || 'the requested information'} from the sources available.`;
         } else if (details && (hasUnmetCountClaim || hasUnmetExplicitRequirement || requested.length === 1)) {

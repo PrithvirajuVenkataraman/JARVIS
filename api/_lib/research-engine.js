@@ -4,7 +4,7 @@ import { redactModelText, sanitizeModelHistory } from './model-context.js';
 import { allowGenerationAttempts, currentRequestDeadline } from './request-lifecycle.js';
 import { getCachedRAGEntry, getKvConfig, setCachedRAGEntry } from './distributed-cache.js';
 import { RESEARCH_LIMITS, researchTimeoutSignal } from '../../app/search/research-contract.mjs';
-import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, researchUrlDedupKey, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, extractExplicitEventDates, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps, specificResearchGaps } from './research-evidence.js';
+import { normalizeEvidence, evidenceText, formatResearchEvidence, researchTerms, canonicalResearchUrl, researchUrlDedupKey, assessSourceRelevance, rankResearchEvidence, matchesProtectedEntities, protectedEntities, comparisonParts, buildResearchRequirements, validateResearchAnswer, extractExplicitEventDates, corroborateOfficeholder, mergeResearchValidation, splitResearchQuestions, formatPublicResearchGaps, specificResearchGaps, stripModelLiveSourceNotes } from './research-evidence.js';
 import { callResearchModel } from './research-model.js';
 import { hasPresupposedPastParticipant, hashCacheKeyPayload } from './llm-router.js';
 import { classifySearchIntent } from './query-rewriter.js';
@@ -808,7 +808,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         const hasStructuredComparison = (bucketA.length > 0 && bucketB.length > 0) || bucketA.length >= 2 || bucketB.length >= 2;
         if (hasStructuredComparison) {
             const explicitTable = detectExplicitFormatRequest(_question) === 'table';
-            const details = formatPublicResearchGaps(gaps);
+            const details = formatPublicResearchGaps(gaps, _question);
             if (explicitTable) {
                 const rows = Math.max(bucketA.length, bucketB.length, 1);
                 const cell = v => String(v || 'Not confirmed in retrieved sources').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
@@ -842,7 +842,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
             const date = source ? sourceDateLabel(source) : '';
             return `| ${cell(fact.label ? `${fact.label}: ${fact.value}` : fact.value)} [${fact.sourceId}] | ${cell(date || 'Not stated')} |`;
         });
-        const details = formatPublicResearchGaps(gaps);
+        const details = formatPublicResearchGaps(gaps, _question);
         return normalizeReplyText([
             ['| Verified detail | Source date |', '|---|---|', ...rows].join('\n'),
             details ? `*Note: Live sources did not confirm ${details}.*` : ''
@@ -857,7 +857,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         const cappedFacts = hasFallbackFacts ? orderedFacts.slice(0, 15) : orderedFacts;
         const items = cappedFacts.map(buildNewsHeadlineBullet);
         const distinctSources = new Set(cappedFacts.map(f => Number(f.sourceId))).size;
-        const details = formatPublicResearchGaps(gaps);
+        const details = formatPublicResearchGaps(gaps, _question);
         const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && renderFacts.every(fact => fact.label);
         return normalizeReplyText([
             items.join('\n'),
@@ -906,7 +906,7 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         const dated = `${text}${shouldAppendSourceDate(text, date) ? ` (${date})` : ''}`;
         return explicitBullets ? `- ${dated}` : dated;
     });
-    const details = formatPublicResearchGaps(gaps);
+    const details = formatPublicResearchGaps(gaps, _question);
     const fullyAnsweredSpecificFacts = validation.answerStatus === 'complete' && uniqueFacts.every(fact => fact.label);
     return normalizeReplyText([
         lead, items.join(explicitBullets ? '\n' : '\n\n'),
@@ -1089,15 +1089,13 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
             // Never stack a blanket coverage disclaimer on a narrow
             // missing-detail note, and never publish a generic
             // "remaining details" note at all.
-            body = body
-                .replace(/\s*\*?Note: Live sources did not confirm (?:the )?(?:remaining (?:details|information)|requested (?:identity|details|figure)|complete list|background details|current status and recent developments|historical attribution|applicable conditions or exceptions|remaining points of comparison|requested work or career details|work[’']s identity or attribution)\.?\*?/giu, '')
-                .trim();
+            body = stripModelLiveSourceNotes(body);
             if (sufficient || specificGaps.length) {
                 body = body.replace(/\s*Coverage was limited to the qualifying results\.?/giu, '').trim();
             }
             const limited = !sufficient && !specificGaps.length
                 && !/coverage (?:was|is) limited/iu.test(body) ? '\n\nCoverage was limited to the qualifying results.' : '';
-            const details = formatPublicResearchGaps(specificGaps);
+            const details = formatPublicResearchGaps(specificGaps, question);
             const note = details && !options.suppressGapNote ? `\n\n*Note: Live sources did not confirm ${details}.*` : '';
             return body + limited + note;
         }
@@ -1111,7 +1109,7 @@ export async function composeFluentGroundedResponse(question, validation, _sourc
 export const MODEL_KNOWLEDGE_FALLBACK_LABEL = "I couldn't verify this from live sources, so here's what I know:";
 
 export function researchFallback(_query, sources, gaps = []) {
-    const target = formatPublicResearchGaps(gaps) || 'the requested information';
+    const target = formatPublicResearchGaps(gaps, _query) || 'the requested information';
     return sources.length ? `I could not verify ${target} from the qualifying search results. Coverage was limited; the source links are available for inspection.`
         : 'No qualifying search results directly answered the question.';
 }
