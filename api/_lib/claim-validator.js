@@ -220,6 +220,7 @@ export function claimClusters(prose = '') {
         const protectedLine = line
             .replace(/(\d)\.(\d)/g, '$1\u0001$2')
             .replace(/\b(\p{Lu})\.(\p{Lu})\./gu, '$1\u0001$2\u0001')
+            .replace(/\b(\p{Lu})\.(?=\s+\p{Lu})/gu, '$1\u0001')
             .replace(/\b(e\.g|i\.e|etc|vs|Mr|Mrs|Ms|Dr|Prof|St)\./gi, '$1\u0001');
         const sentences = protectedLine.match(/[^.!?]+(?:[.!?]+|$)/g) || [protectedLine];
         for (const sentence of sentences) {

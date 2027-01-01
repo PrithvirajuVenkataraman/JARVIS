@@ -810,7 +810,7 @@ test('TinyFish and Jina readers emit specific failure diagnostics and Jina round
     clearJinaReaderState();
 });
 
-test('fast quota_exhausted and Groq request_too_large do not starve healthy gemini-3.5-flash-lite fallback', async () => {
+test('fast quota_exhausted and Groq request_too_large do not starve healthy gemini-3.5-flash fallback', async () => {
     clearResearchModelHealth();
     resetTokenBudgetState();
     const original = globalThis.fetch;
@@ -853,7 +853,7 @@ test('fast quota_exhausted and Groq request_too_large do not starve healthy gemi
         assert.deepEqual(result, { facts: [], gaps: [] });
         assert.ok(seen.includes('gemini-3.8-flash'));
         assert.ok(seen.includes('gemini-3.6-flash'));
-        assert.ok(seen.includes('gemini-3.5-flash-lite'), `Expected gemini-3.5-flash-lite fallback, got ${seen.join(', ')}`);
+        assert.ok(seen.includes('gemini-3.5-flash'), `Expected gemini-3.5-flash fallback before Lite/2.5, got ${seen.join(', ')}`);
         assert.equal(budget.calls, 1, 'Only the succeeding call should consume MAX_MODEL_CALLS');
     } finally {
         globalThis.fetch = original;

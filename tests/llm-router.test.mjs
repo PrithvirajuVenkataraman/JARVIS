@@ -753,3 +753,32 @@ test('audit and entity-only local-current survive redundant router fields', () =
     assert.equal(recovered.localCurrentRequest?.domain, 'sports');
     assert.equal(recovered.localCurrentRequest?.place, '');
 });
+
+test('shorthand names are disambiguated semantically, never as company or job title', async () => {
+    const { buildCompactRouterSystemPrompt } = await import('../api/_lib/llm-router.js');
+    for (const prompt of [buildRouterSystemPrompt(), buildCompactRouterSystemPrompt()]) {
+        assert.match(prompt, /Shorthand name|Shorthand names/);
+        assert.match(prompt, /pairing, combo, collaboration/);
+        assert.match(prompt, /never a company|not a company/);
+        assert.match(prompt, /job title/);
+        assert.match(prompt, /expand/i);
+        assert.match(prompt, /never search (?:the )?bare shorthand/i);
+    }
+    // A router decision that resolved the shorthand to people keeps
+    // both persons, narrow scope and live retrieval after validation.
+    const checked = validateRoutingDecision({
+        intent: 'pairing news', intents: ['pairing news'], strategy: 'live_web',
+        answerScope: 'narrow_fact', freshness: 'recent', temporalWindow: 'month',
+        entities: [
+            { name: 'Venkat Prabhu', type: 'person', roleOrContext: 'VP, director' },
+            { name: 'A. R. Rahman', type: 'person', roleOrContext: 'ARR, composer' }
+        ],
+        requiredTools: ['web_search'], retrievalRequired: true,
+        standaloneQuery: 'Latest news about director Venkat Prabhu and composer A. R. Rahman working together',
+        searchQueries: ['Venkat Prabhu A. R. Rahman new film collaboration latest news']
+    }, 'Director VP - ARR combo news', {});
+    assert.equal(checked.valid, true);
+    assert.deepEqual(checked.decision.entities.map(e => e.name), ['Venkat Prabhu', 'A. R. Rahman']);
+    assert.equal(checked.decision.answerScope, 'narrow_fact');
+    assert.equal(checked.decision.retrievalRequired, true);
+});

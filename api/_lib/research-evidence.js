@@ -396,8 +396,15 @@ function matchesNamedTopic(query, source, options = {}) {
     // exact anchors even if a planner rewrites the question in lower case.
     const identifiers = [...new Set((question.match(/[\p{L}\p{N}]+/gu) || [])
         .filter(word => word.length >= 4 && /[a-z][A-Z]/u.test(word)))];
+    // Router/planner entities are the resolved subjects: an expanded
+    // full name need not appear literally in a shorthand prompt
+    // (initials resolved to people) to anchor relevance. A source
+    // about a namesake sharing only the abbreviation or a generic
+    // word does not name the resolved subject and stays out.
     const named = (Array.isArray(options.entities) ? options.entities : [])
-        .filter(entity => entity?.name && entity.name.length >= 3 && containsTopicName(question, entity.name))
+        .filter(entity => entity?.name && entity.name.length >= 3
+            && (containsTopicName(question, entity.name)
+                || ['person', 'company', 'organization', 'product', 'event', 'work', 'team', 'brand'].includes(String(entity.type || '').toLowerCase())))
         .map(entity => entity.name);
     const comparison = isComparison(query) || isComparison(original);
     const comparisonNames = comparison ? [...comparisonParts(query).entities, ...comparisonParts(original).entities] : [];
@@ -405,7 +412,12 @@ function matchesNamedTopic(query, source, options = {}) {
     if (!anchors.length) return true;
     const identityText = [source.title, source.description, source.snippet, source.domain, source.url,
         String(source.fullArticleText || source.extract || source.text || '').slice(0, 1800)].filter(Boolean).join(' ');
-    return anchors.some(name => containsTopicName(identityText, name));
+    // Full name, or a distinctive name token (surname-length): sources
+    // routinely shorten a resolved person to their surname, while a
+    // bare initialism or role word is exactly what namesakes share.
+    const identityWords = new Set(topicWords(identityText).split(' ').filter(Boolean));
+    return anchors.some(name => containsTopicName(identityText, name)
+        || topicWords(name).split(' ').some(token => token.length >= 4 && identityWords.has(token)));
 }
 
 function assessSingleQueryRelevance(query, source = {}, options = {}) {
@@ -603,14 +615,21 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     const isExplanationIntent = /\b(?:how|why|explain|describe)\b|\b(?:history|evolution|timeline|overview|summary|mechanism|process|guide|tutorial|causes?|reasons?|future|upcoming|plans?|activities|projects?|careers?|background|achievements?|developments?|updates?)\b|\b(?:tell\s+me\s+about|will\s+\w+(?:\s+\w+)?\s+do|what\s+(?:happened|does|did|will|are\s+(?:the\s+)?(?:latest|recent|upcoming|future)))\b/i.test(focusQ)
         || (/^what\s+(?:is|are)\s+(?:an?\s+)?(?:[a-z\s'-]+[?.,!]*)$/i.test(focusQ) && !/\b(?:price|cost|population|rate|score|temperature|weather|forecast|climate|aqi|air\s+quality|humidity|wind|stock|exchange\s+rate|height|weight|depth|distance|revenue|market\s*cap|valuation|number|amount|percentage|figure|date|year)\b/i.test(focusQ));
     const routedEntities = Array.isArray(options.entities) ? options.entities : [];
-    const matchingPersonEntity = routedEntities.find(e => e?.type === 'person' && e.name
-        && researchTerms(e.name).some(t => researchTerms(q).includes(t)));
+    // Resolved person entities are already disambiguated by the
+    // semantic router/planner: shorthand in the prompt (initials, a
+    // mononym) expands to a full name that need not appear literally
+    // in the query, and a role word beside it describes that person
+    // rather than asking who holds an office.
+    const routedPersons = routedEntities.filter(e => e?.type === 'person' && e.name);
+    const matchingPersonEntity = routedPersons.find(e =>
+        researchTerms(e.name).some(t => researchTerms(q).includes(t)))
+        || (options.llmRouted === true ? routedPersons[0] : undefined);
     const hasLlmPersonBioScope = options.answerScope === 'person_bio';
     const hasNarrowPersonQuestion = options.answerScope === 'narrow_fact'
         || (!hasLlmPersonBioScope && /\b(?:most\s+recent|latest|newest|last|next|upcoming)\s+(?:movie|film|album|song|book|novel|single|series|show|release|concert|tour|game|award|project|role|match|interview)\b|\b(?:when\s+(?:is|was|did|does|will)|release\s+date|box\s+office|net\s+worth|height|age|born\s+in|died\s+in|married\s+to|spouse|wife|husband|salary)\b/i.test(focusQ));
     const hasLlmPersonSignal = hasLlmPersonBioScope || (Boolean(matchingPersonEntity) && !hasNarrowPersonQuestion);
     const llmOverviewOverride = options.llmRouted === true && options.answerScope && !['narrow_fact', 'comparison'].includes(options.answerScope);
-    const isRole = !hasLlmPersonSignal && !llmOverviewOverride && !isExplanationIntent && /\b(?:c[efot]o|chief\s+(?:executive|financial|operating|technology|information)\s+officer|managing\s+director|chair(?:person|man|woman)?|(?:prime|chief)\s+minister|[cp]m|president|vice\s+president|vp|governor|mayor|chancellor|premier|minister|director|head\s+of\s+(?:state|government)|leader|civic\s+leader|captain|coach|commander|founder|co-founder|secretary[\s-]+general|monarch|king|queen|emperor|empress|pope|author|writer|novelist|actor|actress|inventor|creator|discoverer|discoverers|winner|champion)\b/i.test(focusQ);
+    const isRole = !routedPersons.length && !hasLlmPersonSignal && !llmOverviewOverride && !isExplanationIntent && /\b(?:c[efot]o|chief\s+(?:executive|financial|operating|technology|information)\s+officer|managing\s+director|chair(?:person|man|woman)?|(?:prime|chief)\s+minister|[cp]m|president|vice\s+president|vp|governor|mayor|chancellor|premier|minister|director|head\s+of\s+(?:state|government)|leader|civic\s+leader|captain|coach|commander|founder|co-founder|secretary[\s-]+general|monarch|king|queen|emperor|empress|pope|author|writer|novelist|actor|actress|inventor|creator|discoverer|discoverers|winner|champion)\b/i.test(focusQ);
     const isEntityLookup = !hasLlmPersonSignal && !llmOverviewOverride && !isExplanationIntent && /\b(?:capital|headquarters|hq|birthplace|currency|symbol|mascot|national\s+(?:animal|bird|flower|anthem|tree|fruit|sport|flag)|official\s+language)\b/i.test(focusQ);
     const entityKind = count?.[2]?.toLowerCase() || (/\b(?:who|people|persons?|individuals?)\b/i.test(focusQ) || isRole ? 'person' : /\bcountries|nations\b/i.test(focusQ) ? 'country' : isEntityLookup ? (/\bcapital|headquarters|hq|birthplace\b/i.test(focusQ) ? 'place' : /\bcurrency\b/i.test(focusQ) ? 'currency' : 'entity') : 'entity');
     const expectedCount = count ? countValue(count[1]) : undefined;
@@ -661,7 +680,10 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
     };
     const qTermsForEntity = researchTerms(normalizeQueryCompoundSplits(q));
     const generalEntityCandidates = !isNamedPersonSubject && !isRole && !isEntityLookup && !count && comparison.entities.length === 0
-        ? routedEntities.filter(e => e?.name && e.type !== 'person' && researchTerms(e.name).some(t => qTermsForEntity.includes(t)) && !isLocationQualifierOnly(e, q, qTermsForEntity))
+        ? routedEntities.filter(e => e?.name && e.type !== 'person'
+            && (researchTerms(e.name).some(t => qTermsForEntity.includes(t))
+                || (options.llmRouted === true && ['company', 'organization', 'product', 'event', 'work', 'team', 'brand'].includes(String(e.type || '').toLowerCase())))
+            && !isLocationQualifierOnly(e, q, qTermsForEntity))
         : [];
     const matchingGeneralEntity = generalEntityCandidates.find(e => e.type !== 'place') || generalEntityCandidates[0] || null;
 
@@ -671,6 +693,16 @@ function buildSingleQuestionRequirements(query, _context = [], options = {}) {
                 add(/\bdate/.test(attribute) ? 'date' : 'comparison', `${attribute} of ${entity}`, { entities: [entity], attribute, searchQuery: `${entity} ${/\bdate/.test(attribute) ? `${comparison.attributes.filter(a => !/\bdate/.test(a)).join(' ')} estimate ` : ''}${attribute}` });
             }
         }
+    } else if (routedPersons.length >= 2 && options.answerScope !== 'person_bio') {
+        // News/a question about resolved people together (a pairing,
+        // collaboration or joint project): one requirement about
+        // their joint development, never an identity lookup for a
+        // role word and never separate biographies.
+        const names = routedPersons.map(e => e.name);
+        add('explanation', `Direct factual answer about ${names.join(' and ')} together addressing: ${q}. Establish the newest reported development involving them jointly (their relationship, pairing or joint project as asked), with dates and project details where reported. Reject namesakes that only share an abbreviation or word with either person.`, {
+            entities: names,
+            searchQuery: q
+        });
     } else if (isNamedPersonSubject && hasExtractedPersonLabel) {
         const cleanFocusLabel = focusQ.replace(/^(?:who\s+(?:is|was)|tell\s+me\s+(?:all\s+)?about|biography\s+of|bio\s+of|profile\s+of)\s+/i, '').replace(/[?!.,;:]+$/g, '').trim();
         const subjectLabel = matchingPersonEntity?.name || cleanFocusLabel || researchTerms(focusQ).slice(0, 4).join(' ') || q;
@@ -1085,7 +1117,7 @@ export function isGenericResearchGap(gap) {
         // detail the user named. Publishing them ("did not confirm the
         // requested identity") reads as a blanket disclaimer even when
         // the answer itself identifies the subject from ample sources.
-        'the requested identity', 'requested identity',
+        'the requested identity', 'requested identity', 'identity', 'the identity',
         'the complete list', 'complete list',
         'the requested figure', 'requested figure',
         'the remaining points of comparison',

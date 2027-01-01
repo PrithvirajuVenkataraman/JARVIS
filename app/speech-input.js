@@ -1094,14 +1094,6 @@ export function createSpeechInputController(options = {}) {
     let converse = null;
     let converseActive = false;
     const current = () => converseActive ? converse : dictation;
-    function isMicBlockedSync() {
-        const choices = globalThis.JarvisPermissions?.getPermissionChoices?.();
-        if (choices && choices.microphone === false) {
-            options.onError?.('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
-            return true;
-        }
-        return false;
-    }
     function readSavedPauseMs() {
         try {
             const raw = globalThis.localStorage?.getItem('jarvis_voice_prefs_v1');
@@ -1139,31 +1131,19 @@ export function createSpeechInputController(options = {}) {
         setLanguage: value => current().setLanguage(value),
         toggleDictation(settings) {
             if (converseActive) { globalThis.stopConverseSpeech?.('dictation_started'); converse?.stop({ disableConverse: true, cancelled: true }); converseActive = false; }
-            if (dictation.getState().mode !== 'dictation' && isMicBlockedSync()) return Promise.resolve(false);
             return dictation.toggleDictation(settings);
         },
         start(settings = {}) {
             if (settings.converse || converseActive) {
-                if (isMicBlockedSync()) return Promise.resolve(false);
                 dictation.stop({ cancelled: true });
                 const activeConverse = getConverseController();
                 converseActive = true;
                 const startPromise = activeConverse.start({ ...settings, converse: true });
-                if (!globalThis.JarvisPermissions?.getPermissionChoices && globalThis.JarvisPermissions?.getEffectivePermission) {
-                    void globalThis.JarvisPermissions.getEffectivePermission('microphone').then(perm => {
-                        if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
-                            activeConverse.stop({ disableConverse: true, cancelled: true, reason: perm.state });
-                            converseActive = false;
-                            options.onError?.('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
-                        }
-                    }).catch(() => {});
-                }
                 return Promise.resolve(startPromise).then(started => {
                     if (!started && !activeConverse.getState().converseEnabled) converseActive = false;
                     return started;
                 });
             }
-            if (isMicBlockedSync()) return Promise.resolve(false);
             return dictation.start();
         },
         async toggleConverse() {
@@ -2061,7 +2041,7 @@ export function installSpeechInputUI(options = {}) {
         return Boolean(document.querySelector?.([
             '#help-modal', '#memory-manager-modal', '#email-modal',
             '#chat-export-format-picker', '#custom-confirm-modal',
-            '#startup-permissions-modal', '#slash-command-picker',
+            '#device-permissions-modal', '#slash-command-picker',
             '#chat-delete-dialog-backdrop:not(.hidden)',
             '#confirm-action-dialog-backdrop:not(.hidden)',
             '#text-input-dialog-backdrop:not(.hidden)',

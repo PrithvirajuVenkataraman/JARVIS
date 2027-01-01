@@ -112,25 +112,38 @@ export function researchModelProviders(options = {}) {
     const isFastResearch = !qualitySynthesis && (options?.stage === 'plan'
         || options?.preferSpeed === true
         || (options?.complexity === 'instant' && (!isAnswerStage || options?.narrowExtraction === true)));
-    const useSelected = !options.preferGeminiRecovery && (!qualitySynthesis || !['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'openai/gpt-oss-20b'].includes(selected));
+    // Answer/summarizer stages never lead with a weak or legacy model
+    // just because it is the stored selection: Gemini 3.5 Flash (full)
+    // and Qwen are tried well before any Gemini 2.5 model, which is
+    // the last fallback. A strong explicit selection still leads.
+    const weakForAnswer = ['gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro', 'openai/gpt-oss-20b'];
+    const useSelected = !options.preferGeminiRecovery
+        && !(isAnswerStage && !options.narrowExtraction && weakForAnswer.includes(selected))
+        && (!qualitySynthesis || !weakForAnswer.includes(selected));
     const defaultGeminiOrder = isFastResearch
-        ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']
-        : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+        ? ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3.5-flash']
+        : ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
     const geminiModels = gemini
         ? [...new Set([
             useSelected && allowedGemini.includes(selected) ? selected : '',
             ...defaultGeminiOrder,
-            configuredGemini.startsWith('gemini-') && allowedGemini.includes(configuredGemini) ? configuredGemini : '',
+            // A configured legacy 2.5 model is a fallback, never a pin
+            // ahead of the 3.x summarizers.
+            configuredGemini.startsWith('gemini-') && !configuredGemini.startsWith('gemini-2.5') && allowedGemini.includes(configuredGemini) ? configuredGemini : '',
             'gemini-4-hydrogen',
+            ...GEMMA_CHAT_MODELS,
             'gemini-2.5-flash',
-            'gemini-3.5-flash',
             'gemini-2.5-flash-lite',
-            ...GEMMA_CHAT_MODELS
+            'gemini-2.5-pro'
         ].filter(Boolean))]
         : [];
+    // The fluent summarizer prefers Qwen on Groq (fluent prose);
+    // extraction keeps the stronger reasoning model first.
     const defaultGroqOrder = isFastResearch
         ? ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b']
-        : ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+        : options?.stage === 'fluent_answer'
+            ? ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b']
+            : ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
     const groqModels = groq
         ? [...new Set([
             useSelected && allowedGroq.includes(selected) ? selected : '',
@@ -236,7 +249,7 @@ export async function callResearchModel({ system, prompt, json = false, onToken,
         }
         if (geminiKeyForHealth) {
             kvKeys.push(providerHealthKey({ name: 'gemini', key: geminiKeyForHealth }));
-            for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-4-hydrogen', ...GEMMA_CHAT_MODELS]) {
+            for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', ...GEMMA_CHAT_MODELS, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro']) {
                 kvKeys.push(modelHealthKey({ name: 'gemini', key: geminiKeyForHealth, model }));
             }
         }

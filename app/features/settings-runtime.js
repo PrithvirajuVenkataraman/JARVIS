@@ -774,8 +774,11 @@ function showHelpModal() {
                                     </div>
                                 </button>
 
-                                <!-- Saved Chats & History Row -->
-                                <div class="settings-row settings-saved-chats-row">
+                                <!-- Saved Chats & History Row: same chevron-row rhythm
+                                     as Privacy & Safety and Storage & Backups above it.
+                                     Counts sit quietly in the subtitle; the destructive
+                                     action lives in the detail view, not as a pill here. -->
+                                <button type="button" class="settings-row settings-row-interactive settings-saved-chats-row" id="settings-row-saved-chats" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('saved_chats') })} aria-label="Saved Chats and History">
                                     <div class="settings-row-left">
                                         <div class="settings-icon-badge settings-saved-chats-icon" aria-hidden="true">
                                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -786,23 +789,18 @@ function showHelpModal() {
                                         </div>
                                         <div class="settings-row-text">
                                             <h3 class="settings-row-title">Saved Chats &amp; History</h3>
-                                            <p class="settings-row-desc">Kept privately in this browser only</p>
-                                            <div id="privacy-data-summary" class="settings-privacy-summary" aria-label="Saved data summary">
-                                                ${typeof buildPrivacyDataSummaryHtml === 'function' ? buildPrivacyDataSummaryHtml() : ''}
-                                            </div>
+                                            <p class="settings-row-desc">
+                                                <span>Kept privately in this browser only</span>
+                                                <span id="privacy-data-summary" class="settings-saved-chats-counts">${typeof buildPrivacyDataSummaryHtml === 'function' ? buildPrivacyDataSummaryHtml() : ''}</span>
+                                            </p>
                                         </div>
                                     </div>
-                                    <div class="settings-row-right settings-saved-chats-actions">
-                                        <button type="button" class="settings-danger-btn settings-remove-data-btn" aria-label="Remove saved data" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { promptClearAllDataConfirmation() })}>
-                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                                <path d="M3 6h18"/>
-                                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>
-                                                <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-                                            </svg>
-                                            <span>Remove Data</span>
-                                        </button>
+                                    <div class="settings-row-right">
+                                        <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M9 18l6-6-6-6"/>
+                                        </svg>
                                     </div>
-                                </div>
+                                </button>
                             </div>
 
                             <!-- Section 4: ABOUT -->
@@ -1320,6 +1318,65 @@ function showHelpModal() {
                         </div>
                     </div>
 
+
+                    <!-- Sub-View: Saved Chats & History -->
+                    <div id="settings-view-saved-chats" class="settings-view-panel settings-subview-panel" style="display:none;">
+                        <div class="help-modal-header">
+                            <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { switchSettingsView('main') })} class="help-modal-back-btn settings-subview-back-btn" aria-label="Back to Settings">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M19 12H5"></path>
+                                    <path d="M12 19l-7-7 7-7"></path>
+                                </svg>
+                                <span class="settings-back-label">Settings</span>
+                            </button>
+                            <div class="help-modal-title-block">
+                                <h2 class="settings-modal-heading">Saved Chats &amp; History</h2>
+                            </div>
+                            <button type="button" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { closeHelpModal() })} class="help-modal-ok-btn" aria-label="Close settings" style="background:#ffffff!important;color:#000000!important;-webkit-text-fill-color:#000000!important;font-weight:750!important;">
+                                Done
+                            </button>
+                        </div>
+                        <div class="help-modal-body custom-scrollbar">
+                            <p class="settings-subview-desc">Saved chats and memories stay private in this browser only.</p>
+
+                            <div class="settings-section-label">On this device</div>
+                            <div class="settings-group-card">
+                                <div class="settings-row settings-saved-chats-detail-row">
+                                    <div class="settings-row-text">
+                                        <h3 class="settings-row-title">Memory items</h3>
+                                        <p class="settings-row-desc">Saved details JARVIS can recall</p>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <span id="saved-chats-memory-count" class="settings-saved-chats-value">0</span>
+                                    </div>
+                                </div>
+                                <div class="settings-row settings-saved-chats-detail-row">
+                                    <div class="settings-row-text">
+                                        <h3 class="settings-row-title">Chat records</h3>
+                                        <p class="settings-row-desc">Conversations saved in this browser</p>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <span id="saved-chats-history-count" class="settings-saved-chats-value">0</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="settings-section-label">Remove data</div>
+                            <div class="settings-group-card">
+                                <button type="button" class="settings-row settings-row-interactive settings-remove-data-row" aria-label="Remove saved data" ${window.JarvisTrustedUI.bindUiEvent("click", function(event) { promptClearAllDataConfirmation() })}>
+                                    <div class="settings-row-text">
+                                        <span class="settings-row-title settings-remove-data-title">Remove Data</span>
+                                        <p class="settings-row-desc">Choose chats, memories, preferences, or search data to remove</p>
+                                    </div>
+                                    <div class="settings-row-right">
+                                        <svg class="settings-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                            <path d="M9 18l6-6-6-6"/>
+                                        </svg>
+                                    </div>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
 
                     <!-- Sub-View 6: FAQ -->
                     <div id="settings-view-faq" class="settings-view-panel settings-subview-panel" style="display:none;">

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
-import { permissionStates, requestPermissions, getEffectivePermission, setPermissionChoice } from '../app/permission-controller.js';
+import { permissionStates, requestPermission, getEffectivePermission, getPermissionChoices, setPermissionChoice, deniedGuidance } from '../app/permission-controller.js';
 import { resolveDeviceLocation, formatLocation } from '../app/location-controller.js';
 import { shouldAttachPaste } from '../app/paste-controller.js';
 import { chunkText, selectDocumentText } from '../app/text-chunks.js';
@@ -23,42 +23,50 @@ test('slash names filter locally with capability isolation and deterministic ran
     assert.equal(filterCommands('').length, 5);
 });
 
-test('permission setup reports partial grants, skips blocked devices, and releases every temporary track', async () => {
-    const requested = [], changes = []; let stops = 0;
+test('permissions are just-in-time: one feature asks for one permission and releases its track', async () => {
+    const requested = []; let stops = 0;
     const nav = {
         permissions: { query: async ({ name }) => ({ state: name === 'camera' ? 'denied' : 'prompt' }) },
-        mediaDevices: { getUserMedia: async constraints => { requested.push(constraints); return { getTracks: () => [{ stop: () => stops++ }] }; } },
+        mediaDevices: { getUserMedia: async constraints => {
+            requested.push(constraints);
+            if (constraints.video) { const err = new Error('Blocked'); err.name = 'NotAllowedError'; throw err; }
+            return { getTracks: () => [{ stop: () => stops++ }] };
+        } },
         geolocation: { getCurrentPosition: (_resolve, reject) => reject({ code: 1 }) }
     };
-    const result = await requestPermissions({ nav, onState: (...args) => changes.push(args) });
-    assert.deepEqual(result, { microphone: 'granted', camera: 'denied', geolocation: 'denied' });
-    assert.deepEqual(requested, [{ audio: true }]); assert.equal(stops, 1);
-    assert.ok(!changes.some(([name, state]) => name === 'geolocation' && state === 'granted'));
+    assert.equal(await requestPermission('microphone', { nav }), 'granted');
+    assert.deepEqual(requested, [{ audio: true }], 'asking for the microphone must not ask for camera or location');
+    assert.equal(stops, 1, 'the temporary stream is released immediately');
+    // A denied state still reaches the browser on an explicit ask, so
+    // browsers that allow re-prompting can prompt again; the rest refuse
+    // and the caller shows settings guidance instead of looping.
+    assert.equal(await requestPermission('camera', { nav }), 'denied');
+    assert.deepEqual(requested, [{ audio: true }, { video: true }]);
+    assert.match(deniedGuidance('camera'), /site-settings \(lock\) icon/);
+    assert.equal(await requestPermission('geolocation', { nav }), 'denied');
     assert.deepEqual(await permissionStates({}), { microphone: 'unavailable', camera: 'unavailable', geolocation: 'unavailable' });
+});
 
-    const skippedResult = await requestPermissions({ nav, allowed: { microphone: false, camera: true, geolocation: false } });
-    assert.equal(skippedResult.microphone, 'denied');
-    assert.equal(skippedResult.geolocation, 'denied');
+test('saying no once never blocks a later feature tap from asking again', async () => {
     const prevStorage = globalThis.localStorage;
-    const store = new Map();
-    globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+    const store = new Map([['jarvis_permission_preferences_v1', JSON.stringify({ microphone: false, camera: false, geolocation: false })]]);
+    globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
     try {
-        setPermissionChoice('geolocation', false);
+        // Legacy app-level mic/camera "off" is ignored: the browser owns
+        // those decisions and is asked again on the feature gesture.
+        assert.deepEqual(getPermissionChoices(), { microphone: true, camera: true, geolocation: false });
+        setPermissionChoice('microphone', false);
+        assert.equal(getPermissionChoices().microphone, true, 'no app-level microphone switch survives');
+        const nav = { permissions: { query: async () => ({ state: 'prompt' }) }, geolocation: {}, mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } };
+        // Ambient location honours the Settings choice; an explicit ask does not.
         assert.deepEqual(await getEffectivePermission('geolocation', nav), { allowed: false, state: 'disabled_by_user' });
+        assert.deepEqual(await getEffectivePermission('geolocation', nav, { explicit: true }), { allowed: true, state: 'prompt' });
+        assert.deepEqual(await permissionStates(nav), { microphone: 'prompt', camera: 'prompt', geolocation: 'off' });
         setPermissionChoice('geolocation', true);
         assert.deepEqual(await getEffectivePermission('geolocation', nav), { allowed: true, state: 'prompt' });
     } finally {
         globalThis.localStorage = prevStorage;
     }
-});
-
-test('dismissal releases a late stream and does not request the next permission', async () => {
-    let active = true, finish, calls = 0, stopped = 0;
-    const nav = { mediaDevices: { getUserMedia: () => { calls++; return new Promise(resolve => finish = resolve); } }, permissions: { query: async () => ({ state: 'prompt' }) } };
-    const pending = requestPermissions({ nav, active: () => active });
-    await new Promise(resolve => setTimeout(resolve, 0)); active = false;
-    finish({ getTracks: () => [{ stop: () => stopped++ }] }); await pending;
-    assert.equal(calls, 1); assert.equal(stopped, 1);
 });
 
 test('location uses one device fix and one name lookup; failure retains coordinates without IP fallback', async () => {

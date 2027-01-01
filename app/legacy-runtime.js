@@ -5682,6 +5682,7 @@ let showRoutingDebugBadge = (window.APP_CONFIG || APP_CONFIG).defaults.showRouti
         let activeResponseRenderContext = null;
         let regenerationInProgress = false;
         let openAssistantActionMenuId = '';
+        let openAssistantActionMenuButton = null;
         let lastVisibleUserMessage = '';
         const pendingAssistantVerifications = new Set();
 
@@ -6172,7 +6173,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
  if (viewName !== 'custom_instructions' && window.__currentSettingsView === 'custom_instructions' && !window.JarvisSettings.allowNavigation(() => switchSettingsView(viewName))) return;
             const previousSettingsView = window.__currentSettingsView;
             if (viewName !== 'main' && previousSettingsView === 'main') {
-                settingsReturnFocusId = ({ custom_instructions: 'settings-row-custom-instructions', compliance: 'settings-row-compliance', byok: 'settings-row-byok', architecture_info: 'settings-row-architecture-info', workspace_durability: 'settings-row-workspace-durability', faq: 'settings-row-faq' })[viewName] || document.activeElement?.id || '';
+                settingsReturnFocusId = ({ custom_instructions: 'settings-row-custom-instructions', compliance: 'settings-row-compliance', byok: 'settings-row-byok', architecture_info: 'settings-row-architecture-info', workspace_durability: 'settings-row-workspace-durability', saved_chats: 'settings-row-saved-chats', faq: 'settings-row-faq' })[viewName] || document.activeElement?.id || '';
             }
             window.__currentSettingsView = viewName;
             currentSettingsView = viewName;
@@ -6182,9 +6183,10 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const subViewByok = document.getElementById('settings-view-byok');
             const subViewArchInfo = document.getElementById('settings-view-architecture-info');
             const subViewDurability = document.getElementById('settings-view-workspace-durability');
+            const subViewSavedChats = document.getElementById('settings-view-saved-chats');
             const subViewFaq = document.getElementById('settings-view-faq');
             if (!mainView) return;
-            const allSubViews = [subViewCustom, subViewCompliance, subViewByok, subViewArchInfo, subViewDurability, subViewFaq];
+            const allSubViews = [subViewCustom, subViewCompliance, subViewByok, subViewArchInfo, subViewDurability, subViewSavedChats, subViewFaq];
             const hideAllSubViews = () => {
                 allSubViews.forEach(v => {
                     if (v) {
@@ -6259,6 +6261,17 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     const backBtn = subViewDurability.querySelector('.settings-subview-back-btn');
                     if (backBtn) backBtn.focus();
                 }
+            } else if (viewName === 'saved_chats') {
+                mainView.style.display = 'none';
+                mainView.classList.remove('active');
+                hideAllSubViews();
+                if (subViewSavedChats) {
+                    subViewSavedChats.style.display = 'flex';
+                    subViewSavedChats.classList.add('active');
+                    if (typeof refreshPrivacyDataSummary === 'function') refreshPrivacyDataSummary();
+                    const backBtn = subViewSavedChats.querySelector('.settings-subview-back-btn');
+                    if (backBtn) backBtn.focus();
+                }
             } else if (viewName === 'faq') {
                 mainView.style.display = 'none';
                 mainView.classList.remove('active');
@@ -6275,6 +6288,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 mainView.classList.add('active');
 
                 updateCustomInstructionsStatus();
+                if (typeof refreshPrivacyDataSummary === 'function') refreshPrivacyDataSummary();
                 if (typeof updateByokStatusBadge === 'function') {
                     updateByokStatusBadge();
                 }
@@ -7408,14 +7422,6 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                 stopConverseSpeech('manual');
             }
 
-            const syncChoices = window.JarvisPermissions?.getPermissionChoices?.();
-            if (syncChoices && syncChoices.microphone === false) {
-                showTemporaryMessage('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
-                updateLiveConverseOverlay('idle');
-                toggleSendButton();
-                return;
-            }
-
             updateLiveConverseOverlay('initializing');
 
             try {
@@ -7433,7 +7439,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             } catch (err) {
                 const errStr = String(err?.message || err || '').toLowerCase();
                 if (errStr.includes('denied') || errStr.includes('not-allowed')) {
-                    showTemporaryMessage('Microphone access was denied. Please allow microphone in your browser settings.');
+                    showTemporaryMessage('Microphone access was denied. Tap the site-settings (lock) icon in your browser address bar, allow Microphone, then tap Converse again.');
                 }
             }
             const nextState = window.JarvisSpeechInput?.getState?.() || {};
@@ -8736,11 +8742,22 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
                     closeAssistantActionMenus();
                 }
             }, true);
+            // Scroll/resize must not close the menu outright: scroll
+            // events are delivered asynchronously, so one queued by
+            // scroll-into-view, scroll anchoring after a font/KaTeX
+            // layout shift, or chat auto-scroll can land after the
+            // click that opened the menu and instantly dismiss it
+            // (Quality #515: Firefox Save/Regenerate never visible,
+            // WebKit Regenerate click timed out after restore).
+            // Follow the anchor instead, like the composer menu;
+            // close only once the anchor leaves the viewport.
             document.addEventListener('scroll', (event) => {
                 if (event.target?.closest?.('.assistant-action-menu')) return;
-                closeAssistantActionMenus();
+                syncOpenAssistantActionMenuPosition();
             }, true);
-            window.addEventListener('resize', closeAssistantActionMenus);
+            window.addEventListener('resize', syncOpenAssistantActionMenuPosition);
+            window.visualViewport?.addEventListener('resize', syncOpenAssistantActionMenuPosition);
+            window.visualViewport?.addEventListener('scroll', syncOpenAssistantActionMenuPosition);
         }
 
         function handleSelectionHelperSelectionChange() {
@@ -9415,6 +9432,7 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             });
             document.querySelectorAll('.assistant-action-dots').forEach(btn => btn.setAttribute('aria-expanded', 'false'));
             openAssistantActionMenuId = '';
+            openAssistantActionMenuButton = null;
         }
 
         function positionAssistantActionMenu(menu, button) {
@@ -9443,6 +9461,30 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             menu.style.top = `${Math.round(top)}px`;
         }
 
+        function syncOpenAssistantActionMenuPosition() {
+            if (!openAssistantActionMenuId) return;
+            const menu = document.getElementById(`assistant-action-menu-${openAssistantActionMenuId}`);
+            const button = openAssistantActionMenuButton?.isConnected
+                ? openAssistantActionMenuButton
+                : document.querySelector(`.assistant-action-row[data-message-id="${openAssistantActionMenuId}"] .assistant-action-dots`);
+            if (!menu || !button || menu.classList.contains('hidden')) {
+                closeAssistantActionMenus();
+                return;
+            }
+            const rect = button.getBoundingClientRect();
+            const vv = window.visualViewport;
+            const viewportTop = vv ? vv.offsetTop : 0;
+            const viewportLeft = vv ? vv.offsetLeft : 0;
+            const viewportWidth = vv ? vv.width : (window.innerWidth || 0);
+            const viewportHeight = vv ? vv.height : (window.innerHeight || 0);
+            if (rect.bottom <= viewportTop || rect.top >= viewportTop + viewportHeight
+                || rect.right <= viewportLeft || rect.left >= viewportLeft + viewportWidth) {
+                closeAssistantActionMenus();
+                return;
+            }
+            positionAssistantActionMenu(menu, button);
+        }
+
         function toggleAssistantActionMenu(messageId, button) {
             const id = String(messageId || '');
             const menu = document.getElementById(`assistant-action-menu-${id}`);
@@ -9450,9 +9492,13 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             const isOpening = menu.classList.contains('hidden') || openAssistantActionMenuId !== id;
             closeAssistantActionMenus();
             if (isOpening) {
-                positionAssistantActionMenu(menu, button);
-                button?.setAttribute('aria-expanded', 'true');
+                const anchor = button?.isConnected
+                    ? button
+                    : document.querySelector(`.assistant-action-row[data-message-id="${id}"] .assistant-action-dots`);
+                positionAssistantActionMenu(menu, anchor);
+                anchor?.setAttribute('aria-expanded', 'true');
                 openAssistantActionMenuId = id;
+                openAssistantActionMenuButton = anchor || null;
             }
         }
 
@@ -14392,15 +14438,11 @@ function showHelpModal(...args) { return globalThis.JarvisLazy.loadClassic('sett
             }
         }
 
-        async function triggerComposerFilePicker(kind) {
+        function triggerComposerFilePicker(kind) {
             closeComposerActionsMenu();
-            if (kind === 'photo-camera' && window.JarvisPermissions?.getEffectivePermission) {
-                const camPerm = await window.JarvisPermissions.getEffectivePermission('camera').catch(() => null);
-                if (camPerm && !camPerm.allowed && (camPerm.state === 'disabled_by_user' || camPerm.state === 'denied')) {
-                    showTemporaryMessage('Camera access is off. Enable Camera in Settings > Permissions or your browser settings.');
-                    return;
-                }
-            }
+            // No permission pre-check: the capture input opens the OS
+            // camera sheet, which is the system prompt. Clicking
+            // synchronously keeps the user gesture browsers require.
             const map = {
                 'photo-library': 'composer-photo-library-input',
                 'photo-camera': 'composer-photo-camera-input',
@@ -15834,16 +15876,20 @@ function currentPlacesContext() {
 }
 
 async function resolveBestEffortUserLocation({ allowPrompt = false, forceFresh = false } = {}) {
-    if (window.JarvisPermissions?.getPermissionChoices?.()?.geolocation === false) {
+    // Ambient use (allowPrompt false) honours the Settings location
+    // choice and only ever uses an already-granted permission. An
+    // explicit ask (allowPrompt true: a tap or a location question)
+    // always reaches the browser, which prompts again where it allows.
+    if (!allowPrompt && window.JarvisPermissions?.getPermissionChoices?.()?.geolocation === false) {
         return null;
     }
     const permState = await getGeolocationPermissionState().catch(() => 'prompt');
-    if (permState === 'denied') {
+    if (!allowPrompt && permState === 'denied') {
         globalThis.__jarvisLastResolvedLocation = null;
         return null;
     }
     if (!allowPrompt && permState !== 'granted') return null;
-    const cached = forceFresh ? null : getCachedUserLocationSnapshot();
+    const cached = forceFresh || permState === 'denied' ? null : getCachedUserLocationSnapshot();
     if (cached?.label && !/-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/.test(cached.label)) return cached;
     try {
         const position = cached ? { coords: cached, ipFallback: cached.approximate, ipCity: cached.city, ipRegion: cached.state, ipCountry: cached.country } : await getCurrentPositionAsync({
@@ -15897,7 +15943,10 @@ async function resolveBestEffortUserLocation({ allowPrompt = false, forceFresh =
             source: position?.ipFallback ? 'ip_lookup' : 'browser_geolocation',
             updatedAt: Date.now()
         };
-        if (window.JarvisPermissions?.getPermissionChoices?.()?.geolocation === false) return null;
+        if (!allowPrompt && window.JarvisPermissions?.getPermissionChoices?.()?.geolocation === false) return null;
+        if (allowPrompt && resolved.source === 'browser_geolocation') {
+            window.JarvisPermissions?.setPermissionChoice?.('geolocation', true);
+        }
         globalThis.__jarvisLastResolvedLocation = resolved;
         return resolved;
     } catch (error) {
@@ -22752,18 +22801,26 @@ function showChatExportFormatPicker() {
     modal.querySelector('button')?.focus();
 }
 
+function getPrivacyDataCounts() {
+    return {
+        memoryCount: Object.keys(memoryStore || {}).filter(key => key !== 'name').length,
+        historyCount: Array.isArray(conversationHistory) ? conversationHistory.length : 0
+    };
+}
+
 function buildPrivacyDataSummaryHtml() {
-    const memoryCount = Object.keys(memoryStore || {}).filter(key => key !== 'name').length;
-    const historyCount = Array.isArray(conversationHistory) ? conversationHistory.length : 0;
-    return [
-        { count: memoryCount, label: `memory item${memoryCount === 1 ? '' : 's'}` },
-        { count: historyCount, label: `chat record${historyCount === 1 ? '' : 's'}` }
-    ].map(item => `<span class="settings-data-count"><strong>${escapeHtml(String(item.count))}</strong><span>${escapeHtml(item.label)}</span></span>`).join('');
+    const { memoryCount, historyCount } = getPrivacyDataCounts();
+    return `${memoryCount} memory item${memoryCount === 1 ? '' : 's'} \u00b7 ${historyCount} chat record${historyCount === 1 ? '' : 's'}`;
 }
 
 function refreshPrivacyDataSummary() {
+    const { memoryCount, historyCount } = getPrivacyDataCounts();
     const panel = document.getElementById('privacy-data-summary');
-    if (panel) panel.innerHTML = buildPrivacyDataSummaryHtml();
+    if (panel) panel.textContent = buildPrivacyDataSummaryHtml();
+    const memoryValue = document.getElementById('saved-chats-memory-count');
+    if (memoryValue) memoryValue.textContent = String(memoryCount);
+    const historyValue = document.getElementById('saved-chats-history-count');
+    if (historyValue) historyValue.textContent = String(historyCount);
 }
 
 function closeCustomConfirmDialog() {
@@ -23623,8 +23680,8 @@ function detectInputLanguageHint(text) {
 
         async function getGeolocationPermissionState() {
             if (window.JarvisPermissions?.getEffectivePermission) {
-                const perm = await window.JarvisPermissions.getEffectivePermission('geolocation').catch(() => null);
-                if (perm?.state === 'disabled_by_user' || perm?.state === 'denied') return 'denied';
+                const perm = await window.JarvisPermissions.getEffectivePermission('geolocation', navigator, { explicit: true }).catch(() => null);
+                if (perm?.state === 'denied') return 'denied';
                 if (perm?.state === 'unavailable') return 'unsupported';
                 if (perm?.state === 'granted' || perm?.state === 'prompt') return perm.state;
             }
@@ -23655,76 +23712,6 @@ function detectInputLanguageHint(text) {
             }
         }
 
-        async function allowJarvisLocationAccess() {
-            const action = window.__jarvisPendingLocationAction;
-            if (!action) {
-                showTemporaryMessage('No pending location request.');
-                return false;
-            }
-            showThinkingIndicator(action.type === 'weather' ? 'Getting your local weather...' : 'Checking your current location...');
-            try {
-                const position = await getCurrentPositionAsync({
-                    enableHighAccuracy: action.type === 'whereami',
-                    timeout: action.type === 'whereami' ? 4500 : 15000,
-                    maximumAge: 0
-                });
-                hideThinkingIndicator();
-                await continuePendingLocationAction(position);
-            } catch (error) {
-                hideThinkingIndicator();
-                if (action.type === 'whereami') {
-                    showThinkingIndicator('Resolving approximate network location...');
-                    try {
-                        const suite = globalThis.JarvisLocationSuite || {};
-                        const ipLoc = typeof suite.fetchApproximateLocationByIp === 'function'
-                            ? await suite.fetchApproximateLocationByIp()
-                            : null;
-                        if (ipLoc) {
-                            const position = {
-                                coords: {
-                                    latitude: ipLoc.latitude,
-                                    longitude: ipLoc.longitude,
-                                    accuracy: ipLoc.accuracy || 5000,
-                                    isApproximate: true
-                                },
-                                isApproximate: true,
-                                approximateDetails: ipLoc,
-                                timestamp: Date.now()
-                            };
-                            await continuePendingLocationAction(position);
-                            return false;
-                        }
-                    } catch (_) {}
-                    hideThinkingIndicator();
-                }
-                await handleGeolocationFailure(error, action);
-            }
-            return false;
-        }
-
-        async function declineJarvisLocationAccess() {
-            const action = window.__jarvisPendingLocationAction;
-            window.__jarvisPendingLocationAction = null;
-            if (action?.type === 'weather') {
-                waitingForLocation = true;
-                await deliverApiReply('location_manual_prompt', {
-                    reason: 'user_declined_permission',
-                    detail: 'Type your city and I will check the weather there.'
-                }, {
-                    fallbackText: 'No problem. Type your city and I will check the weather there.'
-                });
-            } else {
-                waitingForLocation = false;
-                await deliverApiReply('gps_access_error', {
-                    feature: 'current_location',
-                    reason: 'user_declined_permission'
-                }, {
-                    fallbackText: 'Okay. Enable location permission in your browser settings, then ask "where am I" again.'
-                });
-            }
-            return false;
-        }
-
         async function handleGeolocationFailure(error, action = null) {
             const pending = action || window.__jarvisPendingLocationAction;
             window.__jarvisPendingLocationAction = null;
@@ -23734,8 +23721,8 @@ function detectInputLanguageHint(text) {
 
             if (code === 1 && permState === 'denied') {
                 askMsg = pending?.type === 'whereami'
-                    ? 'Location permission was denied in browser settings. Enable it in browser settings, then ask "where am I" again.'
-                    : 'Location permission was denied in browser settings. Tell me your city, or enable location access in browser settings.';
+                    ? 'Location is blocked for this site. Tap the site-settings (lock) icon in your browser address bar, allow Location, then ask "where am I" again.'
+                    : 'Location is blocked for this site. Tell me your city, or tap the site-settings (lock) icon in your browser address bar and allow Location.';
             } else if (code === 3) {
                 askMsg = pending?.type === 'whereami'
                     ? 'GPS location detection timed out. Please try again or check device GPS.'
@@ -23777,10 +23764,13 @@ function detectInputLanguageHint(text) {
         async function requestLocationForFeature(action) {
             const state = await getGeolocationPermissionState();
 
-            if (state === 'unsupported' || state === 'denied') {
-                await handleGeolocationFailure(new Error(state === 'denied' ? 'denied' : 'Geolocation is not supported in this browser.'), action);
+            if (state === 'unsupported') {
+                await handleGeolocationFailure(new Error('Geolocation is not supported in this browser.'), action);
                 return;
             }
+            // A denied state still attempts below: browsers that allow
+            // re-prompting show their prompt on this explicit ask, the
+            // rest refuse immediately and get settings guidance.
 
             showThinkingIndicator(action?.type === 'weather' ? 'Getting your local weather...' : 'Checking your current location...');
             try {
@@ -23794,7 +23784,7 @@ function detectInputLanguageHint(text) {
                 await continuePendingLocationAction(position);
             } catch (error) {
                 hideThinkingIndicator();
-                if (action?.type === 'whereami') {
+                if (action?.type === 'whereami' && error?.code !== 1) {
                     showThinkingIndicator('Resolving approximate network location...');
                     try {
                         const suite = globalThis.JarvisLocationSuite || {};
@@ -24385,12 +24375,14 @@ function detectInputLanguageHint(text) {
 
         async function getCurrentPositionAsync(options = {}) {
             if (window.JarvisPermissions?.getEffectivePermission) {
-                const perm = await window.JarvisPermissions.getEffectivePermission('geolocation').catch(() => null);
-                if (perm && !perm.allowed && (perm.state === 'disabled_by_user' || perm.state === 'denied')) {
-                    const err = new Error('Location access is blocked.');
-                    err.code = 1;
+                const perm = await window.JarvisPermissions.getEffectivePermission('geolocation', navigator, { explicit: true }).catch(() => null);
+                if (perm?.state === 'unavailable') {
+                    const err = new Error('Geolocation is not supported in this browser.');
+                    err.code = 2;
                     throw err;
                 }
+                // Denied still falls through to getCurrentPosition: the
+                // browser re-prompts where it allows, else refuses.
             }
             // Layer 1: High-accuracy device GPS with FAST 1.5s timeout
             if (navigator.geolocation) {
@@ -30486,8 +30478,6 @@ globalThis.toggleSendButton = toggleSendButton;
 globalThis.showTemporaryMessage = showTemporaryMessage;
 globalThis.stopActiveGeneration = stopActiveGeneration;
 globalThis.updateComposerPlaceholder = updateComposerPlaceholder;
-globalThis.allowJarvisLocationAccess = allowJarvisLocationAccess;
-globalThis.declineJarvisLocationAccess = declineJarvisLocationAccess;
 globalThis.isConverseSpeechActive = isConverseSpeechActive;
 globalThis.stopConverseSpeech = stopConverseSpeech;
 globalThis.handlePrimaryActionButtonClick = handlePrimaryActionButtonClick;

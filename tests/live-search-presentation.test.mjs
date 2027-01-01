@@ -525,3 +525,50 @@ test('evidence summarizer receives scraped social evidence plus user prompt and 
     assert.doesNotMatch(answer, /OMG|best song ever/);
     assert.match(answer, /Harini and Sai Abhyankkar/);
 });
+
+test('news about named subjects is a fluent prose summary, not headline bullets', async () => {
+    const { formatVerifiedFactsMarkdown } = await import('../api/_lib/research-engine.js');
+    const { isSubjectNews, isBroadNewsRoundup } = await import('../api/_lib/live-search-answer.js');
+    const entities = [
+        { name: 'Venkat Prabhu', type: 'person', roleOrContext: 'VP, director' },
+        { name: 'A. R. Rahman', type: 'person', roleOrContext: 'ARR, composer' }
+    ];
+    assert.equal(isSubjectNews('Director VP - ARR combo news', entities), true);
+    assert.equal(isBroadNewsRoundup('Latest India news today', [{ name: 'India', type: 'place' }]), true);
+    assert.match(LIVE_SEARCH_ANSWER_RULES, /fluent prose summary, not a headline list/);
+    assert.match(LIVE_SEARCH_ANSWER_RULES, /Never substitute a namesake/);
+
+    const sources = [{ id: 1, title: 'Venkat Prabhu and Rahman team up', url: 'https://news.example.com/pair', publishedDate: '2026-12-20' }];
+    const facts = [
+        { sourceId: 1, value: 'Venkat Prabhu will direct a new film with music by A. R. Rahman.', quote: 'Venkat Prabhu will direct a new film with music by A. R. Rahman.' },
+        { sourceId: 1, value: 'The makers announced the collaboration in December 2026.', quote: 'The makers announced the collaboration in December 2026.' }
+    ];
+    const rendered = formatVerifiedFactsMarkdown(
+        { facts, gaps: [{ publicDetail: 'the requested identity' }], answerStatus: 'partial' },
+        'Director VP - ARR combo news', sources, { entities }
+    );
+    assert.doesNotMatch(rendered, /^- /m, `subject news must not render as bullets:\n${rendered}`);
+    assert.doesNotMatch(rendered, /Note: Live sources did not confirm/);
+
+    let captured;
+    const answer = await composeFluentGroundedResponse('Director VP - ARR combo news', { facts, gaps: [] }, sources, {
+        now, entities, answerScope: 'narrow_fact',
+        synthesizeText: async request => {
+            captured = request;
+            return '- Venkat Prabhu will direct a new film with music by A. R. Rahman [1].\n- The makers announced the collaboration in December 2026 [1].';
+        }
+    });
+    const payload = JSON.parse(captured.prompt);
+    assert.deepEqual(payload.resolvedSubjects.map(s => s.name), ['Venkat Prabhu', 'A. R. Rahman']);
+    assert.match(payload.instruction, /fluent prose summary/);
+    assert.doesNotMatch(answer, /^- /m, `fluent subject news must strip headline bullets:\n${answer}`);
+    assert.match(answer, /Venkat Prabhu will direct/);
+
+    const { salvageSupportedSummarySentences } = await import('../api/_lib/research-engine.js');
+    const salvaged = salvageSupportedSummarySentences(
+        'Director Venkat Prabhu will collaborate with composer A. R. Rahman on his next film [1]. An invented claim about Mars colonies [1].',
+        facts, 'Director VP - ARR combo news', sources
+    );
+    assert.equal(salvaged, 'Director Venkat Prabhu will collaborate with composer A. R. Rahman on his next film [1].',
+        'initials in a name must not truncate the salvaged sentence');
+});

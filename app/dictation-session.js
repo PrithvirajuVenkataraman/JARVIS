@@ -181,7 +181,7 @@ export function createDictationController(options) {
         options.onError?.(message, { sessionId: s.id });
     }
     function recorderError(error) {
-        return error.code === 'mic_permission_error' ? 'Microphone permission was denied. Allow microphone access in your browser settings.'
+        return error.code === 'mic_permission_error' ? 'Microphone permission was denied. Tap the site-settings (lock) icon in your browser address bar, allow Microphone, then tap the microphone again.'
             : error.code === 'transcription_empty' ? 'No speech could be transcribed. Please try again.'
             : error.code === 'audio_too_large' ? 'This recording is too large. Please record a shorter clip.'
             : error.code === 'local_stt_unavailable' ? (error.message || 'Prepare TinyASR in Settings or choose Groq Whisper.')
@@ -361,7 +361,7 @@ export function createDictationController(options) {
                 if (event.error === 'not-allowed' || event.error === 'audio-capture') {
                     detach(s, true);
                     fail(s, event.error === 'not-allowed'
-                        ? 'Microphone permission was denied. Allow microphone access in your browser settings.'
+                        ? 'Microphone permission was denied. Tap the site-settings (lock) icon in your browser address bar, allow Microphone, then tap the microphone again.'
                         : 'No working microphone was found.');
                 } else {
                     // Release native recognizer before handing the track to MediaRecorder fallback.
@@ -400,7 +400,7 @@ export function createDictationController(options) {
             } catch (error) {
                 if (!live(s)) return false;
                 const denied = ['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(error?.name);
-                fail(s, denied ? 'Microphone permission was denied. Allow microphone access in your browser settings.' : 'No working microphone was found.');
+                fail(s, denied ? 'Microphone permission was denied. Tap the site-settings (lock) icon in your browser address bar, allow Microphone, then tap the microphone again.' : 'No working microphone was found.');
                 return false;
             }
         }

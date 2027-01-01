@@ -5506,12 +5506,15 @@ export async function searchGeminiGrounding(query, options = {}) {
     const configuredModel = String(process.env.GEMINI_SEARCH_MODEL || process.env.GEMINI_MODEL || '').trim();
     const now = Date.now();
     const allCandidateModels = Array.from(new Set([
-        configuredModel,
-        'gemini-3.5-flash-lite',
-        'gemini-2.5-flash',
-        'gemini-4-hydrogen',
+        // A configured legacy 2.5 model never pins ahead of 3.x;
+        // Gemini 2.5 is the last fallback.
+        configuredModel.startsWith('gemini-2.5') ? '' : configuredModel,
         'gemini-3.8-flash',
-        'gemini-3.6-flash'
+        'gemini-3.6-flash',
+        'gemini-3.5-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-4-hydrogen',
+        'gemini-2.5-flash'
     ])).filter(Boolean);
     const candidateModels = allCandidateModels.filter(model => (geminiGroundingModelCooldowns.get(model) || 0) <= now);
     if (!candidateModels.length) {

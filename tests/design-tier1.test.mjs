@@ -77,13 +77,14 @@ test('Converse reactor stays visible through blink and turns red when muted', ()
     assert.match(coreUx, /#send-message-btn\[data-reactor-state="muted"\] \.arc-reactor-icon \* \{ color:#f87171; stroke:#f87171; \}/);
 });
 
-test('permission setup switches mean include-in-setup, not already allowed', () => {
+test('permissions have no upfront setup UI; the browser prompts per feature', () => {
     const permissions = read('app/permission-controller.js');
-    assert.match(permissions, /Choose what JARVIS can use/);
-    assert.match(permissions, /nothing is allowed yet/);
-    assert.match(permissions, /Include \$\{labels\[name\]\} in setup/);
+    assert.ok(!permissions.includes('Choose what JARVIS can use'), 'no startup permission setup');
+    assert.ok(!permissions.includes('Enable permissions'), 'no blanket enable-all action');
+    assert.ok(!permissions.includes('data-permission-toggle'), 'no app-level permission switches');
+    assert.ok(!coreUx.includes('.permission-switch'), 'switch styles are gone with the switches');
+    assert.match(permissions, /Your browser asks only when you use a feature/);
     assert.match(permissions, /prompt: 'Not asked yet'/);
-    assert.ok(!coreUx.includes('.permission-switch input:checked + .permission-switch-track { background:#22c55e;'));
     assert.match(permissions, /#permission-title'\)\.focus/);
 });
 

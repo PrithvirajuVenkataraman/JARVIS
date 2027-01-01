@@ -267,3 +267,39 @@ test('article extractor strips author-bio/noise-classed blocks and high link-den
     assert.match(extracted.bodyText, /thermal shielding/);
     assert.doesNotMatch(extracted.bodyText, /Jane Doe|Pick a date to see|Launch Archive/);
 });
+
+test('resolved shorthand people reject namesake company/profile sources and identity requirements', async () => {
+    const { buildResearchRequirements } = await import('../api/_lib/research-evidence.js');
+    const { selectAnswerSources } = await import('../api/_lib/live-search-answer.js');
+    // Router-resolved expansion of a shorthand pairing query: the full
+    // names never appear in the prompt, yet they anchor relevance.
+    const entities = [
+        { name: 'Venkat Prabhu', type: 'person', roleOrContext: 'VP, director' },
+        { name: 'A. R. Rahman', type: 'person', roleOrContext: 'ARR, composer' }
+    ];
+    const requirements = buildResearchRequirements('Director VP - ARR combo news', {}, {
+        entities, answerScope: 'narrow_fact', llmRouted: true
+    });
+    assert.equal(requirements.length, 1);
+    assert.equal(requirements[0].type, 'explanation', 'role words beside resolved people are not an identity lookup');
+    assert.match(requirements[0].description, /Venkat Prabhu and A\. R\. Rahman together/);
+
+    const namesake = {
+        id: 1, title: 'Combo | LinkedIn', url: 'https://www.linkedin.com/company/combo',
+        snippet: 'Combo is an HR platform. Director and VP roles in human resources.',
+        publishedDate: new Date().toISOString()
+    };
+    const pairNews = {
+        id: 2, title: 'Venkat Prabhu and Rahman team up for a new film',
+        url: 'https://news.example.com/pair-film',
+        snippet: 'Director Venkat Prabhu will collaborate with composer A. R. Rahman on his next film, the makers announced.',
+        publishedDate: new Date().toISOString()
+    };
+    assert.equal(assessSourceRelevance('Director VP - ARR combo news', namesake, { entities }).relevant, false);
+    assert.equal(assessSourceRelevance('Venkat Prabhu and A. R. Rahman combo news', pairNews, { entities }).relevant, true);
+    assert.deepEqual(
+        selectAnswerSources('Venkat Prabhu and A. R. Rahman combo news', [namesake, pairNews], { entities }).map(s => s.id),
+        [2],
+        'LinkedIn company page sharing only abbreviation/role words is not news evidence'
+    );
+});

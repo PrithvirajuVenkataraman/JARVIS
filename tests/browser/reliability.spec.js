@@ -51,6 +51,51 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768],
     });
 }
 
+test('assistant action menu survives late scroll and resize events after opening', async ({ page }) => {
+    // Regression (Quality #515): scroll events queued by scroll-into-view,
+    // scroll anchoring, or chat auto-scroll can be delivered after the
+    // click that opens the menu. They must reposition the menu to its
+    // anchor, not dismiss it before Save/Regenerate can be seen or used.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const input = page.locator('#text-input');
+    await input.fill(prompt);
+    await input.press('Enter');
+    await expect(page.locator('#request-status')).toHaveText('Response finished.');
+    const more = page.getByRole('button', { name: 'More actions', exact: true });
+    await more.click();
+    await expect(page.getByRole('menuitem', { name: 'Save to memory', exact: true })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Regenerate', exact: true })).toBeVisible();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    // Late scroll delivery: a real chat scroll plus the queued scroll
+    // events engines dispatch asynchronously after layout shifts.
+    await page.evaluate(() => {
+        const chatMain = document.getElementById('chat-main');
+        if (chatMain) {
+            chatMain.scrollTop = Math.max(0, chatMain.scrollTop - 40);
+            chatMain.dispatchEvent(new Event('scroll', { bubbles: true }));
+        }
+        document.dispatchEvent(new Event('scroll', { bubbles: true }));
+        window.dispatchEvent(new Event('scroll'));
+    });
+    await expect(page.getByRole('menuitem', { name: 'Save to memory', exact: true })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Regenerate', exact: true })).toBeVisible();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    // A real viewport resize (rotation / browser chrome) repositions too.
+    await page.setViewportSize({ width: 430, height: 800 });
+    await expect(page.getByRole('menuitem', { name: 'Save to memory', exact: true })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Regenerate', exact: true })).toBeVisible();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    const menuBox = await page.locator('.assistant-action-menu:not(.hidden)').boundingBox();
+    expect(menuBox.x).toBeGreaterThanOrEqual(0);
+    expect(menuBox.y).toBeGreaterThanOrEqual(0);
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(430);
+    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(800);
+    // Dismissal paths still work exactly as before.
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menuitem', { name: 'Save to memory', exact: true })).toBeHidden();
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+});
+
 test('sanitization strips executable attributes while math and trusted actions work', async ({ page }) => {
     const result = await page.evaluate(() => {
         const html = window.JarvisMarkupSecurity.sanitizeAssistantMarkup('<img src="/missing" onerror="window.__xss=1"><svg onload="window.__xss=1"></svg><a href="javascript:alert(1)" onclick="window.__xss=1">click</a>');
@@ -337,67 +382,73 @@ test('saved custom instructions reach live search after reload and clearing appl
 });
 });
 
-test('one permission action reports partial results and stops temporary media tracks', async ({ page }, info) => {
+test('device permissions sheet asks for one permission at a time and stops temporary media tracks', async ({ page }, info) => {
     await page.setViewportSize({ width: 320, height: 568 });
     await page.evaluate(() => {
         window.permissionStops = 0;
+        window.permissionRequests = [];
         navigator.permissions.query = async () => ({ state: 'prompt' });
         Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async constraints => {
-            if (constraints.video) throw new DOMException('Blocked by user', 'NotAllowedError');
+            window.permissionRequests.push(Object.keys(constraints));
             return { getTracks: () => [{ stop: () => window.permissionStops++ }] };
         } } });
-        navigator.geolocation.getCurrentPosition = (_success, error) => error({ code: 1 });
+        navigator.geolocation.getCurrentPosition = (_success, error) => { window.permissionRequests.push(['geolocation']); error({ code: 1 }); };
         return window.JarvisPermissions.show();
     });
     const panel = await page.locator('.permissions-modal-panel').boundingBox();
     expect(panel.y).toBeGreaterThanOrEqual(0);
     expect(panel.y + panel.height).toBeLessThanOrEqual(568);
-    await expect(page.getByRole('button', { name: 'Not now', exact: true })).toBeInViewport();
+    await expect(page.getByRole('button', { name: 'Enable permissions', exact: true })).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('permissions.png') });
-    await page.getByRole('button', { name: 'Enable permissions', exact: true }).click();
+    await page.getByRole('button', { name: 'Allow Microphone', exact: true }).click();
     await expect(page.locator('[data-permission="microphone"]')).toHaveText('Allowed');
-    await expect(page.locator('[data-permission="camera"]')).toHaveText('Blocked');
-    await expect(page.locator('[data-permission="geolocation"]')).toHaveText('Blocked');
-    await expect(page.locator('.permission-result')).not.toHaveText('Permissions enabled.');
+    await expect(page.locator('[data-permission="camera"]')).toHaveText('Not asked yet');
+    await expect(page.locator('[data-permission="geolocation"]')).toHaveText('Not asked yet');
+    expect(await page.evaluate(() => window.permissionRequests)).toEqual([['audio']]);
     expect(await page.evaluate(() => window.permissionStops)).toBe(1);
-    await page.locator('.permission-enable').click();
-    await expect(page.locator('#startup-permissions-modal')).toHaveCount(0);
+    await page.locator('.permission-close').click();
+    await expect(page.locator('#device-permissions-modal')).toHaveCount(0);
 });
 
-test('first-visit setup asks for no hardware access before its primary action and stays dismissed', async ({ context, page }) => {
-    await page.evaluate(() => localStorage.removeItem('jarvis_permission_intro_v1'));
+test('first visit shows no permission setup and requests no hardware access', async ({ context, page }) => {
+    await page.evaluate(() => { localStorage.removeItem('jarvis_permission_intro_v1'); localStorage.removeItem('jarvis_permission_preferences_v1'); });
     const fresh = await context.newPage();
     await fresh.addInitScript(() => {
         window.hardwareRequests = 0;
         navigator.permissions.query = async () => ({ state: 'prompt' });
         Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: () => { window.hardwareRequests++; return Promise.reject(new Error('No automatic hardware request expected')); } } });
+        navigator.geolocation.getCurrentPosition = () => { window.hardwareRequests++; };
     });
     await fresh.goto('/');
-    await expect(fresh.locator('#startup-permissions-modal')).toBeVisible();
+    await fresh.waitForFunction(() => window.__jarvisModernReady === true);
+    await expect(fresh.locator('#device-permissions-modal')).toHaveCount(0);
+    await expect(fresh.locator('.home-greeting')).toHaveText('Hi there!');
     expect(await fresh.evaluate(() => window.hardwareRequests)).toBe(0);
-    await fresh.getByRole('button', { name: 'Not now', exact: true }).click();
     await fresh.reload(); await fresh.waitForFunction(() => window.__jarvisModernReady);
-    await expect(fresh.locator('#startup-permissions-modal')).toHaveCount(0);
+    await expect(fresh.locator('#device-permissions-modal')).toHaveCount(0);
+    expect(await fresh.evaluate(() => window.hardwareRequests)).toBe(0);
     await fresh.close();
 });
 
-test('re-opening after enabling permissions prompts again if browser reset them to prompt, and Settings uses plain wording with Theme & Voice', async ({ context, page }) => {
-    await page.evaluate(() => localStorage.setItem('jarvis_permission_intro_v1', 'enabled'));
+test('a blocked permission retries through the browser, then explains site settings; Settings uses plain wording with Theme & Voice', async ({ context, page }) => {
     const revisit = await context.newPage();
     await revisit.addInitScript(() => {
-        navigator.permissions.query = async () => ({ state: 'prompt' });
+        window.micRequests = 0;
+        navigator.permissions.query = async ({ name }) => ({ state: name === 'microphone' ? 'denied' : 'prompt' });
         Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,
-            value: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => {} }] }) }
+            value: { getUserMedia: async () => { window.micRequests++; throw new DOMException('Blocked by user', 'NotAllowedError'); } }
         });
-        navigator.geolocation.getCurrentPosition = (ok) => ok({ coords: { latitude: 12.97, longitude: 77.59, accuracy: 20 } });
     });
     await revisit.goto('/');
-    await expect(revisit.locator('#startup-permissions-modal')).toBeVisible();
-    await revisit.getByRole('button', { name: 'Enable permissions', exact: true }).click();
-    await expect(revisit.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
-    await revisit.getByRole('button', { name: 'Done', exact: true }).click();
-    await expect(revisit.locator('#startup-permissions-modal')).toHaveCount(0);
+    await revisit.waitForFunction(() => window.__jarvisModernReady === true);
+    await expect(revisit.locator('#device-permissions-modal')).toHaveCount(0);
+    await revisit.evaluate(() => window.JarvisPermissions.show());
+    await expect(revisit.locator('[data-permission="microphone"]')).toHaveText('Blocked');
+    await revisit.getByRole('button', { name: 'Try again Microphone', exact: true }).click();
+    await expect(revisit.locator('.permission-result')).toContainText('site-settings (lock) icon');
+    expect(await revisit.evaluate(() => window.micRequests)).toBe(1);
+    await revisit.locator('.permission-close').click();
 
     await revisit.locator('#chat-sidebar-toggle').click();
     await revisit.getByRole('button', { name: 'Settings' }).click();
@@ -658,7 +709,7 @@ test('server needs-location decision resumes with device GPS for near-me and liv
     expect(searchPayloads).toHaveLength(0);
 });
 
-test('first permission grant supplies a coarse default region and explicit search travels raw with the toggle', async ({ page }) => {
+test('allowing location in the permissions sheet supplies a coarse default region and explicit search travels raw with the toggle', async ({ page }) => {
     const reverseLookups = [], searches = [], chats = [];
     await page.route('https://nominatim.openstreetmap.org/reverse?**', async route => {
         reverseLookups.push(new URL(route.request().url()));
@@ -688,9 +739,9 @@ test('first permission grant supplies a coarse default region and explicit searc
         await window.JarvisPermissions.show();
     });
     expect(reverseLookups).toHaveLength(0);
-    await page.locator('.permission-enable').click();
-    await expect(page.locator('.permission-enable')).toHaveText('Done');
-    await page.locator('.permission-enable').click();
+    await page.getByRole('button', { name: 'Allow Location', exact: true }).click();
+    await expect(page.locator('[data-permission="geolocation"]')).toHaveText('Allowed');
+    await page.locator('.permission-close').click();
     await expect.poll(() => page.evaluate(() => window.JarvisLocation.getRoutingRegion())).toEqual({ country: 'India', state: 'Tamil Nadu' });
     expect(await page.evaluate(() => window.__regionPositionCalls)).toBe(1);
     expect(reverseLookups.map(url => [url.searchParams.get('zoom'), url.searchParams.get('lat'), url.searchParams.get('lon')])).toEqual([['5', '13.08', '80.27']]);
@@ -768,7 +819,7 @@ test('first permission grant supplies a coarse default region and explicit searc
     expect(await page.evaluate(() => window.getWebSearchMode())).toBe('auto');
     expect(searches).toHaveLength(0);
 });
-for (const scenario of ['reverse lookup unavailable', 'device positioning unavailable', 'location disabled']) {
+for (const scenario of ['reverse lookup unavailable', 'device positioning unavailable', 'location previously turned off']) {
 test(`location handoff handles ${scenario}`, async ({ page }) => {
     const payloads = [];
     const searches = [];
@@ -786,7 +837,7 @@ test(`location handoff handles ${scenario}`, async ({ page }) => {
     });
     await page.evaluate(mode => {
         window.__geoCalls = 0;
-        if (mode === 'location disabled') {
+        if (mode === 'location previously turned off') {
             localStorage.setItem('jarvis_permission_preferences_v1', JSON.stringify({ geolocation: false }));
             window.__jarvisLastResolvedLocation = { latitude: 12.9716, longitude: 77.5946, label: 'Bengaluru', updatedAt: Date.now() };
         }
@@ -812,13 +863,9 @@ test(`location handoff handles ${scenario}`, async ({ page }) => {
     expect(payloads[0].userLocation).toBeUndefined();
     expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
     await page.locator('.place-location-chip').last().click();
-    if (scenario === 'location disabled') {
-        // Disabled in Settings: chip re-enables, no GPS call, no resume turn.
-        await expect(page.locator('.place-location-chip').last()).toBeEnabled();
-        await expect(page.locator('.place-location-chip').last()).toHaveText('Use my location');
-        expect(payloads).toHaveLength(1);
-        expect(await page.evaluate(() => window.__geoCalls)).toBe(0);
-    } else {
+    {
+        // Even when location was turned off before, the explicit chip
+        // tap asks the browser again and resumes the original turn.
         await expect(page.locator('.assistant-message-text').last()).toContainText('Here are coffee shops near you.');
         expect(payloads).toHaveLength(2);
         const payload = payloads.at(-1);

@@ -46,19 +46,9 @@ body .permissions-modal-panel { position:relative; display:block; max-width:440p
 .permission-row div span { color:var(--core-muted); margin-top:4px; }
 .permission-row-controls { display:inline-flex; align-items:center; gap:10px; flex-shrink:0; }
 .permission-row [data-permission] { color:#d4d4d8; text-align:right; min-width:74px; font-size:12px; }
-.permission-switch { position:relative; display:inline-flex; align-items:center; width:40px; height:24px; cursor:pointer; }
-.permission-switch input { position:absolute; inset:0; z-index:1; opacity:0; width:100%; height:100%; margin:0; cursor:pointer; }
-.permission-switch-track { width:40px; height:24px; border-radius:999px; background:#3f3f46; border:1px solid rgba(255,255,255,0.16); transition:background 160ms ease, border-color 160ms ease; position:relative; }
-.permission-switch-track::after { content:''; position:absolute; top:2px; left:2px; width:18px; height:18px; border-radius:50%; background:#f4f4f5; transition:transform 160ms ease; }
-.permission-switch input:checked + .permission-switch-track { background:#e4e4e7; border-color:#e4e4e7; }
-.permission-switch input:checked + .permission-switch-track::after { transform:translateX(16px); background:#18181b; }
-.permission-switch input:focus-visible + .permission-switch-track { outline:2px solid #7dd3fc; outline-offset:2px; }
-body:not(.dark) .permission-switch-track { background:#cbd5e1; border-color:rgba(15,23,42,0.16); }
-body:not(.dark) .permission-switch-track::after { background:#ffffff; }
-.permission-enable { width:100%; min-height:44px; border:0; border-radius:10px; background:var(--core-text); color:var(--core-canvas); font-weight:650; }
-.permission-enable:disabled { opacity:.7; }
-.permission-later { display:block; margin:8px auto 0; min-height:44px; border:0; color:#d4d4d8; background:transparent; }
-.permission-result { min-height:1em; margin:12px 0; }
+.permission-ask { min-height:36px; padding:0 14px; border:1px solid var(--core-border); border-radius:999px; background:var(--core-raised); color:var(--core-text); font-size:13px; font-weight:600; cursor:pointer; }
+.permission-ask:disabled { opacity:.6; cursor:default; }
+.permission-result { min-height:1em; margin:12px 0 0; }
 .permission-result:empty { display:none; }
 .location-reply { padding:0; border:0; background:transparent; box-shadow:none; }
 .location-reply p { margin:0 0 6px; }
@@ -76,7 +66,6 @@ body:not(.dark) .permission-switch-track::after { background:#ffffff; }
     .permissions-modal-panel p { font-size:13px; line-height:1.45; }
     .permission-rows { margin:12px 0; }
     .permission-row { padding:8px 0; }
-    .permission-later { margin-top:4px; }
 }
 
 /* Menus and the welcome screen share neutral typography and surfaces. */
@@ -1556,99 +1545,35 @@ body .composer-wrap { max-width:720px; }
 @media (min-width:641px) and (max-width:1024px) { body .composer-wrap { max-width:680px; } }
 @media (max-width:640px) { body .composer-wrap { max-width:100%; } }
 
-/* Saved Chats & History: one calm grouped-list row. The history mark is
-   distinct from Privacy's shield, counts read as quiet stats, and the
-   destructive action stays visible without shouting. */
-body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row {
-    grid-template-columns:minmax(0,1fr) auto;
-    align-items:center;
-    gap:16px;
-    padding:16px;
-}
-body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-row-left {
-    align-items:flex-start;
-    gap:14px;
-}
-body #help-modal .settings-saved-chats-icon { margin-top:1px; }
-body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-privacy-summary {
-    display:flex;
-    flex-wrap:wrap;
-    gap:8px;
-    margin-top:10px;
-}
-body #help-modal .settings-data-count {
-    display:inline-flex;
-    align-items:baseline;
-    gap:5px;
-    min-height:30px;
-    padding:6px 10px;
-    border:1px solid rgba(255,255,255,.07);
-    border-radius:999px;
-    background:rgba(255,255,255,.045);
-    color:var(--core-muted);
-    font-size:12px;
-    line-height:1.25;
-    white-space:nowrap;
-}
-body #help-modal .settings-data-count strong {
-    color:var(--core-text);
-    font-size:13px;
-    font-weight:650;
+/* Saved Chats & History follows the previous options exactly: a chevron
+   row like Privacy & Safety / Storage & Backups, counts as a quiet second
+   subtitle line, and Remove Data as a calm detail row — no stat chips,
+   no red pill, no stacked action making this row taller than its neighbours. */
+body #help-modal .settings-saved-chats-counts {
+    color:var(--core-faint);
     font-variant-numeric:tabular-nums;
 }
-body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-saved-chats-actions {
-    justify-self:end;
-    align-self:center;
-    padding-inline-start:0;
-}
-body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-remove-data-btn {
-    display:inline-flex;
-    align-items:center;
-    justify-content:center;
-    gap:7px;
-    min-height:44px;
-    margin:0;
-    margin-inline-start:0;
-    padding:0 14px;
-    border:1px solid rgba(248,113,113,.22);
-    border-radius:999px;
-    background:rgba(239,68,68,.07);
-    color:#f87171;
-    font-size:13.5px;
-    font-weight:600;
-    line-height:1.2;
-    white-space:nowrap;
-    box-shadow:none;
-    transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease;
-}
-body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-remove-data-btn:hover {
-    border-color:rgba(248,113,113,.38);
-    background:rgba(239,68,68,.12);
-    color:#fca5a5;
-}
-body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-remove-data-btn:focus-visible {
-    outline:2px solid #f87171;
-    outline-offset:2px;
-}
-body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-remove-data-btn svg { flex:none; }
+body #help-modal .settings-saved-chats-counts::before { content:" \00b7 "; }
 @media (max-width:640px) {
-    body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row {
-        grid-template-columns:minmax(0,1fr);
-        gap:10px;
-        padding:14px;
-    }
-    body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-row-left { gap:12px; }
-    body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-saved-chats-actions {
-        justify-self:start;
-        padding-inline-start:54px;
-    }
+    /* Phone: privacy line + counts line = the same two-line subtitle
+       rhythm as Privacy & Safety and Storage & Backups above. */
+    body #help-modal .settings-saved-chats-row .settings-row-desc > span { display:block; }
+    body #help-modal .settings-saved-chats-counts::before { content:none; }
 }
-@media (max-width:400px) {
-    body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row { padding:12px 10px; }
-    body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-row-left { gap:8px; }
-    body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-saved-chats-actions { padding-inline-start:44px; }
-    body #help-modal .settings-data-count { padding-inline:9px; }
-    body #help-modal .settings-group-card > .settings-row.settings-saved-chats-row .settings-remove-data-btn { padding-inline:12px; font-size:13px; }
+body #help-modal .settings-saved-chats-detail-row { min-height:64px; }
+body #help-modal .settings-saved-chats-value {
+    min-width:2ch;
+    color:var(--core-muted);
+    font-size:15px;
+    font-variant-numeric:tabular-nums;
+    text-align:right;
+}
+body #help-modal .settings-permissions-row { padding-block:15px; }
+body #help-modal .settings-permissions-row .settings-row-title { display:block; }
+body #help-modal .settings-remove-data-title { color:#f87171; }
+body #help-modal .settings-remove-data-row:focus-visible {
+    outline:2px solid #f87171;
+    outline-offset:-2px;
 }
 
 /* Status shimmer: one white sweep left-to-right through the label text.

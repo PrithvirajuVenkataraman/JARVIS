@@ -135,14 +135,13 @@ export async function request(query = '', { resolvedLocation = null } = {}) {
     const sessionId = window.getActiveChatSession?.()?.id;
     window.showThinkingIndicator?.('Getting your location…');
     try {
-        const perm = await globalThis.JarvisPermissions?.getEffectivePermission?.('geolocation').catch(() => null);
-        if (perm && !perm.allowed && perm.state === 'disabled_by_user') {
-            const err = new Error('Location access is off. Enable Location in Settings > Permissions or your browser settings and retry.');
-            err.code = 1;
-            err.permissionDenied = true;
-            throw err;
-        }
-        const value = normalizeResolvedLocation(resolvedLocation) || await resolveDeviceLocation({ reverseUrl: window.APP_CONFIG?.externalUrls?.nominatimReverse, signal: controller.signal });
+        // Explicit ask: always reach the browser prompt, even if
+        // ambient location is off in Settings or was denied before.
+        // Browsers that allow re-prompting ask again; the rest refuse
+        // and the retry below carries the settings guidance.
+        const supplied = normalizeResolvedLocation(resolvedLocation);
+        const value = supplied || await resolveDeviceLocation({ reverseUrl: window.APP_CONFIG?.externalUrls?.nominatimReverse, signal: controller.signal });
+        if (!supplied) globalThis.JarvisPermissions?.setPermissionChoice?.('geolocation', true);
         if (active !== controller || (sessionId && window.getActiveChatSession?.()?.id !== sessionId)) return;
         const text = formatLocation(value);
         const host = document.createElement('div'); host.className = 'location-reply';
@@ -162,7 +161,7 @@ export async function request(query = '', { resolvedLocation = null } = {}) {
         const text = error?.permissionDenied
             ? error.message
             : error?.code === 1
-                ? 'Location access is blocked. Enable it in your browser settings and retry.'
+                ? 'Location is blocked for this site. Tap the site-settings (lock) icon in your browser address bar, allow Location, then retry.'
                 : 'Device location is unavailable. Please retry.';
         const host = document.createElement('div'); host.className = 'location-reply'; host.textContent = text;
         const retry = document.createElement('button'); retry.type = 'button'; retry.dataset.locationRetry = ''; retry.textContent = 'Retry location'; host.append(document.createElement('br'), retry);

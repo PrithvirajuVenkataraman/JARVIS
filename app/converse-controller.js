@@ -1163,24 +1163,11 @@ export function createConverseController(options = {}) {
         }
     }
 
-    function isMicPermissionBlockedSync() {
-        const choices = globalThis.JarvisPermissions?.getPermissionChoices?.();
-        return Boolean(choices && choices.microphone === false);
-    }
-
     function start(_startOpts = {}) {
         if (typeof window !== 'undefined' && window.isSecureContext === false
             && window.location?.hostname !== 'localhost'
             && window.location?.hostname !== '127.0.0.1') {
             callbacks.onError('Microphone access requires HTTPS or localhost.');
-            return Promise.resolve(false);
-        }
-
-        if (isMicPermissionBlockedSync()) {
-            converseEnabled = false;
-            muted = false;
-            emitState();
-            callbacks.onError('Microphone access is off. Enable Microphone in Settings > Permissions or your browser settings.');
             return Promise.resolve(false);
         }
 
@@ -1224,7 +1211,7 @@ export function createConverseController(options = {}) {
                 getStateMachine()?.endSession?.('activation_failed');
                 const errName = result?.error?.name || '';
                 const msg = (errName === 'NotAllowedError' || errName === 'PermissionDeniedError')
-                    ? 'Microphone permission was denied. Allow microphone access in your browser settings.'
+                    ? 'Microphone permission was denied. Tap the site-settings (lock) icon in your browser address bar, allow Microphone, then tap Converse again.'
                     : (errName === 'NotFoundError' || errName === 'DevicesNotFoundError' || errName === 'NotReadableError')
                         ? 'No working microphone was found.'
                         : (result?.error?.message || 'Could not start voice mode.');

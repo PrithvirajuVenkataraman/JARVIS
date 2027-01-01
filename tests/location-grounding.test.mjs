@@ -73,7 +73,9 @@ function locationRuntime({ permission = 'granted', cached = null, geolocation, f
         __jarvisLastResolvedLocation: cached,
         window: { location: { origin: 'https://example.org' }, JarvisPermissions: {
             getPermissionChoices: () => ({ geolocation: permission !== 'disabled_by_user' }),
-            getEffectivePermission: async () => ({ state: permission, allowed: !['denied', 'disabled_by_user'].includes(permission) })
+            getEffectivePermission: async (_name, _nav, { explicit = false } = {}) => explicit && permission === 'disabled_by_user'
+                ? { state: 'prompt', allowed: true }
+                : { state: permission, allowed: !['denied', 'disabled_by_user'].includes(permission) }
         } },
         JarvisLocationSuite: { fetchApproximateLocationByIp: async () => approximate }
     };
@@ -103,12 +105,23 @@ test('fresh coordinates are used even when reverse geocoding fails, stored fix n
     assert.equal(resolved.label, '', 'labels must never be raw coordinates');
 });
 
-test('stored location cannot bypass a disabled or denied location permission', async () => {
+test('ambient location cannot bypass a disabled or denied permission and never prompts', async () => {
     for (const permission of ['disabled_by_user', 'denied']) {
         const context = locationRuntime({ permission, cached: { ...location, label: 'Bengaluru', updatedAt: Date.now() },
-            geolocation: { getCurrentPosition() { assert.fail('Must not request location'); } },
+            geolocation: { getCurrentPosition() { assert.fail('Ambient use must not prompt'); } },
             fetchFn: async () => assert.fail('Must not request network location') });
-        assert.equal(await context.resolveBestEffortUserLocation({ allowPrompt: true }), null);
+        assert.equal(await context.resolveBestEffortUserLocation({ allowPrompt: false }), null);
+    }
+});
+
+test('an explicit location ask prompts again after an earlier no', async () => {
+    for (const permission of ['disabled_by_user', 'denied']) {
+        let gpsCalls = 0;
+        const context = locationRuntime({ permission,
+            geolocation: { getCurrentPosition(ok) { gpsCalls++; ok({ coords: { latitude: location.latitude, longitude: location.longitude, accuracy: 20 } }); } } });
+        const resolved = await context.resolveBestEffortUserLocation({ allowPrompt: true });
+        assert.equal(gpsCalls, 1, `${permission}: the explicit ask reaches the browser again`);
+        assert.equal(resolved.latitude, location.latitude);
     }
 });
 
@@ -225,7 +238,7 @@ test('same-turn location is shared once, no second reverse lookup or cross-turn 
         { latitude: 12.97, longitude: 77.59, place: 'Example City, Example State, Example Country', accuracy: null });
     assert.equal(normalizeResolvedLocation({ latitude: 12.97, longitude: 77.59, label: '' }), null);
     const controller = readFileSync(new URL('../app/location-controller.js', import.meta.url), 'utf8');
-    assert.match(controller, /normalizeResolvedLocation\(resolvedLocation\) \|\| await resolveDeviceLocation/);
+    assert.match(controller, /const supplied = normalizeResolvedLocation\(resolvedLocation\);\s+const value = supplied \|\| await resolveDeviceLocation/);
     assert.match(runtime, /function consumeActiveTurnLocation\(\) \{[^}]*__jarvisActiveTurnUserLocation = null;/s);
     assert.equal((runtime.match(/resolvedLocation: (?:consumeActiveTurnLocation\(\)|turnLocation)/g) || []).length, 2);
 });

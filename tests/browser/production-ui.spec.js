@@ -61,42 +61,61 @@ for (const [name, width, height] of viewports) {
         await savedChats.scrollIntoViewIfNeeded();
         await page.waitForTimeout(150);
         await expect(savedChats).toBeVisible();
-        await expect(savedChats.locator('.settings-data-count')).toHaveCount(2);
-        await expect(savedChats.locator('.settings-data-count').first()).toContainText('memory items');
-        await expect(savedChats.locator('.settings-data-count').nth(1)).toContainText('chat records');
+        // Previous-options rhythm: quiet counts in the subtitle, chevron on
+        // the right like Privacy/Storage — no stat chips, no red pill.
+        await expect(savedChats.locator('.settings-saved-chats-counts')).toContainText('memory items');
+        await expect(savedChats.locator('.settings-saved-chats-counts')).toContainText('chat records');
+        await expect(savedChats.locator('.settings-data-count')).toHaveCount(0);
+        await expect(savedChats.locator('.settings-remove-data-btn')).toHaveCount(0);
+        await expect(savedChats.locator('.settings-chevron')).toHaveCount(1);
         await expect(savedChats.locator('.settings-saved-chats-icon path[d^="M3 12a9"]')).toHaveCount(1);
         await expect(savedChats.locator('.settings-saved-chats-icon path[d^="M12 22s8"]')).toHaveCount(0);
         const savedGeometry = await page.evaluate(() => {
-            const row = document.querySelector('.settings-saved-chats-row');
-            const title = row.querySelector('.settings-row-title');
-            const summary = row.querySelector('.settings-privacy-summary');
-            const remove = row.querySelector('.settings-remove-data-btn');
-            const privacyChevron = document.querySelector('#settings-row-compliance .settings-chevron');
             const box = el => {
                 const r = el.getBoundingClientRect();
-                return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
+                return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom, centerY: r.y + r.height / 2 };
             };
+            const row = document.querySelector('.settings-saved-chats-row');
             return {
-                row: box(row), title: box(title), summary: box(summary),
-                remove: box(remove), privacyChevron: box(privacyChevron),
-                chips: [...row.querySelectorAll('.settings-data-count')].map(box)
+                row: box(row),
+                title: box(row.querySelector('.settings-row-title')),
+                counts: box(row.querySelector('.settings-saved-chats-counts')),
+                chevron: box(row.querySelector('.settings-chevron')),
+                privacyRow: box(document.querySelector('#settings-row-compliance')),
+                privacyChevron: box(document.querySelector('#settings-row-compliance .settings-chevron')),
+                storageRow: box(document.querySelector('#settings-row-workspace-durability')),
+                storageChevron: box(document.querySelector('#settings-row-workspace-durability .settings-chevron')),
+                deviceRow: box(document.querySelector('.settings-permissions-row')),
+                manage: box(document.querySelector('#settings-permissions'))
             };
         });
-        expect(savedGeometry.remove.height).toBeGreaterThanOrEqual(44);
-        expect(savedGeometry.remove.right).toBeLessThanOrEqual(savedGeometry.row.right + 1);
-        expect(savedGeometry.summary.x).toBeCloseTo(savedGeometry.title.x, 0);
-        for (const chip of savedGeometry.chips) {
-            expect(chip.x).toBeGreaterThanOrEqual(savedGeometry.row.x);
-            expect(chip.right).toBeLessThanOrEqual(savedGeometry.row.right + 1);
-            expect(chip.bottom).toBeLessThanOrEqual(savedGeometry.row.bottom + 1);
-        }
-        if (width <= 640) {
-            expect(savedGeometry.remove.x).toBeCloseTo(savedGeometry.title.x, 0);
-            expect(savedGeometry.remove.y).toBeGreaterThanOrEqual(savedGeometry.summary.bottom);
-        } else {
-            expect(Math.abs(savedGeometry.remove.right - savedGeometry.privacyChevron.right)).toBeLessThanOrEqual(2);
-        }
+        // Same height rhythm as the neighbouring options, chevrons aligned.
+        expect(Math.abs(savedGeometry.row.height - savedGeometry.privacyRow.height)).toBeLessThanOrEqual(2);
+        expect(Math.abs(savedGeometry.row.height - savedGeometry.storageRow.height)).toBeLessThanOrEqual(2);
+        expect(Math.abs(savedGeometry.row.height - savedGeometry.deviceRow.height)).toBeLessThanOrEqual(2);
+        expect(Math.abs(savedGeometry.chevron.right - savedGeometry.privacyChevron.right)).toBeLessThanOrEqual(2);
+        expect(Math.abs(savedGeometry.chevron.right - savedGeometry.storageChevron.right)).toBeLessThanOrEqual(2);
+        expect(Math.abs(savedGeometry.chevron.centerY - savedGeometry.row.centerY)).toBeLessThanOrEqual(2);
+        expect(savedGeometry.counts.x).toBeGreaterThanOrEqual(savedGeometry.title.x - 1);
+        expect(savedGeometry.counts.right).toBeLessThanOrEqual(savedGeometry.row.right + 1);
+        expect(savedGeometry.counts.bottom).toBeLessThanOrEqual(savedGeometry.row.bottom + 1);
         await shot(page, `${name}-settings-saved-chats-dark`);
+
+        // Detail view carries the counts and the quiet Remove Data row.
+        await savedChats.click();
+        const savedDetail = page.locator('#settings-view-saved-chats');
+        await expect(savedDetail).toBeVisible();
+        await expect(savedDetail.locator('#saved-chats-memory-count')).toHaveText(/^\d+$/);
+        await expect(savedDetail.locator('#saved-chats-history-count')).toHaveText(/^\d+$/);
+        const removeRow = savedDetail.locator('.settings-remove-data-row');
+        await expect(removeRow).toBeVisible();
+        await expect(removeRow).toContainText('Remove Data');
+        const removeBox = await removeRow.boundingBox();
+        expect(removeBox.height).toBeGreaterThanOrEqual(64);
+        await shot(page, `${name}-settings-saved-chats-detail-dark`);
+        await savedDetail.locator('.settings-subview-back-btn').click();
+        await expect(savedChats).toBeVisible();
+        await expect(savedChats).toBeFocused();
 
         await page.locator('.help-modal-ok-btn:visible').first().click();
         await page.locator('#text-input').fill('Explain this clearly');

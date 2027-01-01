@@ -731,7 +731,7 @@ test('Edge 34: in-prompt selective data cleanup parser handles remove/keep choic
     assert.ok(css.includes('body #custom-confirm-modal .custom-confirm-cancel-btn'));
     assert.ok(css.includes('body #help-modal .settings-danger-btn { min-height:34px;'));
     const settingsRuntime = fs.readFileSync('app/features/settings-runtime.js', 'utf8');
-    assert.ok(settingsRuntime.includes('<span>Remove Data</span>'));
+    assert.ok(settingsRuntime.includes('settings-remove-data-title">Remove Data</span>'), 'Remove Data must be a calm detail row, not a pill in the Saved Chats row');
 });
 
 test('Edge 35: live web search preserves extraction budgets and uses a direct answer with dated items', async () => {

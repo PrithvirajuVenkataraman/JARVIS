@@ -3638,3 +3638,34 @@ test('26/11 & Pulwama root-cause fixes: no Movie card on events, anchor relevanc
     const formattedLen = JSON.stringify(formatted).length;
     assert.ok(formattedLen <= 18500, `Expected TPM-safe evidence budget, got ${formattedLen} chars`);
 });
+
+test('summarizer routing prefers Gemini 3.5 Flash and Qwen, with Gemini 2.5 last', () => {
+    clearResearchModelHealth();
+    const keys = { customGroqKey: 'order-groq', customGeminiKey: 'order-gemini' };
+    const walk = options => {
+        const excluded = new Set();
+        const order = [];
+        for (let i = 0; i < 16; i++) {
+            const providers = researchModelProviders({ ...keys, ...options, excludeModels: excluded });
+            if (!providers.length) break;
+            for (const provider of providers) {
+                order.push(`${provider.name}:${provider.model}`);
+                excluded.add(`${provider.name}:${provider.model}`);
+            }
+        }
+        return order;
+    };
+    // Even with a stored Gemini 2.5 selection, the fluent summarizer
+    // leads with Qwen/Gemini 3.x and reaches 2.5 only at the end.
+    const fluent = walk({ stage: 'fluent_answer', qualitySynthesis: true, promptChars: 9000, selectedModel: 'gemini-2.5-flash' });
+    assert.equal(fluent[0], 'groq:qwen/qwen3.8-27b');
+    assert.ok(fluent.indexOf('gemini:gemini-3.5-flash') > -1);
+    assert.ok(fluent.indexOf('gemini:gemini-3.5-flash') < fluent.indexOf('gemini:gemini-2.5-flash'));
+    assert.ok(fluent.indexOf('groq:qwen/qwen3.8-27b') < fluent.indexOf('gemini:gemini-2.5-flash'));
+    assert.deepEqual(fluent.slice(-3), ['gemini:gemini-2.5-flash', 'gemini:gemini-2.5-flash-lite', 'gemini:gemini-2.5-pro']);
+    // Extraction keeps the strong reasoning model first, same 2.5 tail.
+    const extraction = walk({ stage: 'final_answer', qualitySynthesis: true, promptChars: 9000, selectedModel: 'auto' });
+    assert.equal(extraction[0], 'groq:openai/gpt-oss-120b');
+    assert.ok(extraction.indexOf('gemini:gemini-3.5-flash') < extraction.indexOf('gemini:gemini-2.5-flash'));
+    assert.equal(extraction.at(-1), 'gemini:gemini-2.5-pro');
+});

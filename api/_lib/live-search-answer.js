@@ -16,8 +16,9 @@ Selecting sources
 Writing the answer
 - Write flowing prose paragraphs, not block-by-block fragments. Use bullets only when the user asks for a list or the content is truly enumerable (headlines, steps, ranked items); use a table only when asked or when comparing the same fields across entities. Inline citations stay unobtrusive; sources are shown collapsed below the answer, so never add a source list.
 - Start with a one-sentence direct answer. For descriptive questions, follow it with relevant explanations and distinct verified details; use as much qualifying evidence as needed. Do not confuse the opening sentence with the entire answer, and do not pad exact fact lookups.
-- For news, give 3 to 5 items, newest first. Each has what happened, why it matters, the date and the source citation. For other questions, give the relevant answer directly, ordered by importance, not by date. For specialties, identify concrete distinguishing features or signature dishes, not general business details.
-- For broad latest-news, headlines, or daily updates roundups, include 10 to 15 distinct dated items when enough qualifying facts exist (fewer only when fewer qualify), newest first. Put STRICTLY ONE story per bullet (never merge two unrelated stories into the same bullet, even when they come from the same article or share a sourceId). Format every bullet as a bold main headline followed by a concise pointer: "- **Main Headline:** One concise factual pointer with key detail and date. [sourceId]"
+- For news about specific named subject(s), write a fluent prose summary, not a headline list: lead with the newest development involving those exact subjects (and their relationship or joint project when that is what was asked), then the supporting dated details in flowing paragraphs (3 to 5 items, newest first, when that many qualify), each with its date and source citation. Never substitute a namesake: a different person, company, product or job title that merely shares an abbreviation, initialism or word with a resolved subject is irrelevant, however recent its page is.
+- For broad latest-news, headlines, or daily updates roundups with no specific named subject, include 10 to 15 distinct dated items when enough qualifying facts exist (fewer only when fewer qualify), newest first. Put STRICTLY ONE story per bullet (never merge two unrelated stories into the same bullet, even when they come from the same article or share a sourceId). Format every bullet as a bold main headline followed by a concise pointer: "- **Main Headline:** One concise factual pointer with key detail and date. [sourceId]"
+- For other questions, give the relevant answer directly, ordered by importance, not by date. For specialties, identify concrete distinguishing features or signature dishes, not general business details.
 - Write in your own words. Do not paste fragments from the results.
 - Do not add facts, names or numbers that are not in the results. Do not invent implications or dates.
 - Say when a finding is from a lab study, preprint or company announcement.
@@ -34,6 +35,48 @@ export function wantsRecentSearchNews(question = '') {
     // A stable release may legitimately be older than the news window.
     if (/\b(?:latest|newest|most recent|last|current)\b[^?\n]{0,90}\b(?:stable|lts|version|release|changelog)\b/iu.test(text)) return false;
     return /\b(?:latest|recent(?:ly)?|newest)\b/iu.test(text);
+}
+
+// Named subjects are the semantic router's resolved entities (people,
+// companies, products, works, teams, events), never places or topics:
+// "latest India/AI news" is a broad roundup whose stories need not
+// repeat the subject, while news about named subject(s) must actually
+// be about them and reads as a fluent summary, not headline bullets.
+const NAMED_SUBJECT_TYPES = new Set([
+    'person', 'people', 'politician', 'celebrity', 'athlete', 'author', 'actor', 'executive', 'leader',
+    'organization', 'org', 'company', 'corporation', 'institution', 'agency', 'startup', 'brand', 'team', 'university',
+    'product', 'software', 'app', 'device', 'model', 'drug', 'vehicle', 'aircraft', 'ship',
+    'event', 'incident', 'attack', 'work', 'film', 'movie', 'book', 'album', 'song', 'show', 'game'
+]);
+export function namedSubjectEntities(entities = []) {
+    return (Array.isArray(entities) ? entities : []).filter(entity => {
+        const name = String(entity?.name || '').trim();
+        const type = String(entity?.type || '').toLowerCase().trim();
+        return name.length >= 2 && (!type ? /^[A-Z]/u.test(name) : NAMED_SUBJECT_TYPES.has(type));
+    });
+}
+export function isSubjectNews(question = '', entities = []) {
+    return wantsRecentSearchNews(question) && namedSubjectEntities(entities).length > 0;
+}
+export function isBroadNewsRoundup(question = '', entities = []) {
+    return wantsRecentSearchNews(question) && namedSubjectEntities(entities).length === 0;
+}
+const normalizeMatchText = value => ` ${String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+// A source is about a resolved subject when it names them: the full
+// name, or a distinctive name token (surname-length, never a role word
+// or bare initialism, which namesakes and job titles also carry).
+export function sourceMentionsSubject(source = {}, entities = []) {
+    const subjects = namedSubjectEntities(entities);
+    if (!subjects.length) return true;
+    const haystack = normalizeMatchText([
+        source.title, source.description, source.snippet, source.domain, source.url,
+        String(source.fullArticleText || source.extract || source.text || '').slice(0, 6000)
+    ].filter(Boolean).join(' '));
+    return subjects.some(entity => {
+        const name = normalizeMatchText(entity.name).trim();
+        if (name && haystack.includes(` ${name} `)) return true;
+        return name.split(' ').some(token => token.length >= 4 && haystack.includes(` ${token} `));
+    });
 }
 
 // Publication time only (P1-05): explicit publication metadata, never a
@@ -92,11 +135,16 @@ export function recentWindowCutoff(question, times, now = Date.now()) {
     return Math.min(strict, Math.max(...valid) - 120 * 86400000);
 }
 
-export function selectAnswerSources(question, sources = [], { now = Date.now(), sourceTarget = requestedResearchSource(question), specialty = specialtyIntent(question) } = {}) {
+export function selectAnswerSources(question, sources = [], { now = Date.now(), sourceTarget = requestedResearchSource(question), specialty = specialtyIntent(question), entities = [] } = {}) {
     const recent = wantsRecentSearchNews(question);
     const cutoff = recent ? recentWindowCutoff(question, sources.map(s => searchPublicationTime(s, now)), now) : null;
     return sources.filter(source => {
         if (!matchesRequestedResearchSource(sourceTarget, source) || !matchesSpecialtySubject(specialty, source)) return false;
+        // Resolved-subject gate: a namesake page that only shares an
+        // abbreviation or a generic word with the subject (a company
+        // or job-title page for a person-pairing query) is not
+        // evidence about the subject, whatever its date.
+        if (!sourceMentionsSubject(source, entities)) return false;
         const title = String(source.title || '');
         let path = '';
         try { path = new URL(source.url).pathname; } catch { return false; }
@@ -113,6 +161,15 @@ export function selectAnswerSources(question, sources = [], { now = Date.now(), 
         const encyclopediaBio = /\/biography\//iu.test(path)
             || (source.sourceType === 'encyclopedia' && /\b(?:born|biography)\b/iu.test(`${title} ${source.snippet || ''}`));
         if (encyclopediaBio && !/\b(?:who (?:is|was)|biograph(?:y|ies)|life story|tell me about)\b/iu.test(question)) return false;
+        // Professional-network company/profile pages are directory
+        // listings, not news evidence; they surface on abbreviation
+        // collisions and must not answer a news question unless the
+        // user asked for that profile or page.
+        let host = '';
+        try { host = new URL(source.url).hostname.toLowerCase(); } catch { /* path check above already returned */ }
+        if (recent && /(?:^|\.)linkedin\.com$/iu.test(host)
+            && /^\/(?:company|in|school)\//iu.test(path)
+            && !/\blinked\s?in\b/iu.test(question)) return false;
         if (recent) {
             const published = searchPublicationTime(source, now);
             const yearScope = explicitYearScope(question, now);
@@ -126,7 +183,7 @@ export function selectAnswerSources(question, sources = [], { now = Date.now(), 
 
 export function liveSearchPresentationData(question, facts, sources, options = {}) {
     const now = options.now ?? Date.now();
-    const eligible = selectAnswerSources(question, sources, { now, sourceTarget: options.sourceTarget ?? requestedResearchSource(question) });
+    const eligible = selectAnswerSources(question, sources, { now, sourceTarget: options.sourceTarget ?? requestedResearchSource(question), entities: options.entities || [] });
     const ids = new Set(eligible.map(source => Number(source.id)));
     const sourceOrder = new Map(eligible.map((source, index) => [Number(source.id), index]));
     const validatedCount = facts.filter(fact => !fact.extractiveFallback).length;
@@ -149,9 +206,14 @@ export function liveSearchPresentationData(question, facts, sources, options = {
             text: hasRawMarkup(scraped) ? '' : scraped.slice(0, 1400)
         };
     }).filter(item => item.text);
+    const resolvedSubjects = namedSubjectEntities(options.entities || [])
+        .map(entity => ({ name: entity.name, type: entity.type || 'other', roleOrContext: entity.roleOrContext || '' }));
     return {
         task: 'summarize',
-        instruction: 'Summarize the evidence pack to answer the user prompt in your own words. Every factual sentence must paraphrase verifiedFacts only and end with its [sourceId] citation before the period. Do not paste social-media posts or scraped fragments as the answer.',
+        instruction: 'Summarize the evidence pack to answer the user prompt in your own words. Every factual sentence must paraphrase verifiedFacts only and end with its [sourceId] citation before the period. Do not paste social-media posts or scraped fragments as the answer.'
+            + (resolvedSubjects.length ? ' The resolvedSubjects are the exact subjects meant, already disambiguated from any shorthand in the prompt: write about them by their full names, and ignore any evidence about a namesake that only shares an abbreviation or word with them.' : '')
+            + (isSubjectNews(question, options.entities || []) ? ' This is news about specific named subject(s): write a fluent prose summary of the newest development involving them, not headline bullets.' : ''),
+        ...(resolvedSubjects.length ? { resolvedSubjects } : {}),
         current_date: currentDate,
         userPrompt: question,
         question,
