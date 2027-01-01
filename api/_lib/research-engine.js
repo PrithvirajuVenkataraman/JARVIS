@@ -27,6 +27,7 @@ export { isStrictSourceOnlyRequest };
 import { extractPersonFromAnswer } from '../../app/person-photo-query.js';
 import { localCurrentRequestOf, buildLocalCurrentSearchQueries, localCurrentTimeLabel, localCurrentPlaceTerms, isLocalCurrentFact } from './local-events.js';
 import { planRealtimeRequest, rankRealtimeEvidence, isEntityOnlyRealtimeDomain, isSnippetDump } from './realtime-engine.js';
+import { sanitizeSourceText, hasRawMarkup } from './snippet-sanitizer.js';
 
 // Effective per-query provider budget. RESEARCH_LIMITS.PROVIDER_MS (3500ms in
 // app/search/research-contract.mjs) killed working providers in production
@@ -535,7 +536,7 @@ const NEGATION_POLARITY_RE = /\b(?:no|not|never|none|neither|nor|cannot|denied|d
 
 export function verifyFluentProseAgainstFacts(prose, facts = [], question = '', options = {}) {
     const text = String(prose || '').replace(/\s+/g, ' ').trim();
-    if (!text || text.length < 10) return false;
+    if (!text || text.length < 10 || hasRawMarkup(text)) return false;
     const validSourceIds = new Set((Array.isArray(facts) ? facts : []).map(f => Number(f?.sourceId)).filter(n => Number.isInteger(n) && n > 0));
     if (!validSourceIds.size) return false;
     const citedIds = [];
@@ -613,8 +614,15 @@ export function formatVerifiedFactsMarkdown(validation = {}, _question = '', _so
         seen.add(key);
         return true;
     });
-    const cleanUniqueFacts = uniqueFacts.filter(fact => !EXTRACTIVE_BOILERPLATE_RE.test(String(fact.value || '')) && !EXTRACTIVE_UI_RE.test(String(fact.value || '').trim()) && !EXTRACTIVE_MARKDOWN_RE.test(String(fact.value || '')));
-    const renderFacts = cleanUniqueFacts.length > 0 ? cleanUniqueFacts : uniqueFacts;
+    const cleanUniqueFacts = uniqueFacts.map(fact => ({ ...fact, value: sanitizeSourceText(fact.value || '') })).filter(fact => fact.value && !hasRawMarkup(fact.value) && !EXTRACTIVE_BOILERPLATE_RE.test(String(fact.value || '')) && !EXTRACTIVE_UI_RE.test(String(fact.value || '').trim()) && !EXTRACTIVE_MARKDOWN_RE.test(String(fact.value || '')));
+    // Pipe-separated structured facts (weather/markets) are legitimate
+    // prose data, not markdown tables: if the markdown filter removed
+    // every fact, fall back to sanitized facts without that filter.
+    const renderFacts = cleanUniqueFacts.length ? cleanUniqueFacts
+        : uniqueFacts.map(fact => ({ ...fact, value: sanitizeSourceText(fact.value || '') }))
+            .filter(fact => fact.value && !hasRawMarkup(fact.value)
+                && !EXTRACTIVE_BOILERPLATE_RE.test(fact.value) && !EXTRACTIVE_UI_RE.test(fact.value.trim()));
+    if (!renderFacts.length) return normalizeReplyText('I could not verify a clean answer from the qualifying search results. Coverage was limited; the source links are available for inspection.');
     const sourceById = new Map(_sources.map(source => [Number(source.id), source]));
     const isNewsRoundup = wantsRecentSearchNews(_question);
     const sourceFactCounts = new Map();
@@ -1175,7 +1183,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
             const rawInput = useSnippets
                 ? String(source?.snippet || source?.description || '').trim()
                 : String(source?.fullArticleText || source?.extract || '').trim();
-            const rawText = stripInlinePromoTail(rawInput);
+            const rawText = stripInlinePromoTail(sanitizeSourceText(rawInput, { preserveLines: true }));
             if (!source?.id || !rawText || !matchesSpecialtySubject(specialty, source)) continue;
             if (!useSnippets && rawText.length < (specialty ? 25 : 120)) continue;
             if (useSnippets) {
@@ -1198,7 +1206,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
 
             const completeSentences = rawText.split(/(?<=[.!?])\s+(?=[A-Z"'(\[])|\n+/)
                 .map(s => s.replace(/\s+/g, ' ').trim().replace(/^(?:#{1,6}\s+|[-*•]\s+)/, '').replace(/\s+[-–|]\s+[A-Z][\w.&'’\s]{1,34}$/, '').trim())
-                .filter(s => s.length >= (specialty ? 25 : 40) && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !EXTRACTIVE_UI_RE.test(s) && !EXTRACTIVE_MARKDOWN_RE.test(s) && !EXTRACTIVE_FIRST_PERSON_RE.test(s) && !/\?$/.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
+                .filter(s => s.length >= (specialty ? 25 : 40) && s.length <= 380 && /[.!?]$/.test(s) && !/(\.\.\.|…)$/.test(s) && /[A-Za-z]/.test(s) && !hasRawMarkup(s) && !EXTRACTIVE_BOILERPLATE_RE.test(s) && !EXTRACTIVE_UI_RE.test(s) && !EXTRACTIVE_MARKDOWN_RE.test(s) && !EXTRACTIVE_FIRST_PERSON_RE.test(s) && !/\?$/.test(s) && !/^\[?\d+\]?\s|^See also|^References|^External links|^Retrieved\s+/i.test(s));
             // Last-resort fragment pass: only reached when no complete
             // passage exists anywhere. The ellipsis stays visible so a
             // truncated snippet is never presented as a complete claim.
@@ -1208,7 +1216,7 @@ export function extractVerifiedPassagesFallback(query, sources = [], requirement
             const rawSentences = fragment
                 && fragment.length >= 70 && fragment.length <= 380
                 && /(\.\.\.|…)$/.test(fragment)
-                && !EXTRACTIVE_BOILERPLATE_RE.test(fragment)
+                && !hasRawMarkup(fragment) && !EXTRACTIVE_BOILERPLATE_RE.test(fragment)
                 && !/\?\s*(\.\.\.|…)?$/.test(fragment)
                 ? [fragment] : completeSentences;
 

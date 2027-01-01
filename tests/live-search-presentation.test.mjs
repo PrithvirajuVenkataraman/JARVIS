@@ -380,3 +380,26 @@ test('citations renumber contiguously in first-citation order', () => {
         [[1, 'https://b.example'], [2, 'https://a.example'], [3, 'https://c.example']]);
     assert.deepEqual(out.facts.map(f => f.sourceId), [2, 1]);
 });
+
+test('raw Wikipedia Parsoid markup never reaches extractive or formatted answers', async () => {
+    const { sanitizeSourceText, hasRawMarkup, cleanSnippetText } = await import('../api/_lib/snippet-sanitizer.js');
+    const { extractVerifiedPassagesFallback, formatVerifiedFactsMarkdown, verifyFluentProseAgainstFacts } = await import('../api/_lib/research-engine.js');
+    const parsoid = `Magale En Marumagale (<span data-mw='{"parts":[{"template":{"target":{"wt":"translation","href":"./Template:Translation"},"params":{"1":{"wt":" Daughter My daughter-in-law"}}}}]}'>transl.</span> is a Tamil song sung by Harini and Sai Abhyankkar.`;
+    for (const variant of [parsoid,
+        'Magale song {{translation|Daughter}} [[Sai Abhyankkar|Sai]] sang it beautifully.',
+        'Magale song <span class="x" data-mw="{&quot;parts&quot;:[{&quot;template&quot;:{&quot;wt&quot;:&quot;translation&quot;}}]}">transl.</span> is a Tamil song.',
+        '{"parts":[{"template":{"wt":"translation","href":"./Template:Translation"}}]} Magale is a Tamil song sung by Harini.']) {
+        const clean = sanitizeSourceText(variant);
+        assert.equal(hasRawMarkup(clean), false, clean);
+        assert.doesNotMatch(clean, /data-mw|"parts"|"template"|"wt"|\.\/Template:|\{\{|\[\[/);
+        assert.equal(hasRawMarkup(cleanSnippetText(variant)), false);
+    }
+    const sources = [{ id: 1, title: 'Magale En Marumagale', url: 'https://en.wikipedia.org/wiki/Magale_En_Marumagale',
+        fullArticleText: `${parsoid} The song was released as a single in 2025 and received wide attention.` }];
+    const facts = extractVerifiedPassagesFallback('Magale song', sources, [], [], 4);
+    assert.ok(facts.length >= 1);
+    assert.doesNotMatch(facts.map(f => f.value).join(' '), /data-mw|"parts"|"template"|"wt"|\.\/Template:/);
+    const formatted = formatVerifiedFactsMarkdown({ facts: [{ sourceId: 1, value: parsoid }], gaps: [] }, 'Magale song', sources);
+    assert.doesNotMatch(formatted, /data-mw|"parts"|"template"|"wt"|\.\/Template:|<\/span>/);
+    assert.equal(verifyFluentProseAgainstFacts(`Magale is a song. ${parsoid} [1]`, [{ sourceId: 1, value: 'Magale is a song.' }], 'Magale song', { sources }), false);
+});

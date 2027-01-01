@@ -11,7 +11,7 @@
  *      treats extraction as failed and falls back to search snippet).
  */
 
-import { decodeHtmlEntities } from './snippet-sanitizer.js';
+import { decodeHtmlEntities, sanitizeSourceText } from './snippet-sanitizer.js';
 import { researchTimeoutSignal } from '../../app/search/research-contract.mjs';
 import { fetchPublicPage, isPublicWebUrl } from './public-web-url.js';
 import { assessSourceRelevance, researchTerms } from './research-evidence.js';
@@ -248,12 +248,7 @@ export function filterRelevantParagraphs(paragraphs, query) {
  * Cleans entity and XML tags
  */
 function stripHtmlTags(str) {
-    return decodeHtmlEntities(
-        String(str || '')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-    );
+    return sanitizeSourceText(str || '');
 }
 
 function pickLongestContainerMatch(html, regex) {

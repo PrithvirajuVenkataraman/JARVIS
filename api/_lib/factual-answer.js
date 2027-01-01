@@ -7,6 +7,7 @@ import { validateClaimBindings } from './claim-validator.js';
 import { wantsRecentSearchNews, searchPublicationTime, explicitYearScope, recentWindowCutoff } from './live-search-answer.js';
 import { isMathematicalOrQuantitativeQuery } from './vision-routing.js';
 import { wantsModelReleaseTable, buildModelReleaseTable } from './evidence-presentation.js';
+import { sanitizeSourceText, hasRawMarkup } from './snippet-sanitizer.js';
 export { isStrictSourceOnlyRequest };
 
 // Select the evidence contract before generation, rather than trusting the
@@ -274,12 +275,11 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
     // Nothing in the draft survived: fall back to extractive,
     // source-backed lines rather than a bare refusal when qualifying
     // sources exist. Each line must pass the same validation.
-    const cleanExtractive = value => String(value || '')
+    const cleanExtractive = value => sanitizeSourceText(String(value || '')
         .replace(/\|[^\n]*\|/g, ' ')
         .replace(/\|/g, ' ')
         .replace(/\[[^\]]+\]\([^)]+\)/g, ' ')
-        .replace(/[#*_`>]/g, '')
-        .replace(/\s+/g, ' ').trim();
+        .replace(/[#*_`>]/g, ''));
     const firstSentence = value => {
         const clean = cleanExtractive(value);
         const sentence = clean.match(/^.{40,220}?[.!?](?=\s|$)/)?.[0] || clean.slice(0, 200).replace(/\s+\S*$/, '');
@@ -294,7 +294,7 @@ export function enforceHybridCitationPolicy(text, { message = '', sources = [], 
             const date = cleanExtractive(s.dateLabel || s.date || '').slice(0, 40);
             return { id, title, detail, date };
         })
-        .filter(row => row.title && validate(`- **${row.title}** ${row.detail} [${row.id}]`).ok)
+        .filter(row => row.title && !hasRawMarkup(`${row.title} ${row.detail}`) && validate(`- **${row.title}** ${row.detail} [${row.id}]`).ok)
         .slice(0, 6);
     if (extractiveRows.length) {
         const wantsTable = /\b(?:table|tabular|columns?)\b/iu.test(message) || hasTableRows;

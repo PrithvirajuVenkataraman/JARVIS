@@ -1,4 +1,5 @@
 import { extractRegistrableDomain } from '../../app/search/corroboration.mjs';
+import { sanitizeSourceText, hasRawMarkup } from './snippet-sanitizer.js';
 import { computeBM25Scores } from './bm25.js';
 import { classifyDomainTrustTier } from './domain-trust-registry.js';
 import { parseDocumentDateWithOrigin, publishedDocumentTime, sourceDateLabel, extractQueryDateIntent } from './hybrid-reranker.js';
@@ -463,17 +464,17 @@ export function normalizeEvidence(source, query, options = {}) {
     if (!relevance.relevant && !options.explicitExtractedUrl) return null;
     const domain = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
     if (classifyDomainTrustTier(domain, url).tier === 4) return null;
-    const desc = String(source.description || '').trim();
-    const snip = String(source.snippet || '').trim();
+    const desc = sanitizeSourceText(source.description || '');
+    const snip = sanitizeSourceText(source.snippet || '');
     const snippet = snip && snip.length > desc.length && snip !== source.title ? snip : (desc || snip);
-    const article = String(source.fullArticleText || source.extract || '').trim();
+    const article = sanitizeSourceText(source.fullArticleText || source.extract || '', { preserveLines: true });
     const isStructuredApi = ['free_weather', 'free_crypto_price', 'free_fx', 'financial_market', 'free_disaster_event', 'free_sports_reference'].includes(source.sourceType)
         || (Array.isArray(source.qualitySignals) && source.qualitySignals.includes('free_public_api'));
     const pageRead = source.pageFetched === true || source.deepCrawled === true || source.isScraped === true || isStructuredApi;
     const body = pageRead ? (article || (isStructuredApi ? snippet : '')) : '';
     const dateInfo = parseDocumentDateWithOrigin(source);
     return {
-        ...source, url, domain, publisherDomain: source.publisherDomain || extractRegistrableDomain(domain),
+        ...source, title: sanitizeSourceText(source.title || ''), url, domain, publisherDomain: source.publisherDomain || extractRegistrableDomain(domain),
         dateOrigin: dateInfo.origin || source.dateOrigin || undefined,
         dateMs: dateInfo.ms || source.dateMs || undefined,
         dateLabel: dateInfo.ms ? sourceDateLabel({ ...source, dateOrigin: dateInfo.origin }) : (source.dateLabel || ''),
@@ -488,11 +489,11 @@ export function normalizeEvidence(source, query, options = {}) {
 }
 
 export function evidenceText(source) {
-    let base = String(source.fullArticleText || source.text || source.snippet || source.description || '').trim();
+    let base = sanitizeSourceText(source.fullArticleText || source.text || source.snippet || source.description || '', { preserveLines: true });
     if (source.infobox && typeof source.infobox === 'object') {
         const infoboxEntries = Object.entries(source.infobox)
-            .filter(([, v]) => v && typeof v === 'string')
-            .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`)
+            .filter(([, v]) => v && typeof v === 'string' && !hasRawMarkup(v))
+            .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${sanitizeSourceText(v)}`)
             .join('; ');
         if (infoboxEntries && !base.includes(infoboxEntries)) {
             base = base ? `${base}\nInfobox Details: ${infoboxEntries}` : `Infobox Details: ${infoboxEntries}`;

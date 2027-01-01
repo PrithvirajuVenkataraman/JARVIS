@@ -1,14 +1,15 @@
 // Source-bound presentation for model release tables and claim audits.
 // Never infer a release date from the publication date of a source.
 const missing = 'Not stated';
-const clean = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+import { sanitizeSourceText, hasRawMarkup } from './snippet-sanitizer.js';
+const clean = value => sanitizeSourceText(String(value ?? '').normalize('NFKC'));
 const esc = value => clean(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\[/g, '&#91;').replace(/\]/g, '&#93;').replace(/\|/g, '\\|');
 const escapeRE = value => String(value).replace(/[.*+?^{}$()|[\]\\]/g, '\\$&');
 const srcId = (source, index = 0) => {
     const id = Number(source?.id ?? source?.sourceId ?? source?.sourceNumber);
     return Number.isInteger(id) && id > 0 ? id : index + 1;
 };
-const passages = source => [source?.title, source?.description, source?.snippet, source?.extract, source?.fullArticleText, source?.text].filter(Boolean).map(clean);
+const passages = source => [source?.title, source?.description, source?.snippet, source?.extract, source?.fullArticleText, source?.text].filter(Boolean).map(clean).filter(v => v && !hasRawMarkup(v));
 const EVENT = '(?:released|releases|launched|launches|introduced|introduces|unveiled|unveils|announced|announces)';
 const MONTH = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
 const DATE = '(?:\\d{4}-\\d{2}-\\d{2}|' + MONTH + '\\.?\\s+(?:\\d{1,2}(?:st|nd|rd|th)?[,]?\\s+)?\\d{4}|\\d{1,2}\\s+' + MONTH + '\\.?\\s+\\d{4})';

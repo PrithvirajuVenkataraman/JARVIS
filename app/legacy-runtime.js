@@ -4803,12 +4803,10 @@ async function askGeminiAI(userMessage, requestOptions = {}) {
         showThinkingIndicator('Reconnecting…');
         const progress = setInterval(() => noteComposerProgress(), 5000);
         try {
-            // Brief backoff only for a terminal dead end: that attempt
-            // just exhausted its model sweep, so an instant re-request
-            // mostly re-hits busy models. A partial clean-EOF stream
-            // reconnects immediately; delaying it lets a reload cancel
-            // the recovery before the request is ever sent.
-            if (terminalRecovery) await new Promise(resolve => setTimeout(resolve, 800));
+            // No backoff before recovery: the server already swept its
+            // models, and delaying here only races the interaction
+            // watchdog / abort signal (WebKit Q504) before the
+            // recovery request is ever sent.
             if (controller.signal.aborted) { restoreTerminal(); return null; }
             const directRes = await window.JarvisApi.postJson(
                 (window.APP_CONFIG || APP_CONFIG).endpoints.chatGroq,

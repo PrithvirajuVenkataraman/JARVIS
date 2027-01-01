@@ -287,16 +287,27 @@ export function getDomainFromUrl(url) {
 }
 
 export function cleanTextSnippet(text) {
-    return String(text || '')
+    let value = String(text || '')
         .replace(/&nbsp;/gi, ' ')
-        .replace(/&amp;/gi, '&')
         .replace(/&quot;/gi, '"')
         .replace(/&#39;/g, "'")
         .replace(/&lt;/gi, '<')
         .replace(/&gt;/gi, '>')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+        .replace(/&amp;/gi, '&');
+    // Parsoid/Wikipedia data-mw attributes contain JSON with nested
+    // quotes and '>' — a naive tag strip leaks the JSON as prose.
+    value = value.replace(/<([a-z][\w:-]*)\b[^>]*\bdata-mw\s*=[\s\S]*?<\/\1\s*>/gi, ' ')
+        .replace(/["']?(?:parts|template|params)["']?\s*:\s*\[[\s\S]*?(?=(?:[.!?]\s+[A-Z])|$)/g, ' ')
+        .replace(/\{\{[\s\S]*?\}\}/g, ' ')
+        .replace(/\[\[[^\]|]+\|([^\]]+)\]\]/g, '$1')
+        .replace(/\[\[([^\]]+)\]\]/g, '$1')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/["'](?:wt|href)["']\s*:\s*["'][^"']*["']/gi, ' ')
+        .replace(/\.\/Template:[^\s"']+/gi, ' ');
+    if (/(?:data-mw\s*=|["'](?:parts|template|wt)["']\s*:|\.\/Template:)/i.test(value)) {
+        value = value.split(/(?<=[.!?])\s+/).filter(s => !/(?:data-mw|["'](?:parts|template|wt)["']\s*:|\.\/Template:|<\/?[a-z])/i.test(s)).join(' ');
+    }
+    return value.replace(/\s+/g, ' ').trim();
 }
 
 export function distillSearchQuery(rawQuery) {
