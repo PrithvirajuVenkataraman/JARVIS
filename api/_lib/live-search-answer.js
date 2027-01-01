@@ -129,8 +129,9 @@ export function liveSearchPresentationData(question, facts, sources, options = {
     const eligible = selectAnswerSources(question, sources, { now, sourceTarget: options.sourceTarget ?? requestedResearchSource(question) });
     const ids = new Set(eligible.map(source => Number(source.id)));
     const sourceOrder = new Map(eligible.map((source, index) => [Number(source.id), index]));
-    const supported = sources.length ? facts.filter(fact => ids.has(Number(fact.sourceId)))
-        .sort((a, b) => sourceOrder.get(Number(a.sourceId)) - sourceOrder.get(Number(b.sourceId))) : facts;
+    const validatedCount = facts.filter(fact => !fact.extractiveFallback).length;
+    const supported = sources.length ? facts.filter(fact => (validatedCount < 3 || !fact.extractiveFallback) && ids.has(Number(fact.sourceId)))
+        .sort((a, b) => sourceOrder.get(Number(a.sourceId)) - sourceOrder.get(Number(b.sourceId))) : facts.filter(fact => validatedCount < 3 || !fact.extractiveFallback);
     let currentDate = new Date(now).toISOString().slice(0, 10);
     try { currentDate = new Intl.DateTimeFormat('en-CA', { timeZone: options.timeZone || 'UTC' }).format(new Date(now)); } catch { /* Keep the UTC date. */ }
     const evidencePack = eligible.map(source => {
